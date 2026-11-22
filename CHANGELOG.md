@@ -4,6 +4,8 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Migrate cached camera snapshots across camera name additions, renames, and removals by matching the camera's hardware
+  serial so low-battery cameras keep their sleeping picture without unnecessary startup wakes or orphaned cache files
 - Clarify in the setup checklist and troubleshooting guide that the Home Assistant Eufy Security integration or all of
   its camera entities (along with any duplicate standalone stream server on the same ports) must be disabled so Frigate
   owns camera streaming without competing `HomeBase` sessions

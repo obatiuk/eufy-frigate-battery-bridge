@@ -421,8 +421,8 @@ Once running, you do not need to babysit camera states, Wi-Fi hiccups, or batter
   tracking near the end of a clip, extending the live stream (even across camera clip boundaries) until the scene is
   clear or `stream_max_secs` (`15` minutes) is reached.
 - **Saves and migrates clean snapshots:** Writes clean timestamped `JPEG` snapshots
-  (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg`, automatically migrating older `last_*.jpg` files) without the status
-  card so restarts never need to wake cameras that already have a saved picture.
+  (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg`, automatically migrating older `last_*.jpg` and renamed same-serial
+  files) without the status card so restarts and camera renames never wake cameras that already have a saved picture.
 - **Protects low, dead, and sibling batteries:** Enters Low-Battery Saver Mode at `30%` (`low_battery_threshold`),
   stops the Frigate stream when a battery dies or a camera goes offline, skips background `HomeBase` refreshes for
   cameras turned off in the Eufy app, and spaces unforced offline refreshes `60` minutes apart so one flat battery

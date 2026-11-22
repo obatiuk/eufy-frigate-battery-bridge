@@ -35,26 +35,30 @@ function resolveSnapshotTimestamp(at = Date.now()) {
 }
 
 /**
- * Extracts normalized { name, serial } from either a Camera domain object (with getName/getSerial)
- * or a raw/CameraConfig configuration object.
+ * Extracts normalized `{ name, serial, explicitSerial }` from either a Camera domain object
+ * (with `getName` / `getSerial`) or a raw/CameraConfig configuration object.
  *
  * @param {unknown} rawCam - Camera configuration or domain instance.
- * @returns {{ name: string, serial: string }}
+ * @returns {{ name: string, serial: string, explicitSerial: string }}
  */
-function extractNameAndSerial(rawCam) {
+function extractCameraIdentity(rawCam) {
   const hasGetters =
     rawCam &&
     typeof rawCam === 'object' &&
     typeof (/** @type {{ getName?: unknown }} */ (rawCam).getName) === 'function' &&
     typeof (/** @type {{ getSerial?: unknown }} */ (rawCam).getSerial) === 'function';
   if (hasGetters) {
-    return {
-      name: /** @type {{ getName: () => string }} */ (rawCam).getName(),
-      serial: /** @type {{ getSerial: () => string }} */ (rawCam).getSerial(),
-    };
+    const camObj = /** @type {{ getName: () => string, getSerial: () => string, isRtspDirect?: () => boolean }} */ (
+      rawCam
+    );
+    const name = camObj.getName();
+    const serial = camObj.getSerial();
+    const isDirect = typeof camObj.isRtspDirect === 'function' ? camObj.isRtspDirect() : false;
+    const explicitSerial = !isDirect || serial !== name ? serial : '';
+    return {name, serial, explicitSerial};
   }
-  const {name, serial} = CameraConfig.normalizeIdentity(rawCam);
-  return {name, serial};
+  const {name, serial, explicitSerial} = CameraConfig.normalizeIdentity(rawCam);
+  return {name, serial, explicitSerial};
 }
 
 /**
@@ -280,8 +284,34 @@ class CameraConfig {
    * @returns {string}
    */
   static resolveCacheFilePrefix(rawCam) {
-    const {name, serial} = extractNameAndSerial(rawCam);
+    const {name, serial} = extractCameraIdentity(rawCam);
     return CameraConfig.formatCacheFilePrefix(name, serial);
+  }
+
+  /**
+   * Resolves the explicit hardware serial number for a camera (or `""` on direct `rtsp_url` cameras without `serial`).
+   *
+   * @param {unknown} rawCam - Camera configuration or domain instance.
+   * @returns {string}
+   */
+  static resolveExplicitSerial(rawCam) {
+    return extractCameraIdentity(rawCam).explicitSerial;
+  }
+
+  /**
+   * Returns true when a snapshot filename stem (`<serial>` or `<old_name>_<serial>`) belongs to explicitSerial.
+   *
+   * @param {string} stem - Candidate filename stem before `_snapshot_` or after `last_`.
+   * @param {string} explicitSerial - Explicit hardware serial number of the camera.
+   * @returns {boolean}
+   */
+  static matchesSerialSnapshotStem(stem, explicitSerial) {
+    if (!stem || !explicitSerial) {
+      return false;
+    }
+    const lowerStem = stem.toLowerCase();
+    const lowerSerial = explicitSerial.toLowerCase();
+    return lowerStem === lowerSerial ? true : lowerStem.endsWith(NAME_SERIAL_SEP + lowerSerial);
   }
 
   /**
@@ -326,7 +356,7 @@ class CameraConfig {
    * @returns {readonly string[]}
    */
   static resolveLegacyCacheFileNames(rawCam) {
-    const {name, serial} = extractNameAndSerial(rawCam);
+    const {name, serial} = extractCameraIdentity(rawCam);
     const stem = serial && serial !== name ? name + NAME_SERIAL_SEP + serial : name || serial;
     if (!stem) {
       return Object.freeze([]);

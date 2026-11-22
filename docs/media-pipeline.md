@@ -119,7 +119,7 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
   before backfill Frame `0` or when underflowed).
 - **Async Snapshot Cache (`src/overlay/snapshot-cache.js`):** Decodes the newest timestamped `JPEG` file per camera
   (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg`, or `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when
-  `name !== serial`, migrating legacy `last_*.jpg` files and pruning superseded snapshots) in parallel background
-  `ffmpeg` processes at startup with kill timeouts, logs the restored snapshot timestamp and relative age at `INFO`,
-  and persists clean un-overlayed `JPEG` snapshots on session stop via atomic temp-file renames (`TMPDIR` fallback if
-  `BRIDGE_CACHE_DIR` is unwritable).
+  `name !== serial`, migrating pre-rename same-serial snapshots and legacy `last_*.jpg` files while pruning superseded
+  snapshots) in parallel background `ffmpeg` processes at startup with kill timeouts, logs the restored snapshot
+  timestamp and relative age at `INFO`, and persists clean un-overlayed `JPEG` snapshots on session stop via atomic
+  temp-file renames (`TMPDIR` fallback if `BRIDGE_CACHE_DIR` is unwritable).

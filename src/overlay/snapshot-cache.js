@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
-const {W, H, FRAME, CACHE_DIR, MAX_FFMPEG_BUFFER_MULTIPLIER, CameraConfig} = require('../config');
+const {cfg, W, H, FRAME, CACHE_DIR, MAX_FFMPEG_BUFFER_MULTIPLIER, CameraConfig} = require('../config');
 const {
   log,
   formatLocalTimestamp,
@@ -41,6 +41,8 @@ const SNAPSHOT_FFMPEG_TIMEOUT_MS = 10000;
 const SNAPSHOT_FFMPEG_KILL_SIGNAL = 'SIGKILL';
 const SNAPSHOT_JPEG_EXT = '.jpg';
 const SNAPSHOT_TEMP_SUFFIX = '.tmp.jpg';
+const SNAPSHOT_INFIX = '_snapshot_';
+const LEGACY_SNAPSHOT_PREFIX = 'last_';
 const LOADED_SNAPSHOT_PREFIX = 'loaded snapshot ';
 const MAX_SNAPSHOT_STDERR_BYTES = 16384;
 const ENCODE_MAX_STDOUT_BYTES = 0;
@@ -241,14 +243,139 @@ async function readDirEntries(dir) {
 }
 
 /**
- * Returns true when fileName is an orphaned temporary snapshot encode artifact for prefix.
+ * @typedef {Readonly<{
+ *   canonicalPrefix: string,
+ *   explicitSerial: string,
+ *   legacySet: ReadonlySet<string>,
+ *   foreignPrefixes: readonly string[],
+ *   foreignLegacySet: ReadonlySet<string>,
+ * }>} CameraCacheMatchContext
+ */
+
+/**
+ * Returns true when otherCam represents a distinct configured camera rather than targetIdentity.
  *
- * @param {string} fileName - Basename inside the cache directory.
- * @param {string} prefix - Camera snapshot filename prefix.
+ * @param {unknown} otherCam - Configured camera entry from `cfg.cameras`.
+ * @param {{ lowerPrefix: string, lowerSerial: string }} targetIdentity - Normalized target camera keys.
  * @returns {boolean}
  */
-function isTempSnapshotForPrefix(fileName, prefix) {
-  return prefix && fileName.startsWith(prefix) ? fileName.endsWith(SNAPSHOT_TEMP_SUFFIX) : false;
+function isDistinctConfiguredCamera(otherCam, targetIdentity) {
+  const otherPrefix = CameraConfig.resolveCacheFilePrefix(otherCam).toLowerCase();
+  if (!otherPrefix || otherPrefix === targetIdentity.lowerPrefix) {
+    return false;
+  }
+  const otherSerial = CameraConfig.resolveExplicitSerial(otherCam).toLowerCase();
+  return targetIdentity.lowerSerial && otherSerial ? otherSerial !== targetIdentity.lowerSerial : true;
+}
+
+/**
+ * Builds the snapshot filename matching context for cam, including active prefixes of sibling configured cameras so
+ * same-serial migration never claims a file actively owned by another configured camera.
+ *
+ * @param {CameraConfig|Camera|{ name?: string, serial?: string, rtsp_url?: string }} cam - Camera or config.
+ * @returns {CameraCacheMatchContext}
+ */
+function buildCameraCacheMatchContext(cam) {
+  const canonicalPrefix = CameraConfig.resolveCacheFilePrefix(cam);
+  const explicitSerial = CameraConfig.resolveExplicitSerial(cam);
+  const legacySet = new Set(CameraConfig.resolveLegacyCacheFileNames(cam));
+  const configuredCams = Array.isArray(cfg.cameras) ? cfg.cameras : [];
+  const targetIdentity = {
+    lowerPrefix: canonicalPrefix.toLowerCase(),
+    lowerSerial: explicitSerial.toLowerCase(),
+  };
+  const distinctOthers = configuredCams.filter((other) => isDistinctConfiguredCamera(other, targetIdentity));
+  const foreignPrefixes = Object.freeze(distinctOthers.map((other) => CameraConfig.resolveCacheFilePrefix(other)));
+  const foreignLegacySet = new Set(distinctOthers.flatMap((other) => CameraConfig.resolveLegacyCacheFileNames(other)));
+  return Object.freeze({canonicalPrefix, explicitSerial, legacySet, foreignPrefixes, foreignLegacySet});
+}
+
+/**
+ * Returns true when fileName matches the active canonical prefix or legacy name of another configured camera.
+ *
+ * @param {string} fileName - Candidate directory entry basename.
+ * @param {CameraCacheMatchContext} ctx - Camera cache match context.
+ * @returns {boolean}
+ */
+function isOwnedByForeignCamera(fileName, ctx) {
+  return ctx.foreignLegacySet.has(fileName)
+    ? true
+    : ctx.foreignPrefixes.some((foreignPrefix) => fileName.startsWith(foreignPrefix));
+}
+
+/**
+ * Parses a pre-rename timestamped snapshot filename (`<serial>_snapshot_<ts>.jpg` or
+ * `<old_name>_<serial>_snapshot_<ts>.jpg`) belonging to the same hardware serial as ctx, or returns null.
+ *
+ * @param {string} fileName - Candidate directory entry basename.
+ * @param {CameraCacheMatchContext} ctx - Camera cache match context.
+ * @returns {{ fileName: string, rawStamp: string }|null}
+ */
+function parseSameSerialTimestampedSnapshot(fileName, ctx) {
+  if (
+    !ctx.explicitSerial ||
+    fileName.startsWith(ctx.canonicalPrefix) ||
+    !fileName.endsWith(SNAPSHOT_JPEG_EXT) ||
+    fileName.endsWith(SNAPSHOT_TEMP_SUFFIX) ||
+    isOwnedByForeignCamera(fileName, ctx)
+  ) {
+    return null;
+  }
+  const infixIdx = fileName.lastIndexOf(SNAPSHOT_INFIX);
+  if (infixIdx <= 0) {
+    return null;
+  }
+  const stem = fileName.slice(0, infixIdx);
+  const rawStamp = fileName.slice(infixIdx + SNAPSHOT_INFIX.length, fileName.length - SNAPSHOT_JPEG_EXT.length);
+  return CameraConfig.matchesSerialSnapshotStem(stem, ctx.explicitSerial) && parseFileTimestampMs(rawStamp) > 0
+    ? {fileName, rawStamp}
+    : null;
+}
+
+/**
+ * Returns true when fileName is a legacy `last_*.jpg` file belonging to cam's current or pre-rename identity.
+ *
+ * @param {string} fileName - Candidate directory entry basename.
+ * @param {CameraCacheMatchContext} ctx - Camera cache match context.
+ * @returns {boolean}
+ */
+function isMatchingLegacySnapshot(fileName, ctx) {
+  if (ctx.legacySet.has(fileName)) {
+    return true;
+  }
+  if (
+    !ctx.explicitSerial ||
+    !fileName.startsWith(LEGACY_SNAPSHOT_PREFIX) ||
+    !fileName.endsWith(SNAPSHOT_JPEG_EXT) ||
+    fileName.endsWith(SNAPSHOT_TEMP_SUFFIX) ||
+    isOwnedByForeignCamera(fileName, ctx)
+  ) {
+    return false;
+  }
+  const stem = fileName.slice(LEGACY_SNAPSHOT_PREFIX.length, fileName.length - SNAPSHOT_JPEG_EXT.length);
+  return CameraConfig.matchesSerialSnapshotStem(stem, ctx.explicitSerial);
+}
+
+/**
+ * Returns true when fileName is an orphaned temporary snapshot encode artifact for cam's canonical or same-serial stem.
+ *
+ * @param {string} fileName - Basename inside the cache directory.
+ * @param {CameraCacheMatchContext} ctx - Camera cache match context.
+ * @returns {boolean}
+ */
+function isTempSnapshotForCamera(fileName, ctx) {
+  if (!fileName.endsWith(SNAPSHOT_TEMP_SUFFIX)) {
+    return false;
+  }
+  if (ctx.canonicalPrefix && fileName.startsWith(ctx.canonicalPrefix)) {
+    return true;
+  }
+  if (!ctx.explicitSerial || isOwnedByForeignCamera(fileName, ctx)) {
+    return false;
+  }
+  const baseName = fileName.slice(0, fileName.length - SNAPSHOT_TEMP_SUFFIX.length);
+  const infixIdx = baseName.lastIndexOf(SNAPSHOT_INFIX);
+  return infixIdx > 0 ? CameraConfig.matchesSerialSnapshotStem(baseName.slice(0, infixIdx), ctx.explicitSerial) : false;
 }
 
 /**
@@ -273,16 +400,22 @@ function extractCameraSnapshotTimestampMs(fileName, prefix) {
 }
 
 /**
- * Returns true when entry is an older snapshot or legacy `last_*.jpg` file for the same camera that was superseded.
+ * Returns true when entry is an older snapshot, a pre-rename same-serial snapshot, or a legacy `last_*.jpg` file for
+ * the same camera that was superseded by keepFileName.
  *
  * @param {string} entry - Candidate directory entry basename.
- * @param {{ keepFileName: string, prefix: string, legacySet: ReadonlySet<string> }} ctx - Match context.
+ * @param {{ keepFileName: string, matchCtx: CameraCacheMatchContext }} ctx - Superseded check context.
  * @returns {boolean}
  */
 function isSupersededSnapshotEntry(entry, ctx) {
-  return entry !== ctx.keepFileName
-    ? ctx.legacySet.has(entry) || extractCameraSnapshotTimestampMs(entry, ctx.prefix) > 0
-    : false;
+  if (entry === ctx.keepFileName) {
+    return false;
+  }
+  return (
+    isMatchingLegacySnapshot(entry, ctx.matchCtx) ||
+    extractCameraSnapshotTimestampMs(entry, ctx.matchCtx.canonicalPrefix) > 0 ||
+    parseSameSerialTimestampedSnapshot(entry, ctx.matchCtx) !== null
+  );
 }
 
 /**
@@ -310,32 +443,65 @@ function getCacheFilePath(cam, at = undefined) {
 }
 
 /**
- * Migrates legacy `last_<name>[_<serial>].jpg` (and `last_<name>_<name>.jpg`) snapshot files to the timestamped
- * `<name>[_<serial>]_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` format using the file modification timestamp, or removes
- * leftover legacy files when a timestamped snapshot already exists.
+ * Migrates pre-rename same-serial timestamped snapshots (`<serial>_snapshot_<ts>.jpg` or
+ * `<old_name>_<serial>_snapshot_<ts>.jpg`) into cam's current canonical prefix while preserving their capture
+ * timestamps, removing exact-timestamp duplicates if the canonical file already exists.
+ *
+ * @param {CameraConfig|Camera|{ name?: string, serial?: string, rtsp_url?: string }} cam - Camera or config.
+ * @param {{ cacheDir: string, entrySet: Set<string>, matchCtx: CameraCacheMatchContext }} state - Directory state.
+ * @returns {Promise<void>}
+ */
+async function migrateSameSerialTimestampedFiles(cam, state) {
+  const {cacheDir, entrySet, matchCtx} = state;
+  for (const entry of [...entrySet]) {
+    const parsed = parseSameSerialTimestampedSnapshot(entry, matchCtx);
+    if (!parsed) {
+      continue;
+    }
+    const srcPath = path.join(cacheDir, parsed.fileName);
+    const targetName = CameraConfig.resolveCacheFileName(cam, parsed.rawStamp);
+    if (entrySet.has(targetName)) {
+      await fs.promises.rm(srcPath, {force: true}).catch(ignoreError);
+      entrySet.delete(parsed.fileName);
+      continue;
+    }
+    await fs.promises.rename(srcPath, path.join(cacheDir, targetName));
+    entrySet.delete(parsed.fileName);
+    entrySet.add(targetName);
+  }
+}
+
+/**
+ * Migrates pre-rename same-serial timestamped snapshots and legacy `last_<name>[_<serial>].jpg` files to the current
+ * `<name>[_<serial>]_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` format, or removes leftover legacy files when a timestamped
+ * snapshot already exists.
  *
  * @param {CameraConfig|Camera|{ name?: string, serial?: string, rtsp_url?: string }} cam - Camera or config.
  * @param {string} [cacheDir=CACHE_DIR] - Snapshot cache directory.
  * @returns {Promise<void>}
  */
 async function migrateLegacyCacheFile(cam, cacheDir = CACHE_DIR) {
-  const legacyNames = CameraConfig.resolveLegacyCacheFileNames(cam);
-  if (legacyNames.length === 0) {
-    return;
-  }
   const entries = await readDirEntries(cacheDir);
   if (entries.length === 0) {
     return;
   }
-  const entrySet = new Set(entries);
-  const existingLegacy = legacyNames.filter((name) => entrySet.has(name));
-  if (existingLegacy.length === 0) {
+  const matchCtx = buildCameraCacheMatchContext(cam);
+  if (!matchCtx.canonicalPrefix && matchCtx.legacySet.size === 0) {
     return;
   }
-  const prefix = CameraConfig.resolveCacheFilePrefix(cam);
-  const hasTimestampedSnapshot = entries.some((entry) => extractCameraSnapshotTimestampMs(entry, prefix) > 0);
+  const entrySet = new Set(entries);
   try {
-    if (hasTimestampedSnapshot) {
+    await migrateSameSerialTimestampedFiles(cam, {cacheDir, entrySet, matchCtx});
+    const canonicalLegacy = [...matchCtx.legacySet].filter((name) => entrySet.has(name));
+    const renamedLegacy = [...entrySet].filter(
+      (entry) => !matchCtx.legacySet.has(entry) && isMatchingLegacySnapshot(entry, matchCtx)
+    );
+    const existingLegacy = [...canonicalLegacy, ...renamedLegacy];
+    if (existingLegacy.length === 0) {
+      return;
+    }
+    const hasCanonicalSnapshot = (entry) => extractCameraSnapshotTimestampMs(entry, matchCtx.canonicalPrefix) > 0;
+    if ([...entrySet].some(hasCanonicalSnapshot)) {
       await Promise.all(
         existingLegacy.map((name) => fs.promises.rm(path.join(cacheDir, name), {force: true}).catch(ignoreError))
       );
@@ -358,8 +524,8 @@ async function migrateLegacyCacheFile(cam, cacheDir = CACHE_DIR) {
 }
 
 /**
- * Removes older timestamped snapshots and any legacy `last_*.jpg` files for cam in cacheDir once keepFileName
- * has been verified or atomically renamed into place.
+ * Removes older timestamped snapshots, pre-rename same-serial snapshots, and any legacy `last_*.jpg` files for cam in
+ * cacheDir once keepFileName has been verified or atomically renamed into place.
  *
  * @param {CameraConfig|Camera|{ name?: string, serial?: string, rtsp_url?: string }} cam - Camera or config.
  * @param {string} cacheDir - Snapshot cache directory.
@@ -371,12 +537,9 @@ async function removeSupersededSnapshots(cam, cacheDir, keepFileName) {
   if (entries.length === 0) {
     return;
   }
-  const matchCtx = {
-    keepFileName,
-    prefix: CameraConfig.resolveCacheFilePrefix(cam),
-    legacySet: new Set(CameraConfig.resolveLegacyCacheFileNames(cam)),
-  };
-  const staleFiles = entries.filter((entry) => isSupersededSnapshotEntry(entry, matchCtx));
+  const checkCtx = {keepFileName, matchCtx: buildCameraCacheMatchContext(cam)};
+  const isSuperseded = (entry) => isSupersededSnapshotEntry(entry, checkCtx);
+  const staleFiles = entries.filter(isSuperseded);
   await Promise.all(
     staleFiles.map((entry) => fs.promises.rm(path.join(cacheDir, entry), {force: true}).catch(ignoreError))
   );
@@ -395,15 +558,15 @@ async function listCameraSnapshotCandidates(cam, cacheDir) {
   if (entries.length === 0) {
     return [];
   }
-  const prefix = CameraConfig.resolveCacheFilePrefix(cam);
+  const matchCtx = buildCameraCacheMatchContext(cam);
   /** @type {Array<{ fileName: string, filePath: string, takenAtMs: number }>} */
   const candidates = [];
   for (const entry of entries) {
-    if (isTempSnapshotForPrefix(entry, prefix)) {
+    if (isTempSnapshotForCamera(entry, matchCtx)) {
       await fs.promises.rm(path.join(cacheDir, entry), {force: true}).catch(ignoreError);
       continue;
     }
-    const takenAtMs = extractCameraSnapshotTimestampMs(entry, prefix);
+    const takenAtMs = extractCameraSnapshotTimestampMs(entry, matchCtx.canonicalPrefix);
     if (takenAtMs > 0) {
       candidates.push({fileName: entry, filePath: path.join(cacheDir, entry), takenAtMs});
     }
