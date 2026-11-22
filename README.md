@@ -161,14 +161,20 @@ Make sure these basics are in place before starting the container:
 2. **`eufy-security-ws` (`>= 1.9.9`, API schema `>= 18`; tested `3.1.0+` / schema `21`):** Running on the same Docker
    or Podman network as Frigate and logged into your secondary Eufy account. (Not needed if every camera uses a direct
    `rtsp_url`.)
-3. **`Frigate` (`>= 0.14.0`; tested `0.18.x`) with `go2rtc` (`>= 1.9.0`, bundled inside Frigate):** Used to receive the
-   camera streams, mask the status card, and record events.
-4. **Supported Eufy station or camera:** `HomeBase 3` (firmware `>= 3.5.x`; tested `3.8.7.4`) is required for
+3. **`Frigate` (`>= 0.14.0`; tested `0.18.x`) with `go2rtc` (`>= 1.9.0`, bundled inside Frigate):** Receives camera
+   streams, masks the status card, and records events. Do not run a second standalone `go2rtc` server on the same host
+   ports (`1984` / `8554`), or Home Assistant and browsers will connect to the wrong `go2rtc` instance.
+4. **Disable competing Home Assistant `eufy_security` camera streaming (if installed):** If you use
+   [`fuatakgun/eufy_security`](https://github.com/fuatakgun/eufy_security) on the same `eufy-security-ws` server, you
+   **must disable either the entire `eufy_security` integration or all of its `camera.*` entities** (plus periodic
+   cloud/station polling and stream preloads) and expose cameras in Home Assistant through
+   [`frigate-hass-integration`](https://github.com/blakeblackshear/frigate-hass-integration) instead. Leaving
+   `eufy_security` cameras enabled opens competing `P2P` / `RTSP` sessions that break Frigate video and drain batteries.
+5. **Supported Eufy station or camera:** `HomeBase 3` (firmware `>= 3.5.x`; tested `3.8.7.4`) is required for
    `"backfill"` clip replay and facial recognition. `HomeBase 2` and standalone Wi-Fi cameras work in `"rtsp"` and
    `"p2p"` modes (set `backfill_enabled: false` on `HomeBase 2`).
-5. **`Docker` (`>= 24.0`) or `Podman` (`>= 4.5`):** Used to run the container. On startup, the bridge checks your
-   `Frigate`, `go2rtc`, and `eufy-security-ws` versions in the background and logs a warning without stopping if any
-   service is older than supported.
+6. **`Docker` (`>= 24.0`) or `Podman` (`>= 4.5`):** Runs the container. On startup, the bridge checks `Frigate`,
+   `go2rtc`, and `eufy-security-ws` versions in the background and logs a warning without stopping if any is outdated.
 
 ### Step 1: Prepare Your Folder and `docker-compose.yml`
 
@@ -548,10 +554,11 @@ If a camera does not wake, stream, or report battery status the way you expect, 
 
 ### Battery Life, Offline Cameras & GPU Encoding
 
-- **A camera's battery drains faster than expected:**
-  - **Other integrations polling Eufy:** If you also run the Home Assistant `eufy_security` integration on the same
-    `eufy-security-ws` server, disable its periodic cloud/station polling and camera stream preloads - global station
-    polls wake every battery camera over the `HomeBase` radio.
+- **A camera's battery drains faster than expected (or streams drop unexpectedly in Home Assistant):**
+  - **Competing `eufy_security` integration or duplicate `go2rtc`:** If you run Home Assistant's `eufy_security`
+    integration on the same `eufy-security-ws` server, disable the integration (or disable all of its `camera.*`
+    entities, stream preloads, and periodic cloud/station polling) so only Frigate and the bridge manage camera streams.
+    Also ensure no standalone `go2rtc` container is bound to `1984` / `8554` ahead of Frigate's built-in `go2rtc`.
   - **Dark indoor/garage `RTSP` wakes or busy streets:** On non-solar cameras in dark spaces (where every live wake runs
     infrared or spotlight LEDs), switch `mode` to `"backfill"`, and filter busy outdoor cameras with
     `trigger_events: [person, package, ring]`.
