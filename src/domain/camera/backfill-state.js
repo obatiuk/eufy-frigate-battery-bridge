@@ -1123,6 +1123,26 @@ class BackfillState {
       ')'
     );
   }
+
+  /**
+   * Populates HomeBase clip backfill FSM state, query attempts, queue lengths, and frame counters on a DebugHudBuilder.
+   *
+   * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   */
+  applyHud(hud) {
+    const bfJob = this.pending || this.active;
+    hud.withBackfill({
+      state: bfJob && bfJob.getState() ? bfJob.getState() : '',
+      attempts: bfJob ? bfJob.getQueryAttempts() || 0 : 0,
+      waitSince: this.pending && !this.clip ? this.pending.getTriggerAt() || 0 : null,
+      clipQueueLength: this.clipQueue.length,
+      downloadQueueLength: this.frames.length,
+      playedFrames: this.playedFrames || 0,
+      decodedFrames: this.decodedFrames || 0,
+      continuation: Boolean(this.continuation),
+      hasPending: this.hasPending(),
+    });
+  }
 }
 
 module.exports = {

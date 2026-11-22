@@ -362,6 +362,7 @@ module.exports = {
   MIN_BATTERY_PCT,
   parseChargingState,
   rssiToWifiSignalLevel,
+  resolveStatusVisual,
   resolveTempVisual,
   evaluateTelemetryState,
 };

@@ -11,7 +11,6 @@
 'use strict';
 
 const {
-  CARD_THEMES,
   POWER_WORKING_MODES,
   POWER_MODES,
   STREAMING_QUALITIES,
@@ -702,18 +701,18 @@ class Telemetry {
 
   /**
    * Returns the sanitized telemetry configuration summary for GET /api/config, returning null
-   * when telemetry is unavailable (direct rtsp_url or card_theme="none") and effective boolean
-   * flags for all sub-options under the resolved card theme and parent toggles.
+   * when telemetry is unavailable (direct rtsp_url or a hidden card) and effective boolean
+   * flags for all sub-options under the card theme capabilities and parent toggles.
    *
-   * @param {string} cardTheme - Resolved StatusCard theme name.
+   * @param {Readonly<{ isVisible: boolean, hasExtendedTelemetry: boolean }>} cardLayout - Resolved card layout.
    * @returns {Readonly<Record<string, boolean>>|null}
    */
-  toConfigSummary(cardTheme) {
-    if (this.isRtspDirect || cardTheme === CARD_THEMES.NONE) {
+  toConfigSummary(cardLayout) {
+    if (this.isRtspDirect || !cardLayout.isVisible) {
       return null;
     }
     const enabled = Boolean(this.config.enabled);
-    const isMinimal = cardTheme === CARD_THEMES.MINIMAL;
+    const hasExtended = cardLayout.hasExtendedTelemetry;
     const battery = enabled && Boolean(this.config.battery);
     const wifi = enabled && Boolean(this.config.wifi);
     return Object.freeze({
@@ -722,8 +721,8 @@ class Telemetry {
       power_source: battery && Boolean(this.config.powerSource),
       wifi,
       rssi: wifi && Boolean(this.config.rssi),
-      temperature: enabled && !isMinimal && Boolean(this.config.temperature),
-      last_seen: enabled && !isMinimal && Boolean(this.config.lastSeen),
+      temperature: enabled && hasExtended && Boolean(this.config.temperature),
+      last_seen: enabled && hasExtended && Boolean(this.config.lastSeen),
     });
   }
 
@@ -1718,12 +1717,10 @@ class Telemetry {
   /**
    * Builds a plain status snapshot object used by the card renderer.
    *
-   * @param {Record<string, *>} cardCfg - Resolved card configuration.
    * @returns {Record<string, *>}
    */
-  toStatusSnapshot(cardCfg) {
+  toStatusSnapshot() {
     return {
-      cardCfg,
       telCfg: this.config,
       lowBatThreshold: this.lowBatThreshold,
       criticalBatThreshold: this.criticalBatThreshold,
@@ -1853,6 +1850,40 @@ class Telemetry {
       (this.temp ?? 'n/a') +
       '°C)'
     );
+  }
+
+  /**
+   * Populates service connectivity, live sensor telemetry, and synced hardware settings on a DebugHudBuilder.
+   *
+   * @param {import('./camera/debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   * @param {{ rtspEnabled?: boolean, idleRssiChangeCount?: number }} [opts={}] - Camera RTSP capability and RSSI count.
+   */
+  applyHud(hud, opts = {}) {
+    hud
+      .withServices({
+        wsOk: this.isRtspDirect || Boolean(this.wsConnected),
+        stationOk: !this.isDeviceOffline() && Boolean(this.stationConnected),
+        frigateOk: Boolean(this.frigateConnected),
+        go2rtcOk: Boolean(this.go2rtcConnected),
+      })
+      .withTelemetry({
+        lightOn: this.isLightOn(),
+        battery: this.battery,
+        charging: Boolean(this.charging),
+        lowBattery: this.isLowBattery(),
+        wifi: this.wifi,
+        rssi: this.rssi,
+        idleRssiChangeCount: opts.idleRssiChangeCount || 0,
+        temp: this.temp,
+        lastSeen: this.lastSeen,
+      })
+      .withHardware({
+        powerMode: this.hwPowerMode,
+        clipLength: this.hwClipLength,
+        endEarly: this.hwEndEarly,
+        quality: this.hwQuality,
+        rtspEnabled: Boolean(opts.rtspEnabled),
+      });
   }
 }
 

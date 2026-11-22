@@ -457,21 +457,19 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'status.waiting top center (x=12, y=5) must be empty (0)'
       );
 
-      const rendererSrc = fs.readFileSync(
-        path.join(__dirname, '..', '..', 'src', 'overlay', 'card-renderer.js'),
+      const minimalSrc = fs.readFileSync(
+        path.join(__dirname, '..', '..', 'src', 'overlay', 'themes', 'minimal.js'),
         'utf8'
       );
-      const minimalFnMatch = /function drawMinimalDotsCard[\s\S]*?\n\}/.exec(rendererSrc);
-      assert.ok(minimalFnMatch, 'drawMinimalDotsCard must exist');
       assert.equal(
-        minimalFnMatch[0].includes('drawStatusGlyph'),
+        minimalSrc.includes('drawStatusGlyph'),
         false,
-        'drawMinimalDotsCard must never render icons via drawStatusGlyph'
+        'the minimal renderer must never render icons via drawStatusGlyph'
       );
       assert.equal(
-        minimalFnMatch[0].includes('drawCrystalSurface'),
+        minimalSrc.includes('drawCrystalSurface'),
         false,
-        'drawMinimalDotsCard must render with no background surface at all'
+        'the minimal renderer must render with no background surface at all'
       );
 
       const brightSkyFrame = Buffer.alloc(FRAME, 0xd0);
@@ -770,6 +768,50 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         wakingIconCenterLuma - glanceOpenGlass >= 55,
         'Waking status icon (zap) must be solid-filled in its interior'
       );
+    }
+  );
+
+  it(
+    'renders the diagnostic HUD rail and rows strictly from Camera.buildDebugHud() without ' + 'Camera reach-through',
+    () => {
+      // Verify: card-renderer.js consumes the frozen { rail, rows } model from Camera.buildDebugHud() without
+      // attaching cam onto status snapshots or reading mode/session fields directly in the renderer.
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const rawFrame = Buffer.alloc(FRAME, 0x2a);
+      rawFrame.fill(0x80, 1280 * 720);
+
+      const bfCam = new Camera(
+        {serial: 'SN0000000090', mode: 'backfill', card_theme: 'hud', card_position: 'bottom-left'},
+        {frame: rawFrame, lastSeen: '16:20'},
+        renderCameraCards
+      );
+      const dirCam = new Camera(
+        {
+          name: 'nursery_cam',
+          rtsp_url: 'rtsp://192.0.2.50:554/stream0',
+          card_theme: 'hud',
+          card_position: 'bottom-left',
+        },
+        {frame: rawFrame, lastSeen: '16:20'},
+        renderCameraCards
+      );
+
+      assert.equal(Object.hasOwn(bfCam.prepareCardRenderContext().status, 'cam'), false);
+      assert.equal(bfCam.buildDebugHud(2000).rail.modeTag, 'BF  ');
+      assert.equal(dirCam.buildDebugHud(2000).rail.modeTag, 'DIR ');
+
+      const bfBuf = Buffer.from(renderLiveFrameWithCard(bfCam, rawFrame, 2000));
+      const dirBuf = Buffer.from(renderLiveFrameWithCard(dirCam, rawFrame, 2000));
+      assert.equal(bfBuf.equals(dirBuf), false, 'Different HUD rail mode tags (BF vs DIR) must render distinct pixels');
+
+      const rendererSrc = fs.readFileSync(
+        path.join(__dirname, '..', '..', 'src', 'overlay', 'card-renderer.js'),
+        'utf8'
+      );
+      assert.equal(rendererSrc.includes('getConfiguredMode'), false, 'card-renderer.js must not format HUD mode tags');
+      assert.equal(rendererSrc.includes('getSessionId'), false, 'card-renderer.js must not format HUD session tags');
+      assert.equal(rendererSrc.includes('status.cam'), false, 'card-renderer.js must not read status.cam');
     }
   );
 });

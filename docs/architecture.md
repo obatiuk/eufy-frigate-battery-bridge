@@ -38,7 +38,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   ├── camera.js                       # Camera entity composing StatusCard, Telemetry & stream collaborators
 │   │   ├── camera/
 │   │   │   ├── states.js                   # Session, Frigate event & decoder FSM enums and transition maps
-│   │   │   ├── debug-hud.js                # Pure fixed-width "hud" diagnostic rows from a Camera snapshot
+│   │   │   ├── debug-hud.js                # HudRowBuilder & DebugHudBuilder: 110-char diagnostic HUD rail & rows
 │   │   │   ├── viewer-set.js               # ViewerSet model: connected go2rtc consumers & who may wake the camera
 │   │   │   ├── hardware-trigger-ledger.js  # HardwareTriggerLedger: active Eufy trigger events, expiry & duplicates
 │   │   │   ├── frigate-event-filing.js     # FrigateEventFiling: queued/waiting/filed/cooldown Frigate event lifecycle
@@ -48,7 +48,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   │   ├── wake-scheduler.js           # WakeRequest value object & WakeScheduler: paced api wake & deferred live wake
 │   │   │   ├── stream-session.js           # StreamSession: session state, holds/caps, direct RTSP probes, watchdogs & decoder FSM
 │   │   │   └── backfill-state.js           # BackfillState: pending/queued/active BackfillJobs, clip queues & playback counters
-│   │   ├── status-card.js                  # StatusCard model (theme/position, bounds & Frigate mask polygon)
+│   │   ├── status-card.js                  # StatusCard model & CardLayoutBuilder (layout, theme flags & Frigate mask)
 │   │   ├── station.js                      # Station & StationRegistry: P2P slot locks, wake/query pacing, recovery & summaries
 │   │   ├── telemetry.js                    # Telemetry model (sensor state, Eufy property parsing, low-battery rules)
 │   │   ├── telemetry-visuals.js            # Pure resolvers: charging state, Wi-Fi tiers & 6-color status/battery/temp
@@ -56,7 +56,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   ├── overlay/
 │   │   ├── yuv-canvas.js                   # Low-level YUV420p drawing, crystal/HUD surfaces & box blur
 │   │   ├── ui-glyphs.js                    # Embedded Lucide contour icon sprites, clock hands & minimal primitives
-│   │   ├── card-renderer.js                # Theme engines (glance, minimal, pebbles, hud, none) & live overlays
+│   │   ├── card-glyphs.js                  # Shared glyph slot painters (status, battery, Wi-Fi, thermometer, clock)
+│   │   ├── card-renderer.js                # Card orchestration: asleep/waking/busy frames & live overlays
+│   │   ├── themes/                         # One layout-bound renderer per theme + layout-keyed registry (index.js)
 │   │   └── snapshot-cache.js               # Persistent JPEG <-> YUV420p snapshot cache (/config/cache)
 │   ├── media/
 │   │   ├── ffmpeg-args.js                  # Fluent FFmpeg argument builder & stderr tail collector (encoder + decoder)
@@ -167,9 +169,10 @@ READY_TO_QUERY`, and `-> EXPIRED` from any pre-terminal state), logging
   `DETACHED -> HANDSHAKING -> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` (plus `* -> DETACHED`),
   logging `[DEBUG] - [camera] [NEXT_STATE] decoder state: <prev> -> <next> (<reason>)` on each transition; pipe layout,
   hardware acceleration fallback, and zero-allocation buffers live in [media-pipeline.md](media-pipeline.md).
-- **Immutable Value Objects & Builders (`Object.freeze`, `WakeRequest`, `FfmpegArgsBuilder`):** Configuration resolvers
-  (`resolveFrameRates`, `resolveTelemetryConfig`, `resolveCardConfig`, `resolveCameraTimers`,
-  `resolveHardwareRecordingConfig`), `COLOR_*` palettes, `BackfillJob` clip descriptors,
+- **Immutable Value Objects & Builders (`Object.freeze`, `CardLayoutBuilder`, `DebugHudBuilder`, `HudRowBuilder`,
+  `WakeRequest`, `FfmpegArgsBuilder`):** Configuration resolvers (`resolveFrameRates`, `resolveTelemetryConfig`,
+  `resolveCardConfig`, `resolveCameraTimers`, `resolveHardwareRecordingConfig`), `COLOR_*` palettes, `BackfillJob` clip
+  descriptors, `CardLayoutBuilder.forTheme(...).build()`, `DebugHudBuilder.at(...).build()`,
   `WakeRequest.motion(...).build()` / `WakeRequest.view(...).build()`, and `FfmpegArgsBuilder.build()` return frozen
   (`Object.freeze`) immutable value objects.
 

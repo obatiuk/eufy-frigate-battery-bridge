@@ -330,9 +330,9 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
   });
 
   it('formats the four fixed-width debug HUD rows from a plain snapshot without touching the Camera', () => {
-    // Verify: the HUD formatter is a pure function of a frozen snapshot, and Camera.buildDebugHudLines() returns
-    // exactly its output (rows keep their fixed 108-character layout).
-    const {buildDebugHudLines} = require('../../../src/domain/camera/debug-hud');
+    // Verify: buildDebugHudLines remains a pure adapter over DebugHudBuilder, and Camera.buildDebugHudLines() returns
+    // identical 110-character rows while Camera.getDebugHudSnapshot is retired.
+    const {DEBUG_HUD_ROW_CHARS, buildDebugHudLines} = require('../../../src/domain/camera/debug-hud');
     const hudCam = new Camera({serial: 'T8161T0000000042', name: 'hud_golden_cam'});
     const now = 1000000;
     const idleRows = [
@@ -341,9 +341,60 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       'SES:NONE R:00 | HOLD:---     | IDLE:---   | VID:---    | VW:0/0    | TRIG:CLEAR  ---   Q:00/00 | STOP:N       ',
       'EV:IDLE   --- /------        | BFQ:---  TRY:0/10 Q:0   | CONT:N    | CLIP:0000/0000f           | INIT:none    ',
     ];
+    const snapshot = Object.freeze({
+      sessionState: 'IDLE',
+      prevSessionState: 'IDLE',
+      sessionStateChangedAt: 0,
+      decoderState: 'DETACHED',
+      holdUntilMs: null,
+      live: true,
+      measuredFps: 0,
+      backfillState: '',
+      backfillAttempts: 0,
+      backfillWaitSince: null,
+      backfillClipQueueLength: 0,
+      wsOk: true,
+      stationOk: true,
+      frigateOk: true,
+      go2rtcOk: true,
+      liveQueueLength: 0,
+      downloadQueueLength: 0,
+      droppedFrames: 0,
+      restarts: 0,
+      lightOn: false,
+      battery: null,
+      charging: false,
+      lowBattery: false,
+      wifi: null,
+      rssi: null,
+      idleRssiChangeCount: 0,
+      temp: null,
+      hwPowerMode: null,
+      hwClipLength: null,
+      hwEndEarly: null,
+      hwQuality: null,
+      rtspEnabled: false,
+      lastSeen: '',
+      active: false,
+      activeMode: '',
+      lastMotionAt: 0,
+      lastVideoAt: 0,
+      wakingViewers: 0,
+      viewers: 0,
+      triggersActive: false,
+      motionClearedAt: 0,
+      stoppingP2p: false,
+      eventState: 'IDLE',
+      eventUntil: 0,
+      lastCreatedEventId: '',
+      downloadPlayedFrames: 0,
+      downloadDecodedFrames: 0,
+      backfillContinuation: false,
+      wakeInitiator: '',
+    });
 
-    const snapshot = hudCam.getDebugHudSnapshot(now);
-    assert.ok(Object.isFrozen(snapshot), 'HUD snapshot must be an immutable plain object');
+    assert.equal(DEBUG_HUD_ROW_CHARS, 110);
+    assert.equal(typeof hudCam.getDebugHudSnapshot, 'undefined', '50-key Camera.getDebugHudSnapshot must be retired');
     assert.deepEqual([...buildDebugHudLines(snapshot, now)], idleRows);
     assert.deepEqual([...hudCam.buildDebugHudLines(now)], idleRows);
 
@@ -419,5 +470,248 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       recording_end_early: null,
       streaming_quality: 0,
     });
+  });
+
+  it('builds exact 110-char spanned rows and enforces column invariants in HudRowBuilder', () => {
+    // Verify: HudRowBuilder computes multi-column span widths automatically and rejects underflow, overflow, or
+    // invalid span counts instead of drawing misaligned pipe separators.
+    const {HUD_COL_WIDTHS, DEBUG_HUD_ROW_CHARS, HudRowBuilder} = require('../../../src/domain/camera/debug-hud');
+
+    assert.deepEqual(HUD_COL_WIDTHS, [13, 12, 10, 10, 9, 25, 13]);
+    assert.equal(Object.isFrozen(HUD_COL_WIDTHS), true);
+
+    const rowA = new HudRowBuilder()
+      .splitCell('ST:IDLE -> LIVE', '+007s', 2)
+      .cell('DEC:DECODE')
+      .cell('BF:IDLE')
+      .cell('FPS:15/15')
+      .cell('WS:OK HB:OK FRG:OK RTC:OK')
+      .cell('DROP:0 RST:0')
+      .build();
+    const rowB = new HudRowBuilder()
+      .cell('LIGHT:ON')
+      .cell('BAT:088% CHG')
+      .cell('WIFI:4/4 -062dBm IDLE:0', 2)
+      .cell('TMP:22C')
+      .splitCell('TRIG:VERY_LONG_LEFT_PREFIX_TEXT', 'Q:03/12')
+      .cell('SEEN:14:05')
+      .build();
+
+    assert.equal(rowA.length, DEBUG_HUD_ROW_CHARS);
+    assert.equal(rowB.length, DEBUG_HUD_ROW_CHARS);
+    assert.equal(rowA.indexOf('| DEC:'), rowB.indexOf('| WIFI:'));
+    assert.equal(rowA.indexOf('| FPS:'), rowB.indexOf('| TMP:'));
+    assert.equal(rowA.indexOf('| WS:'), rowB.indexOf('| TRIG:'));
+    assert.equal(rowA.indexOf('| DROP:'), rowB.indexOf('| SEEN:'));
+    assert.equal(rowB.includes('Q:03/12 | SEEN:'), true, 'splitCell must preserve right suffix when left overflows');
+
+    const custom = new HudRowBuilder([6, 8, 10]).cell('AB', 2).cell('END').build();
+    assert.equal(custom, 'AB                | END       ');
+    assert.equal(custom.length, 6 + 3 + 8 + 3 + 10);
+
+    assert.throws(() => new HudRowBuilder().cell('ONLY_ONE').build(), /consumed 1 of 7 columns/);
+    assert.throws(() => new HudRowBuilder().cell('ALL', 7).cell('EXTRA'), /overflow/i);
+    assert.throws(() => new HudRowBuilder().cell('BAD', 0), /span/i);
+  });
+
+  it('assembles independent domain slices and left-rail tags/badges in DebugHudBuilder', () => {
+    // Verify: DebugHudBuilder pre-populates idle defaults, formats isolated slices without 50-key setup, and resolves
+    // left-rail frame markers, mode tags, session counters, and stage badge colors.
+    const {
+      COLOR_GREEN,
+      COLOR_BLUE,
+      COLOR_YELLOW,
+      COLOR_RED,
+      COLOR_GREY,
+      FRAME_STAGE_MARKERS,
+    } = require('../../../src/config');
+    const {DEBUG_HUD_ROW_CHARS, DebugHudBuilder} = require('../../../src/domain/camera/debug-hud');
+    const now = 1_700_000_000_000;
+
+    const idleHud = DebugHudBuilder.at(now).build();
+    assert.equal(Object.isFrozen(idleHud), true);
+    assert.equal(Object.isFrozen(idleHud.rail), true);
+    assert.equal(Object.isFrozen(idleHud.rows), true);
+    assert.deepEqual(idleHud.rail, {
+      frameMarker: FRAME_STAGE_MARKERS.SNAPSHOT,
+      statusKind: 'asleep',
+      badgeRgb: COLOR_GREEN,
+      modeTag: 'AUTO',
+      sessionTag: '#00 ',
+    });
+    assert.equal(idleHud.rows.length, 4);
+    for (const row of idleHud.rows) {
+      assert.equal(row.length, DEBUG_HUD_ROW_CHARS);
+    }
+    assert.equal(idleHud.rows[0].includes('FPS:05/05'), true);
+
+    // Hardware-only slice test requires zero unrelated session/backfill/event fields
+    const hwOnly = new DebugHudBuilder(now)
+      .withHardware({powerMode: 2, clipLength: 45, endEarly: false, quality: 7, rtspEnabled: true})
+      .build();
+    assert.equal(hwOnly.rows[1].includes('HW:M2/045s/EE:N/Q7/RTSP:Y'), true);
+    assert.equal(hwOnly.rows[1].length, DEBUG_HUD_ROW_CHARS);
+
+    // Mode tags and session counter clamping (#00..#99)
+    assert.equal(DebugHudBuilder.at(now).withIdentity({mode: 'backfill', sessionId: 7}).build().rail.modeTag, 'BF  ');
+    assert.equal(
+      DebugHudBuilder.at(now).withIdentity({mode: 'backfill', sessionId: 7}).build().rail.sessionTag,
+      '#07 '
+    );
+    assert.equal(
+      DebugHudBuilder.at(now).withIdentity({mode: 'rtsp', directRtsp: true, sessionId: 142}).build().rail.modeTag,
+      'DIR '
+    );
+    assert.equal(DebugHudBuilder.at(now).withIdentity({sessionId: 142}).build().rail.sessionTag, '#99 ');
+    assert.equal(DebugHudBuilder.at(now).withIdentity({mode: 'custom'}).build().rail.modeTag, 'CUST');
+    assert.equal(DebugHudBuilder.at(now).withIdentity({mode: 'p2p'}).build().rail.modeTag, 'P2P ');
+
+    // Rail stage square colors & markers across waking, waiting, disconnected, FB, B, and L
+    const wakingHud = DebugHudBuilder.at(now).withSession({active: true, activeMode: 'p2p', gotVideo: false}).build();
+    assert.equal(wakingHud.rail.frameMarker, 'S');
+    assert.deepEqual(wakingHud.rail.badgeRgb, COLOR_BLUE);
+
+    const waitingHud = DebugHudBuilder.at(now).withLifecycle({waiting: true}).build();
+    assert.equal(waitingHud.rail.frameMarker, 'S');
+    assert.deepEqual(waitingHud.rail.badgeRgb, COLOR_YELLOW);
+
+    const downHud = DebugHudBuilder.at(now).withServices({wsOk: false}).build();
+    assert.equal(downHud.rail.frameMarker, 'S');
+    assert.deepEqual(downHud.rail.badgeRgb, COLOR_GREY);
+
+    const fbHud = DebugHudBuilder.at(now)
+      .withLifecycle({streamingLive: true})
+      .withSession({active: true, activeMode: 'download', gotVideo: true})
+      .withBackfill({playedFrames: 1, decodedFrames: 30})
+      .build();
+    assert.equal(fbHud.rail.frameMarker, 'FB');
+    assert.deepEqual(fbHud.rail.badgeRgb, [234, 179, 8]);
+
+    const contHud = DebugHudBuilder.at(now).withBackfill({continuation: true, hasPending: true}).build();
+    assert.equal(contHud.rail.frameMarker, 'B');
+    assert.deepEqual(contHud.rail.badgeRgb, COLOR_RED);
+
+    const liveHud = DebugHudBuilder.at(now)
+      .withLifecycle({
+        sessionState: 'STREAMING_LIVE',
+        prevSessionState: 'WAKING_RTSP',
+        sessionStateChangedAt: now - 12000,
+        live: true,
+        streamingLive: true,
+        measuredFps: 14.6,
+        liveQueueLength: 2,
+        stoppingP2p: true,
+      })
+      .withSession({
+        active: true,
+        activeMode: 'rtsp',
+        gotVideo: true,
+        decoderState: 'DECODING',
+        holdUntilMs: now + 25000,
+        lastMotionAt: now - 8000,
+        lastVideoAt: now - 400,
+        droppedFrames: 3,
+        restarts: 1,
+        wakeInitiator: 'bridge-backfill',
+      })
+      .withTriggersAndViewers({wakingViewers: 1, viewers: 3, triggersActive: true})
+      .withTelemetry({
+        lightOn: true,
+        battery: 24,
+        charging: false,
+        lowBattery: true,
+        wifi: 3,
+        rssi: -68,
+        idleRssiChangeCount: 2,
+        temp: -4,
+        lastSeen: '21:15',
+      })
+      .withBackfill({
+        state: 'DOWNLOADING',
+        attempts: 3,
+        waitSince: now - 9000,
+        clipQueueLength: 2,
+        downloadQueueLength: 5,
+        playedFrames: 120,
+        decodedFrames: 450,
+        continuation: true,
+      })
+      .withFrigateEvent({state: 'COOLDOWN', until: now + 18000, lastCreatedId: '1700000000-abc123'})
+      .build();
+
+    assert.equal(liveHud.rail.frameMarker, 'L');
+    assert.deepEqual(liveHud.rail.badgeRgb, COLOR_RED);
+    assert.equal(liveHud.rows[0].includes('ST:WK_RTSP -> LIVE     +012s'), true);
+    assert.equal(liveHud.rows[0].includes('DEC:DECODE | BF:PLAYING | FPS:15/15'), true);
+    assert.equal(liveHud.rows[1].includes('BAT:024% LOW | WIFI:3/4 -068dBm IDLE:2 | TMP:-4C'), true);
+    assert.equal(liveHud.rows[2].includes('SES:RTSP R:01 | HOLD:025s'), true);
+    assert.equal(liveHud.rows[2].includes('VID:0.4s   | VW:1/3    | TRIG:ACTIVE 008s  Q:02/05 | STOP:P2P'), true);
+    assert.equal(liveHud.rows[3].includes('EV:RECORD 018s/abc123'), true);
+    assert.equal(liveHud.rows[3].includes('BFQ:009s TRY:3/10 Q:2   | CONT:Y    | CLIP:0120/0450f'), true);
+    assert.equal(liveHud.rows[3].includes('INIT:backfill'), true);
+  });
+
+  it('encapsulates sub-model HUD slices via applyHud() without Camera field reach-through', () => {
+    // Verify: SessionLifecycle, StreamSession, ViewerSet, Telemetry, BackfillState, and FrigateEventFiling each
+    // populate their own DebugHudBuilder slice and match Camera.buildDebugHud().
+    const {DebugHudBuilder} = require('../../../src/domain/camera/debug-hud');
+    const {SessionLifecycle} = require('../../../src/domain/camera/session-lifecycle');
+    const {StreamSession} = require('../../../src/domain/camera/stream-session');
+    const {ViewerSet} = require('../../../src/domain/camera/viewer-set');
+    const {Telemetry} = require('../../../src/domain/telemetry');
+    const {BackfillState} = require('../../../src/domain/camera/backfill-state');
+    const {FrigateEventFiling} = require('../../../src/domain/camera/frigate-event-filing');
+
+    const now = 5_000_000;
+    const lifecycle = new SessionLifecycle(3000, {createdAt: now - 4000});
+    lifecycle.transitionTo(SESSION_STATES.WAKING_P2P, now - 2000, 'wake');
+    const session = new StreamSession({
+      directRtsp: false,
+      timers: {holdMs: 30000, maxMs: 180000, viewMaxMs: 300000},
+    });
+    session.begin('p2p', now - 2000, true);
+    session.motionUntil = now + 28000;
+    session.initiator = 'api-wake';
+    const viewers = new ViewerSet();
+    viewers.register('c1');
+    viewers.setWaking('c1', true);
+    viewers.prune(new Set(['c1']), 2);
+    const telemetry = new Telemetry({serial: 'T8161T0000000088'}, '08:30');
+    telemetry.applyProperties({battery: 76, chargingStatus: 4, wifiRssi: -63, batteryTemperature: 19, light: true});
+    const backfill = new BackfillState({
+      name: 'patio',
+      priority: 10,
+      holdMs: 30000,
+      alwaysBackfill: true,
+      backfillDownloads: true,
+    });
+    const eventFiling = new FrigateEventFiling();
+    eventFiling.request({label: 'person', personName: 'Alice', now, shouldExtend: () => false});
+    eventFiling.complete(now, 30);
+    eventFiling.recordCreatedId('evt-998877');
+
+    const hudBuilder = DebugHudBuilder.at(now).withIdentity({mode: 'backfill'});
+    lifecycle.applyHud(hudBuilder);
+    session.applyHud(hudBuilder);
+    viewers.applyHud(hudBuilder, true);
+    telemetry.applyHud(hudBuilder, {rtspEnabled: true, idleRssiChangeCount: 1});
+    backfill.applyHud(hudBuilder);
+    eventFiling.applyHud(hudBuilder);
+    const composed = hudBuilder.build();
+
+    assert.equal(composed.rail.modeTag, 'BF  ');
+    assert.equal(composed.rail.sessionTag, '#01 ');
+    assert.equal(composed.rail.frameMarker, 'S');
+    assert.equal(composed.rows[0].includes('ST:IDLE -> WK_P2P      +002s'), true);
+    assert.equal(composed.rows[1].includes('LIGHT:ON      | BAT:076% CHG | WIFI:4/4 -063dBm IDLE:1'), true);
+    assert.equal(composed.rows[2].includes('SES:P2P  R:00 | HOLD:028s'), true);
+    assert.equal(composed.rows[2].includes('VW:1/2'), true);
+    assert.equal(composed.rows[3].includes('EV:RECORD 030s/998877'), true);
+    assert.equal(composed.rows[3].includes('INIT:api-wake'), true);
+
+    const cam = new Camera({serial: 'T8161T0000000089', name: 'patio_cam', mode: 'p2p', card_theme: 'hud'});
+    const camHud = cam.buildDebugHud(now);
+    assert.equal(camHud.rail.modeTag, 'P2P ');
+    assert.deepEqual(camHud.rows, cam.buildDebugHudLines(now));
   });
 });

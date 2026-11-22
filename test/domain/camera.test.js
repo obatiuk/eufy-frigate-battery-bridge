@@ -1209,9 +1209,9 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
 
     assert.equal(cam.getCardConfig(), cam.getCardConfig());
     assert.equal(cam.getCardPosition(), cam.getCardPosition());
-    assert.equal(cam.usesDebugHudTheme(), false);
+    assert.equal(cam.getCardLayout().isDynamic, false);
     const hudCam = new Camera({serial: 'T8161T0000000052', name: 'accessor_hud_cam', card_theme: 'hud'});
-    assert.equal(hudCam.usesDebugHudTheme(), true);
+    assert.equal(hudCam.getCardLayout().isDynamic, true);
 
     assert.deepEqual(cam.evaluateVisualState('Live'), cam.evaluateVisualState('Live'));
 

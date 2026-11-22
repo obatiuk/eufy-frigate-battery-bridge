@@ -130,6 +130,20 @@ class ViewerSet {
     this.total = totalViewers;
     return disconnected;
   }
+
+  /**
+   * Populates connected viewer counts and active Eufy hardware trigger status on a DebugHudBuilder.
+   *
+   * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   * @param {boolean} [triggersActive=false] - Whether unexpired Eufy hardware triggers are active.
+   */
+  applyHud(hud, triggersActive = false) {
+    hud.withTriggersAndViewers({
+      wakingViewers: this.wakingCount(),
+      viewers: this.count(),
+      triggersActive,
+    });
+  }
 }
 
 module.exports = {ViewerSet};

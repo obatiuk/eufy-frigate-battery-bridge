@@ -281,6 +281,19 @@ class FrigateEventFiling {
   recordCreatedId(eventId) {
     this.lastCreatedId = String(eventId || '');
   }
+
+  /**
+   * Populates the Frigate external event filing FSM state, window, and event ID on a DebugHudBuilder.
+   *
+   * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   */
+  applyHud(hud) {
+    hud.withFrigateEvent({
+      state: this.state,
+      until: this.until,
+      lastCreatedId: this.lastCreatedId,
+    });
+  }
 }
 
 module.exports = {FrigateEventFiling};

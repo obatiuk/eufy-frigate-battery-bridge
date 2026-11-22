@@ -22,7 +22,6 @@ const {
   SHORT_KEYFRAME_BURST_MS,
   ACTIVE_HWACCEL,
   PROCESS_SIGNALS,
-  CARD_THEMES,
   SLEEP_SCREENS,
   CARD_STATUS_TITLES,
   CAMERA_MODES,
@@ -64,7 +63,7 @@ const {
   FRIGATE_EVENT_STATES,
   DECODER_STATES,
 } = require('./camera/states');
-const {buildDebugHudLines: formatDebugHudLines} = require('./camera/debug-hud');
+const {DebugHudBuilder} = require('./camera/debug-hud');
 
 const INITIAL_KEYFRAME_BURST_MS = 2000;
 const DOWNLOAD_POOL_MAX_BUFFERS = DOWNLOAD_FRAME_HIGH_WATERMARK + 2;
@@ -580,15 +579,6 @@ class Camera {
   }
 
   /**
-   * Returns true when this camera is configured with the diagnostic "hud" card theme.
-   *
-   * @returns {boolean}
-   */
-  usesDebugHudTheme() {
-    return this.card.theme === CARD_THEMES.HUD;
-  }
-
-  /**
    * Evaluates the status card visual state (colors, battery, Wi-Fi, temperature) for a status title.
    *
    * @param {string} statusTitle - Card status title such as 'Live' or 'Asleep'.
@@ -724,7 +714,7 @@ class Camera {
       card_show_on_live: cardCfg.card_show_on_live,
       auto_frigate_mask: this.hasAutoFrigateMask(),
       preserve_aspect_ratio: this.getPreserveAspect(),
-      telemetry: this.telemetry.toConfigSummary(this.card.theme),
+      telemetry: this.telemetry.toConfigSummary(this.card.getLayout()),
     });
   }
 
@@ -3358,12 +3348,21 @@ class Camera {
   }
 
   /**
+   * Returns the pre-computed immutable status card layout for this camera.
+   *
+   * @returns {import("./status-card").CardLayout}
+   */
+  getCardLayout() {
+    return this.card.getLayout();
+  }
+
+  /**
    * Returns the bounding box { boxX, boxY, boxW, boxH } of this camera's corner status card.
    *
    * @returns {{ boxX: number, boxY: number, boxW: number, boxH: number }|null}
    */
   getCardBounds() {
-    return this.card.getBounds(this.telemetry);
+    return this.card.getBounds();
   }
 
   /**
@@ -3372,7 +3371,7 @@ class Camera {
    * @returns {string}
    */
   computeMaskPolygon() {
-    return this.card.computeMaskPolygon(this.telemetry);
+    return this.card.computeMaskPolygon();
   }
 
   /**
@@ -5457,8 +5456,10 @@ class Camera {
    * @returns {Readonly<{
    *   asleepTitle: string,
    *   cardConfig: { theme: string, position: string, sleepScreen: string },
+   *   cardLayout: import("./status-card").CardLayout,
    *   lastFrame: Uint8Array|null,
    *   status: Record<string, *>,
+   *   buildHud: (titleText: string) => import("./camera/debug-hud").DebugHudModel,
    *   asleepBuf: Uint8Array,
    *   wakingBuf: Uint8Array|null,
    *   busyBuf: Uint8Array|null,
@@ -5472,13 +5473,19 @@ class Camera {
       : lowBat
         ? CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY
         : CARD_STATUS_TITLES.ASLEEP;
-    const status = this.telemetry.toStatusSnapshot(this.card.config);
-    status.cam = this;
+    const cardLayout = this.card.getLayout();
+    const status = this.telemetry.toStatusSnapshot();
     return Object.freeze({
       asleepTitle,
       cardConfig: this.card.config,
+      cardLayout,
       lastFrame: this.lastFrame,
       status,
+      buildHud: (titleText) =>
+        this.buildDebugHud(Date.now(), {
+          frameMarker: FRAME_STAGE_MARKERS.SNAPSHOT,
+          statusTitle: titleText,
+        }),
       asleepBuf: this.card.asleep,
       wakingBuf: this.card.peekWakingBuffer(),
       busyBuf: this.card.peekBusyBuffer(),
@@ -5510,78 +5517,48 @@ class Camera {
   }
 
   /**
-   * Returns true when this camera uses the diagnostic "hud" theme and is not
-   * currently suppressing its overlay for a clean Frigate event snapshot.
+   * Returns true when this camera uses a theme that repaints every frame from live diagnostics (the "hud" theme)
+   * and is not currently suppressing its overlay for a clean Frigate event snapshot.
    *
    * @returns {boolean}
    */
   hasDynamicDebugCard() {
-    return Boolean(this.card.theme === CARD_THEMES.HUD && !this.card.suppressLiveCard);
+    return this.card.hasDynamicOverlay();
   }
 
   /**
-   * Captures every value the diagnostic "hud" theme prints as one immutable plain object, so the formatter in
-   * `camera/debug-hud.js` never reaches into this Camera.
+   * Builds the immutable diagnostic HUD model (`{ rail, rows }`) for the "hud" status card theme by letting each
+   * composed domain model contribute its own slice without reaching into sub-model fields.
    *
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @returns {Readonly<import("./camera/debug-hud").DebugHudSnapshot>}
+   * @param {{ frameMarker?: string|null, statusTitle?: string|null }} [opts={}] - Optional left-rail overrides.
+   * @returns {import("./camera/debug-hud").DebugHudModel}
    */
-  getDebugHudSnapshot(now = Date.now()) {
-    const wantUntilMs = this.wantUntil();
-    const bfJob = this.backfill.pending || this.backfill.active;
-    const tel = this.telemetry;
-    return Object.freeze({
-      sessionState: this.sessionLifecycle.getState(),
-      prevSessionState: this.sessionLifecycle.getPrevState(),
-      sessionStateChangedAt: this.sessionLifecycle.getChangedAt(),
-      decoderState: this.session.decoderState,
-      holdUntilMs: this.session.active && Number.isFinite(wantUntilMs) ? wantUntilMs : null,
-      live: Boolean(this.session.active || this.isInKeyframeBurst(now)),
-      measuredFps: this.measuredFps,
-      backfillState: bfJob && bfJob.getState() ? bfJob.getState() : '',
-      backfillAttempts: bfJob ? bfJob.getQueryAttempts() || 0 : 0,
-      backfillWaitSince:
-        this.backfill.pending && !this.backfill.clip ? this.backfill.pending.getTriggerAt() || 0 : null,
-      backfillClipQueueLength: this.backfill.clipQueue.length,
-      wsOk: this.isRtspDirect() || Boolean(tel.wsConnected),
-      stationOk: !this.isDeviceOffline() && Boolean(tel.stationConnected),
-      frigateOk: Boolean(tel.frigateConnected),
-      go2rtcOk: Boolean(tel.go2rtcConnected),
-      liveQueueLength: this.liveFrames.length,
-      downloadQueueLength: this.backfill.frames.length,
-      droppedFrames: this.session.droppedFrames || 0,
-      restarts: this.session.restarts || 0,
-      lightOn: tel.isLightOn(),
-      battery: tel.battery,
-      charging: Boolean(tel.charging),
-      lowBattery: this.isLowBattery(),
-      wifi: tel.wifi,
-      rssi: tel.rssi,
-      idleRssiChangeCount: this.idleRssiChangeCount || 0,
-      temp: tel.temp,
-      hwPowerMode: tel.hwPowerMode,
-      hwClipLength: tel.hwClipLength,
-      hwEndEarly: tel.hwEndEarly,
-      hwQuality: tel.hwQuality,
-      rtspEnabled: Boolean(this.useRtsp && (this.rtspUrl || this.rtspSupported)),
-      lastSeen: tel.lastSeen,
-      active: Boolean(this.session.active),
-      activeMode: this.session.mode,
-      lastMotionAt: this.session.lastMotionAt,
-      lastVideoAt: this.session.lastVideoAt,
-      wakingViewers: this.viewerSet.wakingCount(),
-      viewers: this.viewerSet.count(),
-      triggersActive: this.hasActiveHardwareTriggers(now),
-      motionClearedAt: this.session.motionClearedAt,
-      stoppingP2p: Boolean(this.stoppingP2p),
-      eventState: this.eventFiling.state,
-      eventUntil: this.eventFiling.until,
-      lastCreatedEventId: this.eventFiling.lastCreatedId,
-      downloadPlayedFrames: this.backfill.playedFrames || 0,
-      downloadDecodedFrames: this.backfill.decodedFrames || 0,
-      backfillContinuation: Boolean(this.backfill.continuation),
-      wakeInitiator: this.session.initiator,
+  buildDebugHud(now = Date.now(), opts = {}) {
+    const hud = DebugHudBuilder.at(now).withIdentity({
+      mode: this.mode,
+      directRtsp: this.directRtsp,
+      frameMarker: opts.frameMarker,
+      statusTitle: opts.statusTitle,
     });
+    this.sessionLifecycle.applyHud(hud);
+    hud.withLifecycle({
+      live: Boolean(this.isSessionActive() || this.isInKeyframeBurst(now)),
+      streamingLive: this.isStreamingLive(now, DEFAULT_FRESH_FRAME_MAX_AGE_MS),
+      waiting: this.isWaitingForSlotOrBackfill(now),
+      measuredFps: this.measuredFps,
+      liveQueueLength: this.liveFrames.length,
+      stoppingP2p: Boolean(this.stoppingP2p),
+    });
+    this.session.applyHud(hud);
+    this.viewerSet.applyHud(hud, this.hasActiveHardwareTriggers(now));
+    this.telemetry.applyHud(hud, {
+      rtspEnabled: Boolean(this.useRtsp && (this.rtspUrl || this.rtspSupported)),
+      idleRssiChangeCount: this.idleRssiChangeCount || 0,
+    });
+    this.backfill.applyHud(hud);
+    this.eventFiling.applyHud(hud);
+    return hud.build();
   }
 
   /**
@@ -5592,25 +5569,22 @@ class Camera {
    * @returns {ReadonlyArray<string>}
    */
   buildDebugHudLines(now = Date.now()) {
-    return formatDebugHudLines(this.getDebugHudSnapshot(now), now);
+    return this.buildDebugHud(now).rows;
   }
 
   /**
-   * Prepares the alternating scratch buffer and visual state needed to composite a corner status card onto rawFrame.
+   * Copies baseCanvas into the next alternating scratch buffer and evaluates the Live or Backfill visual state that a
+   * status card is painted with on top of it.
    *
-   * @param {Uint8Array} rawFrame - Source decoded YUV420p video frame.
-   * @returns {Readonly<{ out: Uint8Array, theme: string, position: string, st: Record<string, *> }>}
+   * @param {Uint8Array} baseCanvas - Source decoded video frame or prepared sleeping background.
+   * @returns {Readonly<{ out: Uint8Array, st: Record<string, *> }>}
    */
-  prepareLiveCardOverlay(rawFrame) {
-    const out = this.card.prepareLiveOverlayBuffer(rawFrame);
+  prepareLiveCardOverlay(baseCanvas) {
     const isBackfill = this.isBackfillPlayback() || this.backfill.continuation;
     const statusTitle = isBackfill ? CARD_STATUS_TITLES.BACKFILL : CARD_STATUS_TITLES.LIVE;
-    const st = this.telemetry.evaluateVisualState(statusTitle);
     return Object.freeze({
-      out,
-      theme: this.card.theme,
-      position: this.card.position,
-      st,
+      out: this.acquireLiveOverlayBuffer(baseCanvas),
+      st: this.telemetry.evaluateVisualState(statusTitle),
     });
   }
 
@@ -6702,12 +6676,12 @@ class Camera {
   }
 
   /**
-   * Returns the structured telemetry status snapshot using this camera's card configuration.
+   * Returns the structured telemetry status snapshot of this camera.
    *
    * @returns {Record<string, *>}
    */
   toTelemetryStatusSnapshot() {
-    return this.telemetry.toStatusSnapshot(this.card.config);
+    return this.telemetry.toStatusSnapshot();
   }
 
   /**

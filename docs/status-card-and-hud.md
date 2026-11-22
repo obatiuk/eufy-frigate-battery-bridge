@@ -7,6 +7,14 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
 
 ## Status Card Themes & Overlay Pipeline (`src/domain/status-card.js` & `src/overlay/*`)
 
+- **Theme Renderer Contract:** `CardLayoutBuilder` (domain) builds one frozen `CardLayout` per camera at startup and
+  stamps it with theme capability flags (`isVisible`, `isDynamic`, `hasExtendedTelemetry`), so no caller compares theme
+  names. `rendererFor(layout)` (`src/overlay/themes/index.js`) returns the renderer bound once to that layout
+  (`MinimalCardRenderer`, `GlanceCardRenderer`, `PebblesCardRenderer`, `HudCardRenderer`, or the null-object
+  `NoneCardRenderer`), cached in a `WeakMap`. A renderer paints from only its layout plus a `CardStatus`
+  (`{visual, backdrop, hud}`) via `draw(canvas, status)`; `needsHud` tells the caller when to build the diagnostic
+  model. Add a theme by adding its layout builder, traits, and renderer, and registering both.
+
 - **Surface, Iconography & Calm-White Palette:**
   - Capsule status cards (`"glance"`, `"pebbles"`) share a borderless, hairline-free **Smoked Obsidian Crystal**
     surface (`drawCrystalSurface` in `src/overlay/yuv-canvas.js`: single-pass floating-point compositor with 16x

@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Pre-compute immutable status card geometry, crystal surfaces, icon slots, and theme capabilities once per camera at
+  startup, assemble diagnostic HUD rows and rail indicators from encapsulated sub-model slices, and split overlay
+  drawing into one layout-bound renderer per theme with byte-identical rendered frames
 - Migrate cached camera snapshots across camera name additions, renames, and removals by matching the camera's hardware
   serial so low-battery cameras keep their sleeping picture without unnecessary startup wakes or orphaned cache files
 - Clarify in the setup checklist and troubleshooting guide that the Home Assistant Eufy Security integration or all of

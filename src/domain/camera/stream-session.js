@@ -1475,6 +1475,29 @@ class StreamSession {
     }
     this.drainPendingDecoderInput(audioEnabled);
   }
+
+  /**
+   * Populates the active stream session, hold timer, decoder FSM, and counter fields on a DebugHudBuilder.
+   *
+   * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   */
+  applyHud(hud) {
+    const wantUntilMs = this.wantUntil();
+    hud.withIdentity({sessionId: this.id}).withSession({
+      active: this.active,
+      activeMode: this.mode,
+      gotVideo: this.gotVideo,
+      passiveProbe: this.isPassiveRtspDirectProbe(),
+      decoderState: this.decoderState,
+      holdUntilMs: this.active && Number.isFinite(wantUntilMs) ? wantUntilMs : null,
+      lastMotionAt: this.lastMotionAt,
+      lastVideoAt: this.lastVideoAt,
+      motionClearedAt: this.motionClearedAt,
+      droppedFrames: this.droppedFrames || 0,
+      restarts: this.restarts || 0,
+      wakeInitiator: this.initiator,
+    });
+  }
 }
 
 module.exports = {

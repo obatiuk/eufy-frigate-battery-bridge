@@ -4,9 +4,9 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * StatusCard domain model encapsulating card theme/position/background settings,
- * pre-rendered YUV420p card buffers, corner bounding-box geometry, and Frigate
- * motion/object mask polygon calculation.
+ * StatusCard domain model and CardLayoutBuilder encapsulating card theme/position/background
+ * settings, pre-computed immutable card geometry (surfaces, slot coordinates, and bounds),
+ * pre-rendered YUV420p card buffers, and Frigate motion/object mask polygon calculation.
  */
 'use strict';
 
@@ -20,6 +20,7 @@ const {
   GLOBAL_AUTO_FRIGATE_MASK,
   GLOBAL_CARD_SHOW_ON_LIVE,
   resolveCardConfig,
+  resolveTelemetryConfig,
 } = require('../config');
 
 const CARD_CORNER_MARGIN_PX = 24;
@@ -27,15 +28,17 @@ const MASK_NORMALIZED_COORD_DECIMALS = 3;
 const HUD_WIDTH_DENOMINATOR = 3;
 const MIN_HUD_CARD_WIDTH = 240;
 
-const MINIMAL_CARD_WIDTH = 64;
 const MINIMAL_CARD_HEIGHT = 12;
 const MINIMAL_PILL_WIDTH = 26;
 const MINIMAL_DOT_SIZE = 12;
 const MINIMAL_ITEM_GAP = 7;
+const MINIMAL_CY_OFFSET = 6;
 
 const GLANCE_CARD_HEIGHT = 44;
 const GLANCE_CARD_PAD_X = 16;
 const GLANCE_CARD_ITEM_GAP = 14;
+const GLANCE_CY_OFFSET = 22;
+const GLANCE_ICON_HALF_H = 12;
 const GLANCE_STATUS_WIDTH = 24;
 const GLANCE_BATTERY_WIDTH = 30;
 const GLANCE_WIFI_WIDTH = 24;
@@ -44,117 +47,119 @@ const GLANCE_CLOCK_WIDTH = 24;
 
 const PEBBLE_SIZE = 44;
 const PEBBLES_GAP_PX = 8;
+const PEBBLES_ICON_OFFSET_X = 10;
+const PEBBLES_BATTERY_OFFSET_X = 9;
+const PEBBLES_TEMP_OFFSET_X = 12;
 
 const HUD_CARD_MAX_WIDTH = 832;
 const HUD_CARD_HEIGHT = 76;
 const FRIGATE_MASK_SAFETY_PAD_PX = 6;
 
-/**
- * Computes the bounding box { boxX, boxY, boxW, boxH } for the diagnostic "hud" theme
- * at the configured card_position, strictly capped at <= 2/3 of the frame width.
- *
- * @param {string} position - Normalized card_position string.
- * @returns {Readonly<{ boxX: number, boxY: number, boxW: number, boxH: number }>}
- */
-function computeHudCardBounds(position) {
-  const maxTwoThirds = Math.floor((W * 2) / HUD_WIDTH_DENOMINATOR) & ~1;
-  const boxW = Math.min(HUD_CARD_MAX_WIDTH, Math.max(MIN_HUD_CARD_WIDTH, maxTwoThirds));
-  const boxH = HUD_CARD_HEIGHT;
-  const {boxX, boxY} = getCardBoxCoords(position, boxW, boxH);
-  return Object.freeze({boxX, boxY, boxW, boxH});
-}
+const CARD_SLOT_KINDS = Object.freeze({
+  STATUS: 'status',
+  BATTERY: 'battery',
+  WIFI: 'wifi',
+  TEMPERATURE: 'temperature',
+  CLOCK: 'clock',
+});
+
+const CARD_SLOT_STYLES = Object.freeze({
+  PILL: 'pill',
+  DOT: 'dot',
+  GLYPH: 'glyph',
+});
+
+const CARD_SURFACE_ROLES = Object.freeze({
+  CAPSULE: 'capsule',
+  STATUS_PEBBLE: 'status_pebble',
+  SENSOR_PEBBLE: 'sensor_pebble',
+  HUD: 'hud',
+});
 
 /**
- * Computes the inner width of the sensor icon strip (battery, Wi-Fi, thermometer, and analog clock)
- * for the "glance" theme.
- *
- * @param {{ showBat?: boolean, showWifi?: boolean, showTemp?: boolean, showClock?: boolean }} flags - Icon flags.
- * @returns {number}
+ * @typedef {Readonly<{ boxX: number, boxY: number, boxW: number, boxH: number }>} CardBox
  */
-function computeSensorIconsStripWidth(flags) {
-  const widths = [];
-  if (flags.showBat) {
-    widths.push(GLANCE_BATTERY_WIDTH);
-  }
-  if (flags.showWifi) widths.push(GLANCE_WIFI_WIDTH);
-  if (flags.showTemp) widths.push(GLANCE_TEMP_WIDTH);
-  if (flags.showClock) widths.push(GLANCE_CLOCK_WIDTH);
-  if (widths.length === 0) {
-    return 0;
-  }
-  const itemsSum = widths.reduce((sum, w) => sum + w, 0);
-  return itemsSum + GLANCE_CARD_ITEM_GAP * (widths.length - 1);
-}
 
 /**
- * Computes the even-aligned total width in pixels for the "glance" capsule card given visible icon flags.
- *
- * @param {{ showBat?: boolean, showWifi?: boolean, showTemp?: boolean, showClock?: boolean }} flags - Icon flags.
- * @returns {number}
+ * @typedef {Readonly<{
+ *   role: string,
+ *   boxX: number,
+ *   boxY: number,
+ *   boxW: number,
+ *   boxH: number
+ * }>} CardSurfaceLayout
  */
-function computeGlanceCardWidth(flags) {
-  const sensorStripW = computeSensorIconsStripWidth(flags);
-  const contentW = GLANCE_STATUS_WIDTH + (sensorStripW > 0 ? GLANCE_CARD_ITEM_GAP + sensorStripW : 0);
-  const rawW = contentW + GLANCE_CARD_PAD_X * 2;
-  return (rawW + 1) & ~1;
-}
 
 /**
- * Computes the total width in pixels for the backgroundless "minimal" card given visible icon flags.
- *
- * @param {{ showBat?: boolean, showWifi?: boolean }} [flags={}] - Enabled dot flags.
- * @returns {number}
+ * @typedef {Readonly<{
+ *   kind: string,
+ *   style: string,
+ *   x: number,
+ *   y: number,
+ *   cy: number,
+ *   width: number
+ * }>} CardSlotLayout
  */
-function computeMinimalCardWidth(flags = {}) {
-  let width = MINIMAL_PILL_WIDTH;
-  if (flags.showBat) {
-    width += MINIMAL_ITEM_GAP + MINIMAL_DOT_SIZE;
-  }
-  if (flags.showWifi) {
-    width += MINIMAL_ITEM_GAP + MINIMAL_DOT_SIZE;
-  }
-  return width;
-}
 
 /**
- * Computes the individual 44x44 crystal pebble widths (Status, Battery, Wi-Fi, Temperature, Clock),
- * inter-pebble gap, and total bounding width for the "pebbles" theme.
- *
- * @param {{ showBat?: boolean, showWifi?: boolean, showTemp?: boolean, showClock?: boolean }} flags - Icon flags.
- * @returns {Readonly<{
- *   statusW: number,
- *   batW: number,
- *   wifiW: number,
- *   tempW: number,
- *   clockW: number,
- *   gapPx: number,
- *   pebbleWidths: ReadonlyArray<number>,
- *   totalW: number
- * }>}
+ * @typedef {Readonly<{
+ *   theme: string,
+ *   position: string,
+ *   isCorner: boolean,
+ *   isVisible: boolean,
+ *   isDynamic: boolean,
+ *   hasExtendedTelemetry: boolean,
+ *   showPowerSource: boolean,
+ *   box: CardBox|null,
+ *   maskBounds: CardBox|null,
+ *   surfaces: ReadonlyArray<CardSurfaceLayout>,
+ *   slots: ReadonlyArray<CardSlotLayout>
+ * }>} CardLayout
  */
-function computePebblesCardWidths(flags) {
-  const statusW = PEBBLE_SIZE;
-  const batW = flags.showBat ? PEBBLE_SIZE : 0;
-  const wifiW = flags.showWifi ? PEBBLE_SIZE : 0;
-  const tempW = flags.showTemp ? PEBBLE_SIZE : 0;
-  const clockW = flags.showClock ? PEBBLE_SIZE : 0;
-  const pebbleWidths = [statusW];
-  if (batW > 0) pebbleWidths.push(batW);
-  if (wifiW > 0) pebbleWidths.push(wifiW);
-  if (tempW > 0) pebbleWidths.push(tempW);
-  if (clockW > 0) pebbleWidths.push(clockW);
-  const gapPx = pebbleWidths.length > 1 ? PEBBLES_GAP_PX : 0;
-  const itemsSum = pebbleWidths.reduce((sum, w) => sum + w, 0);
-  const totalW = itemsSum + gapPx * (pebbleWidths.length - 1);
+
+/** @type {ReadonlyArray<CardSurfaceLayout>} */
+const EMPTY_SURFACES = Object.freeze([]);
+/** @type {ReadonlyArray<CardSlotLayout>} */
+const EMPTY_SLOTS = Object.freeze([]);
+
+/**
+ * Capabilities of each theme: whether it paints anything, whether it repaints every frame from live diagnostics
+ * (so it also overlays live video at any position), and whether it can show temperature and last-seen slots.
+ */
+const CARD_THEME_TRAITS = Object.freeze({
+  [CARD_THEMES.NONE]: Object.freeze({isVisible: false, isDynamic: false, hasExtendedTelemetry: false}),
+  [CARD_THEMES.MINIMAL]: Object.freeze({isVisible: true, isDynamic: false, hasExtendedTelemetry: false}),
+  [CARD_THEMES.GLANCE]: Object.freeze({isVisible: true, isDynamic: false, hasExtendedTelemetry: true}),
+  [CARD_THEMES.PEBBLES]: Object.freeze({isVisible: true, isDynamic: false, hasExtendedTelemetry: true}),
+  [CARD_THEMES.HUD]: Object.freeze({isVisible: true, isDynamic: true, hasExtendedTelemetry: true}),
+});
+
+/**
+ * Freezes the CardLayout value object of a theme, deriving the corner flag, Frigate mask bounds, and capabilities
+ * from its box, placement, and CARD_THEME_TRAITS.
+ *
+ * @param {string} theme - Resolved card theme.
+ * @param {string} position - Normalized card placement.
+ * @param {{
+ *   showPowerSource: boolean,
+ *   box: CardBox|null,
+ *   surfaces: ReadonlyArray<CardSurfaceLayout>,
+ *   slots: ReadonlyArray<CardSlotLayout>
+ * }} parts - Theme-specific geometry.
+ * @returns {CardLayout}
+ */
+function makeCardLayout(theme, position, parts) {
+  const isCorner = Boolean(parts.box) && position !== CARD_POSITIONS.CENTER;
   return Object.freeze({
-    statusW,
-    batW,
-    wifiW,
-    tempW,
-    clockW,
-    gapPx,
-    pebbleWidths: Object.freeze(pebbleWidths),
-    totalW,
+    theme,
+    position,
+    isCorner,
+    ...CARD_THEME_TRAITS[theme],
+    showPowerSource: parts.showPowerSource,
+    box: parts.box,
+    maskBounds: isCorner ? parts.box : null,
+    surfaces: parts.surfaces,
+    slots: parts.slots,
   });
 }
 
@@ -193,18 +198,459 @@ function getCardBoxCoords(position, boxW, boxH) {
 }
 
 /**
+ * Computes the bounding box { boxX, boxY, boxW, boxH } for the diagnostic "hud" theme
+ * at the configured card_position, strictly capped at <= 2/3 of the frame width.
+ *
+ * @param {string} position - Normalized card_position string.
+ * @returns {CardBox}
+ */
+function computeHudCardBounds(position) {
+  const maxTwoThirds = Math.floor((W * 2) / HUD_WIDTH_DENOMINATOR) & ~1;
+  const boxW = Math.min(HUD_CARD_MAX_WIDTH, Math.max(MIN_HUD_CARD_WIDTH, maxTwoThirds));
+  const boxH = HUD_CARD_HEIGHT;
+  const {boxX, boxY} = getCardBoxCoords(position, boxW, boxH);
+  return Object.freeze({boxX, boxY, boxW, boxH});
+}
+
+/**
+ * Collects the ordered visible glyph descriptors for the "glance" and "pebbles" themes.
+ *
+ * @param {{
+ *   showBat: boolean,
+ *   showWifi: boolean,
+ *   showTemp: boolean,
+ *   showClock: boolean
+ * }} flags - Enabled telemetry icon flags.
+ * @returns {Array<{ kind: string, width: number, pebbleOffsetX: number, role: string }>}
+ */
+function collectRichThemeSpecs(flags) {
+  /** @type {Array<{ kind: string, width: number, pebbleOffsetX: number, role: string }>} */
+  const specs = [
+    {
+      kind: CARD_SLOT_KINDS.STATUS,
+      width: GLANCE_STATUS_WIDTH,
+      pebbleOffsetX: PEBBLES_ICON_OFFSET_X,
+      role: CARD_SURFACE_ROLES.STATUS_PEBBLE,
+    },
+  ];
+  if (flags.showBat) {
+    specs.push({
+      kind: CARD_SLOT_KINDS.BATTERY,
+      width: GLANCE_BATTERY_WIDTH,
+      pebbleOffsetX: PEBBLES_BATTERY_OFFSET_X,
+      role: CARD_SURFACE_ROLES.SENSOR_PEBBLE,
+    });
+  }
+  if (flags.showWifi) {
+    specs.push({
+      kind: CARD_SLOT_KINDS.WIFI,
+      width: GLANCE_WIFI_WIDTH,
+      pebbleOffsetX: PEBBLES_ICON_OFFSET_X,
+      role: CARD_SURFACE_ROLES.SENSOR_PEBBLE,
+    });
+  }
+  if (flags.showTemp) {
+    specs.push({
+      kind: CARD_SLOT_KINDS.TEMPERATURE,
+      width: GLANCE_TEMP_WIDTH,
+      pebbleOffsetX: PEBBLES_TEMP_OFFSET_X,
+      role: CARD_SURFACE_ROLES.SENSOR_PEBBLE,
+    });
+  }
+  if (flags.showClock) {
+    specs.push({
+      kind: CARD_SLOT_KINDS.CLOCK,
+      width: GLANCE_CLOCK_WIDTH,
+      pebbleOffsetX: PEBBLES_ICON_OFFSET_X,
+      role: CARD_SURFACE_ROLES.SENSOR_PEBBLE,
+    });
+  }
+  return specs;
+}
+
+/**
+ * Builds the backgroundless "minimal" card layout (stadium status pill + optional battery and Wi-Fi dots).
+ *
+ * @param {string} position - Normalized card placement.
+ * @param {{ showBat: boolean, showWifi: boolean, showPowerSource: boolean }} flags - Enabled slot flags.
+ * @returns {CardLayout}
+ */
+function buildMinimalCardLayout(position, flags) {
+  /** @type {Array<{ kind: string, style: string, relX: number, width: number }>} */
+  const relSlots = [{kind: CARD_SLOT_KINDS.STATUS, style: CARD_SLOT_STYLES.PILL, relX: 0, width: MINIMAL_PILL_WIDTH}];
+  let cursor = MINIMAL_PILL_WIDTH;
+  if (flags.showBat) {
+    cursor += MINIMAL_ITEM_GAP;
+    relSlots.push({kind: CARD_SLOT_KINDS.BATTERY, style: CARD_SLOT_STYLES.DOT, relX: cursor, width: MINIMAL_DOT_SIZE});
+    cursor += MINIMAL_DOT_SIZE;
+  }
+  if (flags.showWifi) {
+    cursor += MINIMAL_ITEM_GAP;
+    relSlots.push({kind: CARD_SLOT_KINDS.WIFI, style: CARD_SLOT_STYLES.DOT, relX: cursor, width: MINIMAL_DOT_SIZE});
+    cursor += MINIMAL_DOT_SIZE;
+  }
+
+  const boxW = cursor;
+  const boxH = MINIMAL_CARD_HEIGHT;
+  const {boxX, boxY} = getCardBoxCoords(position, boxW, boxH);
+  const box = Object.freeze({boxX, boxY, boxW, boxH});
+  const cy = boxY + MINIMAL_CY_OFFSET;
+  const slots = Object.freeze(
+    relSlots.map((item) =>
+      Object.freeze({
+        kind: item.kind,
+        style: item.style,
+        x: boxX + item.relX,
+        y: boxY,
+        cy,
+        width: item.width,
+      })
+    )
+  );
+
+  return makeCardLayout(CARD_THEMES.MINIMAL, position, {
+    showPowerSource: flags.showPowerSource,
+    box,
+    surfaces: EMPTY_SURFACES,
+    slots,
+  });
+}
+
+/**
+ * Builds the single-capsule "glance" card layout.
+ *
+ * @param {string} position - Normalized card placement.
+ * @param {{
+ *   showBat: boolean,
+ *   showPowerSource: boolean,
+ *   showWifi: boolean,
+ *   showTemp: boolean,
+ *   showClock: boolean
+ * }} flags - Enabled slot flags.
+ * @returns {CardLayout}
+ */
+function buildGlanceCardLayout(position, flags) {
+  const specs = collectRichThemeSpecs(flags);
+  let contentW = 0;
+  for (let i = 0; i < specs.length; i++) {
+    contentW += specs[i].width;
+  }
+  contentW += GLANCE_CARD_ITEM_GAP * (specs.length - 1);
+  const boxW = (contentW + GLANCE_CARD_PAD_X * 2 + 1) & ~1;
+  const boxH = GLANCE_CARD_HEIGHT;
+  const {boxX, boxY} = getCardBoxCoords(position, boxW, boxH);
+  const box = Object.freeze({boxX, boxY, boxW, boxH});
+  const cy = boxY + GLANCE_CY_OFFSET;
+  const iconTopY = cy - GLANCE_ICON_HALF_H;
+
+  let cursorX = boxX + GLANCE_CARD_PAD_X;
+  const slots = [];
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    slots.push(
+      Object.freeze({
+        kind: spec.kind,
+        style: CARD_SLOT_STYLES.GLYPH,
+        x: cursorX,
+        y: iconTopY,
+        cy,
+        width: spec.width,
+      })
+    );
+    cursorX += spec.width + GLANCE_CARD_ITEM_GAP;
+  }
+
+  const surfaces = Object.freeze([Object.freeze({role: CARD_SURFACE_ROLES.CAPSULE, boxX, boxY, boxW, boxH})]);
+
+  return makeCardLayout(CARD_THEMES.GLANCE, position, {
+    showPowerSource: flags.showPowerSource,
+    box,
+    surfaces,
+    slots: Object.freeze(slots),
+  });
+}
+
+/**
+ * Builds the multi-pebble "pebbles" card layout with separate 44x44 circular crystal surfaces.
+ *
+ * @param {string} position - Normalized card placement.
+ * @param {{
+ *   showBat: boolean,
+ *   showPowerSource: boolean,
+ *   showWifi: boolean,
+ *   showTemp: boolean,
+ *   showClock: boolean
+ * }} flags - Enabled slot flags.
+ * @returns {CardLayout}
+ */
+function buildPebblesCardLayout(position, flags) {
+  const specs = collectRichThemeSpecs(flags);
+  const gapPx = specs.length > 1 ? PEBBLES_GAP_PX : 0;
+  const boxW = specs.length * PEBBLE_SIZE + gapPx * (specs.length - 1);
+  const boxH = PEBBLE_SIZE;
+  const {boxX, boxY} = getCardBoxCoords(position, boxW, boxH);
+  const box = Object.freeze({boxX, boxY, boxW, boxH});
+  const cy = boxY + GLANCE_CY_OFFSET;
+  const iconTopY = cy - GLANCE_ICON_HALF_H;
+
+  const surfaces = [];
+  const slots = [];
+  let pebbleX = boxX;
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    surfaces.push(
+      Object.freeze({
+        role: spec.role,
+        boxX: pebbleX,
+        boxY,
+        boxW: PEBBLE_SIZE,
+        boxH: PEBBLE_SIZE,
+      })
+    );
+    slots.push(
+      Object.freeze({
+        kind: spec.kind,
+        style: CARD_SLOT_STYLES.GLYPH,
+        x: pebbleX + spec.pebbleOffsetX,
+        y: iconTopY,
+        cy,
+        width: spec.width,
+      })
+    );
+    pebbleX += PEBBLE_SIZE + gapPx;
+  }
+
+  return makeCardLayout(CARD_THEMES.PEBBLES, position, {
+    showPowerSource: flags.showPowerSource,
+    box,
+    surfaces: Object.freeze(surfaces),
+    slots: Object.freeze(slots),
+  });
+}
+
+/**
+ * Builds the diagnostic "hud" card surface layout.
+ *
+ * @param {string} position - Normalized card placement.
+ * @param {{ showPowerSource: boolean }} flags - Enabled slot flags.
+ * @returns {CardLayout}
+ */
+function buildHudCardLayout(position, flags) {
+  const box = computeHudCardBounds(position);
+  const surfaces = Object.freeze([
+    Object.freeze({
+      role: CARD_SURFACE_ROLES.HUD,
+      boxX: box.boxX,
+      boxY: box.boxY,
+      boxW: box.boxW,
+      boxH: box.boxH,
+    }),
+  ]);
+  return makeCardLayout(CARD_THEMES.HUD, position, {
+    showPowerSource: flags.showPowerSource,
+    box,
+    surfaces,
+    slots: EMPTY_SLOTS,
+  });
+}
+
+/**
+ * Builds the layout of the hidden "none" theme: no box, surfaces, or slots.
+ *
+ * @param {string} position - Normalized card placement.
+ * @returns {CardLayout}
+ */
+function buildNoneCardLayout(position) {
+  return makeCardLayout(CARD_THEMES.NONE, position, {
+    showPowerSource: false,
+    box: null,
+    surfaces: EMPTY_SURFACES,
+    slots: EMPTY_SLOTS,
+  });
+}
+
+/** Layout builder per theme; unknown themes fall back to "minimal". */
+const CARD_LAYOUT_BUILDERS = Object.freeze({
+  [CARD_THEMES.NONE]: buildNoneCardLayout,
+  [CARD_THEMES.MINIMAL]: buildMinimalCardLayout,
+  [CARD_THEMES.GLANCE]: buildGlanceCardLayout,
+  [CARD_THEMES.PEBBLES]: buildPebblesCardLayout,
+  [CARD_THEMES.HUD]: buildHudCardLayout,
+});
+
+/**
+ * Fluent immutable builder computing status card screen bounds, Frigate corner mask bounds,
+ * background crystal/HUD surfaces, and per-slot glyph coordinates from (theme, position) and
+ * enabled telemetry flags. Built once per StatusCard so mask sync and frame rendering share
+ * a single source of truth with zero per-frame allocations.
+ */
+class CardLayoutBuilder {
+  /**
+   * @param {string} [theme=CARD_THEMES.MINIMAL] - Resolved card theme.
+   * @param {string} [position=CARD_POSITIONS.BOTTOM_LEFT] - Resolved card placement.
+   */
+  constructor(theme = CARD_THEMES.MINIMAL, position = CARD_POSITIONS.BOTTOM_LEFT) {
+    /** @type {string} */
+    this._theme = String(theme || CARD_THEMES.MINIMAL);
+    /** @type {string} */
+    this._position = String(position || CARD_POSITIONS.BOTTOM_LEFT);
+    /** @type {boolean} */
+    this._showBattery = false;
+    /** @type {boolean} */
+    this._showPowerSource = false;
+    /** @type {boolean} */
+    this._showWifi = false;
+    /** @type {boolean} */
+    this._showTemperature = false;
+    /** @type {boolean} */
+    this._showClock = false;
+  }
+
+  /**
+   * Creates a new CardLayoutBuilder for the given theme and placement.
+   *
+   * @param {string} theme - Card theme ('none', 'minimal', 'glance', 'pebbles', or 'hud').
+   * @param {string} [position=CARD_POSITIONS.BOTTOM_LEFT] - Card placement.
+   * @returns {CardLayoutBuilder}
+   */
+  static forTheme(theme, position = CARD_POSITIONS.BOTTOM_LEFT) {
+    return new CardLayoutBuilder(theme, position);
+  }
+
+  /**
+   * Enables or disables the battery slot (and its optional top-right power-source badge).
+   *
+   * @param {boolean} enabled - Whether the battery indicator is visible.
+   * @param {boolean} [showPowerSource=true] - Whether power-source badges are enabled when charging.
+   * @returns {CardLayoutBuilder}
+   */
+  withBattery(enabled, showPowerSource = true) {
+    const on = Boolean(enabled);
+    this._showBattery = on;
+    this._showPowerSource = Boolean(on && showPowerSource);
+    return this;
+  }
+
+  /**
+   * Enables or disables the Wi-Fi signal slot.
+   *
+   * @param {boolean} enabled - Whether the Wi-Fi indicator is visible.
+   * @returns {CardLayoutBuilder}
+   */
+  withWifi(enabled) {
+    this._showWifi = Boolean(enabled);
+    return this;
+  }
+
+  /**
+   * Enables or disables the thermometer slot (ignored by "minimal").
+   *
+   * @param {boolean} enabled - Whether the temperature indicator is visible.
+   * @returns {CardLayoutBuilder}
+   */
+  withTemperature(enabled) {
+    this._showTemperature = Boolean(enabled);
+    return this;
+  }
+
+  /**
+   * Enables or disables the last-seen analog clock slot (ignored by "minimal").
+   *
+   * @param {boolean} enabled - Whether the clock indicator is visible.
+   * @returns {CardLayoutBuilder}
+   */
+  withClock(enabled) {
+    this._showClock = Boolean(enabled);
+    return this;
+  }
+
+  /**
+   * Applies all slot visibility flags from a resolved telemetry configuration object.
+   *
+   * @param {Record<string, boolean>|null|undefined} telCfg - Resolved telemetry config from resolveTelemetryConfig().
+   * @returns {CardLayoutBuilder}
+   */
+  withTelemetry(telCfg) {
+    const on = Boolean(telCfg && telCfg.enabled);
+    return this.withBattery(on && Boolean(telCfg && telCfg.battery), on && Boolean(telCfg && telCfg.powerSource))
+      .withWifi(on && Boolean(telCfg && telCfg.wifi))
+      .withTemperature(on && Boolean(telCfg && telCfg.temperature))
+      .withClock(on && Boolean(telCfg && telCfg.lastSeen));
+  }
+
+  /**
+   * Resolves and deeply freezes the CardLayout value object.
+   *
+   * @returns {CardLayout}
+   */
+  build() {
+    const flags = {
+      showBat: this._showBattery,
+      showPowerSource: this._showPowerSource,
+      showWifi: this._showWifi,
+      showTemp: this._showTemperature,
+      showClock: this._showClock,
+    };
+
+    const buildLayout = CARD_LAYOUT_BUILDERS[this._theme] || buildMinimalCardLayout;
+    return buildLayout(this._position, flags);
+  }
+}
+
+/**
+ * Computes the individual 44x44 crystal pebble widths (Status, Battery, Wi-Fi, Temperature, Clock),
+ * inter-pebble gap, and total bounding width for the "pebbles" theme via CardLayoutBuilder.
+ *
+ * @param {{ showBat?: boolean, showWifi?: boolean, showTemp?: boolean, showClock?: boolean }} [flags={}] - Icon flags.
+ * @returns {Readonly<{
+ *   statusW: number,
+ *   batW: number,
+ *   wifiW: number,
+ *   tempW: number,
+ *   clockW: number,
+ *   gapPx: number,
+ *   pebbleWidths: ReadonlyArray<number>,
+ *   totalW: number
+ * }>}
+ */
+function computePebblesCardWidths(flags = {}) {
+  const layout = CardLayoutBuilder.forTheme(CARD_THEMES.PEBBLES, CARD_POSITIONS.BOTTOM_LEFT)
+    .withBattery(Boolean(flags.showBat))
+    .withWifi(Boolean(flags.showWifi))
+    .withTemperature(Boolean(flags.showTemp))
+    .withClock(Boolean(flags.showClock))
+    .build();
+  const pebbleWidths = Object.freeze(layout.surfaces.map((s) => s.boxW));
+  const gapPx = pebbleWidths.length > 1 ? PEBBLES_GAP_PX : 0;
+  return Object.freeze({
+    statusW: PEBBLE_SIZE,
+    batW: flags.showBat ? PEBBLE_SIZE : 0,
+    wifiW: flags.showWifi ? PEBBLE_SIZE : 0,
+    tempW: flags.showTemp ? PEBBLE_SIZE : 0,
+    clockW: flags.showClock ? PEBBLE_SIZE : 0,
+    gapPx,
+    pebbleWidths,
+    totalW: layout.box ? layout.box.boxW : PEBBLE_SIZE,
+  });
+}
+
+/**
  * Domain model representing a camera's status overlay card configuration, geometry, and frame buffers.
  */
 class StatusCard {
   /**
-   * @param {Record<string, *>} rawCamCfg - Camera entry from config.yaml.
+   * @param {Record<string, *>} rawCamCfg - Camera entry from resolveCameraConfig() or config.yaml.
    */
   constructor(rawCamCfg = {}) {
     const resolved = resolveCardConfig(rawCamCfg);
+    const telemetryConfig = resolveTelemetryConfig(rawCamCfg);
     this.config = resolved;
+    this._telemetryConfig = telemetryConfig;
     this.theme = resolved.theme;
     this.position = resolved.position;
     this.sleepScreen = resolved.sleepScreen;
+    /** @type {CardLayout} */
+    this.layout = CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telemetryConfig).build();
 
     this.autoFrigateMask = rawCamCfg.autoFrigateMask ?? GLOBAL_AUTO_FRIGATE_MASK;
     this.showOnLive = rawCamCfg.cardShowOnLive ?? GLOBAL_CARD_SHOW_ON_LIVE;
@@ -224,6 +670,15 @@ class StatusCard {
     this._busyDirty = true;
     /** @type {((titleText: string, targetBuf: Uint8Array) => Uint8Array)|null} */
     this._lazyRenderFn = null;
+  }
+
+  /**
+   * Returns the pre-computed immutable card layout built at startup.
+   *
+   * @returns {CardLayout}
+   */
+  getLayout() {
+    return this.layout;
   }
 
   /**
@@ -293,7 +748,7 @@ class StatusCard {
    * @returns {boolean}
    */
   isCorner() {
-    return this.theme !== CARD_THEMES.NONE && this.position !== CARD_POSITIONS.CENTER;
+    return this.layout.isCorner;
   }
 
   /**
@@ -302,7 +757,17 @@ class StatusCard {
    * @returns {boolean}
    */
   supportsLiveCardOverlay() {
-    return this.theme === CARD_THEMES.HUD || this.isCorner();
+    return this.layout.isDynamic || this.isCorner();
+  }
+
+  /**
+   * Returns true when the theme repaints every frame from live diagnostics and live overlays are not suppressed
+   * for a clean Frigate event snapshot.
+   *
+   * @returns {boolean}
+   */
+  hasDynamicOverlay() {
+    return this.layout.isDynamic && !this.suppressLiveCard;
   }
 
   /**
@@ -319,7 +784,7 @@ class StatusCard {
   toConfigSummary() {
     return Object.freeze({
       card_theme: this.theme,
-      card_position: this.theme === CARD_THEMES.NONE ? null : this.position,
+      card_position: this.layout.isVisible ? this.position : null,
       sleep_screen: this.sleepScreen,
       card_show_on_live: this.supportsLiveCardOverlay() ? Boolean(this.showOnLive) : null,
     });
@@ -400,69 +865,26 @@ class StatusCard {
   }
 
   /**
-   * Computes the worst-case corner bounding box { boxX, boxY, boxW, boxH } for this StatusCard,
-   * or returns null if the card is centered or hidden.
+   * Returns the worst-case corner bounding box { boxX, boxY, boxW, boxH } for this StatusCard,
+   * or null if the card is centered or hidden.
    *
-   * @param {import("./telemetry").Telemetry} telemetry - Camera Telemetry domain instance.
-   * @returns {{ boxX: number, boxY: number, boxW: number, boxH: number }|null}
+   * @param {import("./telemetry").Telemetry|null} [telemetry=null] - Optional Telemetry override.
+   * @returns {CardBox|null}
    */
-  getBounds(telemetry) {
-    if (!this.isCorner()) {
-      return null;
+  getBounds(telemetry = null) {
+    if (telemetry && telemetry.config && telemetry.config !== this._telemetryConfig) {
+      return CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telemetry.config).build().maskBounds;
     }
-    let boxW = MINIMAL_CARD_WIDTH;
-    let boxH = MINIMAL_CARD_HEIGHT;
-
-    switch (this.theme) {
-      case CARD_THEMES.HUD:
-        return computeHudCardBounds(this.position);
-      case CARD_THEMES.GLANCE: {
-        const tc = telemetry.config;
-        boxW = computeGlanceCardWidth({
-          showBat: Boolean(tc.enabled && tc.battery),
-          showWifi: Boolean(tc.enabled && tc.wifi),
-          showTemp: Boolean(tc.enabled && tc.temperature),
-          showClock: Boolean(tc.enabled && tc.lastSeen),
-        });
-        boxH = GLANCE_CARD_HEIGHT;
-        break;
-      }
-      case CARD_THEMES.PEBBLES: {
-        const tc = telemetry.config;
-        const widths = computePebblesCardWidths({
-          showBat: Boolean(tc.enabled && tc.battery),
-          showWifi: Boolean(tc.enabled && tc.wifi),
-          showTemp: Boolean(tc.enabled && tc.temperature),
-          showClock: Boolean(tc.enabled && tc.lastSeen),
-        });
-        boxW = widths.totalW;
-        boxH = PEBBLE_SIZE;
-        break;
-      }
-      case CARD_THEMES.MINIMAL:
-      default: {
-        const tc = telemetry && telemetry.config ? telemetry.config : null;
-        boxW = tc
-          ? computeMinimalCardWidth({
-              showBat: Boolean(tc.enabled && tc.battery),
-              showWifi: Boolean(tc.enabled && tc.wifi),
-            })
-          : MINIMAL_CARD_WIDTH;
-        break;
-      }
-    }
-
-    const {boxX, boxY} = getCardBoxCoords(this.position, boxW, boxH);
-    return Object.freeze({boxX, boxY, boxW, boxH});
+    return this.layout.maskBounds;
   }
 
   /**
    * Computes the normalized Frigate mask polygon string for this StatusCard.
    *
-   * @param {import("./telemetry").Telemetry} telemetry - Camera Telemetry domain instance.
+   * @param {import("./telemetry").Telemetry|null} [telemetry=null] - Optional Telemetry override.
    * @returns {string}
    */
-  computeMaskPolygon(telemetry) {
+  computeMaskPolygon(telemetry = null) {
     const bounds = this.getBounds(telemetry);
     if (!bounds) {
       return '';
@@ -477,19 +899,10 @@ class StatusCard {
 }
 
 module.exports = {
-  MINIMAL_CARD_HEIGHT,
-  MINIMAL_PILL_WIDTH,
-  MINIMAL_DOT_SIZE,
-  MINIMAL_ITEM_GAP,
-  GLANCE_CARD_HEIGHT,
-  GLANCE_CARD_PAD_X,
-  GLANCE_CARD_ITEM_GAP,
-  GLANCE_STATUS_WIDTH,
-  PEBBLE_SIZE,
+  CARD_SLOT_KINDS,
+  CARD_SLOT_STYLES,
+  CARD_SURFACE_ROLES,
+  CardLayoutBuilder,
   StatusCard,
-  computeMinimalCardWidth,
-  computeGlanceCardWidth,
   computePebblesCardWidths,
-  computeHudCardBounds,
-  getCardBoxCoords,
 };

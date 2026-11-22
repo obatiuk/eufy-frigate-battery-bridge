@@ -32,6 +32,9 @@ const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
   {className: 'WakeScheduler', ownerRel: 'src/domain/camera/wake-scheduler.js'},
   {className: 'WakeRequest', ownerRel: 'src/domain/camera/wake-scheduler.js'},
   {className: 'OfflineState', ownerRel: 'src/domain/camera/offline-state.js'},
+  {className: 'CardLayoutBuilder', ownerRel: 'src/domain/status-card.js'},
+  {className: 'HudRowBuilder', ownerRel: 'src/domain/camera/debug-hud.js'},
+  {className: 'DebugHudBuilder', ownerRel: 'src/domain/camera/debug-hud.js'},
   {className: 'BridgeConfigBuilder', ownerRel: 'src/config/builder.js'},
   {className: 'FfmpegArgsBuilder', ownerRel: 'src/media/ffmpeg-args.js'},
 ]);

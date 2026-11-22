@@ -80,15 +80,6 @@ class SessionLifecycle {
   }
 
   /**
-   * Returns the previous session state recorded before the last state change.
-   *
-   * @returns {string}
-   */
-  getPrevState() {
-    return this.prevState;
-  }
-
-  /**
    * Returns the epoch timestamp (ms) of the last real state change.
    *
    * @returns {number}
@@ -138,6 +129,19 @@ class SessionLifecycle {
     return this.state === SESSION_STATES.COOLDOWN && now - this.sleptAt >= this.cooldownMs
       ? SESSION_STATES.IDLE
       : this.state;
+  }
+
+  /**
+   * Populates the session state-machine slice on a DebugHudBuilder.
+   *
+   * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   */
+  applyHud(hud) {
+    hud.withLifecycle({
+      sessionState: this.state,
+      prevSessionState: this.prevState,
+      sessionStateChangedAt: this.changedAt,
+    });
   }
 }
 
