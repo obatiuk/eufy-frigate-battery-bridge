@@ -67,6 +67,34 @@ class WakeRequest {
   }
 
   /**
+   * Creates a motion or viewer wake request builder from a runtime trigger specification,
+   * selecting `WAKE_KINDS.MOTION` (and optional event `priority`) when `createEvent` is truthy
+   * and `WAKE_KINDS.VIEW` otherwise.
+   *
+   * @param {{
+   *   reason?: string,
+   *   durationMs?: number,
+   *   initiator?: string,
+   *   priority?: number,
+   *   createEvent?: boolean,
+   * }} [spec={}] - Runtime wake trigger specification.
+   * @returns {WakeRequest}
+   */
+  static fromTrigger(spec = {}) {
+    const shouldCreateEvent = Boolean(spec.createEvent);
+    const builder = shouldCreateEvent
+      ? WakeRequest.motion(spec.reason || '', spec.durationMs || 0)
+      : WakeRequest.view(spec.reason || '', spec.durationMs || 0);
+    if (shouldCreateEvent && spec.priority !== undefined) {
+      builder.withPriority(spec.priority);
+    }
+    if (spec.initiator !== undefined) {
+      builder.withInitiator(spec.initiator);
+    }
+    return builder.withCreateEvent(shouldCreateEvent);
+  }
+
+  /**
    * Sets the structured initiator tag on this wake request.
    *
    * @param {string} initiator - Initiator tag (e.g. 'eufy-event', 'viewer', 'api-wake').
@@ -264,10 +292,13 @@ class WakeScheduler {
     const mergedPriority = Math.max(prev ? prev.priority : 0, req.priority);
     const mergedReason = req.reason || (prev ? prev.reason : '');
     const mergedInitiator = req.initiator || (prev ? prev.initiator : DEFAULT_DEFERRED_INITIATOR);
-    const builder = mergedCreateEvent
-      ? WakeRequest.motion(mergedReason, mergedDurationMs).withPriority(mergedPriority)
-      : WakeRequest.view(mergedReason, mergedDurationMs);
-    this.deferred = builder.withInitiator(mergedInitiator).withCreateEvent(mergedCreateEvent).build();
+    this.deferred = WakeRequest.fromTrigger({
+      reason: mergedReason,
+      durationMs: mergedDurationMs,
+      initiator: mergedInitiator,
+      priority: mergedPriority,
+      createEvent: mergedCreateEvent,
+    }).build();
     return mergedDurationMs;
   }
 
@@ -675,10 +706,13 @@ function normalizePreemptOpts(optsOrStallMs, rawArgs, defaultPreempt) {
  * @returns {ReturnType<WakeRequest['build']>}
  */
 function buildDeferredApiWakeRequest(opts) {
-  const builder = opts.createEvent
-    ? WakeRequest.motion(opts.reason, opts.durationMs).withPriority(opts.evPriority)
-    : WakeRequest.view(opts.reason, opts.durationMs);
-  return builder.withInitiator('api-wake').withCreateEvent(Boolean(opts.createEvent)).build();
+  return WakeRequest.fromTrigger({
+    reason: opts.reason,
+    durationMs: opts.durationMs,
+    initiator: 'api-wake',
+    priority: opts.evPriority,
+    createEvent: opts.createEvent,
+  }).build();
 }
 
 /**
@@ -774,7 +808,7 @@ function terminateCameraSession(cam, coordinator, spec) {
 function canSleepCameraEarlyOnIdle(cam, spec) {
   const minIdle = Math.min(spec.earlySleepMs, spec.minEventVideoMs);
   return Boolean(
-    !cam.isRtspDirect() &&
+    cam.usesEufyWs() &&
     spec.earlySleepMs > 0 &&
     cam.isMotionOnlyActiveSession(spec.now) &&
     spec.now - spec.lastMotionAt >= minIdle

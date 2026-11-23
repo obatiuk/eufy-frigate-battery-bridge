@@ -41,7 +41,8 @@ const {
   connectWs,
   stopWsClient,
 } = require('../../../src/services/eufy/ws-transport');
-const {Camera} = require('../../../src/domain/camera');
+const {Camera, WakeRequest, WAKE_KINDS} = require('../../../src/domain/camera');
+const {dispatchWakeTargets} = require('../../../src/services/wake-request');
 const {stations} = require('../../../src/domain/station');
 const {log} = require('../../../src/logger');
 
@@ -254,6 +255,76 @@ describe('src/services/orchestrator split modules', () => {
       log.warn = origWarn;
       log.debug = origDebug;
       registerEufySubsystems({onRecoverDriverAndStations: async () => {}});
+      stopWsClient();
+    }
+  });
+
+  it('routes dispatchWakeTargets, wakeCameraExternal, and trigger through WakeRequest.fromTrigger', async (t) => {
+    // Verify R-04c collapses runtime createEvent conditional WakeRequest chains in wake-request.js and wake.js.
+    class ReadyWs extends EventEmitter {
+      constructor() {
+        super();
+        this.readyState = 1;
+        ReadyWs.last = this;
+      }
+      send(raw, cb) {
+        const msg = JSON.parse(raw);
+        if (cb) cb(null);
+        setImmediate(() => {
+          const result =
+            msg.command === 'start_listening' ? {state: {driver: {connected: true}, stations: [], devices: []}} : {};
+          this.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+        });
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    /** @type {ReadyWs|null} */
+    ReadyWs.last = null;
+
+    const cam = new Camera({serial: 'SN0000000312', name: 'trigger_cam', mode: 'p2p'});
+    const cams = [cam];
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+      configureEufyClientHooks({
+        cams,
+        bySerial,
+        WebSocket: /** @type {*} */ (ReadyWs),
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      assert.ok(ReadyWs.last);
+      ReadyWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      await flushAsync(6);
+
+      const fromTriggerSpy = t.mock.method(WakeRequest, 'fromTrigger');
+      const dispatched = dispatchWakeTargets([cam], {
+        rawDuration: 20,
+        reason: 'http-wake',
+        createEvent: false,
+        wakeCameraExternal: (_target, req) => ({camera: 'trigger_cam', status: 'scheduled', kind: req.kind}),
+      });
+      assert.equal(dispatched[0].kind, 'view');
+      assert.equal(fromTriggerSpy.mock.callCount(), 1);
+
+      const extRes = wakeCameraExternal(cam, {
+        durationMs: 25_000,
+        reason: 'ext-wake',
+        createEvent: true,
+        delayMs: 2500,
+      });
+      assert.equal(extRes.status, 'scheduled');
+      assert.equal(fromTriggerSpy.mock.callCount(), 2);
+      cam.clearApiWakeTimer();
+
+      trigger(cam, {reason: 'live view', ms: 15_000, kind: WAKE_KINDS.VIEW, initiator: 'viewer'});
+      assert.equal(fromTriggerSpy.mock.callCount(), 3);
+      stop(cam, 'test done', {initiator: 'bridge'});
+      await flushAsync(4);
+    } finally {
+      cam.clearApiWakeTimer();
       stopWsClient();
     }
   });

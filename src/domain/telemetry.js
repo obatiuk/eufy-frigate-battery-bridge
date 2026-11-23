@@ -19,6 +19,7 @@ const {
   MIN_RECORDING_CLIP_SECS,
   MAX_RECORDING_CLIP_SECS,
   clampNum,
+  resolveCameraCapabilities,
   resolveCameraTimers,
   resolveCameraTriggers,
   resolveTelemetryConfig,
@@ -112,6 +113,37 @@ const DETECTION_WARN_KINDS = Object.freeze({
   DISABLED_TYPES: 'disabled_types',
 });
 
+const DETECTION_CHANNEL_IDS = Object.freeze({
+  ENABLED: 'enabled',
+  HUMAN: 'human',
+  FACE: 'face',
+  LOITERING: 'loitering',
+  VEHICLE: 'vehicle',
+  PET: 'pet',
+  PET_STANDALONE: 'petStandalone',
+  DOG: 'dog',
+  ALL_OTHER: 'allOther',
+  SOUND: 'sound',
+  CRYING: 'crying',
+});
+
+const DETECTION_STATUS_KEYS = Object.freeze({
+  ENABLED: 'enabled',
+  HUMAN: 'human',
+  FACE: 'face',
+  VEHICLE: 'vehicle',
+  PET: 'pet',
+  ALL_OTHER: 'all_other_motions',
+  LOITERING: 'loitering',
+  SOUND: 'sound',
+});
+
+const DETECTION_GROUP_MODES = Object.freeze({
+  SINGLE: 'single',
+  ANY_TRUE: 'any_true',
+  FIRST_DEFINED: 'first_defined',
+});
+
 const TRIGGER_NAMES = Object.freeze({
   MOTION: 'motion detected',
   RADAR: 'radar motion detected',
@@ -129,6 +161,161 @@ const TRIGGER_NAMES = Object.freeze({
   SOUND: 'sound detected',
   CRYING: 'crying detected',
 });
+
+const PET_TRIGGER_LIST = Object.freeze([
+  TRIGGER_NAMES.PET,
+  TRIGGER_NAMES.DOG,
+  TRIGGER_NAMES.DOG_LICK,
+  TRIGGER_NAMES.DOG_POOP,
+]);
+
+/**
+ * Declarative specification of all 11 read-only Eufy Motion Detection channels driving parsing,
+ * state storage, presence checks, `/api/status` summaries, enabled category formatting, and
+ * disabled-trigger mismatch warnings.
+ *
+ * @type {ReadonlyArray<Readonly<{
+ *   id: string,
+ *   props: ReadonlyArray<string>,
+ *   statusKey: string,
+ *   statusMode: 'single'|'any_true'|'first_defined',
+ *   enabledCategory: string|null,
+ *   suppressedWhenTrue?: string,
+ *   warnCategory: string|null,
+ *   warnGroup?: string,
+ *   warnFirst?: boolean,
+ *   fallbackFalseChannel?: string,
+ *   triggers: ReadonlyArray<string>,
+ *   explicitOnly: boolean
+ * }>>}
+ */
+const DETECTION_CHANNEL_SPECS = Object.freeze([
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.ENABLED,
+    props: Object.freeze([MOTION_DETECTION_PROPS.ENABLED]),
+    statusKey: DETECTION_STATUS_KEYS.ENABLED,
+    statusMode: DETECTION_GROUP_MODES.SINGLE,
+    enabledCategory: null,
+    warnCategory: null,
+    triggers: Object.freeze([]),
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.HUMAN,
+    props: Object.freeze([MOTION_DETECTION_PROPS.HUMAN]),
+    statusKey: DETECTION_STATUS_KEYS.HUMAN,
+    statusMode: DETECTION_GROUP_MODES.SINGLE,
+    enabledCategory: DETECTION_CATEGORIES.HUMAN,
+    warnCategory: DETECTION_CATEGORIES.PERSON,
+    triggers: Object.freeze([TRIGGER_NAMES.PERSON, TRIGGER_NAMES.STRANGER]),
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.FACE,
+    props: Object.freeze([MOTION_DETECTION_PROPS.FACE]),
+    statusKey: DETECTION_STATUS_KEYS.FACE,
+    statusMode: DETECTION_GROUP_MODES.SINGLE,
+    enabledCategory: DETECTION_CATEGORIES.FACE,
+    warnCategory: DETECTION_CATEGORIES.IDENTITY_PERSON,
+    triggers: Object.freeze([TRIGGER_NAMES.IDENTITY_SHORT, TRIGGER_NAMES.IDENTITY_PERSON]),
+    explicitOnly: true,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.LOITERING,
+    props: Object.freeze([MOTION_DETECTION_PROPS.LOITERING]),
+    statusKey: DETECTION_STATUS_KEYS.LOITERING,
+    statusMode: DETECTION_GROUP_MODES.SINGLE,
+    enabledCategory: DETECTION_CATEGORIES.LOITERING,
+    warnCategory: DETECTION_CATEGORIES.LOITERING,
+    triggers: Object.freeze([TRIGGER_NAMES.LOITERING_SHORT, TRIGGER_NAMES.LOITERING]),
+    explicitOnly: true,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.VEHICLE,
+    props: Object.freeze([MOTION_DETECTION_PROPS.VEHICLE]),
+    statusKey: DETECTION_STATUS_KEYS.VEHICLE,
+    statusMode: DETECTION_GROUP_MODES.SINGLE,
+    enabledCategory: DETECTION_CATEGORIES.VEHICLE,
+    warnCategory: DETECTION_CATEGORIES.VEHICLE,
+    triggers: Object.freeze([TRIGGER_NAMES.VEHICLE]),
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.PET,
+    props: Object.freeze([MOTION_DETECTION_PROPS.PET]),
+    statusKey: DETECTION_STATUS_KEYS.PET,
+    statusMode: DETECTION_GROUP_MODES.ANY_TRUE,
+    enabledCategory: DETECTION_CATEGORIES.PET,
+    warnCategory: DETECTION_CATEGORIES.PET,
+    warnGroup: DETECTION_CATEGORIES.PET,
+    triggers: PET_TRIGGER_LIST,
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.PET_STANDALONE,
+    props: Object.freeze([MOTION_DETECTION_PROPS.PET_STANDALONE]),
+    statusKey: DETECTION_STATUS_KEYS.PET,
+    statusMode: DETECTION_GROUP_MODES.ANY_TRUE,
+    enabledCategory: DETECTION_CATEGORIES.PET,
+    warnCategory: DETECTION_CATEGORIES.PET,
+    warnGroup: DETECTION_CATEGORIES.PET,
+    triggers: PET_TRIGGER_LIST,
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.DOG,
+    props: Object.freeze([MOTION_DETECTION_PROPS.DOG]),
+    statusKey: DETECTION_STATUS_KEYS.PET,
+    statusMode: DETECTION_GROUP_MODES.ANY_TRUE,
+    enabledCategory: DETECTION_CATEGORIES.PET,
+    warnCategory: DETECTION_CATEGORIES.DOG,
+    warnGroup: DETECTION_CATEGORIES.PET,
+    triggers: PET_TRIGGER_LIST,
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.ALL_OTHER,
+    props: Object.freeze([MOTION_DETECTION_PROPS.ALL_OTHER, MOTION_DETECTION_PROPS.OTHER_LEGACY]),
+    statusKey: DETECTION_STATUS_KEYS.ALL_OTHER,
+    statusMode: DETECTION_GROUP_MODES.SINGLE,
+    enabledCategory: DETECTION_CATEGORIES.MOTION,
+    warnCategory: DETECTION_CATEGORIES.MOTION,
+    warnFirst: true,
+    triggers: Object.freeze([TRIGGER_NAMES.MOTION, TRIGGER_NAMES.RADAR]),
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.SOUND,
+    props: Object.freeze([MOTION_DETECTION_PROPS.SOUND]),
+    statusKey: DETECTION_STATUS_KEYS.SOUND,
+    statusMode: DETECTION_GROUP_MODES.FIRST_DEFINED,
+    enabledCategory: DETECTION_CATEGORIES.SOUND,
+    warnCategory: DETECTION_CATEGORIES.SOUND,
+    warnGroup: DETECTION_CATEGORIES.SOUND,
+    triggers: Object.freeze([TRIGGER_NAMES.SOUND]),
+    explicitOnly: false,
+  }),
+  Object.freeze({
+    id: DETECTION_CHANNEL_IDS.CRYING,
+    props: Object.freeze([MOTION_DETECTION_PROPS.CRYING]),
+    statusKey: DETECTION_STATUS_KEYS.SOUND,
+    statusMode: DETECTION_GROUP_MODES.FIRST_DEFINED,
+    enabledCategory: DETECTION_CATEGORIES.CRYING,
+    suppressedWhenTrue: DETECTION_CHANNEL_IDS.SOUND,
+    warnCategory: DETECTION_CATEGORIES.CRYING,
+    warnGroup: DETECTION_CATEGORIES.SOUND,
+    fallbackFalseChannel: DETECTION_CHANNEL_IDS.SOUND,
+    triggers: Object.freeze([TRIGGER_NAMES.CRYING]),
+    explicitOnly: false,
+  }),
+]);
+
+const DETECTION_SPEC_BY_ID = Object.freeze(Object.fromEntries(DETECTION_CHANNEL_SPECS.map((spec) => [spec.id, spec])));
+
+const WARN_DETECTION_SPECS = Object.freeze([
+  ...DETECTION_CHANNEL_SPECS.filter((spec) => Boolean(spec.warnCategory && spec.warnFirst)),
+  ...DETECTION_CHANNEL_SPECS.filter((spec) => Boolean(spec.warnCategory && !spec.warnFirst)),
+]);
 
 const NON_MOTION_ONLY_TRIGGERS = new Set([
   'ring',
@@ -345,40 +532,70 @@ function formatDisabledDetectionEntry(category, propName) {
 }
 
 /**
+ * Reads the first boolean-valued property from `propNames` in `props`, or returns `null`.
+ *
+ * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+ * @param {ReadonlyArray<string>} propNames - Ordered candidate property names for a channel.
+ * @returns {boolean|null}
+ */
+function readDetectionChannelBoolean(props, propNames) {
+  for (const propName of propNames) {
+    const parsed = parseOptionalBoolean(unwrapProperty(props[propName]));
+    if (parsed !== null) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Creates a fresh mutable channel-state dictionary initialized to `null` across all 11 detection channels.
+ *
+ * @returns {Record<string, boolean|null>}
+ */
+function createMotionDetectionState() {
+  /** @type {Record<string, boolean|null>} */
+  const state = {};
+  for (const spec of DETECTION_CHANNEL_SPECS) {
+    state[spec.id] = null;
+  }
+  return state;
+}
+
+/**
+ * Combines an incoming channel boolean into an existing status summary slot per `statusMode`.
+ *
+ * @param {'single'|'any_true'|'first_defined'} statusMode - Reduction mode for shared status keys.
+ * @param {boolean|null|undefined} prev - Previously reduced slot value.
+ * @param {boolean|null} cur - Current channel boolean reading.
+ * @returns {boolean|null}
+ */
+function reduceDetectionStatusValue(statusMode, prev, cur) {
+  if (statusMode === DETECTION_GROUP_MODES.ANY_TRUE) {
+    if (prev === true || cur === true) {
+      return true;
+    }
+    return prev === false || cur === false ? false : null;
+  }
+  if (statusMode === DETECTION_GROUP_MODES.FIRST_DEFINED) {
+    return prev !== undefined && prev !== null ? prev : cur;
+  }
+  return cur;
+}
+
+/**
  * Parses read-only Eufy Motion Detection configuration booleans from a raw property dictionary.
  *
  * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
- * @returns {Readonly<{
- *   enabled: boolean|null,
- *   human: boolean|null,
- *   face: boolean|null,
- *   vehicle: boolean|null,
- *   pet: boolean|null,
- *   dog: boolean|null,
- *   petStandalone: boolean|null,
- *   allOther: boolean|null,
- *   loitering: boolean|null,
- *   sound: boolean|null,
- *   crying: boolean|null
- * }>}
+ * @returns {Readonly<Record<string, boolean|null>>}
  */
 function parseMotionDetectionConfig(props) {
-  const allOther = unwrapProperty(
-    props[MOTION_DETECTION_PROPS.ALL_OTHER] ?? props[MOTION_DETECTION_PROPS.OTHER_LEGACY]
-  );
-  return Object.freeze({
-    enabled: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.ENABLED])),
-    human: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.HUMAN])),
-    face: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.FACE])),
-    vehicle: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.VEHICLE])),
-    pet: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.PET])),
-    dog: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.DOG])),
-    petStandalone: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.PET_STANDALONE])),
-    allOther: parseOptionalBoolean(allOther),
-    loitering: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.LOITERING])),
-    sound: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.SOUND])),
-    crying: parseOptionalBoolean(unwrapProperty(props[MOTION_DETECTION_PROPS.CRYING])),
-  });
+  /** @type {Record<string, boolean|null>} */
+  const parsed = {};
+  for (const spec of DETECTION_CHANNEL_SPECS) {
+    parsed[spec.id] = readDetectionChannelBoolean(props, spec.props);
+  }
+  return Object.freeze(parsed);
 }
 
 /**
@@ -543,7 +760,18 @@ class Telemetry {
     this.lowBatThreshold = timers.lowBatThreshold;
     this.criticalBatThreshold = timers.criticalBatThreshold;
     this.lowBatWakeOnView = Boolean(timers.lowBatWakeOnView);
-    this.isRtspDirect = Boolean(timers.rtspDirect || (rawCamCfg && rawCamCfg.rtsp_url));
+    /** @type {import('../config/camera-config').CameraCapabilities} */
+    this.capabilities =
+      rawCamCfg && rawCamCfg.capabilities && Object.isFrozen(rawCamCfg.capabilities)
+        ? rawCamCfg.capabilities
+        : resolveCameraCapabilities({
+            rtspDirect: Boolean(timers.rtspDirect || (rawCamCfg && rawCamCfg.rtsp_url)),
+            serial: this.serial,
+            useRtsp: timers.useRtsp,
+            alwaysBackfill: timers.alwaysBackfill,
+            backfillDownloads: timers.backfillDownloads,
+            powerWorkingMode: this.hwRecordingCfg.powerWorkingMode,
+          });
     this.deviceName = '';
     this.model = '';
     this.firmware = '';
@@ -591,28 +819,8 @@ class Telemetry {
         : Array.isArray(rawCamCfg.trigger_events)
           ? new Set(rawCamCfg.trigger_events.map((t) => String(t).toLowerCase().trim()))
           : new Set();
-    /** @type {boolean|null} */
-    this.hwMotionEnabled = null;
-    /** @type {boolean|null} */
-    this.hwMotionHuman = null;
-    /** @type {boolean|null} */
-    this.hwMotionFace = null;
-    /** @type {boolean|null} */
-    this.hwMotionVehicle = null;
-    /** @type {boolean|null} */
-    this.hwMotionPet = null;
-    /** @type {boolean|null} */
-    this.hwMotionDog = null;
-    /** @type {boolean|null} */
-    this.hwPetStandalone = null;
-    /** @type {boolean|null} */
-    this.hwMotionAllOther = null;
-    /** @type {boolean|null} */
-    this.hwLoitering = null;
-    /** @type {boolean|null} */
-    this.hwSound = null;
-    /** @type {boolean|null} */
-    this.hwCrying = null;
+    /** @type {Record<string, boolean|null>} */
+    this.hwDetection = createMotionDetectionState();
     this.lastDetectionWarnSignature = '';
   }
 
@@ -795,7 +1003,7 @@ class Telemetry {
    * @returns {boolean}
    */
   hasPowerConservationEnabled() {
-    return this.hwRecordingCfg.powerWorkingMode !== null;
+    return this.capabilities.supportsPowerSync;
   }
 
   /**
@@ -807,7 +1015,7 @@ class Telemetry {
    * @returns {Readonly<Record<string, boolean>>|null}
    */
   toConfigSummary(cardLayout) {
-    if (this.isRtspDirect || !cardLayout.isVisible) {
+    if (!this.capabilities.supportsTelemetry || !cardLayout.isVisible) {
       return null;
     }
     const enabled = Boolean(this.config.enabled);
@@ -927,7 +1135,7 @@ class Telemetry {
    * @returns {Readonly<Record<string, *>>|null}
    */
   toStatusSummary() {
-    if (this.isRtspDirect) {
+    if (!this.capabilities.supportsTelemetry) {
       return null;
     }
     return Object.freeze({
@@ -1052,7 +1260,7 @@ class Telemetry {
    */
   hasServiceDisruption() {
     return Boolean(
-      (!this.isRtspDirect && !this.wsConnected) ||
+      (this.capabilities.usesEufyWs && !this.wsConnected) ||
       !this.stationConnected ||
       !this.frigateConnected ||
       !this.go2rtcConnected ||
@@ -1297,7 +1505,7 @@ class Telemetry {
    * @returns {ReadonlyArray<Readonly<{ name: string, currentValue: *, targetValue: * }>>}
    */
   evaluateRecordingModeChanges(props) {
-    if (this.recordingModeChecked || !props || typeof props !== 'object') {
+    if (!this.capabilities.supportsPowerSync || this.recordingModeChecked || !props || typeof props !== 'object') {
       return Object.freeze([]);
     }
     const activeSpecs = RECORDING_MODE_PROPERTIES.filter((spec) => this._hasConfiguredRecordingTarget(spec.name));
@@ -1322,7 +1530,7 @@ class Telemetry {
    * @returns {boolean}
    */
   isRecordingModeAligned(props) {
-    if (this.recordingModeChecked || !props || typeof props !== 'object') {
+    if (!this.capabilities.supportsPowerSync || this.recordingModeChecked || !props || typeof props !== 'object') {
       return false;
     }
     const activeSpecs = RECORDING_MODE_PROPERTIES.filter((spec) => this._hasConfiguredRecordingTarget(spec.name));
@@ -1459,7 +1667,7 @@ class Telemetry {
   }
 
   /**
-   * Merges reported read-only Eufy Motion Detection configuration booleans into cached Telemetry fields.
+   * Merges reported read-only Eufy Motion Detection configuration booleans into cached Telemetry state.
    *
    * @param {ReturnType<typeof parseMotionDetectionConfig>} det - Parsed detection flags.
    */
@@ -1467,32 +1675,11 @@ class Telemetry {
     if (!det) {
       return;
     }
-    if (det.enabled !== null) this.hwMotionEnabled = det.enabled;
-    if (det.human !== null) this.hwMotionHuman = det.human;
-    if (det.face !== null) this.hwMotionFace = det.face;
-    if (det.vehicle !== null) this.hwMotionVehicle = det.vehicle;
-    if (det.pet !== null) this.hwMotionPet = det.pet;
-    if (det.dog !== null) this.hwMotionDog = det.dog;
-    if (det.petStandalone !== null) this.hwPetStandalone = det.petStandalone;
-    if (det.allOther !== null) this.hwMotionAllOther = det.allOther;
-    if (det.loitering !== null) this.hwLoitering = det.loitering;
-    if (det.sound !== null) this.hwSound = det.sound;
-    if (det.crying !== null) this.hwCrying = det.crying;
-  }
-
-  /**
-   * Resolves the effective pet/dog detection boolean across Eufy camera schemas (`null` when unreported).
-   *
-   * @returns {boolean|null}
-   */
-  _resolveEffectivePetDetection() {
-    if (this.hwMotionPet === true || this.hwPetStandalone === true || this.hwMotionDog === true) {
-      return true;
+    for (const spec of DETECTION_CHANNEL_SPECS) {
+      if (det[spec.id] !== null && det[spec.id] !== undefined) {
+        this.hwDetection[spec.id] = det[spec.id];
+      }
     }
-    if (this.hwMotionPet === false || this.hwPetStandalone === false || this.hwMotionDog === false) {
-      return false;
-    }
-    return null;
   }
 
   /**
@@ -1501,17 +1688,7 @@ class Telemetry {
    * @returns {boolean}
    */
   _hasAnyMotionDetectionProperty() {
-    return (
-      this.hwMotionEnabled !== null ||
-      this.hwMotionHuman !== null ||
-      this.hwMotionFace !== null ||
-      this.hwMotionVehicle !== null ||
-      this._resolveEffectivePetDetection() !== null ||
-      this.hwMotionAllOther !== null ||
-      this.hwLoitering !== null ||
-      this.hwSound !== null ||
-      this.hwCrying !== null
-    );
+    return DETECTION_CHANNEL_SPECS.some((spec) => this.hwDetection[spec.id] !== null);
   }
 
   /**
@@ -1523,16 +1700,16 @@ class Telemetry {
     if (!this._hasAnyMotionDetectionProperty()) {
       return null;
     }
-    return Object.freeze({
-      enabled: this.hwMotionEnabled,
-      human: this.hwMotionHuman,
-      face: this.hwMotionFace,
-      vehicle: this.hwMotionVehicle,
-      pet: this._resolveEffectivePetDetection(),
-      all_other_motions: this.hwMotionAllOther,
-      loitering: this.hwLoitering,
-      sound: this.hwSound ?? this.hwCrying,
-    });
+    /** @type {Record<string, boolean|null>} */
+    const summary = {};
+    for (const spec of DETECTION_CHANNEL_SPECS) {
+      summary[spec.statusKey] = reduceDetectionStatusValue(
+        spec.statusMode,
+        summary[spec.statusKey],
+        this.hwDetection[spec.id]
+      );
+    }
+    return Object.freeze(summary);
   }
 
   /**
@@ -1541,16 +1718,57 @@ class Telemetry {
    * @returns {string}
    */
   _formatEnabledDetectionCategories() {
+    /** @type {string[]} */
     const enabled = [];
-    if (this.hwMotionHuman === true) enabled.push(DETECTION_CATEGORIES.HUMAN);
-    if (this.hwMotionFace === true) enabled.push(DETECTION_CATEGORIES.FACE);
-    if (this.hwLoitering === true) enabled.push(DETECTION_CATEGORIES.LOITERING);
-    if (this.hwMotionVehicle === true) enabled.push(DETECTION_CATEGORIES.VEHICLE);
-    if (this._resolveEffectivePetDetection() === true) enabled.push(DETECTION_CATEGORIES.PET);
-    if (this.hwMotionAllOther === true) enabled.push(DETECTION_CATEGORIES.MOTION);
-    if (this.hwSound === true) enabled.push(DETECTION_CATEGORIES.SOUND);
-    if (this.hwCrying === true && this.hwSound !== true) enabled.push(DETECTION_CATEGORIES.CRYING);
+    for (const spec of DETECTION_CHANNEL_SPECS) {
+      const isEnabled = spec.enabledCategory !== null && this.hwDetection[spec.id] === true;
+      const isSuppressed = Boolean(spec.suppressedWhenTrue && this.hwDetection[spec.suppressedWhenTrue] === true);
+      if (isEnabled && !isSuppressed && spec.enabledCategory && !enabled.includes(spec.enabledCategory)) {
+        enabled.push(spec.enabledCategory);
+      }
+    }
     return enabled.length > 0 ? enabled.join(SUMMARY_ITEM_SEPARATOR) : DETECTION_CATEGORIES.NONE;
+  }
+
+  /**
+   * Returns true when this camera's active or explicit trigger set requests `spec`.
+   *
+   * @param {typeof DETECTION_CHANNEL_SPECS[number]} spec - Detection channel specification.
+   * @returns {boolean}
+   */
+  _wantsDetectionChannel(spec) {
+    if (spec.explicitOnly) {
+      return this.hasExplicitTriggers ? spec.triggers.some((t) => this.rawTriggers.has(t)) : false;
+    }
+    return spec.triggers.some((t) => this.triggers.has(t));
+  }
+
+  /**
+   * Returns true when an `any_true` detection group already has at least one enabled sibling channel.
+   *
+   * @param {typeof DETECTION_CHANNEL_SPECS[number]} spec - Detection channel specification.
+   * @returns {boolean}
+   */
+  _isAnyTrueGroupSatisfied(spec) {
+    return spec.statusMode === DETECTION_GROUP_MODES.ANY_TRUE && Boolean(spec.warnGroup)
+      ? WARN_DETECTION_SPECS.some((s) => s.warnGroup === spec.warnGroup && this.hwDetection[s.id] === true)
+      : false;
+  }
+
+  /**
+   * Resolves the Eufy property name that disables `spec` (`''` when `spec` is not disabled).
+   *
+   * @param {typeof DETECTION_CHANNEL_SPECS[number]} spec - Detection channel specification.
+   * @returns {string}
+   */
+  _resolveDisabledChannelProp(spec) {
+    if (this.hwDetection[spec.id] === false) {
+      return spec.props[0];
+    }
+    const fallbackSpec = spec.fallbackFalseChannel ? DETECTION_SPEC_BY_ID[spec.fallbackFalseChannel] : null;
+    return this.hwDetection[spec.id] === null && fallbackSpec && this.hwDetection[fallbackSpec.id] === false
+      ? fallbackSpec.props[0]
+      : '';
   }
 
   /**
@@ -1559,71 +1777,28 @@ class Telemetry {
    * @returns {string[]}
    */
   _collectDisabledTriggerEntries() {
+    /** @type {string[]} */
     const disabled = [];
-    if (
-      (this.triggers.has(TRIGGER_NAMES.MOTION) || this.triggers.has(TRIGGER_NAMES.RADAR)) &&
-      this.hwMotionAllOther === false
-    ) {
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.MOTION, MOTION_DETECTION_PROPS.ALL_OTHER));
+    /** @type {Set<string>} */
+    const emittedGroups = new Set();
+    for (const spec of WARN_DETECTION_SPECS) {
+      if (
+        !spec.warnCategory ||
+        !this._wantsDetectionChannel(spec) ||
+        (spec.warnGroup && emittedGroups.has(spec.warnGroup)) ||
+        this._isAnyTrueGroupSatisfied(spec)
+      ) {
+        continue;
+      }
+      const disabledProp = this._resolveDisabledChannelProp(spec);
+      if (disabledProp) {
+        disabled.push(formatDisabledDetectionEntry(spec.warnCategory, disabledProp));
+        if (spec.warnGroup) {
+          emittedGroups.add(spec.warnGroup);
+        }
+      }
     }
-    if (
-      (this.triggers.has(TRIGGER_NAMES.PERSON) || this.triggers.has(TRIGGER_NAMES.STRANGER)) &&
-      this.hwMotionHuman === false
-    ) {
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.PERSON, MOTION_DETECTION_PROPS.HUMAN));
-    }
-    const wantsExplicitIdentity =
-      this.hasExplicitTriggers &&
-      (this.rawTriggers.has(TRIGGER_NAMES.IDENTITY_SHORT) || this.rawTriggers.has(TRIGGER_NAMES.IDENTITY_PERSON));
-    if (wantsExplicitIdentity && this.hwMotionFace === false) {
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.IDENTITY_PERSON, MOTION_DETECTION_PROPS.FACE));
-    }
-    const wantsExplicitLoitering =
-      this.hasExplicitTriggers &&
-      (this.rawTriggers.has(TRIGGER_NAMES.LOITERING_SHORT) || this.rawTriggers.has(TRIGGER_NAMES.LOITERING));
-    if (wantsExplicitLoitering && this.hwLoitering === false) {
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.LOITERING, MOTION_DETECTION_PROPS.LOITERING));
-    }
-    if (this.triggers.has(TRIGGER_NAMES.VEHICLE) && this.hwMotionVehicle === false) {
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.VEHICLE, MOTION_DETECTION_PROPS.VEHICLE));
-    }
-    this._appendPetAndSoundDisabledEntries(disabled);
     return disabled;
-  }
-
-  /**
-   * Appends disabled pet/dog and sound/crying entries to `disabled` when active in `this.triggers`.
-   *
-   * @param {string[]} disabled - Mutable collector of formatted disabled entries.
-   */
-  _appendPetAndSoundDisabledEntries(disabled) {
-    const wantsPet =
-      this.triggers.has(TRIGGER_NAMES.PET) ||
-      this.triggers.has(TRIGGER_NAMES.DOG) ||
-      this.triggers.has(TRIGGER_NAMES.DOG_LICK) ||
-      this.triggers.has(TRIGGER_NAMES.DOG_POOP);
-    if (wantsPet && this._resolveEffectivePetDetection() === false) {
-      const prop =
-        this.hwMotionPet === false
-          ? MOTION_DETECTION_PROPS.PET
-          : this.hwPetStandalone === false
-            ? MOTION_DETECTION_PROPS.PET_STANDALONE
-            : MOTION_DETECTION_PROPS.DOG;
-      const cat =
-        this.hwMotionPet === false || this.hwPetStandalone === false
-          ? DETECTION_CATEGORIES.PET
-          : DETECTION_CATEGORIES.DOG;
-      disabled.push(formatDisabledDetectionEntry(cat, prop));
-    }
-    if (this.triggers.has(TRIGGER_NAMES.SOUND) && this.hwSound === false) {
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.SOUND, MOTION_DETECTION_PROPS.SOUND));
-    } else if (
-      this.triggers.has(TRIGGER_NAMES.CRYING) &&
-      (this.hwCrying === false || (this.hwCrying === null && this.hwSound === false))
-    ) {
-      const soundProp = this.hwCrying === false ? MOTION_DETECTION_PROPS.CRYING : MOTION_DETECTION_PROPS.SOUND;
-      disabled.push(formatDisabledDetectionEntry(DETECTION_CATEGORIES.CRYING, soundProp));
-    }
   }
 
   /**
@@ -1638,10 +1813,10 @@ class Telemetry {
    * }>|null}
    */
   consumeTriggerDetectionWarning() {
-    if (this.isRtspDirect || !this._hasAnyMotionDetectionProperty()) {
+    if (!this.capabilities.supportsTelemetry || !this._hasAnyMotionDetectionProperty()) {
       return null;
     }
-    if (this.hwMotionEnabled === false) {
+    if (this.hwDetection[DETECTION_CHANNEL_IDS.ENABLED] === false) {
       const needsMotion = Array.from(this.triggers).some((t) => !NON_MOTION_ONLY_TRIGGERS.has(t));
       if (!needsMotion) {
         this.lastDetectionWarnSignature = '';
@@ -1993,7 +2168,7 @@ class Telemetry {
   applyHud(hud, opts = {}) {
     hud
       .withServices({
-        wsOk: this.isRtspDirect || Boolean(this.wsConnected),
+        wsOk: !this.capabilities.usesEufyWs || Boolean(this.wsConnected),
         stationOk: !this.isDeviceOffline() && Boolean(this.stationConnected),
         frigateOk: Boolean(this.frigateConnected),
         go2rtcOk: Boolean(this.go2rtcConnected),
@@ -2026,6 +2201,7 @@ module.exports = {
   EUFY_CHARGING_STATUS,
   EUFY_POWER_SOURCES,
   WIFI_SIGNAL_LEVELS,
+  DETECTION_CHANNEL_SPECS,
   Telemetry,
   unwrapProperty,
   parseTelemetryProperties,

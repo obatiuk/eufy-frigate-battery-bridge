@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Stamp immutable per-camera capability traits at startup, assemble camera settings, media arguments, wake triggers, and
+  runtime configuration and status API responses through staged capability-gated builders, and drive motion channel
+  checks, ignored-option warnings, viewer wake blocks, clip field lookups, and HTTP method routing from frozen rule
+  tables
 - Coordinate per-camera stream sessions, frame buffering, idle radio guards, Frigate activity checks, and status
   projections through encapsulated sub-models with pure read-only queries, explicit state-commit commands, and
   structured boundary options

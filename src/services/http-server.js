@@ -53,8 +53,19 @@ const HEALTH_SHUTTING_DOWN_HEADERS = Object.freeze({
   Connection: 'close',
 });
 const HEALTH_PATHS = new Set(['/healthz', '/health']);
+const HTTP_METHODS = Object.freeze({
+  GET: 'GET',
+  HEAD: 'HEAD',
+  POST: 'POST',
+});
+const READONLY_METHODS = Object.freeze(new Set([HTTP_METHODS.GET, HTTP_METHODS.HEAD]));
+const WAKE_METHODS = Object.freeze(new Set([HTTP_METHODS.POST, HTTP_METHODS.GET]));
 const ALLOWED_WAKE_METHODS_HEADER = 'POST, GET';
 const ALLOWED_READONLY_METHODS_HEADER = 'GET, HEAD';
+const WAKE_PATH_EXACT = '/api/wake';
+const WAKE_PATH_PREFIX = '/api/wake/';
+const CONFIG_PATH = '/api/config';
+const STATUS_PATH = '/api/status';
 
 let httpServer = null;
 
@@ -95,32 +106,124 @@ function isHealthPathname(pathname) {
 }
 
 /**
+ * Returns true if pathname matches `/api/wake` or `/api/wake/:cameras`.
+ *
+ * @param {string} pathname - Normalized URL pathname.
+ * @returns {boolean}
+ */
+function isWakePathname(pathname) {
+  return pathname === WAKE_PATH_EXACT ? true : pathname.startsWith(WAKE_PATH_PREFIX);
+}
+
+/**
  * Writes an immediate, fixed-length, non-chunked liveness response with zero allocations.
  *
  * @param {http.IncomingMessage} req - Incoming HTTP request.
  * @param {http.ServerResponse} res - Outgoing HTTP response.
  * @param {Function|undefined} isShuttingDown - Callback returning true while the bridge is shutting down.
  */
-function respondHealthCheck(req, res, isShuttingDown) {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.setHeader('Allow', ALLOWED_READONLY_METHODS_HEADER);
-    sendJson(res, HTTP_STATUS_METHOD_NOT_ALLOWED, {
-      ok: false,
-      error_code: ERROR_CODES.METHOD_NOT_ALLOWED,
-      error: 'Method not allowed; use GET or HEAD /healthz',
-    });
-    return;
-  }
+function writeHealthResponse(req, res, isShuttingDown) {
   const shuttingDown = Boolean(isShuttingDown && isShuttingDown());
   const statusCode = shuttingDown ? HTTP_STATUS_SERVICE_UNAVAILABLE : HTTP_STATUS_OK;
   const headers = shuttingDown ? HEALTH_SHUTTING_DOWN_HEADERS : HEALTH_OK_HEADERS;
   res.writeHead(statusCode, headers);
-  if (req.method === 'HEAD') {
+  if (req.method === HTTP_METHODS.HEAD) {
     res.end();
   } else {
     res.end(shuttingDown ? HEALTH_SHUTTING_DOWN_BODY : HEALTH_OK_BODY);
   }
 }
+
+/**
+ * Enforces the allowed HTTP methods for `route`, writing `Allow` + `405` when disallowed.
+ *
+ * @param {http.IncomingMessage} req - Incoming HTTP request.
+ * @param {http.ServerResponse} res - Outgoing HTTP response.
+ * @param {{
+ *   methods: ReadonlySet<string>,
+ *   allowHeader: string,
+ *   methodHint: string
+ * }} route - Matched route specification.
+ * @returns {boolean} True when `req.method` is permitted by `route`.
+ */
+function enforceRouteMethod(req, res, route) {
+  if (route.methods.has(req.method || '')) {
+    return true;
+  }
+  res.setHeader('Allow', route.allowHeader);
+  sendJson(res, HTTP_STATUS_METHOD_NOT_ALLOWED, {
+    ok: false,
+    error_code: ERROR_CODES.METHOD_NOT_ALLOWED,
+    error: 'Method not allowed; use ' + route.methodHint,
+  });
+  return false;
+}
+
+const HEALTH_ROUTE_SPEC = Object.freeze({
+  id: 'health',
+  match: isHealthPathname,
+  methods: READONLY_METHODS,
+  allowHeader: ALLOWED_READONLY_METHODS_HEADER,
+  methodHint: 'GET or HEAD /healthz',
+  handle: (req, res, ctx) => {
+    writeHealthResponse(req, res, ctx.isShuttingDown);
+  },
+});
+
+/**
+ * Frozen declarative route table governing path matching, allowed HTTP methods, `Allow` headers,
+ * and route handlers across all endpoints.
+ *
+ * @type {ReadonlyArray<Readonly<{
+ *   id: string,
+ *   match: (pathname: string) => boolean,
+ *   methods: ReadonlySet<string>,
+ *   allowHeader: string,
+ *   methodHint: string,
+ *   handle: (req: http.IncomingMessage, res: http.ServerResponse, ctx: Record<string, *>) => Promise<void>|void
+ * }>>}
+ */
+const HTTP_ROUTE_SPECS = Object.freeze([
+  HEALTH_ROUTE_SPEC,
+  Object.freeze({
+    id: 'config',
+    match: (pathname) => pathname === CONFIG_PATH,
+    methods: READONLY_METHODS,
+    allowHeader: ALLOWED_READONLY_METHODS_HEADER,
+    methodHint: 'GET or HEAD /api/config',
+    handle: (req, res, ctx) => {
+      if (req.method === HTTP_METHODS.HEAD) {
+        sendJsonHead(res, HTTP_STATUS_OK);
+      } else {
+        sendJson(res, HTTP_STATUS_OK, buildConfigPayload(ctx.cams));
+      }
+    },
+  }),
+  Object.freeze({
+    id: 'status',
+    match: (pathname) => pathname === STATUS_PATH,
+    methods: READONLY_METHODS,
+    allowHeader: ALLOWED_READONLY_METHODS_HEADER,
+    methodHint: 'GET or HEAD /api/status',
+    handle: (req, res, ctx) => {
+      const shuttingDown = Boolean(ctx.isShuttingDown && ctx.isShuttingDown());
+      const statusCode = shuttingDown ? HTTP_STATUS_SERVICE_UNAVAILABLE : HTTP_STATUS_OK;
+      if (req.method === HTTP_METHODS.HEAD) {
+        sendJsonHead(res, statusCode);
+      } else {
+        sendJson(res, statusCode, buildStatusPayload(ctx.cams, {shuttingDown}));
+      }
+    },
+  }),
+  Object.freeze({
+    id: 'wake',
+    match: isWakePathname,
+    methods: WAKE_METHODS,
+    allowHeader: ALLOWED_WAKE_METHODS_HEADER,
+    methodHint: 'POST or GET /api/wake/:cameras',
+    handle: (req, res, ctx) => handleWakeHttpRequest(req, res, ctx),
+  }),
+]);
 
 /**
  * Creates the HTTP request listener handling /healthz, /api/config, /api/status, and /api/wake/:cameras.
@@ -144,62 +247,19 @@ function createHttpRequestHandler(cams, hooks) {
         });
         return;
       }
-      const pathname = urlObj.pathname;
-      const isHead = req.method === 'HEAD';
-
-      if (isHealthPathname(pathname)) {
-        respondHealthCheck(req, res, isShuttingDown);
+      const matchedRoute = HTTP_ROUTE_SPECS.find((route) => route.match(urlObj.pathname));
+      if (!matchedRoute) {
+        sendJson(res, HTTP_STATUS_NOT_FOUND, {
+          ok: false,
+          error_code: ERROR_CODES.NOT_FOUND,
+          error: 'Not found',
+        });
         return;
       }
-
-      if ((req.method === 'GET' || isHead) && pathname === '/api/config') {
-        if (isHead) {
-          sendJsonHead(res, HTTP_STATUS_OK);
-        } else {
-          sendJson(res, HTTP_STATUS_OK, buildConfigPayload(cams));
-        }
+      if (!enforceRouteMethod(req, res, matchedRoute)) {
         return;
       }
-
-      if (pathname === '/api/status') {
-        if (req.method !== 'GET' && !isHead) {
-          res.setHeader('Allow', ALLOWED_READONLY_METHODS_HEADER);
-          sendJson(res, HTTP_STATUS_METHOD_NOT_ALLOWED, {
-            ok: false,
-            error_code: ERROR_CODES.METHOD_NOT_ALLOWED,
-            error: 'Method not allowed; use GET or HEAD /api/status',
-          });
-          return;
-        }
-        const shuttingDown = Boolean(isShuttingDown && isShuttingDown());
-        const statusCode = shuttingDown ? HTTP_STATUS_SERVICE_UNAVAILABLE : HTTP_STATUS_OK;
-        if (isHead) {
-          sendJsonHead(res, statusCode);
-        } else {
-          sendJson(res, statusCode, buildStatusPayload(cams, {shuttingDown}));
-        }
-        return;
-      }
-
-      if (pathname === '/api/wake' || pathname.startsWith('/api/wake/')) {
-        if (req.method !== 'POST' && req.method !== 'GET') {
-          res.setHeader('Allow', ALLOWED_WAKE_METHODS_HEADER);
-          sendJson(res, HTTP_STATUS_METHOD_NOT_ALLOWED, {
-            ok: false,
-            error_code: ERROR_CODES.METHOD_NOT_ALLOWED,
-            error: 'Method not allowed; use POST or GET /api/wake/:cameras',
-          });
-          return;
-        }
-        await handleWakeHttpRequest(req, res, {urlObj, cams, wakeCameraExternal, isShuttingDown});
-        return;
-      }
-
-      sendJson(res, HTTP_STATUS_NOT_FOUND, {
-        ok: false,
-        error_code: ERROR_CODES.NOT_FOUND,
-        error: 'Not found',
-      });
+      await matchedRoute.handle(req, res, {urlObj, cams, wakeCameraExternal, isShuttingDown});
     } catch (err) {
       log.error('bridge', 'HTTP request handler error: ' + formatErrorMessage(err, true));
       sendJson(res, HTTP_STATUS_INTERNAL_ERROR, {
@@ -212,7 +272,9 @@ function createHttpRequestHandler(cams, hooks) {
 
   return (req, res) => {
     if (isHealthPathname(extractFastPathname(req.url))) {
-      respondHealthCheck(req, res, isShuttingDown);
+      if (enforceRouteMethod(req, res, HEALTH_ROUTE_SPEC)) {
+        writeHealthResponse(req, res, isShuttingDown);
+      }
       return;
     }
     return handleAsyncRequest(req, res);
@@ -273,6 +335,7 @@ function stopHttpServer() {
 }
 
 module.exports = {
+  HTTP_ROUTE_SPECS,
   normalizeLookupKey,
   resolveTargetSelection,
   resolveTargetCameras,

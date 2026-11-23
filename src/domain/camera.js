@@ -39,8 +39,6 @@ const {SESSION_STATES} = require('./camera/states');
 const {API_WAKE_STATUSES, CAMERA_RUNTIME_STATUSES, CameraSummaries} = require('./camera/camera-summaries');
 const {COORD_DEFAULTS, CameraCoordinator} = require('./camera/camera-coordinator');
 
-const DOORBELL_SERIAL_PREFIX = 'T8214';
-
 /**
  * Represents a configured Eufy camera and its runtime stream, overlay, and telemetry state.
  */
@@ -52,6 +50,8 @@ class Camera {
    */
   constructor(rawCamCfg, cachedSnapshot = {frame: null, lastSeen: ''}, renderCardsFn = null) {
     const resolvedCfg = resolveCameraConfig(rawCamCfg);
+    /** @type {import('../config/camera-config').CameraCapabilities} */
+    this.capabilities = resolvedCfg.getCapabilities();
     /** @type {string} */
     this.serial = resolvedCfg.serial;
     /** @type {string} */
@@ -63,15 +63,11 @@ class Camera {
     this.station_serial = resolvedCfg.station_serial;
     /** @type {string} */
     this.rtsp_url = resolvedCfg.rtsp_url || '';
-    this.directRtsp = Boolean(this.rtsp_url);
 
     this.timers = resolvedCfg.timers;
     this.triggers = resolvedCfg.triggers;
     this.mode = this.timers.mode;
-    this.alwaysBackfill = Boolean(this.timers.alwaysBackfill);
-    this.backfillDownloads = Boolean(this.timers.backfillDownloads);
     this.priority = resolvedCfg.priority;
-    this.useRtsp = Boolean(this.timers.useRtsp);
     this.preserveAspect = resolvedCfg.preserveAspect;
     /** @type {boolean|string} */
     this.startupSnapshot = resolvedCfg.startupSnapshot;
@@ -217,8 +213,13 @@ class Camera {
   }
 
   /** @returns {boolean} */
-  isRtspEnabled() {
-    return Boolean(this.useRtsp);
+  usesEufyWs() {
+    return this.capabilities.usesEufyWs;
+  }
+
+  /** @returns {boolean} */
+  supportsRtspPull() {
+    return this.capabilities.supportsRtspPull;
   }
 
   /** @returns {boolean} */
@@ -679,7 +680,7 @@ class Camera {
 
   /** @returns {boolean} */
   isDoorbell() {
-    return Boolean(this.serial && this.serial.startsWith(DOORBELL_SERIAL_PREFIX));
+    return CameraConfig.isDoorbellSerial(this.serial);
   }
 
   /** @returns {boolean} */
@@ -834,7 +835,7 @@ class Camera {
 
   /** @returns {boolean} */
   shouldBackfillOnlyOnEvent() {
-    return Boolean(this.backfillDownloads && this.alwaysBackfill && !this.isActiveLiveSession());
+    return Boolean(this.capabilities.backfillOnlyOnEvent && !this.isActiveLiveSession());
   }
 
   /**
@@ -844,7 +845,7 @@ class Camera {
   shouldBackfillOnlyOnApiWake(now = Date.now()) {
     return this.shouldBackfillOnlyOnEvent()
       ? this.hasActiveHardwareTriggers(now) || this.hasPendingBackfill() || this.isBackfillPlayback()
-      : Boolean(this.backfillDownloads && this.isBackfillPlayback() && this.hasActiveHardwareTriggers(now));
+      : Boolean(this.capabilities.supportsBackfill && this.isBackfillPlayback() && this.hasActiveHardwareTriggers(now));
   }
 
   /** @returns {boolean} */
@@ -854,12 +855,12 @@ class Camera {
 
   /** @returns {boolean} */
   isRtspDirect() {
-    return this.directRtsp;
+    return !this.capabilities.usesEufyWs;
   }
 
   /** @returns {boolean} */
   supportsApiWake() {
-    return !this.directRtsp;
+    return this.capabilities.supportsApiWake;
   }
 
   /** @returns {boolean} */
@@ -1295,7 +1296,7 @@ class Camera {
    * @returns {boolean}
    */
   canAdoptExternalWake(now, guardMs = DEFAULT_UNSOLICITED_VIDEO_DELAY_MS) {
-    const allowed = !this.alwaysBackfill || this.canPiggybackExternalP2pInBackfill(now);
+    const allowed = !this.capabilities.backfillOnlyOnEvent || this.canPiggybackExternalP2pInBackfill(now);
     return !this.session.isActive() && allowed ? !this.isWithinPostSleepGuard(now, guardMs) : false;
   }
 
@@ -1600,7 +1601,7 @@ class Camera {
    * @returns {boolean}
    */
   isStationBackfillMember(stationKey, allCams = []) {
-    return !this.isRtspDirect() && this.resolveStationBackfillKey(allCams) === stationKey;
+    return this.usesEufyWs() && this.resolveStationBackfillKey(allCams) === stationKey;
   }
 
   /**
@@ -1608,7 +1609,7 @@ class Camera {
    * @returns {string[]}
    */
   static collectStationBackfillKeys(allCams = []) {
-    return [...new Set(allCams.filter((c) => !c.isRtspDirect()).map((c) => c.resolveStationBackfillKey(allCams)))];
+    return [...new Set(allCams.filter((c) => c.usesEufyWs()).map((c) => c.resolveStationBackfillKey(allCams)))];
   }
 
   /**
@@ -1985,7 +1986,7 @@ class Camera {
    */
   routeHardwareTriggerDuringBackfill(reason, evPriority, now = Date.now()) {
     return WakeAdapters.routeHardwareTriggerDuringBackfill(this, {
-      backfillDownloads: this.backfillDownloads,
+      backfillDownloads: this.capabilities.supportsBackfill,
       reason,
       evPriority,
       now,
@@ -2849,7 +2850,7 @@ class Camera {
 
   /** @returns {boolean} */
   hasBackfillDownloadsEnabled() {
-    return Boolean(this.backfillDownloads);
+    return this.capabilities.supportsBackfill;
   }
 
   /** @param {string} url - Candidate RTSP URL string. */
@@ -2899,7 +2900,7 @@ class Camera {
 
   /** @returns {boolean} */
   hasPowerConservationEnabled() {
-    return this.telemetry.hasPowerConservationEnabled();
+    return this.capabilities.supportsPowerSync;
   }
 
   /** @returns {string} */

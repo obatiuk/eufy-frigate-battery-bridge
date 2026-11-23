@@ -771,4 +771,84 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       global.fetch = origFetch;
     }
   });
+
+  it(
+    'evaluates classifyViewerAction through frozen VIEWER_BLOCKER_GUARDS so asked and ' + 'actionDesc never diverge',
+    () => {
+      // Verify R-07c unifies viewer wake classification onto an ordered frozen guard list so asked and actionDesc share
+      // one evaluation path across all blocker combinations, including active viewer sessions blocked by eco/motion.
+      const {VIEWER_BLOCKER_GUARDS} = require('../../src/services/go2rtc-viewers');
+
+      assert.equal(Array.isArray(VIEWER_BLOCKER_GUARDS), true);
+      assert.equal(Object.isFrozen(VIEWER_BLOCKER_GUARDS), true);
+      assert.equal(VIEWER_BLOCKER_GUARDS.length, 7);
+      for (const guard of VIEWER_BLOCKER_GUARDS) {
+        assert.equal(Object.isFrozen(guard), true);
+        assert.equal(typeof guard.id, 'string');
+        assert.equal(typeof guard.matches, 'function');
+        assert.equal(typeof guard.describe, 'function');
+      }
+
+      // Active viewing session blocked by eco or station P2P motion must report the actual blocker
+      // rather than joined-while-live.
+      assert.deepEqual(
+        classifyViewerAction({
+          camActive: true,
+          alreadyViewing: true,
+          isDashboardGrid: false,
+          blockedByOffline: false,
+          blockedByBackfill: false,
+          blockedByP2pMotion: false,
+          activeMotionCamName: '',
+          blockedByEco: true,
+          batteryPct: 14,
+          inCooldown: false,
+        }),
+        {asked: false, actionDesc: 'ignored, camera is in low-battery economy mode (14%)'}
+      );
+      assert.deepEqual(
+        classifyViewerAction({
+          camActive: true,
+          alreadyViewing: true,
+          isDashboardGrid: false,
+          blockedByOffline: false,
+          blockedByBackfill: false,
+          blockedByP2pMotion: true,
+          activeMotionCamName: 'porch',
+          blockedByEco: false,
+          batteryPct: 85,
+          inCooldown: false,
+        }),
+        {asked: false, actionDesc: 'ignored, porch is active with P2P motion/event'}
+      );
+
+      // Exhaustive truth-table check across all 2^8 = 256 non-direct viewer flag combinations
+      const flags = [
+        'camActive',
+        'alreadyViewing',
+        'isDashboardGrid',
+        'blockedByOffline',
+        'blockedByBackfill',
+        'blockedByP2pMotion',
+        'blockedByEco',
+        'inCooldown',
+      ];
+      for (let mask = 0; mask < 1 << flags.length; mask++) {
+        /** @type {Record<string, *>} */
+        const params = {offlineReason: 'offline', activeMotionCamName: 'other_cam', batteryPct: 15};
+        flags.forEach((flag, idx) => {
+          params[flag] = Boolean(mask & (1 << idx));
+        });
+        const res = classifyViewerAction(params);
+        const firstGuard = VIEWER_BLOCKER_GUARDS.find((g) => g.matches(params));
+        assert.equal(Object.isFrozen(res), true);
+        assert.equal(res.asked, !firstGuard);
+        if (firstGuard) {
+          assert.equal(res.actionDesc, firstGuard.describe(params));
+        } else {
+          assert.equal(res.actionDesc, params.camActive ? 'extending active live view' : 'waking the camera');
+        }
+      }
+    }
+  );
 });

@@ -485,10 +485,8 @@ function ensureCameraEncodersStarted(opts = {}) {
  */
 function needsInitialTelemetryRetry(cam) {
   return (
-    !cam.isRtspDirect() &&
-    (!cam.hasBatteryReading() ||
-      cam.hasServiceDisruption() ||
-      (cam.isRtspEnabled() && !cam.isDoorbell() && !cam.getRtspUrl()))
+    cam.usesEufyWs() &&
+    (!cam.hasBatteryReading() || cam.hasServiceDisruption() || (cam.supportsRtspPull() && !cam.getRtspUrl()))
   );
 }
 
@@ -564,7 +562,7 @@ async function handleVersionMessage(m) {
   for (const dev of devices) {
     if (dev && typeof dev === 'object' && dev.serialNumber) {
       const cam = bySerialRef.get(dev.serialNumber);
-      if (cam && !cam.isRtspDirect() && !cam.hasBatteryReading() && !cam.isDeviceOffline()) {
+      if (cam && cam.usesEufyWs() && !cam.hasBatteryReading() && !cam.isDeviceOffline()) {
         onApplyDevicePropertiesFn(cam, dev, true);
       }
     }
@@ -607,7 +605,7 @@ function connectWs() {
     return;
   }
   ensureCameraEncodersStarted({rtspDirectOnly: true});
-  if (!cfg.eufy_security_ws_url || (camsRef.length > 0 && camsRef.every((c) => c.isRtspDirect()))) {
+  if (!cfg.eufy_security_ws_url || (camsRef.length > 0 && !camsRef.some((c) => c.usesEufyWs()))) {
     log.info('bridge', 'skipping eufy-security-ws connection (all cameras specify direct rtsp_url)');
     markInitialTelemetryLoaded();
     return;

@@ -29,6 +29,19 @@ const EPOCH_MS_THRESHOLD = 100000000000;
 const NUMERIC_TIMESTAMP_REGEX = /^\d+(?:\.\d+)?$/;
 const STORAGE_PATH_TIMESTAMP_REGEX = /(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/;
 const CROP_LOCAL_PATH_REGEX = /^(.*\/(\d{14}))\/[^/]+$/;
+const PATH_SEPARATOR = '/';
+const ZXVIDEO_EXTENSION = '.zxvideo';
+
+/**
+ * Frozen key-alias lookup tuples across HomeBase local database query schemas.
+ */
+const RECORD_KEY_SPECS = Object.freeze({
+  DEVICE_SN: Object.freeze(['device_sn', 'deviceSN', 'deviceSerial', 'serialNumber']),
+  STORAGE_PATH: Object.freeze(['storage_path', 'storagePath', 'local_path', 'localPath']),
+  CROP_PATH: Object.freeze(['crop_local_path', 'cropLocalPath', 'thumb_path']),
+  CIPHER_ID: Object.freeze(['cipher_id', 'cipherId']),
+  START_TIME: Object.freeze(['start_time', 'startTime', 'create_time', 'createTime']),
+});
 
 /**
  * Enumerates the finite states of a BackfillJob lifecycle from initial trigger to completion or expiry.
@@ -151,6 +164,66 @@ function parseClipTimestampMs(startVal, storagePath) {
 }
 
 /**
+ * Unwraps an inner `record` dictionary when present on a HomeBase database row, or returns null.
+ *
+ * @param {*} item - Raw row from station database query response.
+ * @returns {Record<string, *>|null}
+ */
+function unwrapDatabaseRecord(item) {
+  if (!item || typeof item !== 'object') {
+    return null;
+  }
+  return item.record && typeof item.record === 'object' ? item.record : item;
+}
+
+/**
+ * Returns the first truthy property value across `keys` on `record`, or `''` when none match.
+ *
+ * @param {Record<string, *>} record - Unwrapped HomeBase database record.
+ * @param {ReadonlyArray<string>} keys - Ordered candidate property names.
+ * @returns {*}
+ */
+function pickFirstTruthyValue(record, keys) {
+  for (const key of keys) {
+    if (record[key]) {
+      return record[key];
+    }
+  }
+  return '';
+}
+
+/**
+ * Returns `Number(record[key])` for the first defined non-null key in `keys`, or `fallback`.
+ *
+ * @param {Record<string, *>} record - Unwrapped HomeBase database record.
+ * @param {ReadonlyArray<string>} keys - Ordered candidate property names.
+ * @param {number} [fallback=0] - Fallback numeric value.
+ * @returns {number}
+ */
+function pickFirstDefinedNumber(record, keys, fallback = 0) {
+  for (const key of keys) {
+    if (record[key] !== undefined && record[key] !== null) {
+      return Number(record[key]);
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Synthesizes a `.zxvideo` path from a `crop_local_path` / `thumb_path` directory when `storage_path` is omitted.
+ *
+ * @param {*} cropPath - Candidate thumbnail path on the record.
+ * @returns {string}
+ */
+function synthesizeStoragePathFromCrop(cropPath) {
+  if (!cropPath) {
+    return '';
+  }
+  const match = CROP_LOCAL_PATH_REGEX.exec(String(cropPath));
+  return match ? match[1] + PATH_SEPARATOR + match[2] + ZXVIDEO_EXTENSION : '';
+}
+
+/**
  * Extracts a normalized clip candidate { devSn, storagePath, cipherId, clipMs } from a raw
  * HomeBase database query row, or returns null if the row is incomplete.
  *
@@ -158,30 +231,23 @@ function parseClipTimestampMs(startVal, storagePath) {
  * @returns {{ devSn: string, storagePath: string, cipherId: number, clipMs: number }|null}
  */
 function extractDatabaseRecordCandidate(item) {
-  if (!item || typeof item !== 'object') {
+  const rec = unwrapDatabaseRecord(item);
+  if (!rec) {
     return null;
   }
-  const rec = item.record && typeof item.record === 'object' ? item.record : item;
-  const devSn = rec.device_sn || rec.deviceSN || rec.deviceSerial || rec.serialNumber || '';
+  const devSn = String(pickFirstTruthyValue(rec, RECORD_KEY_SPECS.DEVICE_SN));
   if (!devSn) {
     return null;
   }
-
-  let storagePath = rec.storage_path || rec.storagePath || rec.local_path || rec.localPath || '';
-  const cropPath = rec.crop_local_path || rec.cropLocalPath || rec.thumb_path || '';
-  if (!storagePath && cropPath) {
-    const m = CROP_LOCAL_PATH_REGEX.exec(String(cropPath));
-    if (m) {
-      storagePath = m[1] + '/' + m[2] + '.zxvideo';
-    }
-  }
+  const storagePath =
+    String(pickFirstTruthyValue(rec, RECORD_KEY_SPECS.STORAGE_PATH)) ||
+    synthesizeStoragePathFromCrop(pickFirstTruthyValue(rec, RECORD_KEY_SPECS.CROP_PATH));
   if (!storagePath) {
     return null;
   }
-
-  const cipherId = Number(rec.cipher_id ?? rec.cipherId ?? 0);
-  const startStr = rec.start_time || rec.startTime || rec.create_time || rec.createTime || '';
-  const clipMs = parseClipTimestampMs(startStr, storagePath);
+  const cipherId = pickFirstDefinedNumber(rec, RECORD_KEY_SPECS.CIPHER_ID, 0);
+  const startVal = pickFirstTruthyValue(rec, RECORD_KEY_SPECS.START_TIME);
+  const clipMs = parseClipTimestampMs(startVal, storagePath);
 
   return Object.freeze({devSn, storagePath, cipherId, clipMs});
 }
@@ -890,6 +956,7 @@ module.exports = {
   BACKFILL_MAX_QUERY_ATTEMPTS,
   BACKFILL_POST_CLEAR_SETTLE_MS,
   BACKFILL_RECORDING_WAIT_CAP_MS,
+  RECORD_KEY_SPECS,
   BackfillJob,
   extractDatabaseRecordCandidate,
   formatBackfillQueryDateRange,

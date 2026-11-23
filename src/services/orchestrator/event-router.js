@@ -713,7 +713,7 @@ function onEvent(eventPayload) {
   const e = eventPayload;
   if (e.event === 'device added' && e.device && e.device.serialNumber) {
     const cam = findCameraBySerial(e.device.serialNumber);
-    if (cam && !cam.isRtspDirect()) {
+    if (cam && cam.usesEufyWs()) {
       applyDeviceProperties(cam, e.device);
     }
     return;
@@ -731,7 +731,7 @@ function onEvent(eventPayload) {
   }
 
   const cam = findCameraBySerial(String(e.serialNumber || ''));
-  if (!cam || cam.isRtspDirect()) {
+  if (!cam || !cam.usesEufyWs()) {
     return;
   }
 

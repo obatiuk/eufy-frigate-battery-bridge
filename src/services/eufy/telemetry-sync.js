@@ -542,7 +542,7 @@ function applyDeviceProperties(cam, props, options) {
   }
   const {allowCardRebuild, fullSync} = resolveApplyDeviceOptions(cam, options);
 
-  if (fullSync) {
+  if (fullSync && cam.hasPowerConservationEnabled()) {
     checkHardwareRecordingSettings(cam, props);
   }
   if (fullSync || 'stationSerialNumber' in props || 'rtspStreamUrl' in props || 'rtspStream' in props) {
@@ -647,7 +647,7 @@ async function runTelemetryFetchPass(forceRefresh) {
   if (!isWsReady()) {
     return;
   }
-  const eufyCams = getCams().filter((c) => !c.isRtspDirect());
+  const eufyCams = getCams().filter((c) => c.usesEufyWs());
   const refreshNow = Date.now();
   const shouldRefreshHomeBase = shouldPollRefreshHomeBase(eufyCams, forceRefresh, refreshNow);
   const onOnlineResume = getOnlineResumeCallback();

@@ -4,7 +4,8 @@ Read when: changing `src/config/*`, `deploy/config.*.yaml`, camera modes, timers
 Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-05`, `AT-10`, `AT-12`, `AT-19`), [README.md](../README.md) configuration
 reference, [config.schema.json](../deploy/config.schema.json).
 Sync targets when adding, renaming, or changing any option default or bound: `src/config/` (`constants.js`,
-`BridgeConfigBuilder`, and `resolveCameraConfig()`), [config.schema.json](../deploy/config.schema.json),
+`BridgeConfigBuilder`, `CameraConfigBuilder`, and `resolveCameraConfig()`),
+[config.schema.json](../deploy/config.schema.json),
 [config.example.minimal.yaml](../deploy/config.example.minimal.yaml),
 [config.example.full.yaml](../deploy/config.example.full.yaml), and the configuration tables in
 [README.md](../README.md) (`test/config/config.test.js` enforces schema default parity).
@@ -19,8 +20,12 @@ one pass via `validateConfig()`. External service
 endpoints (`EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and container runtime settings (`BRIDGE_LOG_LEVEL`,
 `BRIDGE_HTTP_PORT`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`, `BRIDGE_HWACCEL_DEVICE`, `BRIDGE_VERSION`, `BRIDGE_COMMIT`)
 are resolved exclusively from environment variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Each
-camera in `cameras[]` normalizes its identity via `CameraConfig.normalizeIdentity()` (`name` defaults to `serial` when
-omitted) and resolves its operating mode via `resolveCameraMode(camConfig)`:
+camera in `cameras[]` runs through `CameraConfigBuilder.fromRaw(rawCam, bridgeDefaults)` (via `resolveCameraConfig()`),
+which normalizes its identity via `CameraConfig.normalizeIdentity()` (`name` defaults to `serial` when omitted),
+resolves its operating mode via `resolveCameraMode(camConfig)` alongside ordered timer, trigger, card, telemetry, and
+hardware recording stages, emits deduplicated ignored-option warnings, and stamps an immutable `CameraCapabilities`
+trait object (`usesEufyWs`, `supportsApiWake`, `supportsBackfill`, `backfillOnlyOnEvent`, `supportsRtspPull`,
+`supportsPowerSync`, `supportsTelemetry`) via `resolveCameraCapabilities()` onto the frozen `CameraConfig`:
 
 - `"auto"` (default): Uses HomeBase native `RTSP` (`rtspStreamUrl`) when supported by the camera (unless `use_rtsp:
 false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or uses live `P2P` otherwise, with
@@ -117,8 +122,8 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
   boundaries (`AT-11`, `AT-12`).
 - `track_stuck_spotlight` (experimental, default `false` globally and per-camera): Controls whether the `500ms`
   housekeeping watchdog and idle `wifiRssi` recovery turn off a camera spotlight (`light: false`) left on past `130s`
-  while `IDLE` with no active triggers or pending `BackfillJob`. Disabled by default while the detection heuristic is
-  refined.
+  while `IDLE` with no active triggers or pending `BackfillJob`. Disabled by default because Eufy telemetry does not
+  distinguish manual or scheduled spotlight toggles.
 - `trigger_events` (global and per-camera): Filters incoming Eufy trigger events locally without writing any camera
   `motionDetection*` properties; `Telemetry` inspects reported Eufy Motion Detection toggles read-only and logs a
   deduplicated `WARN` when `motionDetection` is `false` or active `trigger_events` categories are disabled in the Eufy

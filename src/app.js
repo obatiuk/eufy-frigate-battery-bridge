@@ -107,7 +107,7 @@ async function initCameras(cams) {
   cfg.cameras.forEach((rawCam, index) => {
     cams.push(new Camera(rawCam, snapshots[index], renderCameraCards));
   });
-  const bySerial = new Map(cams.filter((cam) => !cam.isRtspDirect()).map((cam) => [cam.getSerial(), cam]));
+  const bySerial = new Map(cams.filter((cam) => cam.usesEufyWs()).map((cam) => [cam.getSerial(), cam]));
   return {bySerial, snapshots};
 }
 
@@ -153,7 +153,7 @@ function wireServices(cams, bySerial) {
  * @param {Camera[]} cams - Active camera collection.
  */
 function handleSigUsr1BackfillTest(cams) {
-  const eufyCams = cams.filter((cam) => !cam.isRtspDirect());
+  const eufyCams = cams.filter((cam) => cam.usesEufyWs());
   const targetCam = eufyCams.find((cam) => !cam.isRtspCapable()) || eufyCams[eufyCams.length - 1];
   if (!targetCam) {
     return;
@@ -283,7 +283,7 @@ function handleUncaughtException(cams, err) {
  * @returns {Camera|null} Selected target camera, or null when no Eufy camera is configured.
  */
 function handleSigUsr2SyntheticEventTest(cams) {
-  const targetCam = Array.isArray(cams) ? cams.find((cam) => cam && !cam.isRtspDirect()) : undefined;
+  const targetCam = Array.isArray(cams) ? cams.find((cam) => cam && cam.usesEufyWs()) : undefined;
   if (!targetCam) {
     return null;
   }

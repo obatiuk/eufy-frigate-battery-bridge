@@ -123,11 +123,13 @@ class CameraCoordinator {
     this.explicitSerial = String(resolvedCfg.explicitSerial || '');
     this.title = resolvedCfg.title;
     this.stationFallback = resolvedCfg.station_serial || '';
-    this.directRtsp = Boolean(resolvedCfg.rtsp_url);
+    /** @type {import('../../config/camera-config').CameraCapabilities} */
+    this.capabilities = resolvedCfg.getCapabilities();
+    this.directRtsp = !this.capabilities.usesEufyWs;
     this.timers = resolvedCfg.timers;
     this.mode = this.timers.mode;
-    this.alwaysBackfill = Boolean(this.timers.alwaysBackfill);
-    this.backfillDownloads = Boolean(this.timers.backfillDownloads);
+    this.alwaysBackfill = this.capabilities.backfillOnlyOnEvent;
+    this.backfillDownloads = this.capabilities.supportsBackfill;
     this.priority = resolvedCfg.priority;
     this.preserveAspect = Boolean(resolvedCfg.preserveAspect);
     this.useRtsp = Boolean(this.timers.useRtsp);
@@ -138,14 +140,15 @@ class CameraCoordinator {
     this.rtspUrl = resolvedCfg.rtsp_url || '';
     this.rtspSupported = Boolean(
       this.directRtsp ||
-      (!this.doorbell && (this.mode === CAMERA_MODES.RTSP || resolvedCfg.use_rtsp === true || spec.explicitUseRtsp))
+      (this.capabilities.supportsRtspPull &&
+        (this.mode === CAMERA_MODES.RTSP || resolvedCfg.use_rtsp === true || spec.explicitUseRtsp))
     );
     this.rtspEnabledChecked = false;
     this.propertySyncEpoch = 0;
     this.unexpectedRtspActive = false;
-    this.needsStartupSnapshot = this.directRtsp
-      ? false
-      : shouldProbeStartupSnapshot(spec.card.getSleepScreen(), resolvedCfg.startupSnapshot, spec.initialSnapshot);
+    this.needsStartupSnapshot = this.capabilities.usesEufyWs
+      ? shouldProbeStartupSnapshot(spec.card.getSleepScreen(), resolvedCfg.startupSnapshot, spec.initialSnapshot)
+      : false;
     this.isStartupProbe = false;
     this.eventPriority = 0;
     this.eventActive = false;
@@ -331,7 +334,7 @@ class CameraCoordinator {
   /** @returns {boolean} */
   isRtspCapable() {
     const mode = this.session.getMode();
-    return Boolean(!this.doorbell && this.useRtsp && (this.rtspUrl || this.rtspSupported))
+    return Boolean(this.capabilities.supportsRtspPull && (this.rtspUrl || this.rtspSupported))
       ? mode !== STREAM_MODES.P2P && mode !== STREAM_MODES.DOWNLOAD
       : false;
   }
@@ -418,14 +421,12 @@ class CameraCoordinator {
       explicitSerial: this.explicitSerial,
       displayTitle: this.getDisplayTitle(),
       stationSerial: this.stationSerial,
-      directRtsp: this.directRtsp,
+      capabilities: this.capabilities,
       mode: this.mode,
       priority: this.priority,
       useRtsp: this.useRtsp,
       rtspCapable: this.isRtspCapable(),
       maskedRtspUrl: maskSecrets(this.rtspUrl || ''),
-      alwaysBackfill: this.alwaysBackfill,
-      backfillDownloads: this.backfillDownloads,
       baseHoldMs: this.getBaseHoldMs(),
       configuredEventSecs: this.getConfiguredEventSecs(),
       endEarly: this.shouldLetEufyDecideEnd(),
@@ -457,7 +458,7 @@ class CameraCoordinator {
         explicitSerial: this.explicitSerial,
         displayTitle: this.getDisplayTitle(),
         stationSerial: this.stationSerial,
-        directRtsp: this.directRtsp,
+        capabilities: this.capabilities,
         mode: this.mode,
         useRtsp: this.useRtsp,
         rtspCapable: this.isRtspCapable(),
@@ -496,7 +497,7 @@ class CameraCoordinator {
         streamingLive: flags.streamingLive,
         waitingForSlotOrBackfill: flags.waiting,
         activeTriggers: flags.activeTriggers,
-        rtspEnabledFlag: Boolean(this.useRtsp && (this.rtspUrl || this.rtspSupported)),
+        rtspEnabledFlag: Boolean(this.capabilities.supportsRtspPull && (this.rtspUrl || this.rtspSupported)),
         sessionLifecycle: this.sessionLifecycle,
         session: this.session,
         frames: this.frames,
@@ -598,10 +599,10 @@ class CameraCoordinator {
       this.rtspSupported = true;
     }
     if (
-      this.useRtsp &&
+      this.capabilities.supportsRtspPull &&
+      this.capabilities.usesEufyWs &&
       rtspUrlProp &&
       typeof rtspUrlProp === 'string' &&
-      !this.directRtsp &&
       this.rtspUrl !== rtspUrlProp
     ) {
       this.rtspUrl = rtspUrlProp;
@@ -619,7 +620,9 @@ class CameraCoordinator {
    */
   shouldEnableRtspProperty(rtspStreamProp) {
     const supported = Boolean(this.rtspUrl || this.rtspSupported || typeof rtspStreamProp === 'boolean');
-    return Boolean(!this.doorbell && this.useRtsp && supported && !this.rtspEnabledChecked && rtspStreamProp === false);
+    return Boolean(
+      this.capabilities.supportsRtspPull && supported && !this.rtspEnabledChecked && rtspStreamProp === false
+    );
   }
 
   /**
@@ -630,7 +633,10 @@ class CameraCoordinator {
    */
   shouldDisableRtspProperty(rtspStreamProp) {
     return Boolean(
-      !this.directRtsp && (!this.useRtsp || this.doorbell) && !this.rtspEnabledChecked && rtspStreamProp === true
+      this.capabilities.usesEufyWs &&
+      !this.capabilities.supportsRtspPull &&
+      !this.rtspEnabledChecked &&
+      rtspStreamProp === true
     );
   }
 
@@ -647,11 +653,13 @@ class CameraCoordinator {
       this.session.isBackfillPlayback() ||
       this.session.isCurrent(sid, STREAM_MODES.RTSP) ||
       (isP2p && this.session.hasGotVideo()) ||
-      (this.useRtsp && !this.doorbell && !isP2p)
+      (this.capabilities.supportsRtspPull && !isP2p)
     ) {
       return Object.freeze({shouldStopRtsp: false, shouldDisableRtspProp: false, shouldRestartP2p: false});
     }
-    const shouldDisableRtspProp = Boolean(!this.directRtsp && (!this.useRtsp || !this.rtspUrl || this.doorbell));
+    const shouldDisableRtspProp = Boolean(
+      this.capabilities.usesEufyWs && (!this.capabilities.supportsRtspPull || !this.rtspUrl)
+    );
     const shouldRestartP2p = Boolean(isP2p && !this.session.hasGotVideo());
     return Object.freeze({shouldStopRtsp: true, shouldDisableRtspProp, shouldRestartP2p});
   }
@@ -1772,6 +1780,7 @@ class CameraCoordinator {
    * @returns {Record<string, *>}
    */
   static createCameraModels(resolvedCfg, cachedSnapshot, opts) {
+    const caps = resolvedCfg.getCapabilities();
     const card = new StatusCard(resolvedCfg);
     const telemetry = new Telemetry(resolvedCfg, cachedSnapshot.lastSeen, resolvedCfg.timers);
     const radioGuard = new IdleRadioGuard({trackStuckSpotlight: resolvedCfg.trackStuckSpotlight});
@@ -1779,8 +1788,8 @@ class CameraCoordinator {
       name: resolvedCfg.name,
       priority: resolvedCfg.priority,
       holdMs: resolvedCfg.timers.holdMs,
-      alwaysBackfill: Boolean(resolvedCfg.timers.alwaysBackfill),
-      backfillDownloads: Boolean(resolvedCfg.timers.backfillDownloads),
+      alwaysBackfill: caps.backfillOnlyOnEvent,
+      backfillDownloads: caps.supportsBackfill,
     });
     const hardwareTriggers = new HardwareTriggerLedger();
     const fsmLoggers = createFsmTransitionLoggers(log, opts.camScope, resolvedCfg.name);
@@ -1788,7 +1797,7 @@ class CameraCoordinator {
     /** @type {CameraCoordinator|null} */
     let coordinator = null;
     const session = new StreamSession({
-      directRtsp: Boolean(resolvedCfg.rtsp_url),
+      directRtsp: !caps.usesEufyWs,
       timers: resolvedCfg.timers,
       shouldLetEufyDecideEnd: () => (coordinator ? coordinator.shouldLetEufyDecideEnd() : true),
       ...fsmLoggers.decoderCallbacks,

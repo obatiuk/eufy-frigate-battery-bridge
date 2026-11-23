@@ -653,4 +653,49 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     assert.equal(job.getState(), 'downloading');
     assert.equal(job.hasMatchedClips(), false);
   });
+
+  it('resolves all HomeBase record key-alias tuples and nested record wrappers via frozen RECORD_KEY_SPECS', () => {
+    // Verify R-07c extracts frozen key-alias tuples for HomeBase database rows and preserves every alias fallback.
+    const {RECORD_KEY_SPECS} = require('../../src/domain/backfill-job');
+
+    assert.equal(typeof RECORD_KEY_SPECS, 'object');
+    assert.equal(Object.isFrozen(RECORD_KEY_SPECS), true);
+    assert.deepEqual(RECORD_KEY_SPECS, {
+      DEVICE_SN: ['device_sn', 'deviceSN', 'deviceSerial', 'serialNumber'],
+      STORAGE_PATH: ['storage_path', 'storagePath', 'local_path', 'localPath'],
+      CROP_PATH: ['crop_local_path', 'cropLocalPath', 'thumb_path'],
+      CIPHER_ID: ['cipher_id', 'cipherId'],
+      START_TIME: ['start_time', 'startTime', 'create_time', 'createTime'],
+    });
+    for (const tuple of Object.values(RECORD_KEY_SPECS)) {
+      assert.equal(Object.isFrozen(tuple), true);
+    }
+
+    const nestedLocal = extractDatabaseRecordCandidate({
+      record: {
+        deviceSerial: 'SN0000000520',
+        localPath: '/media/mmcblk0p1/video/20261105200709.zxvideo',
+        cipherId: 12,
+        createTime: '2026-11-05T20:07:09Z',
+      },
+    });
+    assert.deepEqual(nestedLocal, {
+      devSn: 'SN0000000520',
+      storagePath: '/media/mmcblk0p1/video/20261105200709.zxvideo',
+      cipherId: 12,
+      clipMs: Date.parse('2026-11-05T20:07:09Z'),
+    });
+
+    const thumbSynth = extractDatabaseRecordCandidate({
+      deviceSN: 'SN0000000521',
+      thumb_path: '/zx/hdd_data0/Camera01/202611/20261105211500/thumb.jpg',
+      startTime: '2026-11-05T21:15:00Z',
+    });
+    assert.deepEqual(thumbSynth, {
+      devSn: 'SN0000000521',
+      storagePath: '/zx/hdd_data0/Camera01/202611/20261105211500/20261105211500.zxvideo',
+      cipherId: 0,
+      clipMs: Date.parse('2026-11-05T21:15:00Z'),
+    });
+  });
 });

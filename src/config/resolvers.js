@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Event priority scoring, card/sleep normalizers, mode-aware camera timer and Power Manager
- * resolvers, ignored-option startup warnings, and resolveCameraConfig.
+ * resolvers, and ignored-option startup warnings.
  */
 'use strict';
 
@@ -21,9 +21,6 @@ const {
   HWACCEL_MODES,
   TRIGGER_EVENT_ALIASES,
   DEFAULT_TRIGGER_EVENTS,
-  MIN_CAMERA_PRIORITY,
-  MAX_CAMERA_PRIORITY,
-  DEFAULT_CAMERA_PRIORITY,
   DEFAULT_EVENT_PRIORITY,
   EVENT_PRIORITIES,
   MIN_LIVE_FPS,
@@ -32,7 +29,6 @@ const {
   MIN_IDLE_FPS,
   MAX_IDLE_FPS,
   DEFAULT_IDLE_FPS,
-  DEFAULT_TRACK_STUCK_SPOTLIGHT,
   MIN_CRITICAL_BAT_THRESHOLD_PCT,
   MAX_CRITICAL_BAT_THRESHOLD_PCT,
   DEFAULT_CRITICAL_BAT_THRESHOLD_PCT,
@@ -71,7 +67,7 @@ const {
   DEFAULT_RETRIGGER_INTERVAL_SECS,
   clampNum,
 } = require('./constants');
-const {stripRtspUrlFragment, hasDirectRtspUrl, CameraConfig} = require('./camera-config');
+const {hasDirectRtspUrl, CameraConfig} = require('./camera-config');
 const {readEnvString} = require('./env');
 
 const ASCII_WORD_CHAR_REGEX = /[a-z0-9]/;
@@ -101,6 +97,19 @@ function bindActiveConfigDefaults(defaults) {
   activeRawCfg = defaults.rawCfg;
   activeBuiltCfg = defaults.builtCfg;
   activeTriggers = defaults.triggers;
+}
+
+/**
+ * Returns the active loaded raw config, built frozen config, and default trigger set.
+ *
+ * @returns {Readonly<{ rawCfg: Record<string, *>, builtCfg: Record<string, *>, triggers: Set<string>|null }>}
+ */
+function getActiveConfigDefaults() {
+  return Object.freeze({
+    rawCfg: activeRawCfg,
+    builtCfg: activeBuiltCfg,
+    triggers: activeTriggers,
+  });
 }
 
 /**
@@ -399,7 +408,10 @@ function resolveTelemetryConfig(camConfig = {}, baseCfg = activeRawCfg) {
   if (camConfig && camConfig.telemetryConfig && Object.isFrozen(camConfig.telemetryConfig)) {
     return camConfig.telemetryConfig;
   }
-  if (hasDirectRtspUrl(camConfig)) {
+  const telUnsupported =
+    Boolean(camConfig && camConfig.capabilities && !camConfig.capabilities.supportsTelemetry) ||
+    hasDirectRtspUrl(camConfig);
+  if (telUnsupported) {
     return Object.freeze({
       enabled: false,
       battery: false,
@@ -1036,6 +1048,12 @@ const CUSTOM_POWER_CLIP_KEYS = Object.freeze([
 const CARD_NONE_IGNORED_KEYS = Object.freeze(['card_position', 'card_show_on_live', 'telemetry']);
 const TELEMETRY_SUB_KEYS = Object.freeze(['battery', 'power_source', 'wifi', 'rssi', 'temperature', 'last_seen']);
 const MINIMAL_IGNORED_TELEMETRY_KEYS = Object.freeze(['temperature', 'last_seen']);
+const CAMERA_RULE_STAGES = Object.freeze({
+  MODE: 'mode',
+  CARD: 'card',
+});
+const IGNORING_PREFIX = 'ignoring ';
+const KEY_JOIN_SEP = ', ';
 
 /**
  * Returns true when a custom Power Manager clip key is explicitly set and ignored because `power_mode !== "custom"`.
@@ -1052,40 +1070,6 @@ function isIgnoredCustomPowerKey(key, rawCam, mode) {
 }
 
 /**
- * Logs startup warnings when custom-only `power_mode`, integer `streaming_quality`, or `recording_*` clip keys
- * are configured on a camera where they do not apply.
- *
- * @param {Record<string, *>} rawCam - Original un-normalized camera configuration object.
- * @param {{ timers: ReturnType<typeof resolveCameraTimers>, scope: string }} ctx - Resolved timers and scope.
- * @param {Record<string, *>} baseCfg - Global configuration object.
- */
-function warnIgnoredPowerAndQualityOptions(rawCam, {timers, scope}, baseCfg) {
-  if (rawCam.power_mode === POWER_MODES.CUSTOM && timers.mode !== CAMERA_MODES.CUSTOM) {
-    log.warn(
-      scope,
-      'ignoring power_mode="custom" in mode="' + timers.mode + '" (power_mode="custom" only applies in mode="custom")'
-    );
-  }
-  if (typeof rawCam.streaming_quality === 'number' && timers.mode !== CAMERA_MODES.CUSTOM) {
-    log.warn(
-      scope,
-      'ignoring streaming_quality=' +
-        rawCam.streaming_quality +
-        ' in mode="' +
-        timers.mode +
-        '" (integer streaming_quality only applies in mode="custom")'
-    );
-  }
-  const effectivePowerMode = resolveEffectivePowerMode(rawCam, baseCfg, timers.mode);
-  if (effectivePowerMode !== POWER_MODES.CUSTOM) {
-    const ignoredPower = CUSTOM_POWER_CLIP_KEYS.filter((key) => isIgnoredCustomPowerKey(key, rawCam, timers.mode));
-    if (ignoredPower.length > 0) {
-      log.warn(scope, 'ignoring ' + ignoredPower.join(', ') + ' because power_mode="' + effectivePowerMode + '"');
-    }
-  }
-}
-
-/**
  * Returns true when a card/telemetry key is explicitly set and ignored under card_theme="none".
  *
  * @param {string} key - Candidate card configuration key.
@@ -1094,7 +1078,7 @@ function warnIgnoredPowerAndQualityOptions(rawCam, {timers, scope}, baseCfg) {
  * @returns {boolean}
  */
 function isIgnoredCardNoneKey(key, node, isDirectRtsp) {
-  return node[key] !== undefined && !(isDirectRtsp && key === 'telemetry');
+  return node[key] !== undefined ? !(isDirectRtsp && key === 'telemetry') : false;
 }
 
 /**
@@ -1126,8 +1110,276 @@ function hasExplicitSnapshotSleepScreen(cam) {
  * @returns {boolean}
  */
 function isCustomModeEufyCamera(cam) {
+  if (CameraConfig.isResolved(cam)) {
+    const resolved = /** @type {CameraConfig} */ (cam);
+    return Boolean(resolved.getCapabilities().usesEufyWs && resolved.mode === CAMERA_MODES.CUSTOM);
+  }
   return Boolean(cam && !hasDirectRtspUrl(cam) && resolveCameraMode(cam) === CAMERA_MODES.CUSTOM);
 }
+
+/**
+ * Declarative per-camera ignored-option warning rules evaluated across mode and card stages.
+ *
+ * @type {ReadonlyArray<Readonly<{
+ *   id: string,
+ *   stage: 'mode'|'card',
+ *   when: (ctx: Record<string, *>) => boolean,
+ *   collectKeys?: (ctx: Record<string, *>) => string[],
+ *   formatReason: (ctx: Record<string, *>) => string
+ * }>>}
+ */
+const IGNORED_CAMERA_OPTION_RULES = Object.freeze([
+  Object.freeze({
+    id: 'rtsp_direct_camera_keys',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) => Boolean(ctx.timers.rtspDirect),
+    collectKeys: (ctx) => RTSP_DIRECT_IGNORED_CAMERA_KEYS.filter((key) => ctx.rawCam[key] !== undefined),
+    formatReason: () => 'when rtsp_url is set (direct RTSP streams continuously without Eufy WS or session timeouts)',
+  }),
+  Object.freeze({
+    id: 'backfill_only_outside_custom',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) =>
+      Boolean(
+        !ctx.timers.rtspDirect && ctx.rawCam.backfill_only !== undefined && ctx.timers.mode !== CAMERA_MODES.CUSTOM
+      ),
+    formatReason: (ctx) =>
+      'backfill_only=' +
+      ctx.rawCam.backfill_only +
+      ' in mode="' +
+      ctx.timers.mode +
+      '" (backfill_only only applies in mode="custom")',
+  }),
+  Object.freeze({
+    id: 'use_rtsp_overridden_by_mode',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) =>
+      Boolean(
+        !ctx.timers.rtspDirect &&
+        ctx.rawCam.use_rtsp !== undefined &&
+        (ctx.timers.mode === CAMERA_MODES.RTSP || ctx.timers.mode === CAMERA_MODES.P2P) &&
+        Boolean(ctx.rawCam.use_rtsp) !== ctx.timers.useRtsp
+      ),
+    formatReason: (ctx) => 'use_rtsp=' + ctx.rawCam.use_rtsp + ' in mode="' + ctx.timers.mode + '"',
+  }),
+  Object.freeze({
+    id: 'idle_timeout_in_backfill_only',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) =>
+      Boolean(
+        !ctx.timers.rtspDirect &&
+        ctx.rawCam.idle_timeout_secs !== undefined &&
+        Number(ctx.rawCam.idle_timeout_secs) > 0 &&
+        ctx.timers.alwaysBackfill
+      ),
+    formatReason: (ctx) =>
+      'idle_timeout_secs=' +
+      ctx.rawCam.idle_timeout_secs +
+      ' in backfill-only mode (motion events replay clips instead of starting live streams)',
+  }),
+  Object.freeze({
+    id: 'custom_power_mode_outside_custom',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) =>
+      Boolean(
+        !ctx.timers.rtspDirect &&
+        ctx.rawCam.power_mode === POWER_MODES.CUSTOM &&
+        ctx.timers.mode !== CAMERA_MODES.CUSTOM
+      ),
+    formatReason: (ctx) =>
+      'power_mode="custom" in mode="' + ctx.timers.mode + '" (power_mode="custom" only applies in mode="custom")',
+  }),
+  Object.freeze({
+    id: 'integer_streaming_quality_outside_custom',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) =>
+      Boolean(
+        !ctx.timers.rtspDirect &&
+        typeof ctx.rawCam.streaming_quality === 'number' &&
+        ctx.timers.mode !== CAMERA_MODES.CUSTOM
+      ),
+    formatReason: (ctx) =>
+      'streaming_quality=' +
+      ctx.rawCam.streaming_quality +
+      ' in mode="' +
+      ctx.timers.mode +
+      '" (integer streaming_quality only applies in mode="custom")',
+  }),
+  Object.freeze({
+    id: 'custom_power_clip_keys',
+    stage: CAMERA_RULE_STAGES.MODE,
+    when: (ctx) => Boolean(!ctx.timers.rtspDirect && ctx.effectivePowerMode !== POWER_MODES.CUSTOM),
+    collectKeys: (ctx) =>
+      CUSTOM_POWER_CLIP_KEYS.filter((key) => isIgnoredCustomPowerKey(key, ctx.rawCam, ctx.timers.mode)),
+    formatReason: (ctx) => 'because power_mode="' + ctx.effectivePowerMode + '"',
+  }),
+  Object.freeze({
+    id: 'card_none_keys',
+    stage: CAMERA_RULE_STAGES.CARD,
+    when: (ctx) => ctx.cardConfig.theme === CARD_THEMES.NONE,
+    collectKeys: (ctx) =>
+      CARD_NONE_IGNORED_KEYS.filter((key) => isIgnoredCardNoneKey(key, ctx.rawCam, ctx.timers.rtspDirect)),
+    formatReason: () => 'when card_theme="none"',
+  }),
+  Object.freeze({
+    id: 'center_card_show_on_live',
+    stage: CAMERA_RULE_STAGES.CARD,
+    when: (ctx) =>
+      Boolean(
+        ctx.cardConfig.theme !== CARD_THEMES.NONE &&
+        ctx.cardConfig.position === CARD_POSITIONS.CENTER &&
+        ctx.cardConfig.theme !== CARD_THEMES.HUD &&
+        ctx.rawCam.card_show_on_live === true
+      ),
+    formatReason: () =>
+      'card_show_on_live=true when card_position="center" (centered status cards only render while sleeping)',
+  }),
+  Object.freeze({
+    id: 'telemetry_disabled_sub_keys',
+    stage: CAMERA_RULE_STAGES.CARD,
+    when: (ctx) =>
+      Boolean(ctx.cardConfig.theme !== CARD_THEMES.NONE && ctx.rawTelemetry && ctx.rawTelemetry.enabled === false),
+    collectKeys: (ctx) =>
+      TELEMETRY_SUB_KEYS.filter((key) => ctx.rawTelemetry[key] === true).map((key) => 'telemetry.' + key),
+    formatReason: () => 'because telemetry.enabled=false',
+  }),
+  Object.freeze({
+    id: 'minimal_card_telemetry_sub_keys',
+    stage: CAMERA_RULE_STAGES.CARD,
+    when: (ctx) =>
+      Boolean(ctx.cardConfig.theme === CARD_THEMES.MINIMAL && ctx.rawTelemetry && ctx.rawTelemetry.enabled !== false),
+    collectKeys: (ctx) =>
+      MINIMAL_IGNORED_TELEMETRY_KEYS.filter((key) => ctx.rawTelemetry[key] === true).map((key) => 'telemetry.' + key),
+    formatReason: () => 'when card_theme="minimal"',
+  }),
+  Object.freeze({
+    id: 'startup_snapshot_non_snapshot_sleep_screen',
+    stage: CAMERA_RULE_STAGES.CARD,
+    when: (ctx) =>
+      Boolean(
+        !ctx.timers.rtspDirect &&
+        ctx.cardConfig.sleepScreen !== SLEEP_SCREENS.SNAPSHOT &&
+        Boolean(ctx.rawCam.startup_snapshot)
+      ),
+    formatReason: (ctx) =>
+      'startup_snapshot=' + ctx.rawCam.startup_snapshot + ' when sleep_screen="' + ctx.cardConfig.sleepScreen + '"',
+  }),
+]);
+
+/**
+ * Declarative top-level and environment ignored-option warning rules.
+ *
+ * @type {ReadonlyArray<Readonly<{
+ *   id: string,
+ *   when: (ctx: Record<string, *>) => boolean,
+ *   collectKeys?: (ctx: Record<string, *>) => string[],
+ *   formatReason: (ctx: Record<string, *>) => string
+ * }>>}
+ */
+const IGNORED_TOP_OPTION_RULES = Object.freeze([
+  Object.freeze({
+    id: 'hwaccel_device_without_device_mode',
+    when: (ctx) =>
+      Boolean(ctx.explicitHwDevice && ctx.hwMode !== HWACCEL_MODES.VAAPI && ctx.hwMode !== HWACCEL_MODES.QSV),
+    formatReason: (ctx) =>
+      'BRIDGE_HWACCEL_DEVICE="' +
+      ctx.explicitHwDevice +
+      '" because BRIDGE_HWACCEL is ' +
+      (ctx.hwMode ? '"' + ctx.hwMode + '"' : 'disabled'),
+  }),
+  Object.freeze({
+    id: 'all_direct_rtsp_top_keys',
+    when: (ctx) => Boolean(ctx.allDirect),
+    collectKeys: (ctx) =>
+      RTSP_DIRECT_IGNORED_TOP_LEVEL_KEYS.filter((key) => ctx.rawCfg[key] !== undefined && ctx.rawCfg[key] !== ''),
+    formatReason: () => 'because all cameras specify rtsp_url',
+  }),
+  Object.freeze({
+    id: 'custom_power_mode_without_custom_camera',
+    when: (ctx) =>
+      Boolean(
+        !ctx.allDirect &&
+        ctx.rawCfg.power_mode === POWER_MODES.CUSTOM &&
+        ctx.cams.length > 0 &&
+        !ctx.cams.some(isCustomModeEufyCamera)
+      ),
+    formatReason: () => 'power_mode="custom" because no camera uses mode="custom" (falling back to power_mode="keep")',
+  }),
+  Object.freeze({
+    id: 'top_card_none_keys',
+    when: (ctx) =>
+      Boolean(
+        ctx.rawCfg.card_theme !== undefined &&
+        normalizeCardTheme(ctx.rawCfg.card_theme) === CARD_THEMES.NONE &&
+        !ctx.cams.some(hasExplicitVisibleCardTheme)
+      ),
+    collectKeys: (ctx) => CARD_NONE_IGNORED_KEYS.filter((key) => isIgnoredCardNoneKey(key, ctx.rawCfg, ctx.allDirect)),
+    formatReason: () => 'when card_theme="none"',
+  }),
+  Object.freeze({
+    id: 'top_startup_snapshot_non_snapshot_sleep_screen',
+    when: (ctx) =>
+      Boolean(
+        !ctx.allDirect &&
+        ctx.hasExplicitSleepScreen &&
+        ctx.topSleepScreen !== SLEEP_SCREENS.SNAPSHOT &&
+        Boolean(ctx.rawCfg.startup_snapshot) &&
+        !ctx.cams.some(hasExplicitSnapshotSleepScreen)
+      ),
+    formatReason: (ctx) =>
+      'startup_snapshot=' + ctx.rawCfg.startup_snapshot + ' when sleep_screen="' + ctx.topSleepScreen + '"',
+  }),
+]);
+
+/**
+ * Evaluates a single declarative ignored-option rule against `ctx` and returns the formatted
+ * warning string, or empty string when the rule does not fire.
+ *
+ * @param {{
+ *   when: (ctx: Record<string, *>) => boolean,
+ *   collectKeys?: (ctx: Record<string, *>) => string[],
+ *   formatReason: (ctx: Record<string, *>) => string
+ * }} rule - Declarative rule entry.
+ * @param {Record<string, *>} ctx - Evaluation context.
+ * @returns {string}
+ */
+function evaluateIgnoredRuleMessage(rule, ctx) {
+  if (!rule.when(ctx)) {
+    return '';
+  }
+  if (rule.collectKeys) {
+    const keys = rule.collectKeys(ctx);
+    return keys.length > 0 ? IGNORING_PREFIX + keys.join(KEY_JOIN_SEP) + ' ' + rule.formatReason(ctx) : '';
+  }
+  return IGNORING_PREFIX + rule.formatReason(ctx);
+}
+
+/**
+ * Evaluates an ordered list of ignored-option rules and logs each triggered warning under `scope`.
+ *
+ * @param {ReadonlyArray<{
+ *   when: (ctx: Record<string, *>) => boolean,
+ *   collectKeys?: (ctx: Record<string, *>) => string[],
+ *   formatReason: (ctx: Record<string, *>) => string
+ * }>} rules - Frozen rule table.
+ * @param {string} scope - Logger scope name.
+ * @param {Record<string, *>} ctx - Evaluation context.
+ */
+function emitIgnoredOptionWarnings(rules, scope, ctx) {
+  for (const rule of rules) {
+    const message = evaluateIgnoredRuleMessage(rule, ctx);
+    if (message) {
+      log.warn(scope, message);
+    }
+  }
+}
+
+const CAMERA_MODE_OPTION_RULES = Object.freeze(
+  IGNORED_CAMERA_OPTION_RULES.filter((rule) => rule.stage === CAMERA_RULE_STAGES.MODE)
+);
+const CAMERA_CARD_OPTION_RULES = Object.freeze(
+  IGNORED_CAMERA_OPTION_RULES.filter((rule) => rule.stage === CAMERA_RULE_STAGES.CARD)
+);
 
 /**
  * Logs startup warnings when explicitly specified per-camera mode, transport, timer, or Power Manager
@@ -1139,44 +1391,10 @@ function isCustomModeEufyCamera(cam) {
  */
 function warnIgnoredCameraModeOptions(rawCam, {timers, scope}, baseCfg = activeRawCfg) {
   if (!rawCam || typeof rawCam !== 'object') return;
-  if (timers.rtspDirect) {
-    const ignored = RTSP_DIRECT_IGNORED_CAMERA_KEYS.filter((key) => rawCam[key] !== undefined);
-    if (ignored.length > 0) {
-      log.warn(
-        scope,
-        'ignoring ' +
-          ignored.join(', ') +
-          ' when rtsp_url is set (direct RTSP streams continuously without Eufy WS or session timeouts)'
-      );
-    }
-    return;
-  }
-  if (rawCam.backfill_only !== undefined && timers.mode !== CAMERA_MODES.CUSTOM) {
-    log.warn(
-      scope,
-      'ignoring backfill_only=' +
-        rawCam.backfill_only +
-        ' in mode="' +
-        timers.mode +
-        '" (backfill_only only applies in mode="custom")'
-    );
-  }
-  if (
-    rawCam.use_rtsp !== undefined &&
-    (timers.mode === CAMERA_MODES.RTSP || timers.mode === CAMERA_MODES.P2P) &&
-    Boolean(rawCam.use_rtsp) !== timers.useRtsp
-  ) {
-    log.warn(scope, 'ignoring use_rtsp=' + rawCam.use_rtsp + ' in mode="' + timers.mode + '"');
-  }
-  if (rawCam.idle_timeout_secs !== undefined && Number(rawCam.idle_timeout_secs) > 0 && timers.alwaysBackfill) {
-    log.warn(
-      scope,
-      'ignoring idle_timeout_secs=' +
-        rawCam.idle_timeout_secs +
-        ' in backfill-only mode (motion events replay clips instead of starting live streams)'
-    );
-  }
-  warnIgnoredPowerAndQualityOptions(rawCam, {timers, scope}, baseCfg);
+  const effectivePowerMode = timers.rtspDirect
+    ? POWER_MODES.KEEP
+    : resolveEffectivePowerMode(rawCam, baseCfg, timers.mode);
+  emitIgnoredOptionWarnings(CAMERA_MODE_OPTION_RULES, scope, {rawCam, timers, effectivePowerMode});
 }
 
 /**
@@ -1192,45 +1410,9 @@ function warnIgnoredCameraModeOptions(rawCam, {timers, scope}, baseCfg = activeR
  */
 function warnIgnoredCameraCardOptions(rawCam, {timers, cardConfig, scope}) {
   if (!rawCam || typeof rawCam !== 'object') return;
-  if (cardConfig.theme === CARD_THEMES.NONE) {
-    const ignoredCard = CARD_NONE_IGNORED_KEYS.filter((key) => isIgnoredCardNoneKey(key, rawCam, timers.rtspDirect));
-    if (ignoredCard.length > 0) {
-      log.warn(scope, 'ignoring ' + ignoredCard.join(', ') + ' when card_theme="none"');
-    }
-  } else {
-    if (
-      cardConfig.position === CARD_POSITIONS.CENTER &&
-      cardConfig.theme !== CARD_THEMES.HUD &&
-      rawCam.card_show_on_live === true
-    ) {
-      log.warn(
-        scope,
-        'ignoring card_show_on_live=true when card_position="center" (centered status cards only render while sleeping)'
-      );
-    }
-    const rawTel = !timers.rtspDirect ? rawCam.telemetry : null;
-    if (rawTel && typeof rawTel === 'object') {
-      if (rawTel.enabled === false) {
-        const ignoredTel = TELEMETRY_SUB_KEYS.filter((key) => rawTel[key] === true).map((key) => 'telemetry.' + key);
-        if (ignoredTel.length > 0) {
-          log.warn(scope, 'ignoring ' + ignoredTel.join(', ') + ' because telemetry.enabled=false');
-        }
-      } else if (cardConfig.theme === CARD_THEMES.MINIMAL) {
-        const ignoredMinTel = MINIMAL_IGNORED_TELEMETRY_KEYS.filter((key) => rawTel[key] === true).map(
-          (key) => 'telemetry.' + key
-        );
-        if (ignoredMinTel.length > 0) {
-          log.warn(scope, 'ignoring ' + ignoredMinTel.join(', ') + ' when card_theme="minimal"');
-        }
-      }
-    }
-  }
-  if (!timers.rtspDirect && cardConfig.sleepScreen !== SLEEP_SCREENS.SNAPSHOT && Boolean(rawCam.startup_snapshot)) {
-    log.warn(
-      scope,
-      'ignoring startup_snapshot=' + rawCam.startup_snapshot + ' when sleep_screen="' + cardConfig.sleepScreen + '"'
-    );
-  }
+  const rawTelemetry =
+    !timers.rtspDirect && rawCam.telemetry && typeof rawCam.telemetry === 'object' ? rawCam.telemetry : null;
+  emitIgnoredOptionWarnings(CAMERA_CARD_OPTION_RULES, scope, {rawCam, timers, cardConfig, rawTelemetry});
 }
 
 /**
@@ -1246,122 +1428,23 @@ function warnIgnoredTopLevelOptions(rawCfg, hwMode, env = process.env) {
   if (!rawCfg || typeof rawCfg !== 'object') return;
   const cams = Array.isArray(rawCfg.cameras) ? rawCfg.cameras : [];
   const explicitHwDevice = readEnvString(env, 'BRIDGE_HWACCEL_DEVICE');
-  if (explicitHwDevice && hwMode !== HWACCEL_MODES.VAAPI && hwMode !== HWACCEL_MODES.QSV) {
-    log.warn(
-      'bridge',
-      'ignoring BRIDGE_HWACCEL_DEVICE="' +
-        explicitHwDevice +
-        '" because BRIDGE_HWACCEL is ' +
-        (hwMode ? '"' + hwMode + '"' : 'disabled')
-    );
-  }
   const allDirect = cams.length > 0 && cams.every((cam) => hasDirectRtspUrl(cam));
-  if (allDirect) {
-    const ignoredDirect = RTSP_DIRECT_IGNORED_TOP_LEVEL_KEYS.filter(
-      (key) => rawCfg[key] !== undefined && rawCfg[key] !== ''
-    );
-    if (ignoredDirect.length > 0) {
-      log.warn('bridge', 'ignoring ' + ignoredDirect.join(', ') + ' because all cameras specify rtsp_url');
-    }
-  } else if (rawCfg.power_mode === POWER_MODES.CUSTOM && cams.length > 0 && !cams.some(isCustomModeEufyCamera)) {
-    log.warn(
-      'bridge',
-      'ignoring power_mode="custom" because no camera uses mode="custom" (falling back to power_mode="keep")'
-    );
-  }
-  if (rawCfg.card_theme !== undefined && normalizeCardTheme(rawCfg.card_theme) === CARD_THEMES.NONE) {
-    const anyVisibleCamCard = cams.some(hasExplicitVisibleCardTheme);
-    if (!anyVisibleCamCard) {
-      const ignoredTopCard = CARD_NONE_IGNORED_KEYS.filter((key) => isIgnoredCardNoneKey(key, rawCfg, allDirect));
-      if (ignoredTopCard.length > 0) {
-        log.warn('bridge', 'ignoring ' + ignoredTopCard.join(', ') + ' when card_theme="none"');
-      }
-    }
-  }
-  if (
-    !allDirect &&
-    rawCfg.sleep_screen !== undefined &&
-    normalizeSleepScreen(rawCfg.sleep_screen) !== SLEEP_SCREENS.SNAPSHOT &&
-    Boolean(rawCfg.startup_snapshot)
-  ) {
-    const anySnapshotCam = cams.some(hasExplicitSnapshotSleepScreen);
-    if (!anySnapshotCam) {
-      log.warn(
-        'bridge',
-        'ignoring startup_snapshot=' +
-          rawCfg.startup_snapshot +
-          ' when sleep_screen="' +
-          normalizeSleepScreen(rawCfg.sleep_screen) +
-          '"'
-      );
-    }
-  }
-}
-
-/**
- * Builds and freezes a normalized per-camera CameraConfig value object once, composing
- * frozen timers, triggers, cardConfig, telemetryConfig, and hwRecordingConfig sub-objects.
- * If camConfig was already built and frozen, returns it directly without re-running resolvers.
- *
- * @param {Record<string, *>} [camConfig={}] - Raw or pre-built camera configuration object.
- * @param {Record<string, *>} [baseCfg=activeRawCfg] - Global configuration object.
- * @returns {Readonly<CameraConfig & Record<string, *>>}
- */
-function resolveCameraConfig(camConfig = {}, baseCfg = activeRawCfg) {
-  if (CameraConfig.isResolved(camConfig)) {
-    return /** @type {Readonly<CameraConfig & Record<string, *>>} */ (camConfig);
-  }
-  const {serial, name, explicitSerial} = CameraConfig.normalizeIdentity(camConfig);
-  const title = camConfig.title ? String(camConfig.title) : '';
-  const stationSerial = camConfig.station_serial ? String(camConfig.station_serial) : '';
-  const rtspUrl = stripRtspUrlFragment(camConfig.rtsp_url);
-  /** @type {Record<string, *>} */
-  const normalizedCam = {
-    ...camConfig,
-    serial,
-    explicitSerial,
-    name,
-    title,
-    station_serial: stationSerial,
-    rtsp_url: rtspUrl,
-  };
-
-  const fallbackTriggers =
-    baseCfg.triggers instanceof Set ? baseCfg.triggers : activeTriggers || buildTriggerSet(undefined);
-  const timers = resolveCameraTimers(normalizedCam, baseCfg);
-  const triggers = resolveCameraTriggers(normalizedCam, fallbackTriggers);
-  const {hasExplicitTriggers, rawTriggers} = resolveExplicitTriggerMetadata(normalizedCam, baseCfg);
-  const cardConfig = resolveCardConfig(normalizedCam, baseCfg);
-  const telemetryConfig = resolveTelemetryConfig(normalizedCam, baseCfg);
-  const hwRecordingConfig = resolveHardwareRecordingConfig(normalizedCam, timers, baseCfg);
-  const scope = CameraConfig.resolveScopeName(normalizedCam);
-  warnIgnoredCameraModeOptions(camConfig, {timers, scope}, baseCfg);
-  warnIgnoredCameraCardOptions(camConfig, {timers, cardConfig, scope});
-
-  return Object.freeze(
-    new CameraConfig({
-      ...normalizedCam,
-      priority: clampNum(normalizedCam.priority, MIN_CAMERA_PRIORITY, MAX_CAMERA_PRIORITY, DEFAULT_CAMERA_PRIORITY),
-      preserveAspect: Boolean(normalizedCam.preserve_aspect_ratio ?? baseCfg.preserve_aspect_ratio ?? true),
-      autoFrigateMask: Boolean(normalizedCam.auto_frigate_mask ?? baseCfg.auto_frigate_mask ?? true),
-      cardShowOnLive: Boolean(normalizedCam.card_show_on_live ?? baseCfg.card_show_on_live ?? true),
-      trackStuckSpotlight: Boolean(
-        normalizedCam.track_stuck_spotlight ?? baseCfg.track_stuck_spotlight ?? DEFAULT_TRACK_STUCK_SPOTLIGHT
-      ),
-      startupSnapshot: timers.rtspDirect ? false : (normalizedCam.startup_snapshot ?? baseCfg.startup_snapshot ?? true),
-      timers,
-      triggers,
-      hasExplicitTriggers,
-      rawTriggers,
-      cardConfig,
-      telemetryConfig,
-      hwRecordingConfig,
-    })
-  );
+  const hasExplicitSleepScreen = rawCfg.sleep_screen !== undefined;
+  const topSleepScreen = hasExplicitSleepScreen ? normalizeSleepScreen(rawCfg.sleep_screen) : SLEEP_SCREENS.SNAPSHOT;
+  emitIgnoredOptionWarnings(IGNORED_TOP_OPTION_RULES, 'bridge', {
+    rawCfg,
+    cams,
+    hwMode,
+    explicitHwDevice,
+    allDirect,
+    hasExplicitSleepScreen,
+    topSleepScreen,
+  });
 }
 
 module.exports = {
   bindActiveConfigDefaults,
+  getActiveConfigDefaults,
   getEventPriority,
   buildTriggerSet,
   normalizeCardPosition,
@@ -1372,9 +1455,13 @@ module.exports = {
   resolveTelemetryConfig,
   resolveCardConfig,
   resolveCameraTriggers,
+  resolveExplicitTriggerMetadata,
   resolveCameraMode,
   resolveCameraTimers,
   resolveHardwareRecordingConfig,
+  IGNORED_CAMERA_OPTION_RULES,
+  IGNORED_TOP_OPTION_RULES,
+  warnIgnoredCameraModeOptions,
+  warnIgnoredCameraCardOptions,
   warnIgnoredTopLevelOptions,
-  resolveCameraConfig,
 };

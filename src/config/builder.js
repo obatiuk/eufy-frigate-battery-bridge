@@ -4,12 +4,16 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Fluent BridgeConfigBuilder constructing a deeply frozen immutable bridge configuration instance.
+ * Fluent CameraConfigBuilder and BridgeConfigBuilder constructing deeply frozen immutable
+ * camera and bridge configuration instances.
  */
 'use strict';
 
 const {
   MS_PER_SECOND,
+  MIN_CAMERA_PRIORITY,
+  MAX_CAMERA_PRIORITY,
+  DEFAULT_CAMERA_PRIORITY,
   MIN_VIDEO_WIDTH,
   MAX_VIDEO_WIDTH,
   DEFAULT_VIDEO_WIDTH,
@@ -40,16 +44,326 @@ const {
   STREAMING_QUALITIES,
   clampNum,
 } = require('./constants');
-const {hasDirectRtspUrl} = require('./camera-config');
+const {stripRtspUrlFragment, hasDirectRtspUrl, resolveCameraCapabilities, CameraConfig} = require('./camera-config');
 const {resolveServiceEndpoints, resolveRuntimeEnv, resolveCacheDir, resolveHwaccel} = require('./env');
 const {validateConfig} = require('./validation');
 const {
+  getActiveConfigDefaults,
   buildTriggerSet,
   resolveBatteryThresholds,
   resolveFrameRates,
+  resolveTelemetryConfig,
+  resolveCardConfig,
+  resolveCameraTriggers,
+  resolveExplicitTriggerMetadata,
+  resolveCameraTimers,
+  resolveHardwareRecordingConfig,
+  warnIgnoredCameraModeOptions,
+  warnIgnoredCameraCardOptions,
   warnIgnoredTopLevelOptions,
-  resolveCameraConfig,
 } = require('./resolvers');
+
+/**
+ * Builds the clamped priority and boolean scalar properties passed into `new CameraConfig(...)`.
+ *
+ * @param {Record<string, *>} normalizedCam - Identity-normalized camera entry.
+ * @param {Record<string, *>} baseCfg - Global bridge configuration defaults.
+ * @param {import('./camera-config').CameraCapabilities} capabilities - Stamped camera capabilities.
+ * @returns {Record<string, *>}
+ */
+function buildCameraScalarProps(normalizedCam, baseCfg, capabilities) {
+  return {
+    priority: clampNum(normalizedCam.priority, MIN_CAMERA_PRIORITY, MAX_CAMERA_PRIORITY, DEFAULT_CAMERA_PRIORITY),
+    preserveAspect: Boolean(normalizedCam.preserve_aspect_ratio ?? baseCfg.preserve_aspect_ratio ?? true),
+    autoFrigateMask: Boolean(normalizedCam.auto_frigate_mask ?? baseCfg.auto_frigate_mask ?? true),
+    cardShowOnLive: Boolean(normalizedCam.card_show_on_live ?? baseCfg.card_show_on_live ?? true),
+    trackStuckSpotlight: Boolean(
+      normalizedCam.track_stuck_spotlight ?? baseCfg.track_stuck_spotlight ?? DEFAULT_TRACK_STUCK_SPOTLIGHT
+    ),
+    startupSnapshot: !capabilities.usesEufyWs
+      ? false
+      : (normalizedCam.startup_snapshot ?? baseCfg.startup_snapshot ?? true),
+  };
+}
+
+/**
+ * Fluent multi-stage builder that constructs a deeply frozen per-camera `CameraConfig` value object
+ * while enforcing cross-stage prerequisites and stamping immutable `CameraCapabilities`.
+ */
+class CameraConfigBuilder {
+  /**
+   * @param {Record<string, *>} [rawCam={}] - Raw or pre-built camera configuration object.
+   * @param {Record<string, *>} [bridgeDefaults] - Optional global bridge configuration defaults.
+   */
+  constructor(rawCam = {}, bridgeDefaults = undefined) {
+    const isAlreadyResolved = CameraConfig.isResolved(rawCam);
+    const safeRaw = rawCam && typeof rawCam === 'object' ? rawCam : {};
+    const defaults = getActiveConfigDefaults();
+    /** @type {Readonly<CameraConfig & Record<string, *>>|null} */
+    this._resolved = isAlreadyResolved ? /** @type {Readonly<CameraConfig & Record<string, *>>} */ (rawCam) : null;
+    /** @type {Record<string, *>} */
+    this._raw = isAlreadyResolved ? {} : {...safeRaw};
+    /** @type {Record<string, *>} */
+    this._baseCfg = bridgeDefaults && typeof bridgeDefaults === 'object' ? bridgeDefaults : defaults.rawCfg;
+    /** @type {Record<string, *>} */
+    this._normalizedCam = {};
+    /** @type {string} */
+    this._scope = 'bridge';
+    /** @type {ReturnType<typeof resolveCameraTimers>|null} */
+    this._timers = null;
+    /** @type {Set<string>|null} */
+    this._triggers = null;
+    /** @type {boolean} */
+    this._hasExplicitTriggers = false;
+    /** @type {Set<string>|null} */
+    this._rawTriggers = null;
+    /** @type {ReturnType<typeof resolveCardConfig>|null} */
+    this._cardConfig = null;
+    /** @type {ReturnType<typeof resolveTelemetryConfig>|null} */
+    this._telemetryConfig = null;
+    /** @type {ReturnType<typeof resolveHardwareRecordingConfig>|null} */
+    this._hwRecordingConfig = null;
+    /** @type {boolean} */
+    this._hasIdentity = false;
+    /** @type {boolean} */
+    this._hasTimers = false;
+    /** @type {boolean} */
+    this._hasTriggers = false;
+    /** @type {boolean} */
+    this._hasCard = false;
+    /** @type {boolean} */
+    this._hasTelemetry = false;
+    /** @type {boolean} */
+    this._hasHwRecording = false;
+    /** @type {boolean} */
+    this._warningsEmitted = false;
+  }
+
+  /**
+   * Creates a staged per-camera configuration builder from a raw camera entry and global bridge defaults.
+   *
+   * @param {Record<string, *>} [rawCam={}] - Raw or pre-built camera configuration object.
+   * @param {Record<string, *>} [bridgeDefaults] - Optional global bridge configuration defaults.
+   * @returns {CameraConfigBuilder}
+   */
+  static fromRaw(rawCam = {}, bridgeDefaults = undefined) {
+    return new CameraConfigBuilder(rawCam, bridgeDefaults);
+  }
+
+  /**
+   * Normalizes camera identity (`serial`, `name`, `explicitSerial`, `title`, `station_serial`, `rtsp_url`).
+   *
+   * @returns {this}
+   */
+  withIdentity() {
+    if (this._resolved) {
+      return this;
+    }
+    const {serial, name, explicitSerial} = CameraConfig.normalizeIdentity(this._raw);
+    const title = this._raw.title ? String(this._raw.title) : '';
+    const stationSerial = this._raw.station_serial ? String(this._raw.station_serial) : '';
+    const rtspUrl = stripRtspUrlFragment(this._raw.rtsp_url);
+    this._normalizedCam = {
+      ...this._raw,
+      serial,
+      explicitSerial,
+      name,
+      title,
+      station_serial: stationSerial,
+      rtsp_url: rtspUrl,
+    };
+    this._scope = CameraConfig.resolveScopeName(this._normalizedCam);
+    this._hasIdentity = true;
+    return this;
+  }
+
+  /**
+   * Resolves mode-aware camera session, hold, viewer, and low-battery timers.
+   *
+   * @returns {this}
+   */
+  withTimers() {
+    if (this._resolved) {
+      return this;
+    }
+    if (!this._hasIdentity) {
+      this.withIdentity();
+    }
+    this._timers = resolveCameraTimers(this._normalizedCam, this._baseCfg);
+    this._hasTimers = true;
+    return this;
+  }
+
+  /**
+   * Resolves expanded Eufy trigger sets and explicit trigger alias metadata.
+   *
+   * @returns {this}
+   */
+  withTriggers() {
+    if (this._resolved) {
+      return this;
+    }
+    if (!this._hasIdentity) {
+      this.withIdentity();
+    }
+    const defaults = getActiveConfigDefaults();
+    const fallbackTriggers =
+      this._baseCfg.triggers instanceof Set ? this._baseCfg.triggers : defaults.triggers || buildTriggerSet(undefined);
+    this._triggers = resolveCameraTriggers(this._normalizedCam, fallbackTriggers);
+    const {hasExplicitTriggers, rawTriggers} = resolveExplicitTriggerMetadata(this._normalizedCam, this._baseCfg);
+    this._hasExplicitTriggers = hasExplicitTriggers;
+    this._rawTriggers = rawTriggers;
+    this._hasTriggers = true;
+    return this;
+  }
+
+  /**
+   * Resolves the status card theme, placement, and sleeping screen backdrop.
+   *
+   * @returns {this}
+   */
+  withCard() {
+    if (this._resolved) {
+      return this;
+    }
+    if (!this._hasIdentity) {
+      this.withIdentity();
+    }
+    this._cardConfig = resolveCardConfig(this._normalizedCam, this._baseCfg);
+    this._hasCard = true;
+    return this;
+  }
+
+  /**
+   * Resolves per-camera sensor telemetry visibility flags.
+   *
+   * @returns {this}
+   */
+  withTelemetry() {
+    if (this._resolved) {
+      return this;
+    }
+    if (!this._hasIdentity) {
+      this.withIdentity();
+    }
+    this._telemetryConfig = resolveTelemetryConfig(this._normalizedCam, this._baseCfg);
+    this._hasTelemetry = true;
+    return this;
+  }
+
+  /**
+   * Resolves Eufy Power Manager (`power_mode`, custom clip fields) and `streaming_quality` targets.
+   *
+   * @returns {this}
+   */
+  withHardwareRecording() {
+    if (this._resolved) {
+      return this;
+    }
+    if (!this._hasIdentity) {
+      this.withIdentity();
+    }
+    if (!this._hasTimers) {
+      this.withTimers();
+    }
+    this._hwRecordingConfig = resolveHardwareRecordingConfig(this._normalizedCam, this._timers, this._baseCfg);
+    this._hasHwRecording = true;
+    return this;
+  }
+
+  /**
+   * Emits deduplicated startup warnings for any explicitly specified per-camera options ignored by mode or card theme.
+   *
+   * @returns {this}
+   */
+  emitConfigWarnings() {
+    if (this._resolved || this._warningsEmitted) {
+      return this;
+    }
+    if (!this._hasIdentity) {
+      this.withIdentity();
+    }
+    if (!this._hasTimers) {
+      this.withTimers();
+    }
+    if (!this._hasCard) {
+      this.withCard();
+    }
+    const timers = /** @type {ReturnType<typeof resolveCameraTimers>} */ (this._timers);
+    const cardConfig = /** @type {ReturnType<typeof resolveCardConfig>} */ (this._cardConfig);
+    warnIgnoredCameraModeOptions(this._raw, {timers, scope: this._scope}, this._baseCfg);
+    warnIgnoredCameraCardOptions(this._raw, {timers, cardConfig, scope: this._scope});
+    this._warningsEmitted = true;
+    return this;
+  }
+
+  /**
+   * Finalizes all camera stages, stamps immutable `CameraCapabilities`, and freezes the `CameraConfig` value object.
+   *
+   * @returns {Readonly<CameraConfig & Record<string, *>>}
+   */
+  build() {
+    if (this._resolved) {
+      return this._resolved;
+    }
+    if (!this._hasIdentity) this.withIdentity();
+    if (!this._hasTimers) this.withTimers();
+    if (!this._hasTriggers) this.withTriggers();
+    if (!this._hasCard) this.withCard();
+    if (!this._hasTelemetry) this.withTelemetry();
+    if (!this._hasHwRecording) this.withHardwareRecording();
+
+    const timers = /** @type {ReturnType<typeof resolveCameraTimers>} */ (this._timers);
+    const hwRecordingConfig = /** @type {ReturnType<typeof resolveHardwareRecordingConfig>} */ (
+      this._hwRecordingConfig
+    );
+    const capabilities = resolveCameraCapabilities({
+      rtspDirect: timers.rtspDirect,
+      serial: this._normalizedCam.serial,
+      useRtsp: timers.useRtsp,
+      alwaysBackfill: timers.alwaysBackfill,
+      backfillDownloads: timers.backfillDownloads,
+      powerWorkingMode: hwRecordingConfig.powerWorkingMode,
+    });
+    return Object.freeze(
+      new CameraConfig({
+        ...this._normalizedCam,
+        ...buildCameraScalarProps(this._normalizedCam, this._baseCfg, capabilities),
+        timers,
+        triggers: this._triggers,
+        hasExplicitTriggers: this._hasExplicitTriggers,
+        rawTriggers: this._rawTriggers,
+        cardConfig: this._cardConfig,
+        telemetryConfig: this._telemetryConfig,
+        hwRecordingConfig,
+        capabilities,
+      })
+    );
+  }
+}
+
+/**
+ * Builds and freezes a normalized per-camera `CameraConfig` value object once by delegating
+ * to `CameraConfigBuilder`. Returns pre-built frozen `CameraConfig` instances unchanged.
+ *
+ * @param {Record<string, *>} [camConfig={}] - Raw or pre-built camera configuration object.
+ * @param {Record<string, *>} [baseCfg] - Global configuration object.
+ * @returns {Readonly<CameraConfig & Record<string, *>>}
+ */
+function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
+  if (CameraConfig.isResolved(camConfig)) {
+    return /** @type {Readonly<CameraConfig & Record<string, *>>} */ (camConfig);
+  }
+  return CameraConfigBuilder.fromRaw(camConfig, baseCfg)
+    .withIdentity()
+    .withTimers()
+    .withTriggers()
+    .withCard()
+    .withTelemetry()
+    .withHardwareRecording()
+    .emitConfigWarnings()
+    .build();
+}
 
 /**
  * Fluent builder that constructs a deeply frozen immutable bridge configuration instance once
@@ -241,4 +555,6 @@ class BridgeConfigBuilder {
 
 module.exports = {
   BridgeConfigBuilder,
+  CameraConfigBuilder,
+  resolveCameraConfig,
 };

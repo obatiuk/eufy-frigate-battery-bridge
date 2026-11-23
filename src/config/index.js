@@ -48,7 +48,7 @@ const {
   YUV420_LUMA_CHROMA_NUMERATOR,
   clampNum,
 } = require('./constants');
-const {stripRtspUrlFragment, CameraConfig} = require('./camera-config');
+const {stripRtspUrlFragment, resolveCameraCapabilities, CameraConfig} = require('./camera-config');
 const {
   BRIDGE_VERSION,
   BRIDGE_COMMIT,
@@ -73,9 +73,8 @@ const {
   resolveCardConfig,
   resolveCameraTimers,
   resolveHardwareRecordingConfig,
-  resolveCameraConfig,
 } = require('./resolvers');
-const {BridgeConfigBuilder} = require('./builder');
+const {BridgeConfigBuilder, CameraConfigBuilder, resolveCameraConfig} = require('./builder');
 
 const READY_MARKER_FILE = resolveReadyMarkerPath(process.env);
 const rawLoadedCfg = loadConfig(process.env);
@@ -169,7 +168,9 @@ module.exports = {
   MAX_RECORDING_CLIP_SECS,
   MAX_STREAMING_QUALITY,
   CameraConfig,
+  resolveCameraCapabilities,
   BridgeConfigBuilder,
+  CameraConfigBuilder,
   resolveCameraConfig,
   clampNum,
   ACTIVE_LOG_LEVEL_NAME,

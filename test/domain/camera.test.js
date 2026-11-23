@@ -1174,10 +1174,22 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
   it('exposes intention-revealing accessors so services, decoder, and renderer never read Camera fields', () => {
     // Verify: callers outside camera.js ask the Camera through methods instead of reading its fields, so the fields
     // can move into collaborators without editing callers.
-    const cam = new Camera({serial: 'T8161T0000000051', name: 'accessor_cam', mode: 'rtsp'});
+    const cam = new Camera({serial: 'T8161T0000000051', name: 'accessor_cam', mode: 'rtsp', power_mode: 'battery'});
+    const doorbell = new Camera({serial: 'T8214T0000000052', name: 'doorbell_accessor', mode: 'backfill'});
+    const direct = new Camera({name: 'direct_accessor', rtsp_url: 'rtsp://127.0.0.1:8554/direct'});
 
     assert.equal(cam.getConfiguredMode(), 'rtsp');
-    assert.equal(cam.isRtspEnabled(), Boolean(cam.isRtspEnabled()));
+    assert.equal(cam.usesEufyWs(), true);
+    assert.equal(cam.supportsRtspPull(), true);
+    assert.equal(cam.supportsApiWake(), true);
+    assert.equal(cam.hasPowerConservationEnabled(), true);
+    assert.equal(doorbell.usesEufyWs(), true);
+    assert.equal(doorbell.supportsRtspPull(), false);
+    assert.equal(doorbell.shouldBackfillOnlyOnEvent(), true);
+    assert.equal(direct.usesEufyWs(), false);
+    assert.equal(direct.supportsRtspPull(), true);
+    assert.equal(direct.supportsApiWake(), false);
+    assert.equal(direct.hasPowerConservationEnabled(), false);
 
     assert.equal(cam.hasGotVideo(), false);
     cam.beginSession('rtsp', 1000, false);

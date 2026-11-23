@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const childProcess = require('node:child_process');
-const {cfg, W, H, FRAME, CACHE_DIR, MAX_FFMPEG_BUFFER_MULTIPLIER, CameraConfig} = require('../config');
+const {cfg, FRAME, CACHE_DIR, MAX_FFMPEG_BUFFER_MULTIPLIER, CameraConfig} = require('../config');
 const {
   log,
   formatLocalTimestamp,
@@ -22,6 +22,7 @@ const {
   formatErrorMessage,
   extractFfmpegStderrLines,
 } = require('../logger');
+const {FfmpegArgsBuilder} = require('../media/ffmpeg-args');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
@@ -60,26 +61,13 @@ const ignoreError = () => {};
  * @returns {readonly string[]}
  */
 function buildDecodeJpegArgs(filePath) {
-  return Object.freeze([
-    '-hide_banner',
-    '-loglevel',
-    'error',
-    '-filter_threads',
-    SNAPSHOT_FFMPEG_THREADS,
-    '-threads',
-    SNAPSHOT_FFMPEG_THREADS,
-    '-i',
-    filePath,
-    '-vf',
-    'scale=' + W + ':' + H + ':flags=lanczos',
-    '-pix_fmt',
-    'yuv420p',
-    '-frames:v',
-    '1',
-    '-f',
-    'rawvideo',
-    'pipe:1',
-  ]);
+  return new FfmpegArgsBuilder()
+    .hideBanner()
+    .option('-filter_threads', SNAPSHOT_FFMPEG_THREADS)
+    .option('-threads', SNAPSHOT_FFMPEG_THREADS)
+    .option('-i', filePath)
+    .withSingleFrameScaledYuvOutput()
+    .build();
 }
 
 /**
@@ -89,29 +77,13 @@ function buildDecodeJpegArgs(filePath) {
  * @returns {readonly string[]}
  */
 function buildEncodeJpegArgs(targetFile) {
-  return Object.freeze([
-    '-hide_banner',
-    '-loglevel',
-    'error',
-    '-filter_threads',
-    SNAPSHOT_FFMPEG_THREADS,
-    '-y',
-    '-f',
-    'rawvideo',
-    '-pix_fmt',
-    'yuv420p',
-    '-s',
-    W + 'x' + H,
-    '-i',
-    'pipe:0',
-    '-threads',
-    SNAPSHOT_FFMPEG_THREADS,
-    '-frames:v',
-    '1',
-    '-q:v',
-    JPEG_ENCODER_QUALITY,
-    targetFile,
-  ]);
+  return new FfmpegArgsBuilder()
+    .hideBanner()
+    .option('-filter_threads', SNAPSHOT_FFMPEG_THREADS)
+    .flag('-y')
+    .withRawYuvInput()
+    .withSingleFrameJpegOutput(targetFile, {threads: SNAPSHOT_FFMPEG_THREADS, quality: JPEG_ENCODER_QUALITY})
+    .build();
 }
 
 /**

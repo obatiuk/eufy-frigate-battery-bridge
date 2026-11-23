@@ -1,9 +1,4 @@
 {
-  "src/domain/backfill-job.js": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "src/logger.js": {
     "max-params": {
       "count": 1

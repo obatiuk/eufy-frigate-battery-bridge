@@ -12,8 +12,6 @@
 const {spawn} = require('node:child_process');
 const {
   cfg,
-  W,
-  H,
   LIVE_FPS,
   IDLE_FPS,
   AUDIO,
@@ -23,7 +21,6 @@ const {
   SILENCE,
   SHORT_KEYFRAME_BURST_MS,
   STDERR_TAIL_MAX_CHARS,
-  HWACCEL_MODES,
   ACTIVE_HWACCEL,
   HWACCEL_DEVICE,
 } = require('../config');
@@ -81,16 +78,6 @@ const HWACCEL_FAILURE_STDERR_REGEX = new RegExp(
   'i'
 );
 const MIN_GOP_FRAMES = 4;
-const VAAPI_QP = '18';
-const VAAPI_ASYNC_DEPTH = '1';
-const QSV_GLOBAL_QUALITY = '19';
-const QSV_EXTRA_HW_FRAMES = '8';
-const NVENC_CQ = '19';
-const SOFTWARE_CRF = '19';
-const SOFTWARE_ENCODER_THREADS = '2';
-const MAX_VIDEO_BITRATE = '3500k';
-const VIDEO_BUFSIZE = '3500k';
-const V4L2_VIDEO_BITRATE = '3000k';
 const AUDIO_BITRATE = '32k';
 const RAWVIDEO_THREAD_QUEUE_SIZE = '2';
 const AUDIO_PIPE_THREAD_QUEUE_SIZE = '8';
@@ -305,82 +292,7 @@ function pushFrameToEncoder(cam, now = Date.now()) {
  * @returns {readonly string[]}
  */
 function buildVideoCodecArgs(hwMode, gop) {
-  switch (hwMode) {
-    case HWACCEL_MODES.VAAPI:
-      return Object.freeze([
-        '-vf',
-        'format=nv12,hwupload',
-        '-c:v',
-        'h264_vaapi',
-        '-async_depth',
-        VAAPI_ASYNC_DEPTH,
-        '-bf',
-        '0',
-        '-qp',
-        VAAPI_QP,
-        '-g',
-        gop,
-      ]);
-    case HWACCEL_MODES.QSV:
-      return Object.freeze([
-        '-vf',
-        'format=nv12,hwupload=extra_hw_frames=' + QSV_EXTRA_HW_FRAMES,
-        '-c:v',
-        'h264_qsv',
-        '-bf',
-        '0',
-        '-global_quality',
-        QSV_GLOBAL_QUALITY,
-        '-maxrate',
-        MAX_VIDEO_BITRATE,
-        '-bufsize',
-        VIDEO_BUFSIZE,
-        '-g',
-        gop,
-      ]);
-    case HWACCEL_MODES.NVENC:
-      return Object.freeze([
-        '-c:v',
-        'h264_nvenc',
-        '-preset',
-        'p3',
-        '-tune',
-        'ull',
-        '-pix_fmt',
-        'yuv420p',
-        '-cq',
-        NVENC_CQ,
-        '-maxrate',
-        MAX_VIDEO_BITRATE,
-        '-bufsize',
-        VIDEO_BUFSIZE,
-        '-g',
-        gop,
-      ]);
-    case HWACCEL_MODES.V4L2M2M:
-      return Object.freeze(['-c:v', 'h264_v4l2m2m', '-pix_fmt', 'yuv420p', '-b:v', V4L2_VIDEO_BITRATE, '-g', gop]);
-    default:
-      return Object.freeze([
-        '-c:v',
-        'libx264',
-        '-threads',
-        SOFTWARE_ENCODER_THREADS,
-        '-preset',
-        'veryfast',
-        '-tune',
-        'zerolatency',
-        '-pix_fmt',
-        'yuv420p',
-        '-crf',
-        SOFTWARE_CRF,
-        '-maxrate',
-        MAX_VIDEO_BITRATE,
-        '-bufsize',
-        VIDEO_BUFSIZE,
-        '-g',
-        gop,
-      ]);
-  }
+  return new FfmpegArgsBuilder().withH264Codec(hwMode, gop).build();
 }
 
 /**
@@ -392,40 +304,14 @@ function buildVideoCodecArgs(hwMode, gop) {
  */
 function buildEncoderArgs(cam, hwMode = '') {
   const gop = String(Math.max(MIN_GOP_FRAMES, LIVE_FPS));
-  const builder = new FfmpegArgsBuilder().hideBanner('warning').withSingleFilterThreads();
-
-  switch (hwMode) {
-    case HWACCEL_MODES.VAAPI:
-      builder.option('-init_hw_device', 'vaapi=va:' + HWACCEL_DEVICE).option('-filter_hw_device', 'va');
-      break;
-    case HWACCEL_MODES.QSV:
-      builder.option('-init_hw_device', 'qsv=hw:' + HWACCEL_DEVICE).option('-filter_hw_device', 'hw');
-      break;
-    default:
-      break;
-  }
-
-  builder
-    .option('-use_wallclock_as_timestamps', '1')
-    .option('-thread_queue_size', RAWVIDEO_THREAD_QUEUE_SIZE)
-    .option('-f', 'rawvideo')
-    .option('-pix_fmt', 'yuv420p')
-    .option('-s', W + 'x' + H)
-    .option('-i', 'pipe:0');
-
-  if (AUDIO) {
-    builder
-      .option('-use_wallclock_as_timestamps', '1')
-      .option('-thread_queue_size', AUDIO_PIPE_THREAD_QUEUE_SIZE)
-      .option('-f', 's16le')
-      .option('-ar', RATE)
-      .option('-ac', '1')
-      .option('-i', 'pipe:3')
-      .option('-map', '0:v')
-      .option('-map', '1:a');
-  }
-
-  builder.option('-fps_mode', 'passthrough').append(...buildVideoCodecArgs(hwMode, gop));
+  const builder = new FfmpegArgsBuilder()
+    .hideBanner('warning')
+    .withSingleFilterThreads()
+    .withHwDevice(hwMode, HWACCEL_DEVICE)
+    .withRawYuvInput({wallclockTimestamps: true, threadQueueSize: RAWVIDEO_THREAD_QUEUE_SIZE})
+    .withSilentOrPipeAudioInput(AUDIO, {sampleRate: RATE, threadQueueSize: AUDIO_PIPE_THREAD_QUEUE_SIZE})
+    .option('-fps_mode', 'passthrough')
+    .withH264Codec(hwMode, gop);
 
   if (AUDIO) {
     builder.option('-af', 'aresample=async=1').option('-c:a', 'aac').option('-b:a', AUDIO_BITRATE);

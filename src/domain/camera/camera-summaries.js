@@ -9,7 +9,14 @@
  */
 'use strict';
 
-const {ACTIVE_HWACCEL, SLEEP_SCREENS, CARD_STATUS_TITLES, STREAM_MODES, FRAME_STAGE_MARKERS} = require('../../config');
+const {
+  ACTIVE_HWACCEL,
+  SLEEP_SCREENS,
+  CARD_STATUS_TITLES,
+  STREAM_MODES,
+  FRAME_STAGE_MARKERS,
+  resolveCameraCapabilities,
+} = require('../../config');
 const {SESSION_STATES} = require('./states');
 const {DebugHudBuilder} = require('./debug-hud');
 
@@ -40,6 +47,70 @@ const CAMERA_RUNTIME_STATUSES = Object.freeze({
   ASLEEP: 'asleep',
 });
 
+const EUFY_TIMER_AND_BATTERY_KEYS = Object.freeze([
+  'backfill_only',
+  'backfill_enabled',
+  'hold_secs',
+  'stream_max_secs',
+  'frigate_event_secs',
+  'end_early',
+  'idle_timeout_secs',
+  'view_linger_secs',
+  'view_max_secs',
+  'low_battery_threshold',
+  'critical_battery_threshold',
+  'low_battery_hold_secs',
+  'low_battery_wake_on_view',
+]);
+
+const EUFY_HARDWARE_KEYS = Object.freeze([
+  'power_mode',
+  'recording_clip_length',
+  'recording_end_early',
+  'recording_retrigger_interval',
+  'streaming_quality',
+  'track_stuck_spotlight',
+]);
+
+/**
+ * Builds a frozen `null`-filled slice for every schema key in `keys`.
+ *
+ * @param {readonly string[]} keys - Schema keys owned by a disabled capability group.
+ * @returns {Readonly<Record<string, null>>}
+ */
+function buildNullKeySlice(keys) {
+  /** @type {Record<string, null>} */
+  const out = {};
+  for (const key of keys) {
+    out[key] = null;
+  }
+  return Object.freeze(out);
+}
+
+const NULL_EUFY_TIMER_SLICE = buildNullKeySlice(EUFY_TIMER_AND_BATTERY_KEYS);
+const NULL_EUFY_HARDWARE_SLICE = buildNullKeySlice(EUFY_HARDWARE_KEYS);
+const EMPTY_FROZEN_SLICE = Object.freeze({});
+
+/**
+ * Resolves a frozen CameraCapabilities stamp from a summary context (reusing `ctx.capabilities` when present).
+ *
+ * @param {Record<string, *>} ctx - Summary builder context.
+ * @returns {import('../../config/camera-config').CameraCapabilities}
+ */
+function resolveSummaryCapabilities(ctx) {
+  if (ctx.capabilities && typeof ctx.capabilities === 'object') {
+    return ctx.capabilities;
+  }
+  return resolveCameraCapabilities({
+    rtspDirect: Boolean(ctx.directRtsp),
+    serial: ctx.serial || '',
+    useRtsp: Boolean(ctx.useRtsp),
+    alwaysBackfill: Boolean(ctx.alwaysBackfill),
+    backfillDownloads: Boolean(ctx.backfillDownloads),
+    powerWorkingMode: null,
+  });
+}
+
 /**
  * Determines whether a camera needs a brief startup snapshot probe on boot.
  *
@@ -62,7 +133,8 @@ function shouldProbeStartupSnapshot(sleepScreen, startupMode, cachedFrame) {
  *   backfillOrCont: boolean,
  *   active: boolean,
  *   backfillPlayback: boolean,
- *   directRtsp: boolean,
+ *   usesEufyWs?: boolean,
+ *   directRtsp?: boolean,
  *   waiting: boolean,
  *   disrupted: boolean,
  *   lowBattery: boolean,
@@ -70,10 +142,11 @@ function shouldProbeStartupSnapshot(sleepScreen, startupMode, cachedFrame) {
  * @returns {string}
  */
 function resolveRuntimeStatus(flags) {
+  const usesEufy = flags.usesEufyWs !== undefined ? Boolean(flags.usesEufyWs) : !flags.directRtsp;
   if (flags.streaming) {
     return flags.backfillOrCont ? CAMERA_RUNTIME_STATUSES.BACKFILL : CAMERA_RUNTIME_STATUSES.LIVE;
   }
-  if (flags.active && !flags.backfillPlayback && !flags.directRtsp) {
+  if (flags.active && !flags.backfillPlayback && usesEufy) {
     return CAMERA_RUNTIME_STATUSES.WAKING;
   }
   if (flags.waiting) {
@@ -82,10 +155,149 @@ function resolveRuntimeStatus(flags) {
   if (flags.disrupted) {
     return CAMERA_RUNTIME_STATUSES.DISCONNECTED;
   }
-  if (!flags.directRtsp && flags.lowBattery) {
+  if (usesEufy && flags.lowBattery) {
     return CAMERA_RUNTIME_STATUSES.LOW_BATTERY;
   }
   return CAMERA_RUNTIME_STATUSES.ASLEEP;
+}
+
+/**
+ * Capability-gated builder producing the 36-key sanitized camera slice in GET /api/config without
+ * duplicating the schema across Eufy and direct-RTSP cameras.
+ */
+class CameraConfigSummaryBuilder {
+  /**
+   * @param {Record<string, *>} ctx - Camera identity, capabilities, and sub-model context.
+   */
+  constructor(ctx) {
+    /** @type {Record<string, *>} */
+    this._ctx = ctx;
+    /** @type {import('../../config/camera-config').CameraCapabilities} */
+    this._caps = resolveSummaryCapabilities(ctx);
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._identitySlice = null;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._timersSlice = null;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._hardwareSlice = null;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._cardSlice = null;
+  }
+
+  /**
+   * Populates camera identity, mode, priority, and RTSP routing fields in schema order.
+   *
+   * @param {Record<string, *>} [ctx=this._ctx] - Camera identity and routing context.
+   * @returns {CameraConfigSummaryBuilder}
+   */
+  withIdentityAndRouting(ctx = this._ctx) {
+    const {usesEufyWs} = this._caps;
+    this._identitySlice = Object.freeze({
+      name: ctx.name,
+      serial: usesEufyWs ? ctx.serial : ctx.explicitSerial || null,
+      title: ctx.displayTitle,
+      station_serial: usesEufyWs ? ctx.stationSerial || null : null,
+      mode: ctx.mode,
+      priority: usesEufyWs ? ctx.priority : null,
+      use_rtsp: Boolean(ctx.useRtsp),
+      rtsp_capable: ctx.rtspCapable,
+      rtsp_url: !usesEufyWs || ctx.useRtsp ? ctx.maskedRtspUrl || null : null,
+    });
+    return this;
+  }
+
+  /**
+   * Populates Eufy backfill, session timer, and low-battery fields, or nulls them when `!usesEufyWs`.
+   *
+   * @param {Record<string, *>} [ctx=this._ctx] - Camera timer and telemetry context.
+   * @returns {CameraConfigSummaryBuilder}
+   */
+  withEufyTimersAndBattery(ctx = this._ctx) {
+    if (!this._caps.usesEufyWs) {
+      this._timersSlice = NULL_EUFY_TIMER_SLICE;
+      return this;
+    }
+    const {backfillOnlyOnEvent, supportsBackfill} = this._caps;
+    this._timersSlice = Object.freeze({
+      backfill_only: Boolean(backfillOnlyOnEvent),
+      backfill_enabled: Boolean(supportsBackfill),
+      hold_secs: Math.round(ctx.baseHoldMs / MS_PER_SECOND),
+      stream_max_secs: Math.round(ctx.timers.maxMs / MS_PER_SECOND),
+      frigate_event_secs: ctx.configuredEventSecs,
+      end_early: ctx.endEarly,
+      idle_timeout_secs: backfillOnlyOnEvent ? null : Math.round(ctx.timers.earlySleepMs / MS_PER_SECOND),
+      view_linger_secs: Math.round(ctx.timers.lingerMs / MS_PER_SECOND),
+      view_max_secs: Math.round(ctx.timers.viewMaxMs / MS_PER_SECOND),
+      low_battery_threshold: ctx.telemetry.getLowBatteryThreshold(),
+      critical_battery_threshold: ctx.telemetry.getCriticalBatteryThreshold(),
+      low_battery_hold_secs: Math.round(ctx.timers.lowBatHoldMs / MS_PER_SECOND),
+      low_battery_wake_on_view: ctx.telemetry.allowsLowBatteryWakeOnView(),
+    });
+    return this;
+  }
+
+  /**
+   * Populates Eufy Power Manager, streaming quality, and spotlight fields, or nulls them when `!usesEufyWs`.
+   *
+   * @param {Record<string, *>} [ctx=this._ctx] - Camera telemetry and radio-guard context.
+   * @returns {CameraConfigSummaryBuilder}
+   */
+  withEufyHardware(ctx = this._ctx) {
+    if (!this._caps.usesEufyWs) {
+      this._hardwareSlice = NULL_EUFY_HARDWARE_SLICE;
+      return this;
+    }
+    const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
+    this._hardwareSlice = Object.freeze({
+      power_mode: hwCfg.powerMode,
+      recording_clip_length: hwCfg.recordingClipLength,
+      recording_end_early: hwCfg.recordingEndClipMotionStops,
+      recording_retrigger_interval: hwCfg.recordingRetriggerInterval,
+      streaming_quality: hwCfg.streamingQuality,
+      track_stuck_spotlight: ctx.radioGuard.hasStuckSpotlightTracking(),
+    });
+    return this;
+  }
+
+  /**
+   * Populates status card, sleep screen, aspect-ratio, and telemetry fields in schema order.
+   *
+   * @param {Record<string, *>} [ctx=this._ctx] - Camera card and telemetry context.
+   * @returns {CameraConfigSummaryBuilder}
+   */
+  withCardAndTelemetry(ctx = this._ctx) {
+    const cardCfg = ctx.card.toConfigSummary();
+    const canProbeSnapshot = this._caps.usesEufyWs && ctx.card.getSleepScreen() === SLEEP_SCREENS.SNAPSHOT;
+    this._cardSlice = Object.freeze({
+      card_theme: cardCfg.card_theme,
+      card_position: cardCfg.card_position,
+      sleep_screen: cardCfg.sleep_screen,
+      startup_snapshot: canProbeSnapshot ? ctx.startupSnapshot : null,
+      card_show_on_live: cardCfg.card_show_on_live,
+      auto_frigate_mask: ctx.card.hasAutoFrigateMask(),
+      preserve_aspect_ratio: Boolean(ctx.preserveAspect),
+      telemetry: this._caps.supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,
+    });
+    return this;
+  }
+
+  /**
+   * Finalizes and freezes the sanitized camera configuration summary object in canonical 36-key order.
+   *
+   * @returns {Readonly<Record<string, *>>}
+   */
+  build() {
+    if (!this._identitySlice) this.withIdentityAndRouting(this._ctx);
+    if (!this._timersSlice) this.withEufyTimersAndBattery(this._ctx);
+    if (!this._hardwareSlice) this.withEufyHardware(this._ctx);
+    if (!this._cardSlice) this.withCardAndTelemetry(this._ctx);
+    return Object.freeze({
+      ...this._identitySlice,
+      ...this._timersSlice,
+      ...this._hardwareSlice,
+      ...this._cardSlice,
+    });
+  }
 }
 
 /**
@@ -95,116 +307,39 @@ function resolveRuntimeStatus(flags) {
  * @returns {Readonly<Record<string, *>>}
  */
 function buildCameraConfigSummary(ctx) {
-  const cardCfg = ctx.card.toConfigSummary();
-  if (ctx.directRtsp) {
-    return Object.freeze({
-      name: ctx.name,
-      serial: ctx.explicitSerial || null,
-      title: ctx.displayTitle,
-      station_serial: null,
-      mode: ctx.mode,
-      priority: null,
-      use_rtsp: Boolean(ctx.useRtsp),
-      rtsp_capable: ctx.rtspCapable,
-      rtsp_url: ctx.maskedRtspUrl || null,
-      backfill_only: null,
-      backfill_enabled: null,
-      hold_secs: null,
-      stream_max_secs: null,
-      frigate_event_secs: null,
-      end_early: null,
-      idle_timeout_secs: null,
-      view_linger_secs: null,
-      view_max_secs: null,
-      low_battery_threshold: null,
-      critical_battery_threshold: null,
-      low_battery_hold_secs: null,
-      low_battery_wake_on_view: null,
-      power_mode: null,
-      recording_clip_length: null,
-      recording_end_early: null,
-      recording_retrigger_interval: null,
-      streaming_quality: null,
-      track_stuck_spotlight: null,
-      card_theme: cardCfg.card_theme,
-      card_position: cardCfg.card_position,
-      sleep_screen: cardCfg.sleep_screen,
-      startup_snapshot: null,
-      card_show_on_live: cardCfg.card_show_on_live,
-      auto_frigate_mask: ctx.card.hasAutoFrigateMask(),
-      preserve_aspect_ratio: Boolean(ctx.preserveAspect),
-      telemetry: null,
-    });
-  }
-  const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
-  return Object.freeze({
-    name: ctx.name,
-    serial: ctx.serial,
-    title: ctx.displayTitle,
-    station_serial: ctx.stationSerial || null,
-    mode: ctx.mode,
-    priority: ctx.priority,
-    use_rtsp: Boolean(ctx.useRtsp),
-    rtsp_capable: ctx.rtspCapable,
-    rtsp_url: ctx.useRtsp ? ctx.maskedRtspUrl || null : null,
-    backfill_only: Boolean(ctx.alwaysBackfill),
-    backfill_enabled: Boolean(ctx.backfillDownloads),
-    hold_secs: Math.round(ctx.baseHoldMs / MS_PER_SECOND),
-    stream_max_secs: Math.round(ctx.timers.maxMs / MS_PER_SECOND),
-    frigate_event_secs: ctx.configuredEventSecs,
-    end_early: ctx.endEarly,
-    idle_timeout_secs: ctx.alwaysBackfill ? null : Math.round(ctx.timers.earlySleepMs / MS_PER_SECOND),
-    view_linger_secs: Math.round(ctx.timers.lingerMs / MS_PER_SECOND),
-    view_max_secs: Math.round(ctx.timers.viewMaxMs / MS_PER_SECOND),
-    low_battery_threshold: ctx.telemetry.getLowBatteryThreshold(),
-    critical_battery_threshold: ctx.telemetry.getCriticalBatteryThreshold(),
-    low_battery_hold_secs: Math.round(ctx.timers.lowBatHoldMs / MS_PER_SECOND),
-    low_battery_wake_on_view: ctx.telemetry.allowsLowBatteryWakeOnView(),
-    power_mode: hwCfg.powerMode,
-    recording_clip_length: hwCfg.recordingClipLength,
-    recording_end_early: hwCfg.recordingEndClipMotionStops,
-    recording_retrigger_interval: hwCfg.recordingRetriggerInterval,
-    streaming_quality: hwCfg.streamingQuality,
-    track_stuck_spotlight: ctx.radioGuard.hasStuckSpotlightTracking(),
-    card_theme: cardCfg.card_theme,
-    card_position: cardCfg.card_position,
-    sleep_screen: cardCfg.sleep_screen,
-    startup_snapshot: ctx.card.getSleepScreen() === SLEEP_SCREENS.SNAPSHOT ? ctx.startupSnapshot : null,
-    card_show_on_live: cardCfg.card_show_on_live,
-    auto_frigate_mask: ctx.card.hasAutoFrigateMask(),
-    preserve_aspect_ratio: Boolean(ctx.preserveAspect),
-    telemetry: ctx.telemetry.toConfigSummary(ctx.card.getLayout()),
-  });
+  return new CameraConfigSummaryBuilder(ctx)
+    .withIdentityAndRouting(ctx)
+    .withEufyTimersAndBattery(ctx)
+    .withEufyHardware(ctx)
+    .withCardAndTelemetry(ctx)
+    .build();
 }
 
 /**
  * Builds the upstream connectivity status sub-object for GET /api/status.
  *
- * @param {boolean} directRtsp - Whether camera uses direct rtsp_url.
+ * @param {boolean} usesEufyWs - Whether camera connects via eufy-security-ws.
  * @param {import('../telemetry').Telemetry} telemetry - Telemetry sub-model.
  * @returns {Readonly<Record<string, boolean|null>>}
  */
-function buildServicesSummary(directRtsp, telemetry) {
+function buildServicesSummary(usesEufyWs, telemetry) {
   return Object.freeze({
-    ws_connected: directRtsp ? null : telemetry.isWsConnected(),
-    station_connected: directRtsp ? null : telemetry.isStationConnected(),
-    endpoint_reachable: directRtsp ? telemetry.isStationConnected() : null,
+    ws_connected: usesEufyWs ? telemetry.isWsConnected() : null,
+    station_connected: usesEufyWs ? telemetry.isStationConnected() : null,
+    endpoint_reachable: usesEufyWs ? null : telemetry.isStationConnected(),
     frigate_connected: telemetry.isFrigateConnected(),
     go2rtc_connected: telemetry.isGo2rtcConnected(),
   });
 }
 
 /**
- * Builds the Eufy hardware trigger status sub-object for GET /api/status (null on direct rtsp_url).
+ * Builds the Eufy hardware trigger status sub-object for GET /api/status.
  *
  * @param {Record<string, *>} ctx - Status context.
  * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {Readonly<Record<string, *>>|null}
+ * @returns {Readonly<Record<string, *>>}
  */
 function buildTriggersSummary(ctx, now) {
-  if (ctx.directRtsp) {
-    return null;
-  }
   const lastMotionAt = ctx.session.getLastMotionAt();
   return Object.freeze({
     active: ctx.activeTriggers,
@@ -215,6 +350,162 @@ function buildTriggersSummary(ctx, now) {
 }
 
 /**
+ * Staged capability-gated builder producing the 26-key runtime camera slice in GET /api/status.
+ */
+class CameraStatusBuilder {
+  /**
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {import('../../config/camera-config').CameraCapabilities} capabilities - Camera capability traits.
+   */
+  constructor(now, capabilities) {
+    /** @type {number} */
+    this._now = now;
+    /** @type {import('../../config/camera-config').CameraCapabilities} */
+    this._caps = capabilities;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._identitySlice = null;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._lifecycleSlice = null;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._subsystemsSlice = null;
+    /** @type {Readonly<Record<string, *>>|null} */
+    this._eufyRuntimeSlice = null;
+  }
+
+  /**
+   * Populates camera identity, mode, and RTSP routing status fields in schema order.
+   *
+   * @param {Record<string, *>} ctx - Camera identity and routing context.
+   * @returns {CameraStatusBuilder}
+   */
+  withIdentity(ctx) {
+    const {usesEufyWs} = this._caps;
+    this._identitySlice = Object.freeze({
+      name: ctx.name,
+      serial: usesEufyWs ? ctx.serial : ctx.explicitSerial || null,
+      title: ctx.displayTitle,
+      station_serial: usesEufyWs ? ctx.stationSerial || null : null,
+      mode: ctx.mode,
+      rtsp_direct: !usesEufyWs,
+      rtsp_capable: ctx.rtspCapable,
+      rtsp_url: !usesEufyWs || ctx.useRtsp ? ctx.maskedRtspUrl || null : null,
+    });
+    return this;
+  }
+
+  /**
+   * Populates high-level runtime status, session FSM state, and device reachability/offline fields.
+   *
+   * @param {Record<string, *>} ctx - Camera lifecycle and health context.
+   * @returns {CameraStatusBuilder}
+   */
+  withLifecycleAndHealth(ctx) {
+    const {usesEufyWs} = this._caps;
+    const {telemetry, session, sessionLifecycle, backfill} = ctx;
+    const isOffline = telemetry.isDeviceOffline();
+    const reachable = usesEufyWs
+      ? Boolean(telemetry.isWsConnected() && telemetry.isStationConnected() && !isOffline)
+      : telemetry.isStationConnected();
+
+    this._lifecycleSlice = Object.freeze({
+      status: resolveRuntimeStatus({
+        streaming: ctx.streamingLive || Boolean(session.isActive() && session.hasGotVideo()),
+        backfillOrCont: session.isBackfillPlayback() || backfill.hasContinuation(),
+        active: session.isActive(),
+        backfillPlayback: session.isBackfillPlayback(),
+        usesEufyWs,
+        waiting: ctx.waitingForSlotOrBackfill,
+        disrupted: telemetry.hasServiceDisruption(),
+        lowBattery: telemetry.isLowBattery(),
+      }),
+      session_state: ctx.sessionState,
+      state_duration_secs: Math.max(
+        0,
+        Math.round((this._now - (sessionLifecycle.getChangedAt() || this._now)) / MS_PER_SECOND)
+      ),
+      active: session.isActive(),
+      passive_probe: session.isPassiveRtspDirectProbe(),
+      reachable,
+      disrupted: telemetry.hasServiceDisruption(),
+      offline: isOffline,
+      offline_reason: telemetry.getOfflineReason() || null,
+      last_seen: telemetry.getLastSeen() || null,
+    });
+    return this;
+  }
+
+  /**
+   * Populates upstream service health, encoder, active session, viewer set, and Frigate event slices.
+   *
+   * @param {Record<string, *>} ctx - Composed camera sub-models context.
+   * @param {string} [globalHwaccel=ACTIVE_HWACCEL] - Global hardware acceleration mode.
+   * @returns {CameraStatusBuilder}
+   */
+  withSubsystems(ctx, globalHwaccel = ACTIVE_HWACCEL) {
+    const {usesEufyWs} = this._caps;
+    const {telemetry, session, frames, viewerSet, eventFiling, backfill} = ctx;
+    this._subsystemsSlice = Object.freeze({
+      services: buildServicesSummary(usesEufyWs, telemetry),
+      encoder: frames.toEncoderStatusSummary(this._now, {
+        pausedForOffline: ctx.offline.isEncoderStopped(),
+        sessionActive: session.isActive(),
+        globalHwaccel,
+      }),
+      session: session.toStatusSummary(this._now, {
+        isRtspDirect: !usesEufyWs,
+        isBackfillPlayback: session.isBackfillPlayback(),
+        queuedLiveFrames: frames.getBufferedLiveFrameCount(),
+        queuedDownloadFrames: backfill.getBufferedFrames().length,
+      }),
+      viewers: Object.freeze({
+        connected: viewerSet.count(),
+        waking: viewerSet.wakingCount(),
+        actively_viewing: session.isActivelyViewing(this._now),
+      }),
+      frigate_event: Object.freeze({
+        ...eventFiling.toStatusSummary(
+          this._now,
+          ctx.card.hasAutoFrigateMask() ? ctx.card.hasSyncedMaskPolygon() : null
+        ),
+        state: ctx.eventState,
+      }),
+    });
+    return this;
+  }
+
+  /**
+   * Populates Eufy-only backfill, hardware trigger, and sensor telemetry slices (or nulls them on direct RTSP).
+   *
+   * @param {Record<string, *>} ctx - Composed backfill, trigger, and telemetry sub-models.
+   * @returns {CameraStatusBuilder}
+   */
+  withEufyRuntime(ctx) {
+    const {usesEufyWs, supportsTelemetry} = this._caps;
+    const {session, backfill, telemetry} = ctx;
+    this._eufyRuntimeSlice = Object.freeze({
+      backfill: usesEufyWs ? backfill.toStatusSummary(session.isBackfillPlayback(), SESSION_STATES.IDLE) : null,
+      triggers: usesEufyWs ? buildTriggersSummary(ctx, this._now) : null,
+      telemetry: supportsTelemetry ? telemetry.toStatusSummary() : null,
+    });
+    return this;
+  }
+
+  /**
+   * Finalizes and freezes the runtime camera status summary object in canonical 26-key order.
+   *
+   * @returns {Readonly<Record<string, *>>}
+   */
+  build() {
+    return Object.freeze({
+      ...(this._identitySlice || EMPTY_FROZEN_SLICE),
+      ...(this._lifecycleSlice || EMPTY_FROZEN_SLICE),
+      ...(this._subsystemsSlice || EMPTY_FROZEN_SLICE),
+      ...(this._eufyRuntimeSlice || EMPTY_FROZEN_SLICE),
+    });
+  }
+}
+
+/**
  * Builds the deeply frozen runtime status summary for GET /api/status without mutating FSM state.
  *
  * @param {Record<string, *>} ctx - Camera identity, runtime flags, and composed sub-models.
@@ -222,65 +513,12 @@ function buildTriggersSummary(ctx, now) {
  * @returns {Readonly<Record<string, *>>}
  */
 function buildCameraStatusSummary(ctx, now) {
-  const {directRtsp, telemetry, session, sessionLifecycle, frames, viewerSet, eventFiling, backfill} = ctx;
-  const isOffline = telemetry.isDeviceOffline();
-  const reachable = directRtsp
-    ? telemetry.isStationConnected()
-    : Boolean(telemetry.isWsConnected() && telemetry.isStationConnected() && !isOffline);
-
-  return Object.freeze({
-    name: ctx.name,
-    serial: directRtsp ? ctx.explicitSerial || null : ctx.serial,
-    title: ctx.displayTitle,
-    station_serial: directRtsp ? null : ctx.stationSerial || null,
-    mode: ctx.mode,
-    rtsp_direct: Boolean(directRtsp),
-    rtsp_capable: ctx.rtspCapable,
-    rtsp_url: directRtsp || ctx.useRtsp ? ctx.maskedRtspUrl || null : null,
-    status: resolveRuntimeStatus({
-      streaming: ctx.streamingLive || Boolean(session.isActive() && session.hasGotVideo()),
-      backfillOrCont: session.isBackfillPlayback() || backfill.hasContinuation(),
-      active: session.isActive(),
-      backfillPlayback: session.isBackfillPlayback(),
-      directRtsp,
-      waiting: ctx.waitingForSlotOrBackfill,
-      disrupted: telemetry.hasServiceDisruption(),
-      lowBattery: telemetry.isLowBattery(),
-    }),
-    session_state: ctx.sessionState,
-    state_duration_secs: Math.max(0, Math.round((now - (sessionLifecycle.getChangedAt() || now)) / MS_PER_SECOND)),
-    active: session.isActive(),
-    passive_probe: session.isPassiveRtspDirectProbe(),
-    reachable,
-    disrupted: telemetry.hasServiceDisruption(),
-    offline: isOffline,
-    offline_reason: telemetry.getOfflineReason() || null,
-    last_seen: telemetry.getLastSeen() || null,
-    services: buildServicesSummary(directRtsp, telemetry),
-    encoder: frames.toEncoderStatusSummary(now, {
-      pausedForOffline: ctx.offline.isEncoderStopped(),
-      sessionActive: session.isActive(),
-      globalHwaccel: ACTIVE_HWACCEL,
-    }),
-    session: session.toStatusSummary(now, {
-      isRtspDirect: directRtsp,
-      isBackfillPlayback: session.isBackfillPlayback(),
-      queuedLiveFrames: frames.getBufferedLiveFrameCount(),
-      queuedDownloadFrames: backfill.getBufferedFrames().length,
-    }),
-    viewers: Object.freeze({
-      connected: viewerSet.count(),
-      waking: viewerSet.wakingCount(),
-      actively_viewing: session.isActivelyViewing(now),
-    }),
-    frigate_event: Object.freeze({
-      ...eventFiling.toStatusSummary(now, ctx.card.hasAutoFrigateMask() ? ctx.card.hasSyncedMaskPolygon() : null),
-      state: ctx.eventState,
-    }),
-    backfill: directRtsp ? null : backfill.toStatusSummary(session.isBackfillPlayback(), SESSION_STATES.IDLE),
-    triggers: buildTriggersSummary(ctx, now),
-    telemetry: telemetry.toStatusSummary(),
-  });
+  return new CameraStatusBuilder(now, resolveSummaryCapabilities(ctx))
+    .withIdentity(ctx)
+    .withLifecycleAndHealth(ctx)
+    .withSubsystems(ctx)
+    .withEufyRuntime(ctx)
+    .build();
 }
 
 /**
@@ -623,6 +861,8 @@ module.exports = {
   FIRST_BACKFILL_PLAYED_FRAME_COUNT,
   API_WAKE_STATUSES,
   CAMERA_RUNTIME_STATUSES,
+  CameraConfigSummaryBuilder,
+  CameraStatusBuilder,
   shouldProbeStartupSnapshot,
   resolveRuntimeStatus,
   buildCameraConfigSummary,

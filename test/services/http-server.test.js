@@ -334,4 +334,84 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
     assert.equal(closedCalled, true);
     assert.equal(closedAllCalled, true);
   });
+
+  it('dispatches all HTTP endpoints and 405 Allow headers from frozen HTTP_ROUTE_SPECS', async () => {
+    // Verify R-07c declarative HTTP_ROUTE_SPECS table is deeply frozen and enforces consistent Allow / 405 responses
+    // across /healthz, /health, /api/config, /api/status, and /api/wake.
+    const {PassThrough} = require('node:stream');
+    const {HTTP_ROUTE_SPECS} = require('../../src/services/http-server');
+
+    assert.equal(Array.isArray(HTTP_ROUTE_SPECS), true);
+    assert.equal(Object.isFrozen(HTTP_ROUTE_SPECS), true);
+    assert.equal(HTTP_ROUTE_SPECS.length, 4);
+    for (const route of HTTP_ROUTE_SPECS) {
+      assert.equal(Object.isFrozen(route), true);
+      assert.equal(typeof route.id, 'string');
+      assert.equal(typeof route.match, 'function');
+      assert.equal(route.methods instanceof Set, true);
+      assert.equal(typeof route.allowHeader, 'string');
+      assert.equal(typeof route.methodHint, 'string');
+      assert.equal(typeof route.handle, 'function');
+      assert.deepEqual(Object.keys(route).sort(), ['allowHeader', 'handle', 'id', 'match', 'methodHint', 'methods']);
+    }
+
+    const handler = createHttpRequestHandler([], {
+      wakeCameraExternal: () => ({}),
+      isShuttingDown: () => false,
+    });
+    const invoke = async (method, url) => {
+      const req = Object.assign(new PassThrough(), {method, url});
+      /** @type {Record<string, string>} */
+      const headers = {};
+      let status = 0;
+      let body = '';
+      const done = new Promise((resolve) => {
+        const res = {
+          setHeader(k, v) {
+            headers[String(k).toLowerCase()] = String(v);
+          },
+          writeHead(code, hdrs = {}) {
+            status = code;
+            for (const [k, v] of Object.entries(hdrs)) {
+              headers[String(k).toLowerCase()] = String(v);
+            }
+          },
+          end(chunk = '') {
+            body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+            resolve(null);
+          },
+        };
+        void handler(req, /** @type {*} */ (res));
+      });
+      req.end();
+      await done;
+      return {status, headers, body};
+    };
+
+    const headConfig = await invoke('HEAD', '/api/config');
+    assert.equal(headConfig.status, 200);
+    assert.equal(headConfig.body, '');
+
+    const postConfig = await invoke('POST', '/api/config');
+    assert.equal(postConfig.status, 405);
+    assert.equal(postConfig.headers.allow, 'GET, HEAD');
+    assert.equal(JSON.parse(postConfig.body).error, 'Method not allowed; use GET or HEAD /api/config');
+
+    const putAbsHealth = await invoke('PUT', 'http://127.0.0.1:8080/health');
+    assert.equal(putAbsHealth.status, 405);
+    assert.equal(putAbsHealth.headers.allow, 'GET, HEAD');
+    assert.equal(JSON.parse(putAbsHealth.body).error, 'Method not allowed; use GET or HEAD /healthz');
+
+    const deleteStatus = await invoke('DELETE', '/api/status');
+    assert.equal(deleteStatus.status, 405);
+    assert.equal(deleteStatus.headers.allow, 'GET, HEAD');
+
+    const patchWake = await invoke('PATCH', '/api/wake/all');
+    assert.equal(patchWake.status, 405);
+    assert.equal(patchWake.headers.allow, 'POST, GET');
+    assert.equal(JSON.parse(patchWake.body).error, 'Method not allowed; use POST or GET /api/wake/:cameras');
+
+    const unknownRes = await invoke('GET', '/api/unknown');
+    assert.equal(unknownRes.status, 404);
+  });
 });

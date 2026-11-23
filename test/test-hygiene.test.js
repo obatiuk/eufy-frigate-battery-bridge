@@ -287,12 +287,39 @@ describe('test hygiene', () => {
     assert.deepEqual(offenders, []);
   });
 
+  it('forbids shared unit-test fixture builders inside locked AT-NN acceptance suites', () => {
+    // Verify: unlocked unit-test fixture builders exist under test/helpers/fixtures.js and are never imported by
+    // locked test/acceptance/AT-NN.test.js files or test/helpers/acceptance-harness.js.
+    const fixturesPath = path.join(TEST_DIR, 'helpers', 'fixtures.js');
+    assert.equal(fs.existsSync(fixturesPath), true, 'test/helpers/fixtures.js must exist');
+
+    const acceptanceDir = path.join(TEST_DIR, 'acceptance');
+    const lockedTargets = [
+      ...fs
+        .readdirSync(acceptanceDir)
+        .filter((f) => f.endsWith('.test.js'))
+        .sort()
+        .map((f) => 'acceptance/' + f),
+      'helpers/acceptance-harness.js',
+    ];
+    const forbiddenFixtureRe = /helpers\/fixtures|\bCameraRawConfigBuilder\b|\bEufyPropertyBagBuilder\b/;
+    const offenders = [];
+    for (const rel of lockedTargets) {
+      const abs = path.join(TEST_DIR, rel);
+      if (fs.existsSync(abs) && forbiddenFixtureRe.test(fs.readFileSync(abs, 'utf8'))) {
+        offenders.push('test/' + rel);
+      }
+    }
+    assert.deepEqual(offenders, []);
+  });
+
   it('keeps newly extracted modules free of eslint-suppressions.json entries and legacy rest-arg bypasses', () => {
     // Verify: newly split modules obey max-params <= 3 and complexity <= 25 without suppressions or ...legacyArgs.
     const suppressionsPath = path.join(TEST_DIR, '..', 'scripts', 'eslint-suppressions.json');
     if (fs.existsSync(suppressionsPath)) {
       const suppressions = JSON.parse(fs.readFileSync(suppressionsPath, 'utf8'));
       const forbiddenSuppressedFiles = [
+        'src/domain/backfill-job.js',
         'src/domain/camera/camera-coordinator.js',
         'src/domain/camera/camera-summaries.js',
         'src/domain/camera/frame-pipeline.js',

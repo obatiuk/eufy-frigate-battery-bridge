@@ -63,7 +63,12 @@ const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
   {className: 'CardLayoutBuilder', ownerRel: 'src/domain/status-card.js'},
   {className: 'HudRowBuilder', ownerRel: 'src/domain/camera/debug-hud.js'},
   {className: 'DebugHudBuilder', ownerRel: 'src/domain/camera/debug-hud.js'},
+  {className: 'CameraConfigSummaryBuilder', ownerRel: 'src/domain/camera/camera-summaries.js'},
+  {className: 'CameraStatusBuilder', ownerRel: 'src/domain/camera/camera-summaries.js'},
+  {className: 'ConfigPayloadBuilder', ownerRel: 'src/services/api-payloads.js'},
+  {className: 'StatusPayloadBuilder', ownerRel: 'src/services/api-payloads.js'},
   {className: 'BridgeConfigBuilder', ownerRel: 'src/config/builder.js'},
+  {className: 'CameraConfigBuilder', ownerRel: 'src/config/builder.js'},
   {className: 'FfmpegArgsBuilder', ownerRel: 'src/media/ffmpeg-args.js'},
 ]);
 
@@ -246,6 +251,10 @@ describe('Camera Coupling Guard', () => {
         }
         ts.forEachChild(node, findClass);
       });
+      assert.ok(
+        fieldNames.size > 0,
+        'Encapsulated model ' + className + ' must declare instance fields in ' + ownerRel
+      );
       const matchesClass = (type) => {
         if (!type) return false;
         if (type.isUnion && type.isUnion()) return type.types.some(matchesClass);

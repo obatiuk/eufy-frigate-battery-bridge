@@ -9,12 +9,12 @@ Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecy
 
 ## Persistent Per-Camera `RTSP` Encoder (`src/media/encoder.js`, `src/media/ffmpeg-args.js`)
 
-- **Continuous `RTSP` Restream Architecture (`startEncoder`, `buildEncoderArgs`):** Each non-offline camera runs one
-  persistent `ffmpeg` child process pushing TCP `RTSP` (`-f rtsp -rtsp_transport tcp -fps_mode passthrough`) into
-  `go2rtc` (`cfg.rtsp_publish_url` with `{name}` replaced by `cam.getName()`). Video enters on `pipe:0` as raw
-  `YUV420p` frames (`W x H`, default `1280x720`, `-use_wallclock_as_timestamps 1 -thread_queue_size 2`), and when
-  `audio: true`, mono `s16le` PCM enters on `pipe:3` (`RATE` Hz, `-thread_queue_size 8`, `-af aresample=async=1 -c:a aac
--b:a 32k`).
+- **Continuous `RTSP` Restream Architecture (`startEncoder`, `buildEncoderArgs`, `FfmpegArgsBuilder`):** Each
+  non-offline camera runs one persistent `ffmpeg` child process pushing TCP `RTSP` (`-f rtsp -rtsp_transport tcp
+-fps_mode passthrough`) into `go2rtc` (`cfg.rtsp_publish_url` with `{name}` replaced by `cam.getName()`). Video enters
+  on `pipe:0` as raw `YUV420p` frames (`W x H`, default `1280x720`, `-use_wallclock_as_timestamps 1 -thread_queue_size
+2`, `withRawYuvInput`), and when `audio: true`, mono `s16le` PCM enters on `pipe:3` (`RATE` Hz, `-thread_queue_size 8`,
+  `withSilentOrPipeAudioInput`, `-af aresample=async=1 -c:a aac -b:a 32k`).
 - **Thread Footprint Bounds (`FfmpegArgsBuilder.withSingleFilterThreads`):** Every `ffmpeg` encoder and decoder sets
   `-filter_threads 1 -filter_complex_threads 1` (plus `-threads 2` on `libx264` and video decoders) so multi-core
   hosts running many cameras do not spawn dozens of idle filtergraph worker threads per process.
@@ -43,9 +43,9 @@ reason=encoder_stdin_backpressure`) and kills the wedged encoder (`killWedgedEnc
     runs the encoder in keyframe-burst mode (`6s` `OFFLINE_SNAPSHOT_SEED_MS` once a `go2rtc` consumer attaches, capped
     at `30s` `OFFLINE_SNAPSHOT_MAX_WAIT_MS`) to push the last clean cached snapshot into Frigate before stopping again.
 
-## Hardware Acceleration & Runtime Fallback (`BRIDGE_HWACCEL`, `buildVideoCodecArgs`)
+## Hardware Acceleration & Runtime Fallback (`BRIDGE_HWACCEL`, `buildVideoCodecArgs`, `FfmpegArgsBuilder`)
 
-- **Supported Hardware Modes (`ACTIVE_HWACCEL`, `HWACCEL_DEVICE`):**
+- **Supported Hardware Modes (`ACTIVE_HWACCEL`, `HWACCEL_DEVICE`, `withHwDevice`, `withH264Codec`):**
   - `vaapi`: `-init_hw_device vaapi=va:<device> -filter_hw_device va -vf format=nv12,hwupload -c:v h264_vaapi
 -async_depth 1 -bf 0 -qp 18`
   - `qsv`: `-init_hw_device qsv=hw:<device> -filter_hw_device hw -vf format=nv12,hwupload=extra_hw_frames=8 -c:v
@@ -118,9 +118,10 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
   during backfill downloads), slices exact `AUDIO_CHUNK` subarrays from the head chunk without `Buffer.concat`, and
   copies into a single reusable `outBuf` only when a `100ms` tick straddles two chunks (returning `SILENCE` while muted
   before backfill Frame `0` or when underflowed).
-- **Async Snapshot Cache (`src/overlay/snapshot-cache.js`):** Decodes the newest timestamped `JPEG` file per camera
-  (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg`, or `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when
-  `name !== serial`, migrating pre-rename same-serial snapshots and legacy `last_*.jpg` files while pruning superseded
-  snapshots) in parallel background `ffmpeg` processes at startup with kill timeouts, logs the restored snapshot
-  timestamp and relative age at `INFO`, and persists clean un-overlayed `JPEG` snapshots on session stop via atomic
-  temp-file renames (`TMPDIR` fallback if `BRIDGE_CACHE_DIR` is unwritable).
+- **Async Snapshot Cache (`src/overlay/snapshot-cache.js`, `FfmpegArgsBuilder`):** Decodes the newest timestamped `JPEG`
+  file per camera (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg`, or
+  `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when `name !== serial`, migrating pre-rename same-serial
+  snapshots and legacy `last_*.jpg` files while pruning superseded snapshots) in parallel background `ffmpeg` processes
+  (`withSingleFrameScaledYuvOutput`) at startup with kill timeouts, logs the restored snapshot timestamp and relative
+  age at `INFO`, and persists clean un-overlayed `JPEG` snapshots (`withRawYuvInput` + `withSingleFrameJpegOutput`) on
+  session stop via atomic temp-file renames (`TMPDIR` fallback if `BRIDGE_CACHE_DIR` is unwritable).

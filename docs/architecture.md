@@ -29,17 +29,17 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   ├── config/
 │   │   ├── index.js                        # Frozen startup cfg singleton & unified public configuration exports
 │   │   ├── constants.js                    # Schema key sets, frozen enums, priority tiers, colors, bounds & clampNum
-│   │   ├── camera-config.js                # CameraConfig value object, identity normalizers & RTSP fragment stripping
+│   │   ├── camera-config.js                # CameraConfig value object, CameraCapabilities, identity & RTSP helpers
 │   │   ├── env.js                          # Env endpoints, runtime vars, ${ENV_VAR} expansion & build metadata
 │   │   ├── validation.js                   # Single-pass YAML schema validation & config file loader
 │   │   ├── resolvers.js                    # Mode, timer, card, telemetry & Power Manager resolvers + ignored warnings
-│   │   └── builder.js                      # Fluent BridgeConfigBuilder producing deeply frozen config instances
+│   │   └── builder.js                      # Fluent BridgeConfigBuilder & CameraConfigBuilder producing frozen configs
 │   ├── domain/
 │   │   ├── camera.js                       # Camera aggregate root composing StatusCard, Telemetry & coordinator
 │   │   ├── camera/
 │   │   │   ├── states.js                   # Session, Frigate event & decoder FSM enums and transition maps
 │   │   │   ├── camera-coordinator.js       # CameraCoordinator: cross-sub-model coordination & pure CQS queries
-│   │   │   ├── camera-summaries.js         # Pure /api/config, /api/status, /api/wake, card & FSM-log projections
+│   │   │   ├── camera-summaries.js         # CameraConfigSummaryBuilder, CameraStatusBuilder & pure projections
 │   │   │   ├── debug-hud.js                # HudRowBuilder & DebugHudBuilder: 110-char diagnostic HUD rail & rows
 │   │   │   ├── frame-pipeline.js           # FramePipeline: encoder process, FPS pacing & pre-allocated YUV pools
 │   │   │   ├── idle-radio-guard.js         # IdleRadioGuard: post-sleep guard, idle RSSI drain & stuck spotlight
@@ -66,7 +66,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   ├── themes/                         # One layout-bound renderer per theme + layout-keyed registry (index.js)
 │   │   └── snapshot-cache.js               # Persistent JPEG <-> YUV420p snapshot cache (/config/cache)
 │   ├── media/
-│   │   ├── ffmpeg-args.js                  # Fluent FFmpeg argument builder & stderr tail collector (encoder + decoder)
+│   │   ├── ffmpeg-args.js                  # Fluent FFmpeg argument builder & stderr tail collector (enc/dec/snapshot)
 │   │   ├── encoder.js                      # Persistent FFmpeg RTSP encoder, drain pipe & A/V tickers
 │   │   └── decoder.js                      # Per-session P2P Annex-B & RTSP pull FFmpeg decoders
 │   └── services/
@@ -80,7 +80,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │       ├── go2rtc-viewers.js               # go2rtc bulk stream poll, viewer wake classification & go2rtc API health
 │       ├── upstream-health.js              # Shared upstream HTTP timeouts, error snippets & service health flags
 │       ├── service-versions.js             # Soft startup API version validation for Frigate, go2rtc & eufy-security-ws
-│       ├── api-payloads.js                 # Read-only /api/config and /api/status JSON payload builders
+│       ├── api-payloads.js                 # ConfigPayloadBuilder & StatusPayloadBuilder for /api/config & /api/status
 │       ├── ha-notifier.js                  # Home Assistant webhook notification client
 │       ├── http-server.js                  # Built-in HTTP server (/api/wake/:cameras, /api/config, /api/status & /healthz)
 │       ├── wake-request.js                 # /api/wake parsing, target selection, JSON body reading & dispatch
@@ -98,7 +98,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     ├── logger.test.js                      # Structured Alloy/Loki logger & timestamp formatting tests (mirrors src/logger.js)
     ├── reporter.js / reporter.test.js      # Concise node:test reporter (fails skipped/todo/empty runs)
     ├── test-hygiene.test.js                # Enforces no fixed waits, isolated test-env, <=2100 lines, package mirror & 1:1 suites
-    ├── helpers/                            # acceptance-harness.js, async.js, media-mocks.js, service-mocks.js, test-env.js
+    ├── helpers/                            # acceptance-harness.js, async.js, card-frames.js, fixtures.js, *-mocks.js, test-env.js
     ├── scripts/                            # check-docs.test.js & check-docs-regression.test.js (docs budget, parity & release checks)
     ├── config/                             # config, env, resolvers & modules tests (mirrors src/config/*)
     ├── domain/                             # camera, status-card, station, telemetry, telemetry-visuals & backfill-job tests
@@ -175,12 +175,21 @@ READY_TO_QUERY`, and `-> EXPIRED` from any pre-terminal state), logging
   `DETACHED -> HANDSHAKING -> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` (plus `* -> DETACHED`),
   logging `[DEBUG] - [camera] [NEXT_STATE] decoder state: <prev> -> <next> (<reason>)` on each transition; pipe layout,
   hardware acceleration fallback, and zero-allocation buffers live in [media-pipeline.md](media-pipeline.md).
-- **Immutable Value Objects & Builders (`Object.freeze`, `CardLayoutBuilder`, `DebugHudBuilder`, `HudRowBuilder`,
-  `WakeRequest`, `FfmpegArgsBuilder`):** Configuration resolvers (`resolveFrameRates`, `resolveTelemetryConfig`,
-  `resolveCardConfig`, `resolveCameraTimers`, `resolveHardwareRecordingConfig`), `COLOR_*` palettes, `BackfillJob` clip
-  descriptors, `CardLayoutBuilder.forTheme(...).build()`, `DebugHudBuilder.at(...).build()`,
-  `WakeRequest.motion(...).build()` / `WakeRequest.view(...).build()`, and `FfmpegArgsBuilder.build()` return frozen
-  (`Object.freeze`) immutable value objects.
+- **Immutable Value Objects & Builders (`Object.freeze`, `CameraCapabilities`, `CameraConfigBuilder`,
+  `CardLayoutBuilder`, `DebugHudBuilder`, `HudRowBuilder`, `CameraConfigSummaryBuilder`, `CameraStatusBuilder`,
+  `ConfigPayloadBuilder`, `StatusPayloadBuilder`, `WakeRequest`, `FfmpegArgsBuilder`):** Configuration resolvers
+  (`resolveFrameRates`, `resolveTelemetryConfig`, `resolveCardConfig`, `resolveCameraTimers`,
+  `resolveHardwareRecordingConfig`, `resolveCameraCapabilities`), `CameraConfigBuilder.fromRaw(...).build()`,
+  `COLOR_*` palettes, `BackfillJob` clip descriptors, `CardLayoutBuilder.forTheme(...).build()`,
+  `DebugHudBuilder.at(...).build()`, `CameraConfigSummaryBuilder.build()`, `CameraStatusBuilder.build()`,
+  `ConfigPayloadBuilder.build()`, `StatusPayloadBuilder.build()`, `WakeRequest.motion(...).build()` /
+  `WakeRequest.view(...).build()` / `WakeRequest.fromTrigger(...).build()`, and `FfmpegArgsBuilder.build()` return
+  frozen (`Object.freeze`) immutable value objects.
+- **Declarative Channel, Warning, Guard & Route Tables (`DETECTION_CHANNEL_SPECS`, `IGNORED_CAMERA_OPTION_RULES`,
+  `IGNORED_TOP_OPTION_RULES`, `VIEWER_BLOCKER_GUARDS`, `RECORD_KEY_SPECS`, `HTTP_ROUTE_SPECS`):** Multi-branch Eufy
+  motion detection channel evaluation (`telemetry.js`), ignored configuration warnings (`resolvers.js`), `go2rtc`
+  viewer wake blocks (`go2rtc-viewers.js`), HomeBase database key aliases (`backfill-job.js`), and HTTP method/route
+  dispatch (`http-server.js`) execute over frozen specification tables so behavior stays data-driven and non-divergent.
 
 ### Tested Hardware Stack
 

@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
 
-const {WAKE_KINDS, WakeRequest, WakeScheduler} = require('../../../src/domain/camera/wake-scheduler');
+const {WAKE_KINDS, WakeRequest, WakeScheduler, WakeAdapters} = require('../../../src/domain/camera/wake-scheduler');
 const camera = require('../../../src/domain/camera');
 
 afterEach(() => {
@@ -60,6 +60,76 @@ describe('WakeRequest', () => {
     // Verify: tests and services import WakeRequest and WAKE_KINDS from camera.js.
     assert.equal(camera.WakeRequest, WakeRequest);
     assert.equal(camera.WAKE_KINDS, WAKE_KINDS);
+  });
+
+  it('constructs conditional motion or view builders via WakeRequest.fromTrigger and routes scheduler helpers', (t) => {
+    // Verify R-04c WakeRequest.fromTrigger selects motion (+ optional priority) vs view and routes defer/deferred API
+    // wake helpers through it.
+    const motionBuilt = WakeRequest.fromTrigger({
+      reason: 'gate beam',
+      durationMs: 30000,
+      initiator: 'api-wake',
+      priority: 250,
+      createEvent: true,
+    })
+      .withDelay(2500)
+      .build();
+    assert.equal(Object.isFrozen(motionBuilt), true);
+    assert.deepEqual(motionBuilt, {
+      kind: 'motion',
+      reason: 'gate beam',
+      durationMs: 30000,
+      initiator: 'api-wake',
+      priority: 250,
+      createEvent: true,
+      delayMs: 2500,
+    });
+
+    const defaultPriorityMotion = WakeRequest.fromTrigger({
+      reason: 'api wake',
+      durationMs: 20000,
+      initiator: 'api-wake',
+      createEvent: true,
+    }).build();
+    assert.deepEqual(defaultPriorityMotion, {
+      kind: 'motion',
+      reason: 'api wake',
+      durationMs: 20000,
+      initiator: 'api-wake',
+      priority: 10,
+      createEvent: true,
+      delayMs: 0,
+    });
+
+    const viewBuilt = WakeRequest.fromTrigger({
+      reason: 'peek',
+      durationMs: 15000,
+      initiator: 'viewer',
+      priority: 300,
+      createEvent: false,
+    }).build();
+    assert.deepEqual(viewBuilt, {
+      kind: 'view',
+      reason: 'peek',
+      durationMs: 15000,
+      initiator: 'viewer',
+      priority: 10,
+      createEvent: false,
+      delayMs: 0,
+    });
+
+    const triggerSpy = t.mock.method(WakeRequest, 'fromTrigger');
+    const scheduler = new WakeScheduler();
+    scheduler.defer(motionBuilt);
+    const deferredApi = WakeAdapters.buildDeferredApiWakeRequest({
+      reason: 'deferred wake',
+      durationMs: 25000,
+      createEvent: false,
+      evPriority: 250,
+    });
+    assert.equal(deferredApi.kind, 'view');
+    assert.equal(deferredApi.priority, 10);
+    assert.equal(triggerSpy.mock.callCount(), 2);
   });
 });
 

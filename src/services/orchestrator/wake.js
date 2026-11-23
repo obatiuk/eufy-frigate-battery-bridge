@@ -89,7 +89,7 @@ function applyExternalWakeTrigger(cam, spec) {
   if (isShuttingDown()) {
     return;
   }
-  if (!isWsReady() && !cam.isRtspDirect()) {
+  if (!isWsReady() && cam.usesEufyWs()) {
     log.warn(cam, 'api-wake "' + reason + '" aborted (eufy-security-ws disconnected)');
     return;
   }
@@ -239,9 +239,12 @@ function wakeCameraExternal(cam, opts) {
 
   const station = stations.get(cam.getStationKey());
   const {delayMs: rawDelayMs, scheduledSlotAt} = station.reserveWakeSlot(now, delayMs, STATION_WAKE_PACING_MS);
-  const pacedReq = (createEvent ? WakeRequest.motion(reason, durationMs) : WakeRequest.view(reason, durationMs))
-    .withInitiator('api-wake')
-    .withCreateEvent(Boolean(createEvent))
+  const pacedReq = WakeRequest.fromTrigger({
+    reason,
+    durationMs,
+    initiator: 'api-wake',
+    createEvent,
+  })
     .withDelay(rawDelayMs)
     .build();
   const effectiveDelayMs = pacedReq.delayMs;
@@ -259,7 +262,7 @@ function wakeCameraExternal(cam, opts) {
         if (isShuttingDown()) {
           return;
         }
-        if (!isWsReady() && !cam.isRtspDirect()) {
+        if (!isWsReady() && cam.usesEufyWs()) {
           station.releaseWakeSlotIfMatches(scheduledSlotAt);
           log.warn(cam, 'scheduled api-wake "' + pending.reason + '" skipped (eufy-security-ws disconnected)');
           return;
@@ -296,7 +299,7 @@ function wakeCameraExternal(cam, opts) {
  * }|string} opts - Trigger options object (or legacy reason string from locked acceptance tests).
  */
 function trigger(cam, opts) {
-  if (isShuttingDown() || (!isWsReady() && !cam.isRtspDirect())) {
+  if (isShuttingDown() || (!isWsReady() && cam.usesEufyWs())) {
     return;
   }
   const isLegacyString = typeof opts === 'string';
@@ -309,15 +312,14 @@ function trigger(cam, opts) {
     DEFAULT_EVENT_PRIORITY;
 
   const now = Date.now();
-  const req =
-    kind === WAKE_KINDS.MOTION
-      ? WakeRequest.motion(reason, ms)
-          .withInitiator(initiator || 'eufy-event')
-          .withPriority(evPriority)
-          .build()
-      : WakeRequest.view(reason, ms)
-          .withInitiator(initiator || 'viewer')
-          .build();
+  const isMotion = kind === WAKE_KINDS.MOTION;
+  const req = WakeRequest.fromTrigger({
+    reason,
+    durationMs: ms,
+    initiator: initiator || (isMotion ? 'eufy-event' : 'viewer'),
+    priority: evPriority,
+    createEvent: isMotion,
+  }).build();
 
   const logOutcome = cam.applyWakeRequest(req, now, getCams());
   if (logOutcome.shouldLog) {
@@ -633,7 +635,7 @@ function stop(cam, why, opts = {}) {
 
   stopDecoder(cam);
 
-  if (!cam.isRtspDirect()) {
+  if (cam.usesEufyWs()) {
     enqueueStopStationTeardown(cam, {inFlightStart, closedMode, hadDownloadFinished, hadUnexpectedRtsp});
   }
 
@@ -648,7 +650,7 @@ function stop(cam, why, opts = {}) {
     pushFrameToEncoder(cam);
   }
 
-  if (!isShuttingDown() && closedMode !== STREAM_MODES.DOWNLOAD && !cam.isDeviceOffline() && !cam.isRtspDirect()) {
+  if (!isShuttingDown() && closedMode !== STREAM_MODES.DOWNLOAD && !cam.isDeviceOffline() && cam.usesEufyWs()) {
     void Promise.resolve(call({command: 'device.get_properties', serialNumber: serial}))
       .then((res) => {
         if (res && res.success && res.result && res.result.properties) {

@@ -388,10 +388,12 @@ function dispatchWakeTargets(targets, {rawDuration, reason, createEvent, wakeCam
     }
     const durationSecs = cam.resolveApiWakeDurationSecs(rawDuration, MIN_WAKE_DURATION_SECS);
     const durationMs = durationSecs * MS_PER_SECOND;
-    const wakeReq = (createEvent ? WakeRequest.motion(reason, durationMs) : WakeRequest.view(reason, durationMs))
-      .withInitiator('api-wake')
-      .withCreateEvent(createEvent)
-      .build();
+    const wakeReq = WakeRequest.fromTrigger({
+      reason,
+      durationMs,
+      initiator: 'api-wake',
+      createEvent,
+    }).build();
     return wakeCameraExternal(cam, wakeReq);
   });
 }

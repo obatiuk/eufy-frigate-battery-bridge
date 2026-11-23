@@ -973,4 +973,121 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
     assert.equal(tel.shouldRefreshLowBatteryOnView(500000), false);
     assert.equal(tel.shouldRefreshLowBatteryOnView(705000), true);
   });
+
+  it(
+    'drives all 11 Eufy motion detection channels from frozen DETECTION_CHANNEL_SPECS ' + 'and EufyPropertyBagBuilder',
+    () => {
+      // Verify R-07c replaces the 11 separate hwMotion* fields on Telemetry with frozen DETECTION_CHANNEL_SPECS driving
+      // parsing, application, presence, status summaries, enabled categories, and disabled trigger warnings, and R-04d
+      // EufyPropertyBagBuilder supports both raw scalar and schema-wrapped {value} property bags.
+      const {DETECTION_CHANNEL_SPECS} = require('../../src/domain/telemetry');
+      const {CameraRawConfigBuilder, EufyPropertyBagBuilder} = require('../helpers/fixtures');
+
+      assert.equal(Array.isArray(DETECTION_CHANNEL_SPECS), true);
+      assert.equal(Object.isFrozen(DETECTION_CHANNEL_SPECS), true);
+      assert.equal(DETECTION_CHANNEL_SPECS.length, 11);
+      const specIds = DETECTION_CHANNEL_SPECS.map((s) => s.id);
+      assert.deepEqual([...specIds].sort(), [
+        'allOther',
+        'crying',
+        'dog',
+        'enabled',
+        'face',
+        'human',
+        'loitering',
+        'pet',
+        'petStandalone',
+        'sound',
+        'vehicle',
+      ]);
+      for (const spec of DETECTION_CHANNEL_SPECS) {
+        assert.equal(Object.isFrozen(spec), true);
+        assert.equal(Object.isFrozen(spec.props), true);
+        assert.equal(Object.isFrozen(spec.triggers), true);
+      }
+
+      const rawCam = CameraRawConfigBuilder.eufy('SN0000000510', 'spec_cam')
+        .withTriggers(['motion', 'pet', 'crying'])
+        .build();
+      const resolved = resolveCameraConfig(rawCam);
+      const tel = new Telemetry(resolved, '', resolved.timers);
+      assert.equal('hwMotionEnabled' in tel, false, 'Telemetry must not carry per-channel hwMotion* fields');
+      assert.equal('hwMotionHuman' in tel, false);
+      assert.equal('hwPetStandalone' in tel, false);
+      assert.equal('hwCrying' in tel, false);
+      assert.equal(tel.toStatusSummary().motion_detection, null, 'Unreported detection channels return null summary');
+
+      // 1. Legacy otherMotions + standalone petDetection=false + soundDetection=false fallback for crying
+      const wrappedBag = EufyPropertyBagBuilder.schemaWrapped()
+        .withIdentity({name: 'Spec Cam', model: 'T8161', softwareVersion: '3.4.3.0'})
+        .withOnlineState(1)
+        .withBattery(82, {chargingStatus: 2, temperature: 21})
+        .withWifi(-64, 4)
+        .withSpotlight(false)
+        .withPowerManager({powerWorkingMode: 0, videoStreamingQuality: 2})
+        .withMotionDetection({
+          enabled: true,
+          human: true,
+          otherLegacy: false,
+          petStandalone: false,
+          sound: false,
+        })
+        .build();
+      assert.equal(Object.isFrozen(wrappedBag), true);
+      assert.deepEqual(wrappedBag.battery, {value: 82});
+
+      tel.applyProperties(wrappedBag, 1000);
+      assert.deepEqual(tel.toStatusSummary().motion_detection, {
+        enabled: true,
+        human: true,
+        face: null,
+        vehicle: null,
+        pet: false,
+        all_other_motions: false,
+        loitering: null,
+        sound: false,
+      });
+      assert.deepEqual(tel.consumeTriggerDetectionWarning(), {
+        kind: 'disabled_types',
+        explicitTriggers: true,
+        disabledSummary:
+          'motion (motionDetectionTypeAllOtherMotions=false), pet (petDetection=false), crying (soundDetection=false)',
+        enabledSummary: 'human',
+      });
+
+      // 2. Enabling dog=true satisfies pet group; crying=true with sound=null reports crying enabled
+      const cryingDogCam = new Camera(
+        CameraRawConfigBuilder.eufy('SN0000000511', 'nursery_eufy').withTriggers(['dog', 'crying']).build()
+      );
+      cryingDogCam.applyTelemetryProperties(
+        EufyPropertyBagBuilder.create()
+          .withBattery(91)
+          .withMotionDetection({enabled: true, pet: false, dog: true, crying: true})
+          .withProperty('customVendorProp', 1)
+          .build(),
+        false
+      );
+      assert.equal(cryingDogCam.consumeTriggerDetectionWarning(), null);
+      assert.equal(cryingDogCam.toStatusSummary(1000).telemetry.motion_detection.pet, true);
+      assert.equal(cryingDogCam.toStatusSummary(1000).telemetry.motion_detection.sound, true);
+
+      // 3. Dog-only false reports dog (motionDetectionTypeDog=false) while sound+crying both true reports 'sound' once
+      const dogFalseCam = new Camera(
+        CameraRawConfigBuilder.eufy('SN0000000512', 'kennel_cam').withTriggers(['dog']).build()
+      );
+      dogFalseCam.applyTelemetryProperties(
+        EufyPropertyBagBuilder.create()
+          .withBattery(77)
+          .withMotionDetection({enabled: true, dog: false, allOther: true, sound: true, crying: true})
+          .build(),
+        false
+      );
+      assert.deepEqual(dogFalseCam.consumeTriggerDetectionWarning(), {
+        kind: 'disabled_types',
+        explicitTriggers: true,
+        disabledSummary: 'dog (motionDetectionTypeDog=false)',
+        enabledSummary: 'motion, sound',
+      });
+    }
+  );
 });

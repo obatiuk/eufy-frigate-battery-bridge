@@ -10,12 +10,67 @@
 'use strict';
 
 const {formatFileTimestamp} = require('../logger');
+const {CAMERA_MODES} = require('./constants');
 
 const URL_SCHEME_DELIM = '://';
 const CACHE_SNAPSHOT_INFIX = '_snapshot_';
 const CACHE_JPEG_EXT = '.jpg';
 const LEGACY_CACHE_PREFIX = 'last_';
 const NAME_SERIAL_SEP = '_';
+const DOORBELL_SERIAL_PREFIX = 'T8214';
+
+/**
+ * @typedef {Readonly<{
+ *   usesEufyWs: boolean,
+ *   supportsApiWake: boolean,
+ *   supportsBackfill: boolean,
+ *   backfillOnlyOnEvent: boolean,
+ *   supportsRtspPull: boolean,
+ *   supportsPowerSync: boolean,
+ *   supportsTelemetry: boolean,
+ * }>} CameraCapabilities
+ */
+
+/**
+ * Returns true when serial belongs to a P2P-only Eufy Video Doorbell (T8214*).
+ *
+ * @param {unknown} serial - Candidate hardware serial number.
+ * @returns {boolean}
+ */
+function isDoorbellSerial(serial) {
+  return Boolean(serial && String(serial).trim().toUpperCase().startsWith(DOORBELL_SERIAL_PREFIX));
+}
+
+/**
+ * Stamps the immutable startup capability traits for a camera from its resolved mode, transport,
+ * hardware serial, backfill, and Power Manager settings.
+ *
+ * @param {{
+ *   rtspDirect?: boolean,
+ *   serial?: string,
+ *   useRtsp?: boolean,
+ *   alwaysBackfill?: boolean,
+ *   backfillDownloads?: boolean,
+ *   powerWorkingMode?: number|null,
+ * }} [spec={}] - Resolved mode, hardware, and Power Manager inputs.
+ * @returns {CameraCapabilities}
+ */
+function resolveCameraCapabilities(spec = {}) {
+  const isDirect = Boolean(spec.rtspDirect);
+  const usesEufyWs = !isDirect;
+  const isDoorbell = isDoorbellSerial(spec.serial);
+  const supportsBackfill = Boolean(usesEufyWs && spec.backfillDownloads);
+  const hasPowerTarget = spec.powerWorkingMode !== null && spec.powerWorkingMode !== undefined;
+  return Object.freeze({
+    usesEufyWs,
+    supportsApiWake: usesEufyWs,
+    supportsBackfill,
+    backfillOnlyOnEvent: Boolean(supportsBackfill && spec.alwaysBackfill),
+    supportsRtspPull: Boolean(isDirect || (spec.useRtsp && !isDoorbell)),
+    supportsPowerSync: Boolean(usesEufyWs && hasPowerTarget),
+    supportsTelemetry: usesEufyWs,
+  });
+}
 
 /**
  * Normalizes a Date, epoch millisecond timestamp, or pre-formatted timestamp string into 'YYYY-MM-DD_HH-MM-SS'.
@@ -94,6 +149,66 @@ function hasDirectRtspUrl(camConfig) {
 }
 
 /**
+ * Resolves the normalized operating mode name from `CameraConfig` constructor props.
+ *
+ * @param {Record<string, *>} props - Constructor properties bag.
+ * @returns {string}
+ */
+function resolvePropsMode(props) {
+  if (props.timers && props.timers.mode) {
+    return String(props.timers.mode);
+  }
+  return String(props.mode || '');
+}
+
+/**
+ * Derives fallback mode and backfill flags when `new CameraConfig(props)` is called without resolved `timers`.
+ *
+ * @param {Record<string, *>} props - Constructor properties bag.
+ * @param {CameraConfig} camCfg - Initialized `CameraConfig` instance fields.
+ * @returns {{ rtspDirect: boolean, useRtsp: boolean, alwaysBackfill: boolean, backfillDownloads: boolean }}
+ */
+function resolveUntimedCapabilitySpec(props, camCfg) {
+  const isDirect = Boolean(camCfg.rtsp_url);
+  const isBackfillOnly =
+    !isDirect &&
+    (camCfg.mode === CAMERA_MODES.BACKFILL || (camCfg.mode === CAMERA_MODES.CUSTOM && Boolean(props.backfill_only)));
+  const useRtsp =
+    isDirect ||
+    camCfg.mode === CAMERA_MODES.RTSP ||
+    (camCfg.mode !== CAMERA_MODES.P2P && Boolean(camCfg.use_rtsp ?? true));
+  const backfillDownloads = isDirect ? false : isBackfillOnly || props.backfill_enabled !== false;
+  return {rtspDirect: isDirect, useRtsp, alwaysBackfill: isBackfillOnly, backfillDownloads};
+}
+
+/**
+ * Resolves or reuses frozen startup capability traits from `CameraConfig` constructor props.
+ *
+ * @param {Record<string, *>} props - Constructor properties bag.
+ * @param {CameraConfig} camCfg - Initialized `CameraConfig` instance fields.
+ * @returns {CameraCapabilities}
+ */
+function resolvePropsCapabilities(props, camCfg) {
+  if (props.capabilities && Object.isFrozen(props.capabilities)) {
+    return props.capabilities;
+  }
+  const {timers, hwRecordingConfig} = camCfg;
+  const baseSpec = timers
+    ? {
+        rtspDirect: Boolean(camCfg.rtsp_url || timers.rtspDirect),
+        useRtsp: Boolean(timers.useRtsp),
+        alwaysBackfill: Boolean(timers.alwaysBackfill),
+        backfillDownloads: Boolean(timers.backfillDownloads),
+      }
+    : resolveUntimedCapabilitySpec(props, camCfg);
+  return resolveCameraCapabilities({
+    ...baseSpec,
+    serial: camCfg.serial,
+    powerWorkingMode: hwRecordingConfig ? hwRecordingConfig.powerWorkingMode : null,
+  });
+}
+
+/**
  * Immutable per-camera configuration domain value object encapsulating camera identity
  * normalization, scope resolution, snapshot cache filename formatting, and resolved sub-configs.
  */
@@ -115,7 +230,7 @@ class CameraConfig {
     /** @type {string} */
     this.rtsp_url = stripRtspUrlFragment(props.rtsp_url);
     /** @type {string} */
-    this.mode = props.timers && props.timers.mode ? String(props.timers.mode) : String(props.mode || '');
+    this.mode = resolvePropsMode(props);
     /** @type {boolean|undefined} */
     this.use_rtsp = typeof props.use_rtsp === 'boolean' ? props.use_rtsp : undefined;
     /** @type {number} */
@@ -139,6 +254,17 @@ class CameraConfig {
     this.cardConfig = props.cardConfig || null;
     this.telemetryConfig = props.telemetryConfig || null;
     this.hwRecordingConfig = props.hwRecordingConfig || null;
+    /** @type {CameraCapabilities} */
+    this.capabilities = resolvePropsCapabilities(props, this);
+  }
+
+  /**
+   * Returns the frozen startup capability traits stamped onto this camera configuration.
+   *
+   * @returns {CameraCapabilities}
+   */
+  getCapabilities() {
+    return this.capabilities;
   }
 
   /**
@@ -367,10 +493,20 @@ class CameraConfig {
     }
     return Object.freeze([primaryLegacy]);
   }
+  /**
+   * Returns true when serial belongs to a P2P-only Eufy Video Doorbell (T8214*).
+   *
+   * @param {unknown} serial - Candidate hardware serial number.
+   * @returns {boolean}
+   */
+  static isDoorbellSerial(serial) {
+    return isDoorbellSerial(serial);
+  }
 }
 
 module.exports = {
   stripRtspUrlFragment,
   hasDirectRtspUrl,
+  resolveCameraCapabilities,
   CameraConfig,
 };

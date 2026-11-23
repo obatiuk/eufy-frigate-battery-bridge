@@ -33,6 +33,60 @@ let isPollingViewers = false;
 
 const isGo2rtcConnected = () => !go2rtcApiDown;
 
+const VIEWER_ACTIVE_ACTIONS = Object.freeze({
+  EXTEND: 'extending active live view',
+  WAKE: 'waking the camera',
+});
+const DEFAULT_OFFLINE_FALLBACK = 'offline';
+
+/**
+ * Ordered blocker guards for non-direct go2rtc viewer connections. The first matching guard
+ * deterministically produces `{asked: false, actionDesc}` so `asked` and `actionDesc` share one path.
+ *
+ * @type {ReadonlyArray<Readonly<{
+ *   id: string,
+ *   matches: (params: Record<string, *>) => boolean,
+ *   describe: (params: Record<string, *>) => string
+ * }>>}
+ */
+const VIEWER_BLOCKER_GUARDS = Object.freeze([
+  Object.freeze({
+    id: 'dashboard_grid',
+    matches: (params) => Boolean(params.isDashboardGrid),
+    describe: () => 'ignored, multi-camera dashboard grid view',
+  }),
+  Object.freeze({
+    id: 'offline',
+    matches: (params) => Boolean(params.blockedByOffline),
+    describe: (params) => 'ignored, camera is offline (' + (params.offlineReason || DEFAULT_OFFLINE_FALLBACK) + ')',
+  }),
+  Object.freeze({
+    id: 'joined_while_live',
+    matches: (params) => Boolean(params.camActive && !params.alreadyViewing),
+    describe: () => VIEWER_ACTION_JOINED_WHILE_LIVE,
+  }),
+  Object.freeze({
+    id: 'pending_backfill',
+    matches: (params) => Boolean(params.blockedByBackfill),
+    describe: () => 'ignored, waiting for HomeBase clip backfill',
+  }),
+  Object.freeze({
+    id: 'station_p2p_motion',
+    matches: (params) => Boolean(params.blockedByP2pMotion),
+    describe: (params) => 'ignored, ' + params.activeMotionCamName + ' is active with P2P motion/event',
+  }),
+  Object.freeze({
+    id: 'low_battery_eco',
+    matches: (params) => Boolean(params.blockedByEco),
+    describe: (params) => 'ignored, camera is in low-battery economy mode (' + params.batteryPct + '%)',
+  }),
+  Object.freeze({
+    id: 'viewer_cooldown',
+    matches: (params) => Boolean(params.inCooldown && !params.alreadyViewing),
+    describe: () => VIEWER_ACTION_IN_COOLDOWN,
+  }),
+]);
+
 /**
  * Classifies how the bridge should handle a newly connected go2rtc viewer and returns
  * both the boolean wake decision ('asked') and human-readable log description ('actionDesc').
@@ -41,71 +95,21 @@ const isGo2rtcConnected = () => !go2rtcApiDown;
  * @returns {{ asked: boolean, actionDesc: string }}
  */
 function classifyViewerAction(params) {
-  const {
-    rtspDirect,
-    camActive,
-    alreadyViewing,
-    isDashboardGrid,
-    blockedByOffline,
-    offlineReason,
-    blockedByBackfill,
-    blockedByP2pMotion,
-    activeMotionCamName,
-    blockedByEco,
-    batteryPct,
-    inCooldown,
-  } = params;
-
-  if (rtspDirect) {
+  if (params.rtspDirect) {
     return Object.freeze({
-      asked: !camActive,
-      actionDesc: camActive ? DIRECT_RTSP_VIEWER_ACTIONS.ACTIVE : DIRECT_RTSP_VIEWER_ACTIONS.IDLE,
+      asked: !params.camActive,
+      actionDesc: params.camActive ? DIRECT_RTSP_VIEWER_ACTIONS.ACTIVE : DIRECT_RTSP_VIEWER_ACTIONS.IDLE,
     });
   }
-
-  const asked =
-    !isDashboardGrid &&
-    !blockedByOffline &&
-    !blockedByBackfill &&
-    (!camActive || alreadyViewing) &&
-    !blockedByP2pMotion &&
-    !blockedByEco &&
-    (alreadyViewing || !inCooldown);
-
-  if (asked) {
-    return Object.freeze({
-      asked: true,
-      actionDesc: camActive ? 'extending active live view' : 'waking the camera',
-    });
+  for (const guard of VIEWER_BLOCKER_GUARDS) {
+    if (guard.matches(params)) {
+      return Object.freeze({asked: false, actionDesc: guard.describe(params)});
+    }
   }
-  if (isDashboardGrid) {
-    return Object.freeze({asked: false, actionDesc: 'ignored, multi-camera dashboard grid view'});
-  }
-  if (blockedByOffline) {
-    return Object.freeze({
-      asked: false,
-      actionDesc: 'ignored, camera is offline (' + (offlineReason || 'offline') + ')',
-    });
-  }
-  if (camActive) {
-    return Object.freeze({asked: false, actionDesc: VIEWER_ACTION_JOINED_WHILE_LIVE});
-  }
-  if (blockedByBackfill) {
-    return Object.freeze({asked: false, actionDesc: 'ignored, waiting for HomeBase clip backfill'});
-  }
-  if (blockedByP2pMotion) {
-    return Object.freeze({
-      asked: false,
-      actionDesc: 'ignored, ' + activeMotionCamName + ' is active with P2P motion/event',
-    });
-  }
-  if (blockedByEco) {
-    return Object.freeze({
-      asked: false,
-      actionDesc: 'ignored, camera is in low-battery economy mode (' + batteryPct + '%)',
-    });
-  }
-  return Object.freeze({asked: false, actionDesc: VIEWER_ACTION_IN_COOLDOWN});
+  return Object.freeze({
+    asked: true,
+    actionDesc: params.camActive ? VIEWER_ACTIVE_ACTIONS.EXTEND : VIEWER_ACTIVE_ACTIONS.WAKE,
+  });
 }
 
 /**
@@ -337,7 +341,7 @@ async function pollViewers(cams, hooks) {
     if (newConnections.length > 0 && !isDashboardGrid) {
       const pollNow = Date.now();
       const shouldRefreshOfflineViewer = (/** @type {Camera} */ cam) =>
-        !cam.isRtspDirect() ? cam.shouldRefreshOfflineOnView(pollNow) : false;
+        cam.usesEufyWs() ? cam.shouldRefreshOfflineOnView(pollNow) : false;
       const offlineRefreshCams = [...distinctNewCams].filter(shouldRefreshOfflineViewer);
       if (offlineRefreshCams.length > 0) {
         for (const offlineCam of offlineRefreshCams) {
@@ -390,4 +394,4 @@ async function pollViewers(cams, hooks) {
   }
 }
 
-module.exports = {isGo2rtcConnected, classifyViewerAction, pollViewers};
+module.exports = {isGo2rtcConnected, VIEWER_BLOCKER_GUARDS, classifyViewerAction, pollViewers};

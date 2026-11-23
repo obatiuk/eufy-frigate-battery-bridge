@@ -23,6 +23,7 @@ const {
   seedOfflineCameraSnapshot,
   stopEncoder,
 } = require('../../src/media/encoder');
+const {FfmpegArgsBuilder} = require('../../src/media/ffmpeg-args');
 
 afterEach(() => {
   mock.timers.reset();
@@ -329,5 +330,92 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
     cleanProc.emit('exit', 0, null);
     t.mock.timers.tick(2000);
     assert.deepEqual(cleanProc.signals, ['SIGTERM']);
+  });
+
+  it('assembles hardware device, raw YUV/audio pipe inputs, and H.264 codec stages via FfmpegArgsBuilder', (t) => {
+    // Verify R-04b semantic stage methods on FfmpegArgsBuilder and buildVideoCodecArgs/buildEncoderArgs delegation.
+    assert.deepEqual(new FfmpegArgsBuilder().withHwDevice('vaapi', '/dev/dri/renderD129').build(), [
+      '-init_hw_device',
+      'vaapi=va:/dev/dri/renderD129',
+      '-filter_hw_device',
+      'va',
+    ]);
+    assert.deepEqual(new FfmpegArgsBuilder().withHwDevice('qsv', '/dev/dri/renderD128').build(), [
+      '-init_hw_device',
+      'qsv=hw:/dev/dri/renderD128',
+      '-filter_hw_device',
+      'hw',
+    ]);
+    assert.deepEqual(new FfmpegArgsBuilder().withHwDevice('nvenc', '/dev/dri/renderD128').build(), []);
+    assert.deepEqual(new FfmpegArgsBuilder().withHwDevice('', '/dev/dri/renderD128').build(), []);
+
+    assert.deepEqual(
+      new FfmpegArgsBuilder()
+        .withRawYuvInput({wallclockTimestamps: true, threadQueueSize: '2', width: 1280, height: 720})
+        .build(),
+      [
+        '-use_wallclock_as_timestamps',
+        '1',
+        '-thread_queue_size',
+        '2',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'yuv420p',
+        '-s',
+        '1280x720',
+        '-i',
+        'pipe:0',
+      ]
+    );
+    assert.deepEqual(new FfmpegArgsBuilder().withRawYuvInput({width: 1280, height: 720}).build(), [
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'yuv420p',
+      '-s',
+      '1280x720',
+      '-i',
+      'pipe:0',
+    ]);
+
+    assert.deepEqual(
+      new FfmpegArgsBuilder().withSilentOrPipeAudioInput(true, {sampleRate: 16000, threadQueueSize: '8'}).build(),
+      [
+        '-use_wallclock_as_timestamps',
+        '1',
+        '-thread_queue_size',
+        '8',
+        '-f',
+        's16le',
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        '-i',
+        'pipe:3',
+        '-map',
+        '0:v',
+        '-map',
+        '1:a',
+      ]
+    );
+    assert.deepEqual(new FfmpegArgsBuilder().withSilentOrPipeAudioInput(false, {sampleRate: 16000}).build(), []);
+
+    for (const mode of ['vaapi', 'qsv', 'nvenc', 'v4l2m2m', '']) {
+      assert.deepEqual(new FfmpegArgsBuilder().withH264Codec(mode, '15').build(), buildVideoCodecArgs(mode, '15'));
+    }
+
+    const hwSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withHwDevice');
+    const yuvSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withRawYuvInput');
+    const audSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withSilentOrPipeAudioInput');
+    const codecSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withH264Codec');
+    const cam = new Camera({serial: 'T8161T0000000056', name: 'stage_cam'});
+    const built = buildEncoderArgs(cam, 'vaapi');
+    assert.equal(Object.isFrozen(built), true);
+    assert.equal(hwSpy.mock.callCount(), 1);
+    assert.equal(yuvSpy.mock.callCount(), 1);
+    assert.equal(audSpy.mock.callCount(), 1);
+    assert.equal(codecSpy.mock.callCount(), 1);
   });
 });

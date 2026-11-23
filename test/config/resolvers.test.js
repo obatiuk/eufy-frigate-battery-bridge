@@ -22,6 +22,7 @@ const {
   resolveTelemetryConfig,
   validateConfig,
   BridgeConfigBuilder,
+  CameraConfigBuilder,
   stripRtspUrlFragment,
   resolveCameraConfig,
   resolveFrameRates,
@@ -575,6 +576,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       // Verify: builds a single deeply frozen immutable configuration instance via BridgeConfigBuilder and reuses
       // pre-built camera sub-configs across domain models.
       assert.equal(typeof BridgeConfigBuilder, 'function');
+      assert.equal(typeof CameraConfigBuilder.fromRaw, 'function');
       assert.equal(typeof resolveCameraConfig, 'function');
       assert.equal(Object.isFrozen(cfg), true, 'Global cfg instance must be frozen');
       assert.equal(Object.isFrozen(cfg.cameras), true, 'cfg.cameras array must be frozen');
@@ -1080,4 +1082,117 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       );
     }
   );
+
+  it('evaluates frozen IGNORED_CAMERA_OPTION_RULES and IGNORED_TOP_OPTION_RULES tables with exact messages', () => {
+    // Verify R-07c declarative ignored-option rule tables are deeply frozen and preserve exact warning messages
+    // across custom recording_end_early fallback, HUD center live cards, all-direct top keys, and hwaccel modes.
+    const {
+      IGNORED_CAMERA_OPTION_RULES,
+      IGNORED_TOP_OPTION_RULES,
+      warnIgnoredCameraModeOptions,
+      warnIgnoredCameraCardOptions,
+      warnIgnoredTopLevelOptions,
+    } = require('../../src/config/resolvers');
+    const {CameraRawConfigBuilder} = require('../helpers/fixtures');
+
+    assert.equal(Array.isArray(IGNORED_CAMERA_OPTION_RULES), true);
+    assert.equal(Object.isFrozen(IGNORED_CAMERA_OPTION_RULES), true);
+    assert.equal(IGNORED_CAMERA_OPTION_RULES.length >= 11, true);
+    for (const rule of IGNORED_CAMERA_OPTION_RULES) {
+      assert.equal(Object.isFrozen(rule), true);
+      assert.equal(typeof rule.id, 'string');
+      assert.equal(rule.stage === 'mode' || rule.stage === 'card', true);
+      assert.equal(typeof rule.when, 'function');
+    }
+
+    assert.equal(Array.isArray(IGNORED_TOP_OPTION_RULES), true);
+    assert.equal(Object.isFrozen(IGNORED_TOP_OPTION_RULES), true);
+    assert.equal(IGNORED_TOP_OPTION_RULES.length, 5);
+    for (const rule of IGNORED_TOP_OPTION_RULES) {
+      assert.equal(Object.isFrozen(rule), true);
+      assert.equal(typeof rule.id, 'string');
+      assert.equal(typeof rule.when, 'function');
+    }
+
+    const collectWarns = (fn) => {
+      const out = [];
+      const origWarn = log.warn;
+      log.warn = (scope, ...args) => out.push({scope: String(scope), msg: args.join(' ')});
+      try {
+        fn();
+      } finally {
+        log.warn = origWarn;
+      }
+      return out;
+    };
+
+    // recording_end_early feeds end_early in mode="custom" when end_early is omitted, but warns when end_early is set
+    const customFallbackCam = CameraRawConfigBuilder.eufy('SN0000000501', 'custom_fallback')
+      .withMode('custom')
+      .withPowerAndQuality({powerMode: 'battery', recordingEndEarly: false})
+      .build();
+    const customOverriddenCam = CameraRawConfigBuilder.eufy('SN0000000502', 'custom_overridden')
+      .withMode('custom')
+      .withTimers({endEarly: true})
+      .withPowerAndQuality({powerMode: 'battery', recordingEndEarly: false})
+      .build();
+    const hudCenterCam = CameraRawConfigBuilder.eufy('SN0000000503', 'hud_center')
+      .withCard({cardTheme: 'hud', cardPosition: 'center', cardShowOnLive: true})
+      .build();
+
+    const edgeWarns = collectWarns(() => {
+      resolveCameraConfig(customFallbackCam);
+      resolveCameraConfig(customOverriddenCam);
+      resolveCameraConfig(hudCenterCam);
+    });
+    assert.deepEqual(
+      edgeWarns.filter((w) => w.scope === 'custom_fallback'),
+      []
+    );
+    assert.deepEqual(edgeWarns, [
+      {scope: 'custom_overridden', msg: 'ignoring recording_end_early because power_mode="battery"'},
+    ]);
+
+    const topAllDirectWarns = collectWarns(() => {
+      warnIgnoredTopLevelOptions(
+        {
+          hold_secs: 30,
+          power_mode: 'battery',
+          card_theme: 'none',
+          card_position: 'top-left',
+          telemetry: {battery: true},
+          cameras: [CameraRawConfigBuilder.directRtsp('direct_a', 'rtsp://127.0.0.1:8554/a').build()],
+        },
+        '',
+        {BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD129'}
+      );
+    });
+    assert.deepEqual(topAllDirectWarns, [
+      {
+        scope: 'bridge',
+        msg: 'ignoring BRIDGE_HWACCEL_DEVICE="/dev/dri/renderD129" because BRIDGE_HWACCEL is disabled',
+      },
+      {
+        scope: 'bridge',
+        msg: 'ignoring hold_secs, power_mode, telemetry because all cameras specify rtsp_url',
+      },
+      {
+        scope: 'bridge',
+        msg: 'ignoring card_position when card_theme="none"',
+      },
+    ]);
+
+    assert.deepEqual(
+      collectWarns(() => {
+        warnIgnoredCameraModeOptions(null, {timers: resolveCameraTimers({}), scope: 'noop'});
+        warnIgnoredCameraCardOptions(null, {
+          timers: resolveCameraTimers({}),
+          cardConfig: resolveCardConfig({}),
+          scope: 'noop',
+        });
+        warnIgnoredTopLevelOptions(null, '');
+      }),
+      []
+    );
+  });
 });

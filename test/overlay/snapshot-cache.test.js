@@ -15,9 +15,10 @@ const path = require('node:path');
 require('../helpers/test-env');
 const {waitUntil} = require('../helpers/async');
 const {createFakeFfmpegProcess, finishFakeFfmpegProcess} = require('../helpers/media-mocks');
-const {CACHE_DIR, FRAME} = require('../../src/config');
+const {CACHE_DIR, FRAME, W, H} = require('../../src/config');
 const {log} = require('../../src/logger');
 const {Camera} = require('../../src/domain/camera');
+const {FfmpegArgsBuilder} = require('../../src/media/ffmpeg-args');
 const {
   getCacheFilePath,
   migrateLegacyCacheFile,
@@ -298,5 +299,81 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     } finally {
       fs.rmSync(finalFile, {force: true});
     }
+  });
+
+  it('routes snapshot JPEG decode and encode CLI arrays through FfmpegArgsBuilder stages', (t) => {
+    // Verify R-04b routes buildDecodeJpegArgs and buildEncodeJpegArgs through FfmpegArgsBuilder while preserving
+    // exact CLI argument arrays.
+    assert.deepEqual(new FfmpegArgsBuilder().withSingleFrameScaledYuvOutput({width: 1280, height: 720}).build(), [
+      '-vf',
+      'scale=1280:720:flags=lanczos',
+      '-pix_fmt',
+      'yuv420p',
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ]);
+    assert.deepEqual(
+      new FfmpegArgsBuilder().withSingleFrameJpegOutput('/config/cache/out.jpg', {threads: '1', quality: '2'}).build(),
+      ['-threads', '1', '-frames:v', '1', '-q:v', '2', '/config/cache/out.jpg']
+    );
+
+    const decSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withSingleFrameScaledYuvOutput');
+    const yuvInSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withRawYuvInput');
+    const encSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withSingleFrameJpegOutput');
+
+    const decArgs = buildDecodeJpegArgs('/config/cache/snap.jpg');
+    assert.equal(Object.isFrozen(decArgs), true);
+    assert.equal(decSpy.mock.callCount(), 1);
+    assert.deepEqual(decArgs, [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-filter_threads',
+      '1',
+      '-threads',
+      '1',
+      '-i',
+      '/config/cache/snap.jpg',
+      '-vf',
+      'scale=' + W + ':' + H + ':flags=lanczos',
+      '-pix_fmt',
+      'yuv420p',
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ]);
+
+    const encArgs = buildEncodeJpegArgs('/config/cache/snap.tmp.jpg');
+    assert.equal(Object.isFrozen(encArgs), true);
+    assert.equal(yuvInSpy.mock.callCount(), 1);
+    assert.equal(encSpy.mock.callCount(), 1);
+    assert.deepEqual(encArgs, [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-filter_threads',
+      '1',
+      '-y',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'yuv420p',
+      '-s',
+      W + 'x' + H,
+      '-i',
+      'pipe:0',
+      '-threads',
+      '1',
+      '-frames:v',
+      '1',
+      '-q:v',
+      '2',
+      '/config/cache/snap.tmp.jpg',
+    ]);
   });
 });
