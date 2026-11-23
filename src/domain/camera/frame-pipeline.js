@@ -19,6 +19,7 @@ const {
   PROCESS_SIGNALS,
 } = require('../../config');
 const {DOWNLOAD_FRAME_HIGH_WATERMARK} = require('./backfill-state');
+const {ManagedTimer} = require('../timers');
 
 const MS_PER_SECOND = 1000;
 const TENTHS_ROUNDING_FACTOR = 10;
@@ -64,8 +65,8 @@ class FramePipeline {
     this.useHwaccel = Boolean(opts.useHwaccel ?? ACTIVE_HWACCEL);
     /** @type {*} */
     this.enc = null;
-    /** @type {ReturnType<typeof setTimeout>|null} */
-    this.encKillTimer = null;
+    /** @type {ManagedTimer} */
+    this.encKillTimer = new ManagedTimer();
     this.encoderConsumerConnected = false;
     this.burstUntil = startNow + INITIAL_KEYFRAME_BURST_MS;
     /** @type {Uint8Array|null} */
@@ -666,10 +667,7 @@ class FramePipeline {
    * Clears any pending encoder SIGKILL escalation timer.
    */
   clearEncoderKillTimer() {
-    if (this.encKillTimer) {
-      clearTimeout(this.encKillTimer);
-      this.encKillTimer = null;
-    }
+    this.encKillTimer.clear();
   }
 
   /**
@@ -698,8 +696,7 @@ class FramePipeline {
       this.clearEncoderKillTimer();
       return;
     }
-    const killTimer = setTimeout(() => {
-      this.encKillTimer = null;
+    this.encKillTimer.after(ENCODER_SIGKILL_DELAY_MS, () => {
       if (typeof targetEnc.removeListener === 'function') {
         targetEnc.removeListener('exit', onExit);
       }
@@ -711,11 +708,7 @@ class FramePipeline {
       } catch (err) {
         // Ignore errors if encoder already exited before SIGKILL.
       }
-    }, ENCODER_SIGKILL_DELAY_MS);
-    if (killTimer && typeof killTimer.unref === 'function') {
-      killTimer.unref();
-    }
-    this.encKillTimer = killTimer;
+    });
   }
 
   /**

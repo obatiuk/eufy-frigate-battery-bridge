@@ -14,7 +14,7 @@ const {stations} = require('../../domain/station');
 const {pushFrameToEncoder} = require('../../media/encoder');
 const {frigateEvent} = require('../frigate-client');
 const {isWsReady} = require('../eufy-client');
-const {STATION_WAKE_PACING_MS, STOP_INITIATORS, registerArbitrator, getCams, isShuttingDown} = require('./context');
+const {STATION_WAKE_PACING_MS, STOP_INITIATORS, getCams, isShuttingDown} = require('./context');
 const {startRtspStream, startLivestream, stop} = require('./wake');
 
 const P2P_WAKE_STALL_PREEMPT_MS = 8000;
@@ -138,8 +138,6 @@ function arbitrate(now = Date.now()) {
     arbitrateStationP2pSlot(stationKey, now);
   }
 }
-
-registerArbitrator(arbitrate);
 
 module.exports = {
   arbitrate,

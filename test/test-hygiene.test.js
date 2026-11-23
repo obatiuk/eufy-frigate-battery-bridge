@@ -327,9 +327,11 @@ describe('test hygiene', () => {
         'src/domain/camera/idle-radio-guard.js',
         'src/domain/camera/wake-scheduler.js',
         'src/domain/telemetry-visuals.js',
+        'src/domain/timers.js',
         'src/media/encoder.js',
         'src/services/frigate-masks.js',
         'src/services/go2rtc-viewers.js',
+        'src/services/upstream-health.js',
       ];
       const present = forbiddenSuppressedFiles.filter((rel) => Object.hasOwn(suppressions, rel));
       assert.deepEqual(present, []);

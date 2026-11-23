@@ -8,12 +8,16 @@
  */
 'use strict';
 
-const {describe, it} = require('node:test');
+const {describe, it, mock, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
 
 const {FrigateEventFiling} = require('../../../src/domain/camera/frigate-event-filing');
+
+afterEach(() => {
+  mock.timers.reset();
+});
 
 /**
  * Builds a filing that records every state change reported to its transition callback.
@@ -39,7 +43,7 @@ describe('FrigateEventFiling (src/domain/camera/frigate-event-filing.js)', () =>
     assert.equal(filing.dispatchedAt, 0);
     assert.equal(filing.waitId, 0);
     assert.equal(filing.pending, false);
-    assert.equal(filing.timer, null);
+    assert.equal(filing.getTimer(), null);
     assert.equal(filing.lastCreatedId, '');
     assert.equal(filing.hasPendingDispatch(), false);
     assert.equal(filing.isInFlight(), false);
@@ -190,17 +194,24 @@ describe('FrigateEventFiling (src/domain/camera/frigate-event-filing.js)', () =>
 
   it('moves from queued to waiting for a snapshot only for the current wait token', () => {
     // Verify: the dispatch timer can only start the snapshot wait for the token it was scheduled with.
+    mock.timers.enable({apis: ['setTimeout']});
     const filing = new FrigateEventFiling();
     filing.request({label: 'motion detected', personName: '', now: 1000, shouldExtend: () => false});
-    filing.setTimer(setTimeout(() => {}, 100000).unref());
+    let fired = 0;
+    filing.scheduleDispatch(600, () => {
+      fired += 1;
+    });
     assert.equal(filing.hasPendingDispatch(), true);
+    assert.notEqual(filing.getTimer(), null);
 
     assert.equal(filing.beginSnapshotWait(99), false, 'a stale token is refused');
     assert.equal(filing.state, 'queued');
 
     assert.equal(filing.beginSnapshotWait(1), true);
     assert.equal(filing.state, 'waiting_snapshot');
-    assert.equal(filing.timer, null);
+    assert.equal(filing.getTimer(), null);
+    mock.timers.tick(1000);
+    assert.equal(fired, 0, 'beginSnapshotWait clears any pending dispatch timer');
     assert.equal(filing.isSnapshotWaitActive(1), true);
     assert.equal(filing.isSnapshotWaitActive(2), false);
 
@@ -210,17 +221,23 @@ describe('FrigateEventFiling (src/domain/camera/frigate-event-filing.js)', () =>
 
   it('aborts queued or waiting filings and ignores abort when nothing is in flight', () => {
     // Verify: aborting clears the timer, invalidates the wait token, and returns to idle; it does nothing when idle.
+    mock.timers.enable({apis: ['setTimeout']});
     const {filing, changes} = createRecordingFiling();
     filing.request({label: 'motion detected', personName: '', now: 1000, shouldExtend: () => false});
-    filing.setTimer(setTimeout(() => {}, 100000).unref());
+    let fired = 0;
+    filing.scheduleDispatch(600, () => {
+      fired += 1;
+    });
 
     filing.abort('session ended without video');
-    assert.equal(filing.timer, null);
+    assert.equal(filing.getTimer(), null);
     assert.equal(filing.pending, false);
     assert.equal(filing.until, 0);
     assert.equal(filing.waitId, 2, 'the wait token advances so a pending snapshot wait stops');
     assert.equal(filing.state, 'idle');
     assert.deepEqual(changes.slice(-1), ['queued->idle (session ended without video)']);
+    mock.timers.tick(1000);
+    assert.equal(fired, 0);
 
     filing.abort();
     assert.equal(filing.waitId, 2, 'aborting while idle changes nothing');

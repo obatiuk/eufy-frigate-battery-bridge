@@ -5,18 +5,21 @@
  * SPDX-License-Identifier: MIT
  *
  * eufy-security-ws WebSocket connection lifecycle, schema negotiation, JSON-RPC transport,
- * and shared client hook/readiness state.
+ * and encapsulated EufyWsSession state.
  */
 'use strict';
 
 const {cfg} = require('../../config');
 const {log, formatErrorMessage} = require('../../logger');
 const {stations} = require('../../domain/station');
+const {ManagedTimer, computeBackoffMs} = require('../../domain/timers');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../media/encoder');
 const {validateEufyWsVersion, resetServiceVersionChecks} = require('../service-versions');
+const {UpstreamHealthTracker, EpisodeLogGate} = require('../upstream-health');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
+/** @typedef {import("../../domain/station").StationRegistry} StationRegistry */
 /**
  * @typedef {{
  *   readyState: number,
@@ -28,6 +31,7 @@ const {validateEufyWsVersion, resetServiceVersionChecks} = require('../service-v
  * }} WsSocketLike
  */
 /** @typedef {new (url: string, options?: {handshakeTimeout?: number}) => WsSocketLike} WsSocketConstructor */
+/** @typedef {Readonly<{ok: boolean, permanentRejection: boolean}>} PropertyWriteOutcome */
 
 const WS_OPEN = 1;
 const WS_RPC_TIMEOUT_MS = 20000;
@@ -36,8 +40,6 @@ const WS_RECONNECT_MAX_DELAY_MS = 60000;
 const WS_RECONNECT_BACKOFF_FACTOR = 2;
 const WS_RECONNECT_INITIAL_JITTER_MS = 400;
 const WS_RECONNECT_JITTER_RATIO = 0.2;
-const WS_RECONNECT_JITTER_MIDPOINT = 0.5;
-const WS_RECONNECT_JITTER_SCALE = 2;
 const WS_HANDSHAKE_TIMEOUT_MS = 10000;
 const WS_PING_INTERVAL_MS = 30000;
 const WS_PONG_TIMEOUT_MS = 10000;
@@ -45,131 +47,17 @@ const MS_PER_SECOND = 1000;
 const INITIAL_TELEMETRY_RETRY_MS = 10000;
 const MAX_SUPPORTED_API_SCHEMA = 21;
 
-/** @type {WsSocketConstructor|null} */
-let WebSocketCtor = null;
-/** @type {WsSocketLike|null} */
-let ws = null;
-let wsReady = false;
-let wsReadyAt = 0;
-let wsHasEverDisconnected = false;
-let wsOutageWarned = false;
-let wsOutageErrorLogged = false;
-let wsReconnectAttempts = 0;
-let awaitingPong = false;
-/** @type {ReturnType<typeof setTimeout>|null} */
-let wsReconnectTimer = null;
-/** @type {ReturnType<typeof setTimeout>|null} */
-let wsHandshakeTimer = null;
-/** @type {ReturnType<typeof setInterval>|null} */
-let wsPingTimer = null;
-/** @type {ReturnType<typeof setTimeout>|null} */
-let wsPongTimeoutTimer = null;
-/** @type {ReturnType<typeof setTimeout>|null} */
-let initialTelemetryRetryTimer = null;
-let initialTelemetryLoaded = false;
-let rpcSequence = 0;
-const pendingRpcMap = new Map();
+const PROPERTY_SYNC_KINDS = Object.freeze({
+  QUALITY: 'quality',
+  RECORDING: 'recording',
+  RTSP: 'rtsp',
+});
 
-/** @type {Camera[]} */
-let camsRef = [];
-/** @type {Map<string, Camera>} */
-let bySerialRef = new Map();
-let isShuttingDownFn = () => false;
-let onEventCallback = null;
-let onWsClosedStopCallback = null;
-let onDeviceOfflineStopCallback = null;
-let onDeviceOnlineResumeCallback = null;
-let onInitialTelemetryCallback = null;
-
-/** @type {(stateObj: Record<string, *>) => Promise<void>} */
-let onEnsureInitialConnectedFn = async () => {};
-/** @type {(forceRefresh?: boolean) => Promise<void>} */
-let onFetchAllTelemetryFn = async () => {};
-/** @type {(cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void} */
-let onApplyDevicePropertiesFn = () => {};
-/** @type {() => void} */
-let onResetPropertyChainsFn = () => {};
-/** @type {(reason: string) => Promise<void>} */
-let onRecoverDriverAndStationsFn = async () => {};
-
-/**
- * Registers cross-module handshake, recovery, and property-sync callbacks so ws-transport
- * stays at the base of the eufy service dependency graph.
- *
- * @param {{
- *   onEnsureInitialConnected?: (stateObj: Record<string, *>) => Promise<void>,
- *   onFetchAllTelemetry?: (forceRefresh?: boolean) => Promise<void>,
- *   onApplyDeviceProperties?: (cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void,
- *   onResetPropertyChains?: () => void,
- *   onRecoverDriverAndStations?: (reason: string) => Promise<void>,
- * }} [handlers={}] - Subsystem callbacks.
- */
-function registerEufySubsystems(handlers = {}) {
-  if (typeof handlers.onEnsureInitialConnected === 'function') {
-    onEnsureInitialConnectedFn = handlers.onEnsureInitialConnected;
-  }
-  if (typeof handlers.onFetchAllTelemetry === 'function') {
-    onFetchAllTelemetryFn = handlers.onFetchAllTelemetry;
-  }
-  if (typeof handlers.onApplyDeviceProperties === 'function') {
-    onApplyDevicePropertiesFn = handlers.onApplyDeviceProperties;
-  }
-  if (typeof handlers.onResetPropertyChains === 'function') {
-    onResetPropertyChainsFn = handlers.onResetPropertyChains;
-  }
-  if (typeof handlers.onRecoverDriverAndStations === 'function') {
-    onRecoverDriverAndStationsFn = handlers.onRecoverDriverAndStations;
-  }
-}
-
-/**
- * Lazily loads the 'ws' WebSocket constructor (or returns an injected constructor).
- *
- * @returns {WsSocketConstructor}
- */
-function getWebSocketConstructor() {
-  if (!WebSocketCtor) {
-    WebSocketCtor = /** @type {WsSocketConstructor} */ (/** @type {unknown} */ (require('ws')));
-  }
-  return WebSocketCtor;
-}
-
-/**
- * Configures runtime references and lifecycle callbacks for the Eufy WebSocket client.
- *
- * @param {Record<string, *>} hooks - Client wiring options.
- */
-function configureEufyClientHooks(hooks = {}) {
-  if (Array.isArray(hooks.cams)) {
-    camsRef = hooks.cams;
-    stations.bindCameras(camsRef);
-  }
-  if (hooks.bySerial instanceof Map) bySerialRef = hooks.bySerial;
-  if (typeof hooks.wsReadyAt === 'number') wsReadyAt = hooks.wsReadyAt;
-  if (typeof hooks.isShuttingDown === 'function') isShuttingDownFn = hooks.isShuttingDown;
-  if (typeof hooks.onEvent === 'function') onEventCallback = hooks.onEvent;
-  if (typeof hooks.onWsClosedStop === 'function') onWsClosedStopCallback = hooks.onWsClosedStop;
-  if (typeof hooks.onDeviceOfflineStop === 'function') {
-    onDeviceOfflineStopCallback = hooks.onDeviceOfflineStop;
-  }
-  if (typeof hooks.onDeviceOnlineResume === 'function') {
-    onDeviceOnlineResumeCallback = hooks.onDeviceOnlineResume;
-  }
-  if (typeof hooks.onInitialTelemetryLoaded === 'function') {
-    onInitialTelemetryCallback = hooks.onInitialTelemetryLoaded;
-    initialTelemetryLoaded = false;
-  }
-  if (typeof hooks.WebSocket === 'function') {
-    WebSocketCtor = hooks.WebSocket;
-    clearWsReconnectTimer();
-    clearWsKeepaliveTimers();
-    resetServiceVersionChecks();
-    wsReconnectAttempts = 0;
-    wsHasEverDisconnected = false;
-    wsOutageWarned = false;
-    wsOutageErrorLogged = false;
-  }
-}
+/** @type {PropertyWriteOutcome} */
+const FAILED_PROPERTY_WRITE = Object.freeze({ok: false, permanentRejection: false});
+const DEFAULT_SHUTTING_DOWN_FN = () => false;
+const NOOP_ASYNC_FN = async () => {};
+const NOOP_SYNC_FN = () => {};
 
 /**
  * Computes the next WebSocket reconnect delay in milliseconds using bounded exponential backoff
@@ -180,42 +68,15 @@ function configureEufyClientHooks(hooks = {}) {
  * @returns {number}
  */
 function computeWsReconnectDelayMs(attempt = 0, randomFn = Math.random) {
-  const safeAttempt = Math.max(0, Math.floor(attempt));
-  const rand = Math.min(1, Math.max(0, Number(randomFn()) || 0));
-  if (safeAttempt === 0) {
-    return WS_RECONNECT_DELAY_MS + Math.round(rand * WS_RECONNECT_INITIAL_JITTER_MS);
-  }
-  const expDelay = Math.min(
-    WS_RECONNECT_MAX_DELAY_MS,
-    WS_RECONNECT_DELAY_MS * WS_RECONNECT_BACKOFF_FACTOR ** safeAttempt
-  );
-  const centered = (rand - WS_RECONNECT_JITTER_MIDPOINT) * WS_RECONNECT_JITTER_SCALE;
-  const jittered = Math.round(expDelay * (1 + centered * WS_RECONNECT_JITTER_RATIO));
-  return Math.min(WS_RECONNECT_MAX_DELAY_MS, Math.max(WS_RECONNECT_DELAY_MS, jittered));
-}
-
-function clearWsHandshakeTimer() {
-  if (wsHandshakeTimer) {
-    clearTimeout(wsHandshakeTimer);
-    wsHandshakeTimer = null;
-  }
-}
-
-function clearWsPongTimeoutTimer() {
-  if (wsPongTimeoutTimer) {
-    clearTimeout(wsPongTimeoutTimer);
-    wsPongTimeoutTimer = null;
-  }
-}
-
-function clearWsKeepaliveTimers() {
-  clearWsHandshakeTimer();
-  clearWsPongTimeoutTimer();
-  if (wsPingTimer) {
-    clearInterval(wsPingTimer);
-    wsPingTimer = null;
-  }
-  awaitingPong = false;
+  return computeBackoffMs({
+    baseMs: WS_RECONNECT_DELAY_MS,
+    maxMs: WS_RECONNECT_MAX_DELAY_MS,
+    factor: WS_RECONNECT_BACKOFF_FACTOR,
+    attempt,
+    initialJitterMs: WS_RECONNECT_INITIAL_JITTER_MS,
+    jitterRatio: WS_RECONNECT_JITTER_RATIO,
+    randomFn,
+  });
 }
 
 /**
@@ -236,161 +97,16 @@ function terminateWsSocket(socket) {
 }
 
 /**
- * Records inbound frame activity (pong or JSON message) on socket so keepalive checks stay satisfied.
+ * Returns true when a non-direct camera still lacks battery telemetry, shows disruption, or lacks RTSP URL.
  *
- * @param {WsSocketLike} socket - Active socket instance.
- */
-function noteWsSocketInbound(socket) {
-  if (socket === ws) {
-    awaitingPong = false;
-    clearWsPongTimeoutTimer();
-  }
-}
-
-/**
- * Starts a 10s watchdog requiring the initial 'version' frame after connectWs() opens a socket.
- *
- * @param {WsSocketLike} socket - Newly created WebSocket instance.
- */
-function startWsHandshakeTimer(socket) {
-  clearWsHandshakeTimer();
-  wsHandshakeTimer = setTimeout(() => {
-    wsHandshakeTimer = null;
-    if (socket === ws && !wsReady) {
-      log.warn('bridge', 'eufy-security-ws version handshake timed out after 10 s, reconnecting');
-      terminateWsSocket(socket);
-    }
-  }, WS_HANDSHAKE_TIMEOUT_MS);
-  if (wsHandshakeTimer && typeof wsHandshakeTimer.unref === 'function') {
-    wsHandshakeTimer.unref();
-  }
-}
-
-/**
- * Starts periodic 30s WebSocket ping probes with a 10s pong/message timeout to detect half-open sockets.
- *
- * @param {WsSocketLike} socket - Open WebSocket instance.
- */
-function startWsKeepaliveLoop(socket) {
-  if (typeof socket.ping !== 'function') {
-    return;
-  }
-  if (wsPingTimer) {
-    clearInterval(wsPingTimer);
-    wsPingTimer = null;
-  }
-  awaitingPong = false;
-  wsPingTimer = setInterval(() => {
-    if (socket !== ws || socket.readyState !== WS_OPEN || typeof socket.ping !== 'function') {
-      return;
-    }
-    awaitingPong = true;
-    clearWsPongTimeoutTimer();
-    wsPongTimeoutTimer = setTimeout(() => {
-      wsPongTimeoutTimer = null;
-      if (socket === ws && awaitingPong) {
-        log.warn('bridge', 'eufy-security-ws keepalive ping timed out after 10 s, reconnecting');
-        terminateWsSocket(socket);
-      }
-    }, WS_PONG_TIMEOUT_MS);
-    if (wsPongTimeoutTimer && typeof wsPongTimeoutTimer.unref === 'function') {
-      wsPongTimeoutTimer.unref();
-    }
-    try {
-      socket.ping();
-    } catch (err) {
-      terminateWsSocket(socket);
-    }
-  }, WS_PING_INTERVAL_MS);
-  if (wsPingTimer && typeof wsPingTimer.unref === 'function') {
-    wsPingTimer.unref();
-  }
-}
-
-function clearWsReconnectTimer() {
-  if (wsReconnectTimer) {
-    clearTimeout(wsReconnectTimer);
-    wsReconnectTimer = null;
-  }
-  if (initialTelemetryRetryTimer) {
-    clearTimeout(initialTelemetryRetryTimer);
-    initialTelemetryRetryTimer = null;
-  }
-}
-
-/**
- * Schedules a jittered exponential reconnect timer when not shutting down and returns the rounded delay in seconds.
- *
- * @returns {number}
- */
-function scheduleWsReconnect() {
-  clearWsReconnectTimer();
-  const delayMs = computeWsReconnectDelayMs(wsReconnectAttempts);
-  wsReconnectAttempts += 1;
-  const delaySecs = Math.round(delayMs / MS_PER_SECOND);
-  if (isShuttingDownFn()) {
-    return delaySecs;
-  }
-  wsReconnectTimer = setTimeout(() => {
-    wsReconnectTimer = null;
-    connectWs();
-  }, delayMs);
-  if (wsReconnectTimer && typeof wsReconnectTimer.unref === 'function') {
-    wsReconnectTimer.unref();
-  }
-  return delaySecs;
-}
-
-const isWsReady = () => wsReady;
-const isInitialTelemetryLoaded = () => initialTelemetryLoaded;
-const getCams = () => camsRef;
-const isShuttingDown = () => isShuttingDownFn();
-const getOfflineStopCallback = () => onDeviceOfflineStopCallback;
-const getOnlineResumeCallback = () => onDeviceOnlineResumeCallback;
-const invokeRecoverDriverAndStations = (reason) => onRecoverDriverAndStationsFn(reason);
-
-/**
- * Returns the active WebSocket instance when it is currently in WS_OPEN state, or null otherwise.
- *
- * @returns {WsSocketLike|null}
- */
-function getOpenWsSocket() {
-  return ws && ws.readyState === WS_OPEN ? ws : null;
-}
-
-/**
- * Marks initial camera telemetry as loaded and fires the one-time startup callback when set.
- */
-function markInitialTelemetryLoaded() {
-  if (!initialTelemetryLoaded) {
-    initialTelemetryLoaded = true;
-    if (onInitialTelemetryCallback) {
-      onInitialTelemetryCallback();
-    }
-  }
-}
-
-/**
- * Returns true when the WebSocket connection has been open and settled for at least settleMs.
- *
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @param {number} settleMs - Required post-connect settle window in milliseconds.
+ * @param {Camera} cam - Camera domain instance.
  * @returns {boolean}
  */
-function isWsSettledForEvents(now, settleMs) {
-  return wsReady && now - wsReadyAt > settleMs;
-}
-
-/**
- * Returns true when the WebSocket connection is ready, initial telemetry has loaded,
- * and the post-connect startup probe delay has elapsed.
- *
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @param {number} readyDelayMs - Required post-connect delay before startup probes.
- * @returns {boolean}
- */
-function canRunStartupProbeNow(now, readyDelayMs) {
-  return wsReady && initialTelemetryLoaded && now - wsReadyAt > readyDelayMs;
+function needsInitialTelemetryRetry(cam) {
+  return (
+    cam.usesEufyWs() &&
+    (!cam.hasBatteryReading() || cam.hasServiceDisruption() || (cam.supportsRtspPull() && !cam.getRtspUrl()))
+  );
 }
 
 /**
@@ -411,347 +127,858 @@ function formatRpcError(res) {
 }
 
 /**
- * Sends a command object to eufy-security-ws over WebSocket and resolves with the response message.
- *
- * @param {Record<string, *>} commandPayload - Command fields to send alongside the generated messageId.
- * @returns {Promise<Record<string, *>>} Response object from eufy-security-ws.
+ * Encapsulates mutable eufy-security-ws WebSocket transport, JSON-RPC correlation,
+ * client lifecycle hooks, subsystem callbacks, and per-camera property/telemetry sync state.
  */
-function call(commandPayload) {
-  return new Promise((resolve) => {
-    if (!ws || ws.readyState !== WS_OPEN) {
-      resolve({success: false, errorCode: 'ws_closed'});
-      return;
-    }
-    rpcSequence += 1;
-    const requestId = 'b' + rpcSequence;
-    const timeoutTimer = setTimeout(() => {
-      if (pendingRpcMap.delete(requestId)) {
-        resolve({success: false, errorCode: 'no_reply'});
-      }
-    }, WS_RPC_TIMEOUT_MS);
-    if (timeoutTimer && typeof timeoutTimer.unref === 'function') {
-      timeoutTimer.unref();
-    }
-    pendingRpcMap.set(requestId, (responsePayload) => {
-      clearTimeout(timeoutTimer);
-      resolve(responsePayload);
+class EufyWsSession {
+  /**
+   * @param {Record<string, *>} [hooks={}] - Optional initial client hooks and subsystem callbacks.
+   */
+  constructor(hooks = {}) {
+    /** @type {StationRegistry} */
+    this.stationRegistry = hooks && hooks.stationRegistry ? hooks.stationRegistry : stations;
+    /** @type {WsSocketConstructor|null} */
+    this.webSocketCtor = null;
+    /** @type {WsSocketLike|null} */
+    this.ws = null;
+    this.wsReady = false;
+    this.wsReadyAt = 0;
+    this.wsHealth = new UpstreamHealthTracker({
+      flagKey: 'wsConnected',
+      onFirstOutage: (retrySecs) =>
+        log.warn('bridge', 'eufy-security-ws connection closed, retrying in ' + retrySecs + ' s'),
+      onRepeatOutage: (retrySecs) =>
+        log.debug('bridge', 'eufy-security-ws connection closed, retrying in ' + retrySecs + ' s'),
+      onRecovered: (_cams, targetSchema) =>
+        log.info('bridge', 'eufy-security-ws reconnected, listening for eufy events (apiSchema=' + targetSchema + ')'),
+      onInitialHealthy: (_cams, targetSchema) =>
+        log.info('bridge', 'listening for eufy events (apiSchema=' + targetSchema + ')'),
     });
-    try {
-      const serializedCommand = JSON.stringify({messageId: requestId, ...commandPayload});
-      ws.send(serializedCommand, (sendErr) => {
-        if (sendErr && pendingRpcMap.delete(requestId)) {
-          clearTimeout(timeoutTimer);
-          resolve({success: false, errorCode: formatErrorMessage(sendErr)});
+    this.wsErrorLogGate = new EpisodeLogGate();
+    this.wsReconnectAttempts = 0;
+    this.awaitingPong = false;
+    this.wsReconnectTimer = new ManagedTimer();
+    this.wsHandshakeTimer = new ManagedTimer();
+    this.wsPingTimer = new ManagedTimer();
+    this.wsPongTimeoutTimer = new ManagedTimer();
+    this.initialTelemetryRetryTimer = new ManagedTimer();
+    this.initialTelemetryLoaded = false;
+    this.rpcSequence = 0;
+    /** @type {Map<string, (res: Record<string, *>) => void>} */
+    this.pendingRpcMap = new Map();
+
+    /** @type {Camera[]} */
+    this.cams = [];
+    /** @type {Map<string, Camera>} */
+    this.bySerial = new Map();
+    /** @type {() => boolean} */
+    this.isShuttingDownFn = DEFAULT_SHUTTING_DOWN_FN;
+    /** @type {((eventPayload: Record<string, *>) => void)|null} */
+    this.onEventCallback = null;
+    /** @type {((cam: Camera) => void)|null} */
+    this.onWsClosedStopCallback = null;
+    /** @type {((cam: Camera) => void)|null} */
+    this.onDeviceOfflineStopCallback = null;
+    /** @type {((cam: Camera) => void)|null} */
+    this.onDeviceOnlineResumeCallback = null;
+    /** @type {(() => void)|null} */
+    this.onInitialTelemetryCallback = null;
+
+    /** @type {(stateObj: Record<string, *>) => Promise<void>} */
+    this.defaultEnsureInitialConnectedFn = NOOP_ASYNC_FN;
+    /** @type {(forceRefresh?: boolean) => Promise<void>} */
+    this.defaultFetchAllTelemetryFn = NOOP_ASYNC_FN;
+    /** @type {(cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void} */
+    this.defaultApplyDevicePropertiesFn = NOOP_SYNC_FN;
+    /** @type {(reason: string) => Promise<void>} */
+    this.defaultRecoverDriverAndStationsFn = NOOP_ASYNC_FN;
+
+    /** @type {(stateObj: Record<string, *>) => Promise<void>} */
+    this.onEnsureInitialConnectedFn = NOOP_ASYNC_FN;
+    /** @type {(forceRefresh?: boolean) => Promise<void>} */
+    this.onFetchAllTelemetryFn = NOOP_ASYNC_FN;
+    /** @type {(cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void} */
+    this.onApplyDevicePropertiesFn = NOOP_SYNC_FN;
+    /** @type {(reason: string) => Promise<void>} */
+    this.onRecoverDriverAndStationsFn = NOOP_ASYNC_FN;
+
+    /** @type {Map<string, Promise<PropertyWriteOutcome>>} */
+    this.propertySyncChains = new Map();
+    /** @type {Map<string, object>} */
+    this.qualitySyncInFlight = new Map();
+    /** @type {Map<string, object>} */
+    this.recordingSyncInFlight = new Map();
+    /** @type {Map<string, object>} */
+    this.rtspSyncInFlight = new Map();
+    /** @type {Promise<void>|null} */
+    this.telemetryFetchInFlight = null;
+    this.activeFetchForced = false;
+    this.pendingForcedFetch = false;
+    /** @type {number|null} */
+    this.lastPollRefreshAt = null;
+    this.telemetryPollTimer = new ManagedTimer();
+
+    if (hooks && Object.keys(hooks).length > 0) {
+      this.configureHooks(hooks);
+      this.registerSubsystems(hooks);
+    }
+  }
+
+  /**
+   * Registers cross-module handshake, recovery, and property-sync callbacks.
+   *
+   * @param {{
+   *   onEnsureInitialConnected?: (stateObj: Record<string, *>) => Promise<void>,
+   *   onFetchAllTelemetry?: (forceRefresh?: boolean) => Promise<void>,
+   *   onApplyDeviceProperties?: (cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void,
+   *   onRecoverDriverAndStations?: (reason: string) => Promise<void>,
+   * }} [handlers={}] - Subsystem callbacks.
+   * @param {boolean} [asDefaults=false] - Whether to record these callbacks as baseline defaults for reset().
+   */
+  registerSubsystems(handlers = {}, asDefaults = false) {
+    if (typeof handlers.onEnsureInitialConnected === 'function') {
+      this.onEnsureInitialConnectedFn = handlers.onEnsureInitialConnected;
+      if (asDefaults) this.defaultEnsureInitialConnectedFn = handlers.onEnsureInitialConnected;
+    }
+    if (typeof handlers.onFetchAllTelemetry === 'function') {
+      this.onFetchAllTelemetryFn = handlers.onFetchAllTelemetry;
+      if (asDefaults) this.defaultFetchAllTelemetryFn = handlers.onFetchAllTelemetry;
+    }
+    if (typeof handlers.onApplyDeviceProperties === 'function') {
+      this.onApplyDevicePropertiesFn = handlers.onApplyDeviceProperties;
+      if (asDefaults) this.defaultApplyDevicePropertiesFn = handlers.onApplyDeviceProperties;
+    }
+    if (typeof handlers.onRecoverDriverAndStations === 'function') {
+      this.onRecoverDriverAndStationsFn = handlers.onRecoverDriverAndStations;
+      if (asDefaults) this.defaultRecoverDriverAndStationsFn = handlers.onRecoverDriverAndStations;
+    }
+  }
+
+  /**
+   * Configures runtime camera references and lifecycle callbacks on this session.
+   *
+   * @param {Record<string, *>} [hooks={}] - Client wiring options.
+   */
+  configureHooks(hooks = {}) {
+    if (Array.isArray(hooks.cams)) {
+      this.cams = hooks.cams;
+      this.stationRegistry.bindCameras(this.cams);
+    }
+    if (hooks.bySerial instanceof Map) this.bySerial = hooks.bySerial;
+    if (typeof hooks.wsReadyAt === 'number') this.wsReadyAt = hooks.wsReadyAt;
+    if (typeof hooks.isShuttingDown === 'function') this.isShuttingDownFn = hooks.isShuttingDown;
+    if (typeof hooks.onEvent === 'function') this.onEventCallback = hooks.onEvent;
+    if (typeof hooks.onWsClosedStop === 'function') this.onWsClosedStopCallback = hooks.onWsClosedStop;
+    if (typeof hooks.onDeviceOfflineStop === 'function') {
+      this.onDeviceOfflineStopCallback = hooks.onDeviceOfflineStop;
+    }
+    if (typeof hooks.onDeviceOnlineResume === 'function') {
+      this.onDeviceOnlineResumeCallback = hooks.onDeviceOnlineResume;
+    }
+    if (typeof hooks.onInitialTelemetryLoaded === 'function') {
+      this.onInitialTelemetryCallback = hooks.onInitialTelemetryLoaded;
+      this.initialTelemetryLoaded = false;
+    }
+    if (typeof hooks.WebSocket === 'function') {
+      this.webSocketCtor = hooks.WebSocket;
+      this.clearReconnectTimer();
+      this.clearKeepaliveTimers();
+      resetServiceVersionChecks();
+      this.wsReconnectAttempts = 0;
+      this.wsHealth.reset();
+      this.wsErrorLogGate.reset();
+    }
+  }
+
+  /**
+   * Clears per-device property serialization chains, in-flight sync tokens, and poll-refresh cooldown state.
+   */
+  resetPropertySyncState() {
+    this.propertySyncChains.clear();
+    this.qualitySyncInFlight.clear();
+    this.recordingSyncInFlight.clear();
+    this.rtspSyncInFlight.clear();
+    this.lastPollRefreshAt = null;
+    this.pendingForcedFetch = false;
+  }
+
+  /**
+   * Resets transport, timers, pending RPCs, client hooks, and property-sync state in a single call,
+   * restoring baseline subsystem callbacks.
+   */
+  reset() {
+    this.stop();
+    this.stopTelemetryPoller();
+    this.resetPropertySyncState();
+    this.telemetryFetchInFlight = null;
+    this.activeFetchForced = false;
+    this.wsReadyAt = 0;
+    this.initialTelemetryLoaded = false;
+    this.rpcSequence = 0;
+    this.wsHealth.reset();
+    this.wsErrorLogGate.reset();
+    this.webSocketCtor = null;
+    this.cams = [];
+    this.bySerial = new Map();
+    this.isShuttingDownFn = DEFAULT_SHUTTING_DOWN_FN;
+    this.onEventCallback = null;
+    this.onWsClosedStopCallback = null;
+    this.onDeviceOfflineStopCallback = null;
+    this.onDeviceOnlineResumeCallback = null;
+    this.onInitialTelemetryCallback = null;
+    this.onEnsureInitialConnectedFn = this.defaultEnsureInitialConnectedFn;
+    this.onFetchAllTelemetryFn = this.defaultFetchAllTelemetryFn;
+    this.onApplyDevicePropertiesFn = this.defaultApplyDevicePropertiesFn;
+    this.onRecoverDriverAndStationsFn = this.defaultRecoverDriverAndStationsFn;
+    this.stationRegistry.resetRecovery();
+    resetServiceVersionChecks();
+  }
+
+  /**
+   * Lazily loads the 'ws' WebSocket constructor (or returns an injected constructor).
+   *
+   * @returns {WsSocketConstructor}
+   */
+  getWebSocketConstructor() {
+    if (!this.webSocketCtor) {
+      this.webSocketCtor = /** @type {WsSocketConstructor} */ (/** @type {unknown} */ (require('ws')));
+    }
+    return this.webSocketCtor;
+  }
+
+  clearHandshakeTimer() {
+    this.wsHandshakeTimer.clear();
+  }
+
+  clearPongTimeoutTimer() {
+    this.wsPongTimeoutTimer.clear();
+  }
+
+  clearKeepaliveTimers() {
+    this.clearHandshakeTimer();
+    this.clearPongTimeoutTimer();
+    this.wsPingTimer.clear();
+    this.awaitingPong = false;
+  }
+
+  clearReconnectTimer() {
+    this.wsReconnectTimer.clear();
+    this.initialTelemetryRetryTimer.clear();
+  }
+
+  /**
+   * Records inbound frame activity (pong or JSON message) on socket so keepalive checks stay satisfied.
+   *
+   * @param {WsSocketLike} socket - Active socket instance.
+   */
+  noteSocketInbound(socket) {
+    if (socket === this.ws) {
+      this.awaitingPong = false;
+      this.clearPongTimeoutTimer();
+    }
+  }
+
+  /**
+   * Starts a 10s watchdog requiring the initial 'version' frame after connect() opens a socket.
+   *
+   * @param {WsSocketLike} socket - Newly created WebSocket instance.
+   */
+  startHandshakeTimer(socket) {
+    this.wsHandshakeTimer.after(WS_HANDSHAKE_TIMEOUT_MS, () => {
+      if (socket === this.ws && !this.wsReady) {
+        log.warn('bridge', 'eufy-security-ws version handshake timed out after 10 s, reconnecting');
+        terminateWsSocket(socket);
+      }
+    });
+  }
+
+  /**
+   * Starts periodic 30s WebSocket ping probes with a 10s pong/message timeout to detect half-open sockets.
+   *
+   * @param {WsSocketLike} socket - Open WebSocket instance.
+   */
+  startKeepaliveLoop(socket) {
+    if (typeof socket.ping !== 'function') {
+      return;
+    }
+    this.awaitingPong = false;
+    this.wsPingTimer.every(WS_PING_INTERVAL_MS, () => {
+      if (socket !== this.ws || socket.readyState !== WS_OPEN || typeof socket.ping !== 'function') {
+        return;
+      }
+      this.awaitingPong = true;
+      this.wsPongTimeoutTimer.after(WS_PONG_TIMEOUT_MS, () => {
+        if (socket === this.ws && this.awaitingPong) {
+          log.warn('bridge', 'eufy-security-ws keepalive ping timed out after 10 s, reconnecting');
+          terminateWsSocket(socket);
         }
       });
-    } catch (err) {
-      if (pendingRpcMap.delete(requestId)) {
-        clearTimeout(timeoutTimer);
-        resolve({success: false, errorCode: formatErrorMessage(err)});
+      try {
+        socket.ping();
+      } catch (err) {
+        terminateWsSocket(socket);
       }
-    }
-  });
-}
-
-/**
- * Ensures non-offline cameras have an active FFmpeg RTSP encoder (and updates wsConnected health
- * and status cards when specified).
- *
- * @param {{wsConnected?: boolean, rtspDirectOnly?: boolean}} [opts={}] - Startup options.
- */
-function ensureCameraEncodersStarted(opts = {}) {
-  const {wsConnected, rtspDirectOnly = false} = opts;
-  for (const cam of camsRef) {
-    if (rtspDirectOnly && !cam.isRtspDirect()) {
-      continue;
-    }
-    const healthChanged = typeof wsConnected === 'boolean' && cam.updateServiceHealth({wsConnected});
-    if (healthChanged) {
-      renderCameraCards(cam);
-    }
-    if (!cam.isDeviceOffline() && !cam.hasEncoderProcess() && onDeviceOnlineResumeCallback) {
-      onDeviceOnlineResumeCallback(cam);
-    } else if (healthChanged) {
-      pushFrameToEncoder(cam);
-    }
-  }
-}
-
-/**
- * Returns true when a non-direct camera still lacks battery telemetry, shows disruption, or lacks RTSP URL.
- *
- * @param {Camera} cam - Camera domain instance.
- * @returns {boolean}
- */
-function needsInitialTelemetryRetry(cam) {
-  return (
-    cam.usesEufyWs() &&
-    (!cam.hasBatteryReading() || cam.hasServiceDisruption() || (cam.supportsRtspPull() && !cam.getRtspUrl()))
-  );
-}
-
-/**
- * Marks the WebSocket handshake not ready, updates camera wsConnected health, logs the RPC error,
- * and schedules a reconnect attempt.
- *
- * @param {string} commandName - Handshake RPC command name ('set_api_schema' or 'start_listening').
- * @param {Record<string, *>|null|undefined} rpcRes - Failed RPC response object.
- */
-function failHandshakeAndScheduleReconnect(commandName, rpcRes) {
-  wsReady = false;
-  wsReadyAt = Date.now();
-  for (const c of camsRef) {
-    if (c.updateServiceHealth({wsConnected: false})) {
-      renderCameraCards(c);
-      pushFrameToEncoder(c);
-    }
-  }
-  wsHasEverDisconnected = true;
-  const retrySecs = scheduleWsReconnect();
-  log.error(
-    'bridge',
-    commandName + ' failed (' + formatRpcError(rpcRes) + '), retrying connection in ' + retrySecs + ' s'
-  );
-  ensureCameraEncodersStarted({wsConnected: false});
-}
-
-/**
- * Handles the initial 'version' message from eufy-security-ws by negotiating schema version
- * and starting event listening.
- *
- * @param {Record<string, *>} m - Parsed 'version' message from eufy-security-ws.
- */
-async function handleVersionMessage(m) {
-  clearWsHandshakeTimer();
-  validateEufyWsVersion(m);
-  const rawMaxSchema = Number(m.maxSchemaVersion);
-  const targetSchema = Number.isFinite(rawMaxSchema)
-    ? Math.min(rawMaxSchema, MAX_SUPPORTED_API_SCHEMA)
-    : MAX_SUPPORTED_API_SCHEMA;
-  const schemaRes = await call({command: 'set_api_schema', schemaVersion: targetSchema});
-  if (!schemaRes.success) {
-    failHandshakeAndScheduleReconnect('set_api_schema', schemaRes);
-    return;
-  }
-  const st = await call({command: 'start_listening'});
-  if (!st.success) {
-    failHandshakeAndScheduleReconnect('start_listening', st);
-    return;
-  }
-  wsReady = true;
-  wsReadyAt = Date.now();
-  for (const c of camsRef) {
-    if (c.updateServiceHealth({wsConnected: true})) {
-      renderCameraCards(c);
-      pushFrameToEncoder(c);
-    }
+    });
   }
 
-  wsReconnectAttempts = 0;
-  const listenMsg = wsHasEverDisconnected
-    ? 'eufy-security-ws reconnected, listening for eufy events (apiSchema=' + targetSchema + ')'
-    : 'listening for eufy events (apiSchema=' + targetSchema + ')';
-  wsHasEverDisconnected = false;
-  wsOutageWarned = false;
-  wsOutageErrorLogged = false;
-  log.info('bridge', listenMsg);
-  const stateSnapshot = (st.result && st.result.state) || {};
-  await onEnsureInitialConnectedFn(stateSnapshot);
-  await onFetchAllTelemetryFn();
-  const devices = stateSnapshot.devices || [];
-  for (const dev of devices) {
-    if (dev && typeof dev === 'object' && dev.serialNumber) {
-      const cam = bySerialRef.get(dev.serialNumber);
-      if (cam && cam.usesEufyWs() && !cam.hasBatteryReading() && !cam.isDeviceOffline()) {
-        onApplyDevicePropertiesFn(cam, dev, true);
+  /**
+   * Schedules a jittered exponential reconnect timer when not shutting down and returns the rounded delay in seconds.
+   *
+   * @returns {number}
+   */
+  scheduleReconnect() {
+    this.clearReconnectTimer();
+    const delayMs = computeWsReconnectDelayMs(this.wsReconnectAttempts);
+    this.wsReconnectAttempts += 1;
+    const delaySecs = Math.round(delayMs / MS_PER_SECOND);
+    if (this.isShuttingDownFn()) {
+      return delaySecs;
+    }
+    this.wsReconnectTimer.after(delayMs, () => {
+      this.connect();
+    });
+    return delaySecs;
+  }
+
+  /** @returns {boolean} */
+  isReady() {
+    return this.wsReady;
+  }
+
+  /** @returns {boolean} */
+  isInitialTelemetryLoaded() {
+    return this.initialTelemetryLoaded;
+  }
+
+  /** @returns {Camera[]} */
+  getCams() {
+    return this.cams;
+  }
+
+  /**
+   * @param {string} serial - Camera hardware serial number.
+   * @returns {Camera|undefined}
+   */
+  findCameraBySerial(serial) {
+    return this.bySerial.get(serial);
+  }
+
+  /** @returns {boolean} */
+  isShuttingDown() {
+    return this.isShuttingDownFn();
+  }
+
+  /** @returns {((cam: Camera) => void)|null} */
+  getOfflineStopCallback() {
+    return this.onDeviceOfflineStopCallback;
+  }
+
+  /** @returns {((cam: Camera) => void)|null} */
+  getOnlineResumeCallback() {
+    return this.onDeviceOnlineResumeCallback;
+  }
+
+  /**
+   * Returns the active WebSocket instance when it is currently in WS_OPEN state, or null otherwise.
+   *
+   * @returns {WsSocketLike|null}
+   */
+  getOpenSocket() {
+    return this.ws && this.ws.readyState === WS_OPEN ? this.ws : null;
+  }
+
+  /**
+   * Marks initial camera telemetry as loaded and fires the one-time startup callback when set.
+   */
+  markInitialTelemetryLoaded() {
+    if (!this.initialTelemetryLoaded) {
+      this.initialTelemetryLoaded = true;
+      if (this.onInitialTelemetryCallback) {
+        this.onInitialTelemetryCallback();
       }
     }
   }
-  if (initialTelemetryRetryTimer) {
-    clearTimeout(initialTelemetryRetryTimer);
+
+  /**
+   * @param {string} reason - Recovery diagnostic reason.
+   * @returns {Promise<void>}
+   */
+  invokeRecoverDriverAndStations(reason) {
+    return this.onRecoverDriverAndStationsFn(reason);
   }
-  initialTelemetryRetryTimer = setTimeout(() => {
-    initialTelemetryRetryTimer = null;
-    if (wsReady && camsRef.some(needsInitialTelemetryRetry)) {
-      void Promise.resolve(onFetchAllTelemetryFn()).catch((err) => {
-        log.debug('bridge', 'initial telemetry retry failed: ' + formatErrorMessage(err));
-      });
-    }
-  }, INITIAL_TELEMETRY_RETRY_MS);
-  if (initialTelemetryRetryTimer && typeof initialTelemetryRetryTimer.unref === 'function') {
-    initialTelemetryRetryTimer.unref();
+
+  /**
+   * Returns true when the WebSocket connection has been open and settled for at least settleMs.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} settleMs - Required post-connect settle window in milliseconds.
+   * @returns {boolean}
+   */
+  isSettledForEvents(now, settleMs) {
+    return this.wsReady ? now - this.wsReadyAt > settleMs : false;
   }
-}
 
-/**
- * Rejects all in-flight RPC requests with ws_closed when the WebSocket disconnects or resets.
- */
-function failPendingRpcRequests() {
-  for (const [requestId, resolveRpc] of pendingRpcMap) {
-    pendingRpcMap.delete(requestId);
-    resolveRpc({success: false, errorCode: 'ws_closed'});
+  /**
+   * Returns true when the WebSocket connection is ready, initial telemetry has loaded,
+   * and the post-connect startup probe delay has elapsed.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} readyDelayMs - Required post-connect delay before startup probes.
+   * @returns {boolean}
+   */
+  canRunStartupProbeNow(now, readyDelayMs) {
+    return this.wsReady && this.initialTelemetryLoaded ? now - this.wsReadyAt > readyDelayMs : false;
   }
-}
 
-/**
- * Establishes and maintains the WebSocket connection to eufy-security-ws.
- *
- * @returns {void}
- */
-function connectWs() {
-  clearWsReconnectTimer();
-  clearWsKeepaliveTimers();
-  if (isShuttingDownFn()) {
-    return;
+  /**
+   * Enqueues a serialized `device.set_property` task onto this session's per-camera-serial promise chain.
+   *
+   * @param {string} serial - Camera hardware serial number.
+   * @param {() => Promise<PropertyWriteOutcome>} taskFn - Property write step.
+   * @returns {Promise<PropertyWriteOutcome>}
+   */
+  enqueuePropertyWrite(serial, taskFn) {
+    const prev = this.propertySyncChains.get(serial) || Promise.resolve(FAILED_PROPERTY_WRITE);
+    const next = prev
+      .catch(() => {
+        // Keep the per-camera property serialization chain alive after any prior failure.
+        return FAILED_PROPERTY_WRITE;
+      })
+      .then(taskFn);
+    this.propertySyncChains.set(serial, next);
+    return next;
   }
-  ensureCameraEncodersStarted({rtspDirectOnly: true});
-  if (!cfg.eufy_security_ws_url || (camsRef.length > 0 && !camsRef.some((c) => c.usesEufyWs()))) {
-    log.info('bridge', 'skipping eufy-security-ws connection (all cameras specify direct rtsp_url)');
-    markInitialTelemetryLoaded();
-    return;
-  }
-  const prevWs = ws;
-  ws = null;
-  if (prevWs && typeof prevWs.close === 'function') {
-    try {
-      prevWs.close();
-    } catch (err) {
-      // Ignore errors closing a superseded socket.
-    }
-  }
-  stations.resetRecovery();
-  onResetPropertyChainsFn();
-  failPendingRpcRequests();
-  const WebSocket = getWebSocketConstructor();
-  let socket;
-  try {
-    socket = new WebSocket(cfg.eufy_security_ws_url, {handshakeTimeout: WS_HANDSHAKE_TIMEOUT_MS});
-  } catch (err) {
-    wsReady = Boolean(false);
-    wsHasEverDisconnected = true;
-    const retrySecs = scheduleWsReconnect();
-    const errMsg = formatErrorMessage(err);
-    const logConnectErr = !wsOutageErrorLogged ? log.error : log.debug;
-    wsOutageErrorLogged = true;
-    logConnectErr('bridge', 'eufy-security-ws connect failed (' + errMsg + '), retrying in ' + retrySecs + ' s');
-    ensureCameraEncodersStarted({wsConnected: false});
-    return;
-  }
-  ws = socket;
-  startWsHandshakeTimer(socket);
 
-  socket.on('open', () => {
-    if (socket !== ws) {
-      return;
-    }
-    log.debug('bridge', 'eufy-security-ws connected (' + cfg.eufy_security_ws_url + ')');
-    startWsKeepaliveLoop(socket);
-  });
-
-  socket.on('pong', () => noteWsSocketInbound(socket));
-
-  socket.on('close', () => {
-    if (socket !== ws) {
-      return;
-    }
-    clearWsKeepaliveTimers();
-    wsReady = Boolean(false);
-    wsHasEverDisconnected = true;
-    initialTelemetryLoaded = false;
-    stations.resetRecovery();
-    onResetPropertyChainsFn();
-    failPendingRpcRequests();
-    const retrySecs = scheduleWsReconnect();
-    const logClose = !wsOutageWarned ? log.warn : log.debug;
-    wsOutageWarned = true;
-    logClose('bridge', 'eufy-security-ws connection closed, retrying in ' + retrySecs + ' s');
-    for (const c of camsRef) {
-      const healthChanged = c.updateServiceHealth({wsConnected: false});
-      if (c.handleStationDisconnected('ws_closed') && onWsClosedStopCallback) {
-        onWsClosedStopCallback(c);
-      } else if (!c.isDeviceOffline() && !c.hasEncoderProcess() && onDeviceOnlineResumeCallback) {
-        if (healthChanged) {
-          renderCameraCards(c);
-        }
-        onDeviceOnlineResumeCallback(c);
-      } else if (healthChanged) {
-        renderCameraCards(c);
-        pushFrameToEncoder(c);
-      }
-    }
-  });
-
-  socket.on('error', (err) => {
-    if (socket === ws) {
-      const logWsErr = !wsOutageErrorLogged ? log.error : log.debug;
-      wsOutageErrorLogged = true;
-      logWsErr('bridge', 'eufy-security-ws error: ' + formatErrorMessage(err));
-    }
-  });
-
-  socket.on('message', async (rawFrame) => {
-    noteWsSocketInbound(socket);
-    let parsedMsg;
-    try {
-      parsedMsg = JSON.parse(String(rawFrame));
-    } catch (err) {
-      log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + formatErrorMessage(err) + ')');
-      return;
-    }
-
-    switch (parsedMsg.type) {
-      case 'version':
-        try {
-          await handleVersionMessage(parsedMsg);
-        } catch (err) {
-          log.error('bridge', 'unhandled error in version handshake: ' + formatErrorMessage(err, true));
-        }
-        break;
-      case 'result':
-        if (parsedMsg.messageId) {
-          const resolvePending = pendingRpcMap.get(parsedMsg.messageId);
-          if (resolvePending) {
-            pendingRpcMap.delete(parsedMsg.messageId);
-            resolvePending(parsedMsg);
-          }
-        }
-        break;
-      case 'event':
-        if (onEventCallback) {
-          try {
-            onEventCallback(parsedMsg.event || {});
-          } catch (err) {
-            log.error('bridge', 'unhandled error in onEvent: ' + formatErrorMessage(err, true));
-          }
-        }
-        break;
+  /**
+   * Returns the per-camera-serial in-flight sync token map for the given sync category.
+   *
+   * @param {string} kind - Sync category from PROPERTY_SYNC_KINDS.
+   * @returns {Map<string, object>}
+   */
+  getPropertySyncMap(kind) {
+    switch (kind) {
+      case PROPERTY_SYNC_KINDS.QUALITY:
+        return this.qualitySyncInFlight;
+      case PROPERTY_SYNC_KINDS.RECORDING:
+        return this.recordingSyncInFlight;
       default:
-        break;
+        return this.rtspSyncInFlight;
     }
-  });
-}
+  }
 
-/**
- * Stops the active Eufy WebSocket connection, clears reconnect/retry timers, and fails pending RPCs.
- */
-function stopWsClient() {
-  clearWsReconnectTimer();
-  clearWsKeepaliveTimers();
-  wsReconnectAttempts = 0;
-  wsReady = false;
-  const activeWs = ws;
-  ws = null;
-  failPendingRpcRequests();
-  if (activeWs && typeof activeWs.close === 'function') {
+  /**
+   * Returns true while an epoch-guarded property sync of `kind` is already in flight for `serial`.
+   *
+   * @param {string} kind - Sync category from PROPERTY_SYNC_KINDS.
+   * @param {string} serial - Camera hardware serial number.
+   * @returns {boolean}
+   */
+  hasPropertySyncInFlight(kind, serial) {
+    return this.getPropertySyncMap(kind).has(serial);
+  }
+
+  /**
+   * Returns true if the unforced offline HomeBase `driver.poll_refresh` cooldown has elapsed.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} cooldownMs - Cooldown duration in milliseconds.
+   * @returns {boolean}
+   */
+  isOfflinePollRefreshDue(now, cooldownMs) {
+    return this.lastPollRefreshAt === null ? true : now - this.lastPollRefreshAt >= cooldownMs;
+  }
+
+  /**
+   * Records the timestamp of a HomeBase `driver.poll_refresh` pass.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  markPollRefreshed(now) {
+    this.lastPollRefreshAt = now;
+  }
+
+  /**
+   * Coalesces concurrent telemetry refresh requests onto a single active pass, scheduling one
+   * forced follow-up pass when `forceRefresh` arrives while an unforced pass is in flight.
+   *
+   * @param {boolean} forceRefresh - Whether to force `driver.poll_refresh`.
+   * @param {(runForced: boolean) => Promise<void>} passRunner - Single-pass execution callback.
+   * @returns {Promise<void>}
+   */
+  runCoalescedTelemetryFetch(forceRefresh, passRunner) {
+    const wantForce = Boolean(forceRefresh);
+    if (this.telemetryFetchInFlight) {
+      if (wantForce && !this.activeFetchForced) {
+        this.pendingForcedFetch = true;
+      }
+      return this.telemetryFetchInFlight;
+    }
+    this.telemetryFetchInFlight = (async () => {
+      try {
+        let runForced = wantForce;
+        for (;;) {
+          this.activeFetchForced = runForced;
+          this.pendingForcedFetch = false;
+          await passRunner(runForced);
+          if (!this.pendingForcedFetch || !this.wsReady || this.isShuttingDown()) {
+            break;
+          }
+          runForced = true;
+        }
+      } finally {
+        this.telemetryFetchInFlight = null;
+        this.activeFetchForced = false;
+        this.pendingForcedFetch = false;
+      }
+    })();
+    return this.telemetryFetchInFlight;
+  }
+
+  /**
+   * Stops the periodic background telemetry refresh timer.
+   */
+  stopTelemetryPoller() {
+    this.telemetryPollTimer.clear();
+  }
+
+  /**
+   * Starts the periodic background telemetry refresh timer when `intervalMs > 0`.
+   *
+   * @param {number} intervalMs - Poll interval in milliseconds.
+   * @param {() => void} onTick - Callback invoked on each ready, non-shutdown tick.
+   */
+  startTelemetryPoller(intervalMs, onTick) {
+    this.stopTelemetryPoller();
+    if (intervalMs > 0) {
+      this.telemetryPollTimer.every(intervalMs, () => {
+        if (this.wsReady && !this.isShuttingDown()) {
+          onTick();
+        }
+      });
+    }
+  }
+
+  /**
+   * Sends a command object to eufy-security-ws over WebSocket and resolves with the response message.
+   *
+   * @param {Record<string, *>} commandPayload - Command fields to send alongside the generated messageId.
+   * @returns {Promise<Record<string, *>>} Response object from eufy-security-ws.
+   */
+  call(commandPayload) {
+    return new Promise((resolve) => {
+      const activeSocket = this.ws;
+      if (!activeSocket || activeSocket.readyState !== WS_OPEN) {
+        resolve({success: false, errorCode: 'ws_closed'});
+        return;
+      }
+      this.rpcSequence += 1;
+      const requestId = 'b' + this.rpcSequence;
+      const timeoutTimer = new ManagedTimer();
+      timeoutTimer.after(WS_RPC_TIMEOUT_MS, () => {
+        if (this.pendingRpcMap.delete(requestId)) {
+          resolve({success: false, errorCode: 'no_reply'});
+        }
+      });
+      this.pendingRpcMap.set(requestId, (responsePayload) => {
+        timeoutTimer.clear();
+        resolve(responsePayload);
+      });
+      try {
+        const serializedCommand = JSON.stringify({messageId: requestId, ...commandPayload});
+        activeSocket.send(serializedCommand, (sendErr) => {
+          if (sendErr && this.pendingRpcMap.delete(requestId)) {
+            timeoutTimer.clear();
+            resolve({success: false, errorCode: formatErrorMessage(sendErr)});
+          }
+        });
+      } catch (err) {
+        if (this.pendingRpcMap.delete(requestId)) {
+          timeoutTimer.clear();
+          resolve({success: false, errorCode: formatErrorMessage(err)});
+        }
+      }
+    });
+  }
+
+  /**
+   * Ensures non-offline cameras have an active FFmpeg RTSP encoder (and updates wsConnected health
+   * and status cards when specified).
+   *
+   * @param {{wsConnected?: boolean, rtspDirectOnly?: boolean}} [opts={}] - Startup options.
+   */
+  ensureCameraEncodersStarted(opts = {}) {
+    const {wsConnected, rtspDirectOnly = false} = opts;
+    for (const cam of this.cams) {
+      if (rtspDirectOnly && !cam.isRtspDirect()) {
+        continue;
+      }
+      const healthChanged = typeof wsConnected === 'boolean' && cam.updateServiceHealth({wsConnected});
+      if (healthChanged) {
+        renderCameraCards(cam);
+      }
+      if (!cam.isDeviceOffline() && !cam.hasEncoderProcess() && this.onDeviceOnlineResumeCallback) {
+        this.onDeviceOnlineResumeCallback(cam);
+      } else if (healthChanged) {
+        pushFrameToEncoder(cam);
+      }
+    }
+  }
+
+  /**
+   * Marks the WebSocket handshake not ready, updates camera wsConnected health, logs the RPC error,
+   * and schedules a reconnect attempt.
+   *
+   * @param {string} commandName - Handshake RPC command name ('set_api_schema' or 'start_listening').
+   * @param {Record<string, *>|null|undefined} rpcRes - Failed RPC response object.
+   */
+  failHandshakeAndScheduleReconnect(commandName, rpcRes) {
+    this.wsReady = false;
+    this.wsReadyAt = Date.now();
+    this.wsHealth.markDownSilent(this.cams, {suppressOutageWarn: false});
+    const retrySecs = this.scheduleReconnect();
+    log.error(
+      'bridge',
+      commandName + ' failed (' + formatRpcError(rpcRes) + '), retrying connection in ' + retrySecs + ' s'
+    );
+    this.ensureCameraEncodersStarted({wsConnected: false});
+  }
+
+  /**
+   * Handles the initial 'version' message from eufy-security-ws by negotiating schema version
+   * and starting event listening.
+   *
+   * @param {Record<string, *>} m - Parsed 'version' message from eufy-security-ws.
+   */
+  async handleVersionMessage(m) {
+    this.clearHandshakeTimer();
+    validateEufyWsVersion(m);
+    const rawMaxSchema = Number(m.maxSchemaVersion);
+    const targetSchema = Number.isFinite(rawMaxSchema)
+      ? Math.min(rawMaxSchema, MAX_SUPPORTED_API_SCHEMA)
+      : MAX_SUPPORTED_API_SCHEMA;
+    const schemaRes = await this.call({command: 'set_api_schema', schemaVersion: targetSchema});
+    if (!schemaRes.success) {
+      this.failHandshakeAndScheduleReconnect('set_api_schema', schemaRes);
+      return;
+    }
+    const st = await this.call({command: 'start_listening'});
+    if (!st.success) {
+      this.failHandshakeAndScheduleReconnect('start_listening', st);
+      return;
+    }
+    this.wsReady = true;
+    this.wsReadyAt = Date.now();
+    this.wsReconnectAttempts = 0;
+    this.wsErrorLogGate.reset();
+    this.wsHealth.markHealthy(this.cams, targetSchema);
+    const stateSnapshot = (st.result && st.result.state) || {};
+    await this.onEnsureInitialConnectedFn(stateSnapshot);
+    await this.onFetchAllTelemetryFn();
+    const devices = stateSnapshot.devices || [];
+    for (const dev of devices) {
+      if (dev && typeof dev === 'object' && dev.serialNumber) {
+        const cam = this.findCameraBySerial(dev.serialNumber);
+        if (cam && cam.usesEufyWs() && !cam.hasBatteryReading() && !cam.isDeviceOffline()) {
+          this.onApplyDevicePropertiesFn(cam, dev, true);
+        }
+      }
+    }
+    this.initialTelemetryRetryTimer.after(INITIAL_TELEMETRY_RETRY_MS, () => {
+      if (this.wsReady && this.cams.some(needsInitialTelemetryRetry)) {
+        void Promise.resolve(this.onFetchAllTelemetryFn()).catch((err) => {
+          log.debug('bridge', 'initial telemetry retry failed: ' + formatErrorMessage(err));
+        });
+      }
+    });
+  }
+
+  /**
+   * Rejects all in-flight RPC requests with ws_closed when the WebSocket disconnects or resets.
+   */
+  failPendingRpcRequests() {
+    for (const [requestId, resolveRpc] of this.pendingRpcMap) {
+      this.pendingRpcMap.delete(requestId);
+      resolveRpc({success: false, errorCode: 'ws_closed'});
+    }
+  }
+
+  /**
+   * Establishes and maintains the WebSocket connection to eufy-security-ws.
+   */
+  connect() {
+    this.clearReconnectTimer();
+    this.clearKeepaliveTimers();
+    if (this.isShuttingDownFn()) {
+      return;
+    }
+    this.ensureCameraEncodersStarted({rtspDirectOnly: true});
+    if (!cfg.eufy_security_ws_url || (this.cams.length > 0 && !this.cams.some((c) => c.usesEufyWs()))) {
+      log.info('bridge', 'skipping eufy-security-ws connection (all cameras specify direct rtsp_url)');
+      this.markInitialTelemetryLoaded();
+      return;
+    }
+    const prevWs = this.ws;
+    this.ws = null;
+    if (prevWs && typeof prevWs.close === 'function') {
+      try {
+        prevWs.close();
+      } catch (err) {
+        // Ignore errors closing a superseded socket.
+      }
+    }
+    this.stationRegistry.resetRecovery();
+    this.resetPropertySyncState();
+    this.failPendingRpcRequests();
+    const WebSocket = this.getWebSocketConstructor();
+    let socket;
     try {
-      activeWs.close();
+      socket = new WebSocket(cfg.eufy_security_ws_url, {handshakeTimeout: WS_HANDSHAKE_TIMEOUT_MS});
     } catch (err) {
-      // Ignore errors closing socket during shutdown.
+      this.wsReady = Boolean(false);
+      this.wsHealth.markDownSilent([], {suppressOutageWarn: false});
+      const retrySecs = this.scheduleReconnect();
+      const errMsg = formatErrorMessage(err);
+      const logConnectErr = this.wsErrorLogGate.acquire('ws_error') ? log.error : log.debug;
+      logConnectErr('bridge', 'eufy-security-ws connect failed (' + errMsg + '), retrying in ' + retrySecs + ' s');
+      this.ensureCameraEncodersStarted({wsConnected: false});
+      return;
+    }
+    this.ws = socket;
+    this.startHandshakeTimer(socket);
+
+    socket.on('open', () => {
+      if (socket !== this.ws) {
+        return;
+      }
+      log.debug('bridge', 'eufy-security-ws connected (' + cfg.eufy_security_ws_url + ')');
+      this.startKeepaliveLoop(socket);
+    });
+
+    socket.on('pong', () => this.noteSocketInbound(socket));
+
+    socket.on('close', () => {
+      if (socket !== this.ws) {
+        return;
+      }
+      this.clearKeepaliveTimers();
+      this.wsReady = Boolean(false);
+      this.initialTelemetryLoaded = false;
+      this.stationRegistry.resetRecovery();
+      this.resetPropertySyncState();
+      this.failPendingRpcRequests();
+      const retrySecs = this.scheduleReconnect();
+      this.wsHealth.markDown([], retrySecs);
+      for (const c of this.cams) {
+        const healthChanged = c.updateServiceHealth({wsConnected: false});
+        if (c.handleStationDisconnected('ws_closed') && this.onWsClosedStopCallback) {
+          this.onWsClosedStopCallback(c);
+        } else if (!c.isDeviceOffline() && !c.hasEncoderProcess() && this.onDeviceOnlineResumeCallback) {
+          if (healthChanged) {
+            renderCameraCards(c);
+          }
+          this.onDeviceOnlineResumeCallback(c);
+        } else if (healthChanged) {
+          renderCameraCards(c);
+          pushFrameToEncoder(c);
+        }
+      }
+    });
+
+    socket.on('error', (err) => {
+      if (socket === this.ws) {
+        const logWsErr = this.wsErrorLogGate.acquire('ws_error') ? log.error : log.debug;
+        logWsErr('bridge', 'eufy-security-ws error: ' + formatErrorMessage(err));
+      }
+    });
+
+    socket.on('message', async (rawFrame) => {
+      this.noteSocketInbound(socket);
+      let parsedMsg;
+      try {
+        parsedMsg = JSON.parse(String(rawFrame));
+      } catch (err) {
+        log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + formatErrorMessage(err) + ')');
+        return;
+      }
+
+      switch (parsedMsg.type) {
+        case 'version':
+          try {
+            await this.handleVersionMessage(parsedMsg);
+          } catch (err) {
+            log.error('bridge', 'unhandled error in version handshake: ' + formatErrorMessage(err, true));
+          }
+          break;
+        case 'result':
+          if (parsedMsg.messageId) {
+            const resolvePending = this.pendingRpcMap.get(parsedMsg.messageId);
+            if (resolvePending) {
+              this.pendingRpcMap.delete(parsedMsg.messageId);
+              resolvePending(parsedMsg);
+            }
+          }
+          break;
+        case 'event':
+          if (this.onEventCallback) {
+            try {
+              this.onEventCallback(parsedMsg.event || {});
+            } catch (err) {
+              log.error('bridge', 'unhandled error in onEvent: ' + formatErrorMessage(err, true));
+            }
+          }
+          break;
+        default:
+          break;
+      }
+    });
+  }
+
+  /**
+   * Stops the active Eufy WebSocket connection, clears reconnect/retry timers, and fails pending RPCs.
+   */
+  stop() {
+    this.clearReconnectTimer();
+    this.clearKeepaliveTimers();
+    this.wsReconnectAttempts = 0;
+    this.wsReady = false;
+    const activeWs = this.ws;
+    this.ws = null;
+    this.failPendingRpcRequests();
+    if (activeWs && typeof activeWs.close === 'function') {
+      try {
+        activeWs.close();
+      } catch (err) {
+        // Ignore errors closing socket during shutdown.
+      }
     }
   }
 }
+
+const eufySession = new EufyWsSession();
+const resetEufyWsSession = () => eufySession.reset();
+const registerEufySubsystems = (handlers) => eufySession.registerSubsystems(handlers);
+const configureEufyClientHooks = (hooks) => eufySession.configureHooks(hooks);
+const isWsReady = () => eufySession.isReady();
+const isInitialTelemetryLoaded = () => eufySession.isInitialTelemetryLoaded();
+const isWsSettledForEvents = (now, settleMs) => eufySession.isSettledForEvents(now, settleMs);
+const canRunStartupProbeNow = (now, readyDelayMs) => eufySession.canRunStartupProbeNow(now, readyDelayMs);
+const getCams = () => eufySession.getCams();
+const isShuttingDown = () => eufySession.isShuttingDown();
+const getOfflineStopCallback = () => eufySession.getOfflineStopCallback();
+const getOnlineResumeCallback = () => eufySession.getOnlineResumeCallback();
+const getOpenWsSocket = () => eufySession.getOpenSocket();
+const markInitialTelemetryLoaded = () => eufySession.markInitialTelemetryLoaded();
+const invokeRecoverDriverAndStations = (reason) => eufySession.invokeRecoverDriverAndStations(reason);
+const call = (commandPayload) => eufySession.call(commandPayload);
+const ensureCameraEncodersStarted = (opts) => eufySession.ensureCameraEncodersStarted(opts);
+const connectWs = () => eufySession.connect();
+const stopWsClient = () => eufySession.stop();
 
 module.exports = {
+  PROPERTY_SYNC_KINDS,
+  EufyWsSession,
+  eufySession,
+  resetEufyWsSession,
   registerEufySubsystems,
   configureEufyClientHooks,
   isWsReady,

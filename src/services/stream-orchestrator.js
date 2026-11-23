@@ -8,10 +8,13 @@
  */
 'use strict';
 
-const {stations} = require('../domain/station');
 const {setRtspDropHandler} = require('../media/decoder');
 const {
+  OrchestratorContext,
+  orchestratorContext,
+  resetOrchestratorContext,
   configureOrchestratorContext,
+  registerArbitrator,
   getActiveStationTransitionCount,
   waitForStationTransitions,
 } = require('./orchestrator/context');
@@ -23,6 +26,8 @@ const {runHousekeepingTick, startHousekeepingLoop, stopHousekeepingLoop} = requi
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
+registerArbitrator(arbitrate, true);
+
 /**
  * Initializes the orchestrator with the active camera collection and shutdown state accessor.
  *
@@ -32,11 +37,13 @@ const {runHousekeepingTick, startHousekeepingLoop, stopHousekeepingLoop} = requi
  */
 function initOrchestrator(cameraList, serialMap, shuttingDownGetter) {
   configureOrchestratorContext(cameraList, serialMap, shuttingDownGetter);
-  stations.resetOrchestration();
+  orchestratorContext.resetStationOrchestration();
   setRtspDropHandler(handleRtspStreamDropped);
 }
 
 module.exports = {
+  OrchestratorContext,
+  resetOrchestratorContext,
   initOrchestrator,
   getActiveStationTransitionCount,
   waitForStationTransitions,

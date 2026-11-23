@@ -11,17 +11,27 @@
 const {describe, it, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
 
 require('../../helpers/test-env');
 const {flushAsync} = require('../../helpers/async');
 
 const {
+  OrchestratorContext,
+  orchestratorContext,
+  resetOrchestratorContext,
   configureOrchestratorContext,
   getCams,
   findCameraBySerial,
   getActiveStationTransitionCount,
 } = require('../../../src/services/orchestrator/context');
-const {wakeCameraExternal, trigger, stop} = require('../../../src/services/orchestrator/wake');
+const {
+  wakeCameraExternal,
+  trigger,
+  callStartLivestreamGuarded,
+  stop,
+} = require('../../../src/services/orchestrator/wake');
 const {arbitrate} = require('../../../src/services/orchestrator/arbitration');
 const {processBackfillQueue} = require('../../../src/services/orchestrator/backfill-queue');
 const {
@@ -43,7 +53,7 @@ const {
 } = require('../../../src/services/eufy/ws-transport');
 const {Camera, WakeRequest, WAKE_KINDS} = require('../../../src/domain/camera');
 const {dispatchWakeTargets} = require('../../../src/services/wake-request');
-const {stations} = require('../../../src/domain/station');
+const {StationRegistry, stations} = require('../../../src/domain/station');
 const {log} = require('../../../src/logger');
 
 describe('src/services/orchestrator split modules', () => {
@@ -328,4 +338,215 @@ describe('src/services/orchestrator split modules', () => {
       stopWsClient();
     }
   });
+
+  it('stops newly woken or restarted livestreams in callStartLivestreamGuarded when preempted mid-RPC', async () => {
+    // Verify callStartLivestreamGuarded sends device.stop_livestream and logs wake vs retry messages on preemption.
+    assert.equal(typeof callStartLivestreamGuarded, 'function');
+    /** @type {string[]} */
+    const infos = [];
+    const origInfo = log.info;
+    log.info = (_scope, ...args) => infos.push(args.join(' '));
+
+    /** @type {Array<Record<string, *>>} */
+    const sentCommands = [];
+    let preemptDuringStart = false;
+    /** @type {Camera|null} */
+    let activeCam = null;
+
+    class PreemptWs extends EventEmitter {
+      constructor() {
+        super();
+        this.readyState = 1;
+        PreemptWs.last = this;
+      }
+      send(raw, cb) {
+        const msg = JSON.parse(raw);
+        sentCommands.push(msg);
+        if (cb) cb(null);
+        setImmediate(() => {
+          if (msg.command === 'device.start_livestream' && preemptDuringStart && activeCam) {
+            activeCam.endSession(Date.now(), {hadVideo: false, closedMode: 'p2p'});
+          }
+          const result =
+            msg.command === 'start_listening' ? {state: {driver: {connected: true}, stations: [], devices: []}} : {};
+          this.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+        });
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    /** @type {PreemptWs|null} */
+    PreemptWs.last = null;
+
+    const cam = new Camera({serial: 'SN0000000805', name: 'guarded_p2p_cam', mode: 'p2p'});
+    activeCam = cam;
+    try {
+      orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false);
+      configureEufyClientHooks({
+        cams: [cam],
+        bySerial: new Map([[cam.getSerial(), cam]]),
+        WebSocket: /** @type {*} */ (PreemptWs),
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      assert.ok(PreemptWs.last);
+      PreemptWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      await flushAsync(6);
+
+      // 1. Non-preempted initial start succeeds without sending stop_livestream.
+      sentCommands.length = 0;
+      cam.beginSession('p2p', 1_000, false);
+      const okAttempt = cam.captureSessionAttempt();
+      const okOut = await callStartLivestreamGuarded(cam, okAttempt);
+      assert.equal(okOut.preempted, false);
+      assert.equal(okOut.response.success, true);
+      assert.deepEqual(
+        sentCommands.map((m) => m.command),
+        ['device.start_livestream']
+      );
+      cam.endSession(2_000, {hadVideo: false, closedMode: 'p2p'});
+
+      // 2. Preempted during initial wake logs 'newly woken stream ... during wake' and sends stop_livestream.
+      sentCommands.length = 0;
+      infos.length = 0;
+      preemptDuringStart = true;
+      cam.beginSession('p2p', 3_000, false);
+      const wakeAttempt = cam.captureSessionAttempt();
+      const wakeOut = await callStartLivestreamGuarded(cam, wakeAttempt);
+      assert.equal(wakeOut.preempted, true);
+      assert.deepEqual(
+        sentCommands.map((m) => m.command),
+        ['device.start_livestream', 'device.stop_livestream']
+      );
+      assert.equal(
+        infos.some((line) => line.includes('stopping newly woken stream') && line.includes('during wake')),
+        true
+      );
+
+      // 3. Preempted during already_running retry logs 'restarted stream ... during retry' and sends stop_livestream.
+      sentCommands.length = 0;
+      infos.length = 0;
+      cam.beginSession('p2p', 4_000, false);
+      const retryAttempt = cam.captureSessionAttempt();
+      const retryOut = await callStartLivestreamGuarded(cam, retryAttempt, true);
+      assert.equal(retryOut.preempted, true);
+      assert.deepEqual(
+        sentCommands.map((m) => m.command),
+        ['device.start_livestream', 'device.stop_livestream']
+      );
+      assert.equal(
+        infos.some((line) => line.includes('stopping restarted stream') && line.includes('during retry')),
+        true
+      );
+    } finally {
+      log.info = origInfo;
+      stopWsClient();
+    }
+  });
+
+  it(
+    'encapsulates camera list, serial map, shutdown predicate, arbitrator, and housekeeping ' +
+      'in OrchestratorContext',
+    async (t) => {
+      // Verify OrchestratorContext constructs isolated state, resets in one call, and leaves zero module-level let
+      // globals or import-time registerArbitrator() calls across src/services/orchestrator/*.
+      assert.equal(typeof OrchestratorContext, 'function');
+      assert.equal(orchestrator.OrchestratorContext, OrchestratorContext);
+      assert.equal(orchestrator.resetOrchestratorContext, resetOrchestratorContext);
+      assert.equal(orchestratorContext instanceof OrchestratorContext, true);
+
+      t.mock.timers.enable({apis: ['setInterval', 'setTimeout']});
+      const isoCam = new Camera({serial: 'SN0000000821', name: 'iso_orch_cam', mode: 'p2p'});
+      const isoMap = new Map([[isoCam.getSerial(), isoCam]]);
+      const isoStations = new StationRegistry();
+      /** @type {Array<number|undefined>} */
+      const arbitrated = [];
+      let shuttingDown = false;
+
+      const ctx = new OrchestratorContext({
+        cams: [isoCam],
+        bySerial: isoMap,
+        isShuttingDown: () => shuttingDown,
+        arbitrate: (now) => arbitrated.push(now),
+        stationRegistry: isoStations,
+      });
+
+      // Isolated context never mutates the module-level default orchestratorContext.
+      assert.deepEqual(getCams(), []);
+      assert.equal(findCameraBySerial('SN0000000821'), undefined);
+      assert.deepEqual(ctx.getCams(), [isoCam]);
+      assert.equal(ctx.findCameraBySerial('SN0000000821'), isoCam);
+      assert.equal(ctx.isShuttingDown(), false);
+      shuttingDown = true;
+      assert.equal(ctx.isShuttingDown(), true);
+
+      ctx.invokeArbitrate(42_000);
+      assert.deepEqual(arbitrated, [42_000]);
+
+      // Station transitions, housekeeping timer, and error rate-limit gate live on OrchestratorContext.
+      /** @type {(() => void)|null} */
+      let releaseTransition = null;
+      const transitionDone = new Promise((resolve) => {
+        releaseTransition = /** @type {() => void} */ (resolve);
+      });
+      ctx.setStationTransition(isoCam, transitionDone);
+      assert.equal(ctx.getActiveStationTransitionCount(), 1);
+      assert.equal(getActiveStationTransitionCount(), 0, 'isolated context must not touch global station transitions');
+      if (releaseTransition) releaseTransition();
+      await ctx.waitForStationTransitions();
+      assert.equal(ctx.getActiveStationTransitionCount(), 0);
+
+      let ticks = 0;
+      ctx.startHousekeepingLoop(500, () => {
+        ticks += 1;
+      });
+      t.mock.timers.tick(1_500);
+      assert.equal(ticks, 3);
+
+      assert.equal(ctx.evaluateHousekeepingError('iso_orch_cam:camera-tick', 10_000).allowed, true);
+      assert.equal(ctx.evaluateHousekeepingError('iso_orch_cam:camera-tick', 15_000).allowed, false);
+
+      // Override arbitrator temporarily, then verify single-call reset() clears state and restores default arbitrator.
+      ctx.registerArbitrator(() => arbitrated.push(-1));
+      ctx.invokeArbitrate(99_000);
+      assert.deepEqual(arbitrated, [42_000, -1]);
+
+      ctx.reset();
+      assert.deepEqual(ctx.getCams(), []);
+      assert.equal(ctx.findCameraBySerial('SN0000000821'), undefined);
+      assert.equal(ctx.isShuttingDown(), false);
+      assert.equal(ctx.evaluateHousekeepingError('iso_orch_cam:camera-tick', 15_000).allowed, true);
+      t.mock.timers.tick(1_000);
+      assert.equal(ticks, 3, 'reset() must stop the context housekeeping loop');
+      ctx.invokeArbitrate(77_000);
+      assert.deepEqual(arbitrated, [42_000, -1, 77_000], 'reset() must restore initial default arbitrator');
+
+      // Default facade resetOrchestratorContext() clears configured cameras and restores wired arbitrate in one call.
+      configureOrchestratorContext([isoCam], isoMap, () => true);
+      assert.deepEqual(getCams(), [isoCam]);
+      resetOrchestratorContext();
+      assert.deepEqual(getCams(), []);
+
+      const repoRoot = path.resolve(__dirname, '../../..');
+      for (const rel of [
+        'src/services/stream-orchestrator.js',
+        'src/services/orchestrator/context.js',
+        'src/services/orchestrator/wake.js',
+        'src/services/orchestrator/arbitration.js',
+        'src/services/orchestrator/backfill-queue.js',
+        'src/services/orchestrator/event-router.js',
+        'src/services/orchestrator/housekeeping.js',
+      ]) {
+        const code = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        assert.equal(/^let\s+/m.test(code), false, rel + ' must not declare module-level let state');
+      }
+      const arbCode = fs.readFileSync(path.join(repoRoot, 'src/services/orchestrator/arbitration.js'), 'utf8');
+      assert.equal(
+        arbCode.includes('registerArbitrator('),
+        false,
+        'arbitration.js must not perform import-time registerArbitrator() side effects'
+      );
+    }
+  );
 });

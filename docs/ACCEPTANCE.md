@@ -81,6 +81,7 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | `src/domain/camera/stream-session.js`          | AT-05, AT-06, AT-08, AT-09, AT-11, AT-12, AT-13, AT-14, AT-16, AT-18                      |
 | `src/domain/camera/backfill-state.js`          | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17                                    |
 | `src/domain/station.js`                        | AT-06, AT-08, AT-13, AT-16, AT-17                                                         |
+| `src/domain/timers.js`                         | AT-05, AT-06, AT-07, AT-08, AT-16, AT-17, AT-18                                           |
 | `src/domain/backfill-job.js`                   | AT-01, AT-02, AT-03, AT-04, AT-15, AT-16, AT-17                                           |
 | `src/domain/telemetry.js`                      | AT-07, AT-08, AT-10, AT-18, AT-19                                                         |
 | `src/domain/telemetry-visuals.js`              | AT-18, AT-19                                                                              |

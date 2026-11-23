@@ -25,6 +25,7 @@ const {
   HWACCEL_DEVICE,
 } = require('../config');
 const {log, formatErrorMessage} = require('../logger');
+const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
 const {renderLiveFrameWithCard} = require('../overlay/card-renderer');
 const {FfmpegArgsBuilder} = require('./ffmpeg-args');
 
@@ -86,7 +87,7 @@ let onEncoderDropCallback = null;
 let isShuttingDownFn = () => false;
 /** @type {typeof spawn} */
 let encoderSpawnFn = spawn;
-/** @type {WeakMap<Camera, { failures: number, retryTimer: ReturnType<typeof setTimeout> | null }>} */
+/** @type {WeakMap<Camera, { failures: number, retryTimer: ManagedTimer }>} */
 const encoderRetryStateByCam = new WeakMap();
 
 /**
@@ -117,12 +118,12 @@ function configureEncoderHooks(hooks = {}) {
  * Returns or initializes the per-camera encoder spawn retry backoff state.
  *
  * @param {Camera} cam - Camera state object.
- * @returns {{ failures: number, retryTimer: ReturnType<typeof setTimeout> | null }}
+ * @returns {{ failures: number, retryTimer: ManagedTimer }}
  */
 function getEncoderRetryState(cam) {
   let state = encoderRetryStateByCam.get(cam);
   if (!state) {
-    state = {failures: 0, retryTimer: null};
+    state = {failures: 0, retryTimer: new ManagedTimer()};
     encoderRetryStateByCam.set(cam, state);
   }
   return state;
@@ -135,9 +136,8 @@ function getEncoderRetryState(cam) {
  */
 function clearEncoderRetryTimer(cam) {
   const state = encoderRetryStateByCam.get(cam);
-  if (state && state.retryTimer) {
-    clearTimeout(state.retryTimer);
-    state.retryTimer = null;
+  if (state) {
+    state.retryTimer.clear();
   }
 }
 
@@ -150,22 +150,20 @@ function clearEncoderRetryTimer(cam) {
  */
 function scheduleEncoderRestartBackoff(cam, resetBackoff) {
   const state = getEncoderRetryState(cam);
-  clearEncoderRetryTimer(cam);
   if (resetBackoff) {
     state.failures = 0;
   }
-  const delayMs = Math.min(ENCODER_MAX_RESTART_DELAY_MS, ENCODER_RESTART_DELAY_MS * 2 ** state.failures);
+  const delayMs = computeBackoffMs({
+    baseMs: ENCODER_RESTART_DELAY_MS,
+    maxMs: ENCODER_MAX_RESTART_DELAY_MS,
+    attempt: state.failures,
+  });
   state.failures++;
-  const timer = setTimeout(() => {
-    state.retryTimer = null;
+  state.retryTimer.after(delayMs, () => {
     if (!cam.hasEncoderProcess() && !isShuttingDownFn()) {
       startEncoder(cam, cam.isSeedingOfflineSnapshot());
     }
-  }, delayMs);
-  if (timer && typeof timer.unref === 'function') {
-    timer.unref();
-  }
-  state.retryTimer = timer;
+  });
   return delayMs;
 }
 
@@ -462,14 +460,11 @@ function startEncoder(cam, allowOfflineSeed = false) {
     if (!spawnErr && hwMode && uptimeMs < HWACCEL_FAIL_WINDOW_MS && HWACCEL_FAILURE_STDERR_REGEX.test(tail)) {
       cam.disableHwaccel();
       log.warn(cam, 'hwaccel (' + hwMode + ') encoder failed (' + errSummary + '), falling back to software libx264');
-      const fallbackTimer = setTimeout(() => {
+      getEncoderRetryState(cam).retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
         if (!cam.hasEncoderProcess() && !isShuttingDownFn()) {
           startEncoder(cam, cam.isSeedingOfflineSnapshot());
         }
-      }, HWACCEL_FALLBACK_RESTART_MS);
-      if (fallbackTimer && typeof fallbackTimer.unref === 'function') {
-        fallbackTimer.unref();
-      }
+      });
       return;
     }
 
@@ -519,23 +514,15 @@ function startEncoder(cam, allowOfflineSeed = false) {
   log.info(cam, 'encoder (' + codecLabel + ') publishing to go2rtc' + resumeSuffix);
 }
 
-/** @type {ReturnType<typeof setInterval>|null} */
-let videoTickerTimer = null;
-/** @type {ReturnType<typeof setInterval>|null} */
-let audioTickerTimer = null;
+const videoTickerTimer = new ManagedTimer();
+const audioTickerTimer = new ManagedTimer();
 
 /**
  * Stops the periodic video and PCM audio tickers when shutting down or resetting tests.
  */
 function stopMediaTickers() {
-  if (videoTickerTimer) {
-    clearInterval(videoTickerTimer);
-    videoTickerTimer = null;
-  }
-  if (audioTickerTimer) {
-    clearInterval(audioTickerTimer);
-    audioTickerTimer = null;
-  }
+  videoTickerTimer.clear();
+  audioTickerTimer.clear();
 }
 
 /**
@@ -553,10 +540,7 @@ function startMediaTickers(cams) {
       pushFrameToEncoder(cams[i], tickTimestamp);
     }
   };
-  videoTickerTimer = setInterval(runVideoFrameTick, videoTickIntervalMs);
-  if (videoTickerTimer && typeof videoTickerTimer.unref === 'function') {
-    videoTickerTimer.unref();
-  }
+  videoTickerTimer.every(videoTickIntervalMs, runVideoFrameTick);
 
   if (AUDIO) {
     const runAudioChunkTick = () => {
@@ -564,10 +548,7 @@ function startMediaTickers(cams) {
         cams[i].writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
       }
     };
-    audioTickerTimer = setInterval(runAudioChunkTick, AUDIO_TICK);
-    if (audioTickerTimer && typeof audioTickerTimer.unref === 'function') {
-      audioTickerTimer.unref();
-    }
+    audioTickerTimer.every(AUDIO_TICK, runAudioChunkTick);
   }
 }
 

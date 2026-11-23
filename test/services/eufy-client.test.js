@@ -15,6 +15,8 @@ const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {FRAME} = require('../../src/config');
 const {Camera} = require('../../src/domain/camera');
 const {
+  EufyWsSession,
+  resetEufyWsSession,
   extractRecognizedPerson,
   isTrackedPropertyEvent,
   call,
@@ -27,6 +29,7 @@ const {
 installDefaultFetchStub();
 
 afterEach(() => {
+  resetEufyWsSession();
   mock.timers.reset();
 });
 
@@ -37,6 +40,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
     async () => {
       // Verify: extracts recognized face names while filtering Unknown/Stranger placeholders and tracks telemetry
       // property events.
+      assert.equal(new EufyWsSession().isReady(), false);
       assert.equal(extractRecognizedPerson({person: 'Alice'}, true), 'Alice');
       assert.equal(extractRecognizedPerson({personName: '  Bob  '}, true), 'Bob');
       assert.equal(extractRecognizedPerson({person: 'Unknown'}, true), '');

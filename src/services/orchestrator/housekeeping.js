@@ -15,7 +15,14 @@ const {WAKE_KINDS, DOWNLOAD_COMPLETED_INITIATOR} = require('../../domain/camera'
 const {stopDecoder} = require('../../media/decoder');
 const {FRIGATE_CAMERA_STATES, frigateEvent, isFrigateCameraIdle, checkPeriodicMaskSync} = require('../frigate-client');
 const {setCameraProperty, isWsReady, canRunStartupProbeNow} = require('../eufy-client');
-const {MIN_EVENT_VIDEO_DURATION_MS, MS_PER_SECOND, STOP_INITIATORS, getCams, isShuttingDown} = require('./context');
+const {
+  MIN_EVENT_VIDEO_DURATION_MS,
+  MS_PER_SECOND,
+  STOP_INITIATORS,
+  orchestratorContext,
+  getCams,
+  isShuttingDown,
+} = require('./context');
 const {trigger, startRtspStream, startLivestream, stop} = require('./wake');
 const {arbitrate} = require('./arbitration');
 const {processBackfillQueue} = require('./backfill-queue');
@@ -27,17 +34,12 @@ const DOWNLOAD_NO_VIDEO_TIMEOUT_MS = 10000;
 const HOUSEKEEPING_INTERVAL_MS = 500;
 const STARTUP_PROBE_READY_DELAY_MS = 6000;
 const STARTUP_PROBE_HOLD_MS = 25000;
-const HOUSEKEEPING_ERROR_LOG_COOLDOWN_MS = 30000;
-const MAX_HOUSEKEEPING_ERROR_KEYS = 64;
-
-/** @type {Map<string, {lastLoggedAt: number, suppressed: number}>} */
-const housekeepingErrorState = new Map();
 
 /**
  * Clears per-step housekeeping error rate-limit state (used by unit and regression tests).
  */
 function resetHousekeepingErrorState() {
-  housekeepingErrorState.clear();
+  orchestratorContext.resetHousekeepingErrors();
 }
 
 /**
@@ -51,22 +53,12 @@ function logHousekeepingError({scope, step, err, now = Date.now()}) {
     scope && typeof scope === 'object' && typeof scope.getScopeName === 'function'
       ? scope.getScopeName()
       : String(scope || 'bridge');
-  const key = scopeName + ':' + step;
-  const existing = housekeepingErrorState.get(key);
-  if (existing && now - existing.lastLoggedAt < HOUSEKEEPING_ERROR_LOG_COOLDOWN_MS) {
-    existing.suppressed += 1;
+  const {allowed, suppressed} = orchestratorContext.evaluateHousekeepingError(scopeName + ':' + step, now);
+  if (!allowed) {
     log.debug(scope, 'housekeeping ' + step + ' failed (rate-limited): ' + formatErrorMessage(err));
     return;
   }
-  if (!existing && housekeepingErrorState.size >= MAX_HOUSEKEEPING_ERROR_KEYS) {
-    const oldestKey = housekeepingErrorState.keys().next().value;
-    if (oldestKey !== undefined) {
-      housekeepingErrorState.delete(oldestKey);
-    }
-  }
-  const suppressedCount = existing ? existing.suppressed : 0;
-  housekeepingErrorState.set(key, {lastLoggedAt: now, suppressed: 0});
-  const suppressedSuffix = suppressedCount > 0 ? ' (suppressed ' + suppressedCount + ' repeats)' : '';
+  const suppressedSuffix = suppressed > 0 ? ' (suppressed ' + suppressed + ' repeats)' : '';
   log.error(scope, 'housekeeping ' + step + ' failed' + suppressedSuffix + ': ' + formatErrorMessage(err, true));
 }
 
@@ -389,28 +381,18 @@ function runHousekeepingTick(clockNow) {
   }
 }
 
-/** @type {ReturnType<typeof setInterval>|null} */
-let housekeepingTimer = null;
-
 /**
  * Stops the periodic 500ms housekeeping & watchdog loop.
  */
 function stopHousekeepingLoop() {
-  if (housekeepingTimer) {
-    clearInterval(housekeepingTimer);
-    housekeepingTimer = null;
-  }
+  orchestratorContext.stopHousekeepingLoop();
 }
 
 /**
  * Starts the 500ms housekeeping & watchdog loop.
  */
 function startHousekeepingLoop() {
-  stopHousekeepingLoop();
-  housekeepingTimer = setInterval(() => runHousekeepingTick(), HOUSEKEEPING_INTERVAL_MS);
-  if (housekeepingTimer && typeof housekeepingTimer.unref === 'function') {
-    housekeepingTimer.unref();
-  }
+  orchestratorContext.startHousekeepingLoop(HOUSEKEEPING_INTERVAL_MS, () => runHousekeepingTick());
 }
 
 module.exports = {

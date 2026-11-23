@@ -11,7 +11,8 @@
 
 const {cfg} = require('../config');
 const {log, formatErrorMessage} = require('../logger');
-const {FRIGATE_API_TIMEOUT_MS, readHttpErrorSnippet} = require('./upstream-health');
+const {ManagedTimer} = require('../domain/timers');
+const {FRIGATE_API_TIMEOUT_MS, readHttpErrorSnippet, EpisodeLogGate} = require('./upstream-health');
 
 const FRIGATE_MIN_MAJOR = 0;
 const FRIGATE_MIN_MINOR = 14;
@@ -71,11 +72,10 @@ const VALID_EUFY_WS_VERSION_RESULT = Object.freeze({
   schemaBelowMin: false,
 });
 
-/** @type {ReturnType<typeof setTimeout>|null} */
-let versionRetryTimer = null;
+const versionRetryTimer = new ManagedTimer();
 /** @type {AbortController|null} */
 let activeProbeAbortController = null;
-let lastWarnedEufyWsSignature = '';
+const eufyWsVersionLogGate = new EpisodeLogGate();
 
 /**
  * Parses a version string (e.g. '0.14.0-9034454', 'v1.9.14', or '1.9') into an immutable numeric tuple,
@@ -338,10 +338,7 @@ async function probeHttpServiceVersion(spec) {
  * Cancels any pending background retry timer and aborts any in-flight startup version probes.
  */
 function stopUpstreamVersionChecks() {
-  if (versionRetryTimer) {
-    clearTimeout(versionRetryTimer);
-    versionRetryTimer = null;
-  }
+  versionRetryTimer.clear();
   if (activeProbeAbortController) {
     activeProbeAbortController.abort();
     activeProbeAbortController = null;
@@ -353,7 +350,7 @@ function stopUpstreamVersionChecks() {
  */
 function resetServiceVersionChecks() {
   stopUpstreamVersionChecks();
-  lastWarnedEufyWsSignature = '';
+  eufyWsVersionLogGate.reset();
 }
 
 /**
@@ -430,13 +427,9 @@ async function verifyUpstreamServiceVersions(opts = {}) {
       if ((frigateSettled && go2rtcSettled) || attempt >= maxRetries) {
         return;
       }
-      versionRetryTimer = setTimeout(() => {
-        versionRetryTimer = null;
+      versionRetryTimer.after(retryDelayMs, () => {
         void runProbeAttempt(attempt + 1);
-      }, retryDelayMs);
-      if (versionRetryTimer && typeof versionRetryTimer.unref === 'function') {
-        versionRetryTimer.unref();
-      }
+      });
     } catch (err) {
       log.debug('bridge', 'startup service version check skipped (' + formatErrorMessage(err) + ')');
     }
@@ -482,7 +475,7 @@ function validateEufyWsVersion(versionMsg) {
     const schemaBelowMin = Number.isFinite(rawMaxSchema) && rawMaxSchema < MIN_EUFY_WS_SCHEMA;
 
     if (!serverBelowMin && !schemaBelowMin) {
-      lastWarnedEufyWsSignature = '';
+      eufyWsVersionLogGate.clearKey('eufy_ws_version');
       if (parsedServer || Number.isFinite(rawMaxSchema)) {
         const verLabel = parsedServer ? parsedServer.raw : 'n/a';
         const schemaLabel = Number.isFinite(rawMaxSchema) ? String(rawMaxSchema) : 'n/a';
@@ -496,8 +489,7 @@ function validateEufyWsVersion(versionMsg) {
 
     const signature =
       (parsedServer ? parsedServer.raw : '') + ':' + (Number.isFinite(rawMaxSchema) ? rawMaxSchema : '');
-    if (signature !== lastWarnedEufyWsSignature) {
-      lastWarnedEufyWsSignature = signature;
+    if (eufyWsVersionLogGate.acquire('eufy_ws_version', {signature})) {
       if (serverBelowMin && schemaBelowMin && parsedServer) {
         log.warn(
           'bridge',

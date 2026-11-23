@@ -10,6 +10,7 @@
 'use strict';
 
 const {Camera, WakeRequest, API_WAKE_STATUSES} = require('../domain/camera');
+const {ManagedTimer} = require('../domain/timers');
 const {isWsReady} = require('./eufy-client');
 const {
   HTTP_STATUS_OK,
@@ -207,14 +208,10 @@ function readJsonBody(req) {
     const chunks = [];
     let totalBytes = 0;
     let settled = false;
-    /** @type {ReturnType<typeof setTimeout>|null} */
-    let bodyTimer = null;
+    const bodyTimer = new ManagedTimer();
 
     const detachStreamListeners = (abortedEarly) => {
-      if (bodyTimer) {
-        clearTimeout(bodyTimer);
-        bodyTimer = null;
-      }
+      bodyTimer.clear();
       if (typeof req.off === 'function') {
         req.off('data', onData);
         req.off('end', onEnd);
@@ -269,8 +266,7 @@ function readJsonBody(req) {
       });
     };
 
-    bodyTimer = setTimeout(() => {
-      bodyTimer = null;
+    bodyTimer.after(JSON_BODY_READ_TIMEOUT_MS, () => {
       finish(
         {
           ok: false,
@@ -281,10 +277,7 @@ function readJsonBody(req) {
         },
         true
       );
-    }, JSON_BODY_READ_TIMEOUT_MS);
-    if (bodyTimer && typeof bodyTimer.unref === 'function') {
-      bodyTimer.unref();
-    }
+    });
 
     req.on('data', onData);
     req.on('end', onEnd);

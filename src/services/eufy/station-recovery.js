@@ -9,15 +9,15 @@
  */
 'use strict';
 
-const {STREAM_MODES} = require('../../config');
 const {log} = require('../../logger');
 const {stations} = require('../../domain/station');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../media/encoder');
-const {registerEufySubsystems, isWsReady, getCams, isShuttingDown, call} = require('./ws-transport');
+const {isWsReady, getCams, isShuttingDown, call} = require('./ws-transport');
 const {applyDeviceProperties} = require('./telemetry-sync');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
+/** @typedef {import("../../domain/camera/stream-session").SessionAttempt} SessionAttempt */
 
 const STATION_RECOVERY_COOLDOWN_MS = 60000;
 const STATION_DISCONNECT_RETRY_MS = 10000;
@@ -182,15 +182,27 @@ async function ensureStationConnected(stationSn) {
 }
 
 /**
+ * Resolves the HomeBase station serial from a captured SessionAttempt or the live camera registry.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {SessionAttempt} attempt - Captured session attempt token.
+ * @returns {string}
+ */
+function resolveAttemptStationSerial(cam, attempt) {
+  return attempt.stationSerial || cam.resolveHomeBaseStationSerial(getCams());
+}
+
+/**
  * Ensures station P2P connectivity before a P2P livestream retry, recycling wedged stations on retry >= 2.
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {string} stationSn - Resolved HomeBase station serial number.
+ * @param {SessionAttempt} attempt - Captured P2P session attempt token.
  */
-async function ensureStationReadyForP2pRetry(cam, stationSn) {
-  if (cam.isFirstWakeAttempt() || cam.hasGotVideo()) {
+async function ensureStationReadyForP2pRetry(cam, attempt) {
+  if (!attempt.isCurrent() || cam.isFirstWakeAttempt() || cam.hasGotVideo()) {
     return;
   }
+  const stationSn = resolveAttemptStationSerial(cam, attempt);
   if (cam.getRestartCount() >= 2 && !cam.hasHeardFromDeviceInSession()) {
     await recoverUnresponsiveStation(stationSn, 'p2p wake stalled (retry=' + cam.getRestartCount() + ')', true);
     return;
@@ -203,10 +215,12 @@ async function ensureStationReadyForP2pRetry(cam, stationSn) {
  * rtspStreamUrl values on subsequent RTSP wake retries.
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {number} mySession - Active RTSP session identifier.
- * @param {string} stationSn - Resolved HomeBase station serial number.
+ * @param {SessionAttempt} attempt - Captured RTSP session attempt token.
  */
-async function prepareRtspWakeAttempt(cam, mySession, stationSn) {
+async function prepareRtspWakeAttempt(cam, attempt) {
+  if (!attempt.isCurrent()) {
+    return;
+  }
   const serial = cam.getSerial();
   if (cam.isFirstWakeAttempt()) {
     if (!cam.hasRtspPropertyChecked() || !cam.getRtspUrl()) {
@@ -222,12 +236,12 @@ async function prepareRtspWakeAttempt(cam, mySession, stationSn) {
   if (cam.hasGotVideo()) {
     return;
   }
-  await ensureStationConnected(stationSn);
-  if (cam.getRestartCount() === 1 && !cam.getRtspUrl() && cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  await ensureStationConnected(resolveAttemptStationSerial(cam, attempt));
+  if (cam.getRestartCount() === 1 && !cam.getRtspUrl() && attempt.isCurrent()) {
     log.debug(
       cam,
       'RTSP URL still empty on retry, toggling rtspStream (false -> true) to refresh HomeBase URL (session=' +
-        mySession +
+        attempt.id +
         ')'
     );
     await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: false});
@@ -240,27 +254,22 @@ async function prepareRtspWakeAttempt(cam, mySession, stationSn) {
  * and recycles a wedged HomeBase station if a retry toggle still yielded no URL and no device activity.
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {number} mySession - Active RTSP session identifier.
- * @param {string} stationSn - Resolved HomeBase station serial number.
+ * @param {SessionAttempt} attempt - Captured RTSP session attempt token.
  */
-async function ensureRtspUrlAfterWakeStart(cam, mySession, stationSn) {
+async function ensureRtspUrlAfterWakeStart(cam, attempt) {
   const serial = cam.getSerial();
-  if (!cam.getRtspUrl() && cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  if (!cam.getRtspUrl() && attempt.isCurrent()) {
     const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
     if (propsRes.success && propsRes.result && propsRes.result.properties) {
       applyDeviceProperties(cam, propsRes.result.properties, false);
     }
   }
-  if (
-    cam.getRestartCount() < 1 ||
-    cam.getRtspUrl() ||
-    cam.hasHeardFromDeviceInSession() ||
-    !cam.isCurrentSession(mySession, STREAM_MODES.RTSP)
-  ) {
+  if (cam.getRestartCount() < 1 || cam.getRtspUrl() || cam.hasHeardFromDeviceInSession() || !attempt.isCurrent()) {
     return;
   }
+  const stationSn = resolveAttemptStationSerial(cam, attempt);
   const recycled = await recoverUnresponsiveStation(stationSn, 'rtspStreamUrl empty after retry toggle', true);
-  if (recycled && cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  if (recycled && attempt.isCurrent()) {
     await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: true});
     await call({command: 'device.start_rtsp_livestream', serialNumber: serial});
     const retryProps = await call({command: 'device.get_properties', serialNumber: serial});
@@ -275,27 +284,27 @@ async function ensureRtspUrlAfterWakeStart(cam, mySession, stationSn) {
  * toggling rtspStream (false -> true) immediately if the HomeBase URL is still empty.
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {number} mySession - Active RTSP session identifier.
+ * @param {SessionAttempt} attempt - Captured RTSP session attempt token.
  */
-async function refreshMissingRtspUrlOnStart(cam, mySession) {
+async function refreshMissingRtspUrlOnStart(cam, attempt) {
   const serial = cam.getSerial();
   const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
   if (propsRes.success && propsRes.result && propsRes.result.properties) {
     applyDeviceProperties(cam, propsRes.result.properties, false);
   }
-  if (cam.getRtspUrl() || !cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  if (cam.getRtspUrl() || !attempt.isCurrent()) {
     return;
   }
   log.debug(
     cam,
     'RTSP URL still empty after RTSP livestream started, ' +
       'toggling rtspStream (false -> true) to refresh HomeBase URL (session=' +
-      mySession +
+      attempt.id +
       ')'
   );
   await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: false});
   await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: true});
-  if (!cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  if (!attempt.isCurrent()) {
     return;
   }
   const retryProps = await call({command: 'device.get_properties', serialNumber: serial});
@@ -406,11 +415,6 @@ async function ensureInitialDriverAndStationsConnected(stateObj) {
   }
 }
 
-registerEufySubsystems({
-  onEnsureInitialConnected: ensureInitialDriverAndStationsConnected,
-  onRecoverDriverAndStations: recoverDriverAndStations,
-});
-
 module.exports = {
   isStationRecycling,
   updateStationHealth,
@@ -422,4 +426,6 @@ module.exports = {
   refreshMissingRtspUrlOnStart,
   recordStationWakeTimeout,
   scheduleStationReconnect,
+  recoverDriverAndStations,
+  ensureInitialDriverAndStationsConnected,
 };

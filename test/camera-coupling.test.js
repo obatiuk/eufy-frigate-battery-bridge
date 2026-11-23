@@ -70,6 +70,12 @@ const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
   {className: 'BridgeConfigBuilder', ownerRel: 'src/config/builder.js'},
   {className: 'CameraConfigBuilder', ownerRel: 'src/config/builder.js'},
   {className: 'FfmpegArgsBuilder', ownerRel: 'src/media/ffmpeg-args.js'},
+  {className: 'SessionAttempt', ownerRel: 'src/domain/camera/stream-session.js'},
+  {className: 'ManagedTimer', ownerRel: 'src/domain/timers.js'},
+  {className: 'UpstreamHealthTracker', ownerRel: 'src/services/upstream-health.js'},
+  {className: 'EpisodeLogGate', ownerRel: 'src/services/upstream-health.js'},
+  {className: 'EufyWsSession', ownerRel: 'src/services/eufy/ws-transport.js'},
+  {className: 'OrchestratorContext', ownerRel: 'src/services/orchestrator/context.js'},
 ]);
 
 /**

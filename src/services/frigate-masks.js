@@ -11,8 +11,14 @@
 
 const {cfg} = require('../config');
 const {log, formatErrorMessage} = require('../logger');
+const {ManagedTimer} = require('../domain/timers');
 const {seedOfflineCameraSnapshots} = require('../media/encoder');
-const {syncServiceHealthFlags, readHttpErrorSnippet, FRIGATE_API_TIMEOUT_MS} = require('./upstream-health');
+const {
+  readHttpErrorSnippet,
+  FRIGATE_API_TIMEOUT_MS,
+  UpstreamHealthTracker,
+  EpisodeLogGate,
+} = require('./upstream-health');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
@@ -24,19 +30,28 @@ const FRIGATE_BRIDGE_MASK_FRIENDLY_NAME = 'Eufy Bridge Status Card';
 const MAX_WARNED_MISSING_CAMERAS = 128;
 
 let isSyncingMasks = false;
-let frigateApiDown = false;
 let lastMaskCheckAt = Date.now();
-/** @type {Set<string>} */
-const warnedMissingMaskCameras = new Set();
+const encoderReconnectMaskTimer = new ManagedTimer();
+const frigateHealth = new UpstreamHealthTracker({
+  flagKey: 'frigateConnected',
+  onFirstOutage: ({url, reason}) =>
+    log.warn('bridge', 'Frigate API unreachable (' + url + ', ' + reason + '), retrying periodically'),
+  onRepeatOutage: ({reason}) =>
+    log.debug('bridge', 'could not fetch Frigate /api/config for auto_frigate_mask: ' + reason),
+  onRecovered: () =>
+    log.info('bridge', 'Frigate API recovered after restart/outage, re-verifying motion & object masks'),
+});
+const missingCameraLogGate = new EpisodeLogGate({maxKeys: MAX_WARNED_MISSING_CAMERAS});
 
-const isFrigateConnected = () => !frigateApiDown;
+const isFrigateConnected = () => frigateHealth.isConnected();
 
 /**
  * Resets cached missing-camera warning and API-outage flags for deterministic tests.
  */
 function resetFrigateMaskSyncState() {
-  warnedMissingMaskCameras.clear();
-  frigateApiDown = false;
+  encoderReconnectMaskTimer.clear();
+  missingCameraLogGate.reset();
+  frigateHealth.reset();
   isSyncingMasks = false;
 }
 
@@ -47,17 +62,9 @@ function resetFrigateMaskSyncState() {
  */
 function warnMissingFrigateCameraOnce(cam) {
   const camName = cam.getName();
-  if (warnedMissingMaskCameras.has(camName)) {
-    return;
+  if (missingCameraLogGate.acquire(camName)) {
+    log.warn(cam, 'camera "' + camName + '" not found in Frigate /api/config cameras; skipping auto_frigate_mask sync');
   }
-  if (warnedMissingMaskCameras.size >= MAX_WARNED_MISSING_CAMERAS) {
-    const oldest = warnedMissingMaskCameras.values().next().value;
-    if (oldest !== undefined) {
-      warnedMissingMaskCameras.delete(oldest);
-    }
-  }
-  warnedMissingMaskCameras.add(camName);
-  log.warn(cam, 'camera "' + camName + '" not found in Frigate /api/config cameras; skipping auto_frigate_mask sync');
 }
 
 /**
@@ -244,7 +251,7 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
     warnMissingFrigateCameraOnce(cam);
     return false;
   }
-  warnedMissingMaskCameras.delete(camName);
+  missingCameraLogGate.clearKey(camName);
 
   const motMask = camCfg.motion && camCfg.motion.mask ? camCfg.motion.mask[FRIGATE_BRIDGE_MASK_KEY] : null;
   const objMask = camCfg.objects && camCfg.objects.mask ? camCfg.objects.mask[FRIGATE_BRIDGE_MASK_KEY] : null;
@@ -316,52 +323,40 @@ async function syncFrigateMotionMasks(cams, opts = {}) {
     return;
   }
   if (!cams.some((c) => c.hasAutoFrigateMask())) {
-    if (frigateApiDown) {
-      frigateApiDown = false;
-      syncServiceHealthFlags(cams, {frigateConnected: true});
+    if (frigateHealth.isDown()) {
+      frigateHealth.reset(cams);
     }
     return;
   }
   isSyncingMasks = true;
   lastMaskCheckAt = Date.now();
   try {
-    const wasFrigateApiDown = frigateApiDown;
     const hadPriorMaskSync = cams.some((c) => c.hasSyncedMaskPolygon());
     let anyMaskReapplied = false;
     if (forceResync) {
-      warnedMissingMaskCameras.clear();
+      missingCameraLogGate.reset();
       for (const c of cams) {
         c.resetMaskSync();
       }
     }
     let frigateCfg = null;
-    const markFrigateApiDown = (/** @type {string} */ reason) => {
-      frigateApiDown = true;
-      syncServiceHealthFlags(cams, {frigateConnected: false});
-      if (!wasFrigateApiDown) {
-        log.warn('bridge', 'Frigate API unreachable (' + frigateUrl + ', ' + reason + '), retrying periodically');
-      } else {
-        log.debug('bridge', 'could not fetch Frigate /api/config for auto_frigate_mask: ' + reason);
-      }
-    };
     try {
       const r = await fetch(frigateUrl + '/api/config', {signal: AbortSignal.timeout(FRIGATE_API_TIMEOUT_MS)});
       if (!r.ok) {
         const snippet = await readHttpErrorSnippet(r);
-        markFrigateApiDown('HTTP ' + r.status + (snippet ? ': ' + snippet : ''));
+        frigateHealth.markDown(cams, {
+          url: frigateUrl,
+          reason: 'HTTP ' + r.status + (snippet ? ': ' + snippet : ''),
+        });
         return;
       }
       frigateCfg = await r.json();
     } catch (err) {
-      markFrigateApiDown(formatErrorMessage(err));
+      frigateHealth.markDown(cams, {url: frigateUrl, reason: formatErrorMessage(err)});
       return;
     }
 
-    frigateApiDown = false;
-    syncServiceHealthFlags(cams, {frigateConnected: true});
-    if (wasFrigateApiDown) {
-      log.info('bridge', 'Frigate API recovered after restart/outage, re-verifying motion & object masks');
-    }
+    const wasFrigateApiDown = frigateHealth.markHealthy(cams);
     lastMaskCheckAt = Date.now();
     for (const cam of cams) {
       const applied = await syncCameraFrigateMasks(cam, frigateCfg, frigateUrl);
@@ -382,16 +377,12 @@ async function syncFrigateMotionMasks(cams, opts = {}) {
  * @param {() => boolean} isShuttingDownFn - Callback returning shutdown state.
  */
 function handleEncoderReconnectMaskSync(cams, isShuttingDownFn) {
-  frigateApiDown = true;
-  syncServiceHealthFlags(cams, {frigateConnected: false});
-  const timer = setTimeout(() => {
+  frigateHealth.markDownSilent(cams);
+  encoderReconnectMaskTimer.after(ENCODER_RECONNECT_MASK_SYNC_DELAY_MS, () => {
     if (!isShuttingDownFn()) {
       void syncFrigateMotionMasks(cams, {forceResync: true, shuttingDown: isShuttingDownFn()});
     }
-  }, ENCODER_RECONNECT_MASK_SYNC_DELAY_MS);
-  if (timer && typeof timer.unref === 'function') {
-    timer.unref();
-  }
+  });
 }
 
 /**

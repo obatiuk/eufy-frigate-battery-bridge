@@ -9,6 +9,8 @@
  */
 'use strict';
 
+const {ManagedTimer} = require('../timers');
+
 const MIN_SEED_WAIT_MS = 1;
 
 /**
@@ -18,8 +20,8 @@ class OfflineState {
   constructor() {
     /** True while the persistent encoder is intentionally stopped because the camera is offline. */
     this.encoderStopped = false;
-    /** @type {ReturnType<typeof setTimeout>|null} Seed window timer, set while a snapshot is being seeded. */
-    this.seedTimer = null;
+    /** @type {ManagedTimer} Seed window timer, active while a snapshot is being seeded. */
+    this.seedTimer = new ManagedTimer();
     /** True once the first go2rtc consumer connected during the active seed window. */
     this.seedConsumerSeen = false;
     /** @type {(() => void)|null} Callback that stops the encoder when the seed window ends. */
@@ -80,17 +82,14 @@ class OfflineState {
    * @returns {boolean}
    */
   isSeeding() {
-    return Boolean(this.seedTimer);
+    return this.seedTimer.isActive();
   }
 
   /**
    * Cancels the seed window timer and forgets its callback and consumer-seen latch.
    */
   clearSeedTimer() {
-    if (this.seedTimer) {
-      clearTimeout(this.seedTimer);
-      this.seedTimer = null;
-    }
+    this.seedTimer.clear();
     this.seedConsumerSeen = false;
     this.seedExpireFn = null;
   }
@@ -105,16 +104,11 @@ class OfflineState {
     this.clearSeedTimer();
     this.seedExpireFn = onExpire;
     const waitMs = Math.max(MIN_SEED_WAIT_MS, Number(seedDurationMs) || MIN_SEED_WAIT_MS);
-    const timer = setTimeout(() => {
-      this.seedTimer = null;
+    this.seedTimer.after(waitMs, () => {
       this.seedConsumerSeen = false;
       this.seedExpireFn = null;
       onExpire();
-    }, waitMs);
-    if (timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
-    this.seedTimer = timer;
+    });
   }
 
   /**
@@ -124,7 +118,7 @@ class OfflineState {
    * @returns {number} The hold applied in milliseconds, or 0 when no window is active or a consumer was already seen.
    */
   beginConsumerHold(postConsumerHoldMs) {
-    if (!this.seedTimer || this.seedConsumerSeen || !this.seedExpireFn) {
+    if (!this.seedTimer.isActive() || this.seedConsumerSeen || !this.seedExpireFn) {
       return 0;
     }
     const expireFn = this.seedExpireFn;

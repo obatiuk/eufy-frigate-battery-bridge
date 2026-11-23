@@ -10,10 +10,17 @@
 const {describe, it, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
 
 require('../../helpers/test-env');
+const {flushAsync} = require('../../helpers/async');
 
 const {
+  PROPERTY_SYNC_KINDS,
+  EufyWsSession,
+  eufySession,
+  resetEufyWsSession,
   registerEufySubsystems,
   configureEufyClientHooks,
   isWsReady,
@@ -28,6 +35,7 @@ const {
 const {
   isTrackedPropertyEvent,
   resolvePropertyTriggerEvent,
+  runEpochGuardedSync,
   fetchAllCameraTelemetry,
   stopTelemetryPoller,
   extractRecognizedPerson,
@@ -37,9 +45,13 @@ const {
   isStationRecycling,
   noteStationActivity,
   recoverUnresponsiveStation,
+  ensureStationReadyForP2pRetry,
+  prepareRtspWakeAttempt,
+  ensureRtspUrlAfterWakeStart,
+  refreshMissingRtspUrlOnStart,
 } = require('../../../src/services/eufy/station-recovery');
 const eufyClient = require('../../../src/services/eufy-client');
-const {stations} = require('../../../src/domain/station');
+const {StationRegistry, stations} = require('../../../src/domain/station');
 const {log} = require('../../../src/logger');
 
 /**
@@ -440,6 +452,286 @@ describe('src/services/eufy split modules', () => {
         log.error = origError;
         stopWsClient();
       }
+    }
+  );
+
+  it('guards in-flight property syncs with token and sync-epoch checks in runEpochGuardedSync', async () => {
+    // Verify runEpochGuardedSync blocks concurrent runs per serial, invalidates on epoch reset, and cleans up safely.
+    assert.equal(typeof runEpochGuardedSync, 'function');
+    const cam = new Camera({serial: 'SN0000000803', name: 'epoch_sync_cam', station_serial: 'SN0000000800'});
+    /** @type {Map<string, object>} */
+    const inFlight = new Map();
+    /** @type {(() => void)|null} */
+    let releaseFirst = null;
+    /** @type {boolean[]} */
+    const validityLog = [];
+
+    const p1 = runEpochGuardedSync(inFlight, cam, async (isCurrentEpoch) => {
+      validityLog.push(isCurrentEpoch());
+      await new Promise((resolve) => {
+        releaseFirst = /** @type {() => void} */ (resolve);
+      });
+      validityLog.push(isCurrentEpoch());
+    });
+    assert.equal(inFlight.has('SN0000000803'), true);
+
+    // Concurrent call for the same camera serial returns false without running taskFn.
+    let secondRan = false;
+    const p2 = await runEpochGuardedSync(inFlight, cam, async () => {
+      secondRan = true;
+    });
+    assert.equal(p2, false);
+    assert.equal(secondRan, false);
+
+    // Station sync flag reset increments propertySyncEpoch and invalidates the in-flight check.
+    cam.resetStationSyncFlags();
+    if (releaseFirst) {
+      releaseFirst();
+    }
+    assert.equal(await p1, true);
+    assert.deepEqual(validityLog, [true, false]);
+    assert.equal(inFlight.has('SN0000000803'), false);
+  });
+
+  it('passes 2-arg (cam, attempt) SessionAttempt guards through station-recovery.js helpers', async () => {
+    // Verify station-recovery RTSP/P2P wake helpers take (cam, attempt) instead of 3-arg triples and abort when stale.
+    assert.equal(ensureStationReadyForP2pRetry.length, 2);
+    assert.equal(prepareRtspWakeAttempt.length, 2);
+    assert.equal(ensureRtspUrlAfterWakeStart.length, 2);
+    assert.equal(refreshMissingRtspUrlOnStart.length, 2);
+
+    const cam = new Camera({
+      serial: 'SN0000000804',
+      name: 'rtsp_attempt_cam',
+      mode: 'rtsp',
+      station_serial: 'SN0000000800',
+    });
+    cam.beginSession('rtsp', 1_000, true);
+    const staleAttempt = cam.captureSessionAttempt('rtsp');
+    cam.endSession(2_000, {hadVideo: false, closedMode: 'rtsp'});
+
+    FakeWebSocket.onSend = (sock, msg) => {
+      sock.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}}));
+    };
+    configureEufyClientHooks({
+      cams: [cam],
+      bySerial: new Map([[cam.getSerial(), cam]]),
+      WebSocket: FakeWebSocket,
+      isShuttingDown: () => false,
+    });
+    connectWs();
+    assert.ok(FakeWebSocket.lastInstance);
+    FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    FakeWebSocket.lastInstance.sent.length = 0;
+
+    await prepareRtspWakeAttempt(cam, staleAttempt);
+    await ensureRtspUrlAfterWakeStart(cam, staleAttempt);
+    await ensureStationReadyForP2pRetry(cam, staleAttempt);
+    assert.deepEqual(FakeWebSocket.lastInstance.sent, []);
+  });
+
+  it(
+    'encapsulates transport, hook, RPC correlation, and property-sync state in isolated ' + 'EufyWsSession instances',
+    async (t) => {
+      // Verify EufyWsSession constructs isolated state, resets in one call, and leaves zero module-level let globals
+      // or circular require() dependencies across src/services/eufy/*.
+      assert.equal(typeof EufyWsSession, 'function');
+      assert.equal(eufyClient.EufyWsSession, EufyWsSession);
+      assert.equal(eufyClient.resetEufyWsSession, resetEufyWsSession);
+      assert.equal(eufySession instanceof EufyWsSession, true);
+      assert.deepEqual(PROPERTY_SYNC_KINDS, {QUALITY: 'quality', RECORDING: 'recording', RTSP: 'rtsp'});
+      assert.equal(Object.isFrozen(PROPERTY_SYNC_KINDS), true);
+
+      t.mock.timers.enable({apis: ['setInterval', 'setTimeout']});
+      /** @type {Array<Record<string, *>>} */
+      const isolatedEvents = [];
+      const isoCam = new Camera({serial: 'SN0000000811', name: 'iso_eufy_cam', station_serial: 'SN0000000810'});
+      const isoStations = new StationRegistry();
+
+      class IsolatedWs extends EventEmitter {
+        /**
+         * @param {string} url - Target WebSocket URL.
+         */
+        constructor(url) {
+          super();
+          this.url = url;
+          this.readyState = 1;
+          /** @type {Array<Record<string, *>>} */
+          this.sent = [];
+          IsolatedWs.last = this;
+        }
+        /**
+         * @param {string} raw - Outbound JSON command.
+         * @param {(err?: Error|null) => void} [cb] - Send callback.
+         */
+        send(raw, cb) {
+          const parsed = JSON.parse(raw);
+          this.sent.push(parsed);
+          if (cb) cb(null);
+          setImmediate(() => {
+            const result =
+              parsed.command === 'start_listening'
+                ? {state: {driver: {connected: true}, stations: [], devices: []}}
+                : {connected: true};
+            this.emit('message', JSON.stringify({type: 'result', messageId: parsed.messageId, success: true, result}));
+          });
+        }
+        close() {
+          this.readyState = 3;
+          this.emit('close');
+        }
+      }
+      /** @type {IsolatedWs|null} */
+      IsolatedWs.last = null;
+
+      const session = new EufyWsSession({
+        cams: [isoCam],
+        bySerial: new Map([[isoCam.getSerial(), isoCam]]),
+        WebSocket: IsolatedWs,
+        stationRegistry: isoStations,
+        isShuttingDown: () => false,
+        onEvent: (ev) => isolatedEvents.push(ev),
+      });
+
+      // Isolated session connects and correlates RPCs while default module facade stays disconnected and empty.
+      assert.equal(isWsReady(), false);
+      assert.deepEqual(eufySession.getCams(), []);
+      session.connect();
+      assert.ok(IsolatedWs.last);
+      IsolatedWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      await flushAsync(6);
+
+      assert.equal(session.isReady(), true);
+      assert.equal(isWsReady(), false, 'isolated EufyWsSession must not mutate default eufySession readiness');
+      assert.equal(session.findCameraBySerial('SN0000000811'), isoCam);
+      assert.equal(session.isSettledForEvents(Date.now() + 10_000, 5_000), true);
+
+      const rpcRes = await session.call({command: 'driver.is_connected'});
+      assert.equal(rpcRes.success, true);
+
+      IsolatedWs.last.emit('message', JSON.stringify({type: 'event', event: {source: 'device', event: 'rings'}}));
+      assert.equal(isolatedEvents.length, 1);
+
+      // Property-sync chains, in-flight maps, poll-refresh cooldown, coalesced fetches, and poller live on session.
+      const writeRes = await session.enqueuePropertyWrite('SN0000000811', async () =>
+        Object.freeze({ok: true, permanentRejection: false})
+      );
+      assert.equal(writeRes.ok, true);
+      assert.equal(session.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.QUALITY, 'SN0000000811'), false);
+      const qualityMap = session.getPropertySyncMap(PROPERTY_SYNC_KINDS.QUALITY);
+      qualityMap.set('SN0000000811', {});
+      assert.equal(session.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.QUALITY, 'SN0000000811'), true);
+
+      assert.equal(session.isOfflinePollRefreshDue(100_000, 60_000), true);
+      session.markPollRefreshed(100_000);
+      assert.equal(session.isOfflinePollRefreshDue(120_000, 60_000), false);
+      assert.equal(session.isOfflinePollRefreshDue(160_000, 60_000), true);
+
+      let passRuns = 0;
+      await Promise.all([
+        session.runCoalescedTelemetryFetch(false, async () => {
+          passRuns += 1;
+          await flushAsync(2);
+        }),
+        session.runCoalescedTelemetryFetch(false, async () => {
+          passRuns += 1;
+        }),
+      ]);
+      assert.equal(passRuns, 1);
+
+      let pollTicks = 0;
+      session.startTelemetryPoller(1_000, () => {
+        pollTicks += 1;
+      });
+      t.mock.timers.tick(2_500);
+      assert.equal(pollTicks, 2);
+
+      // Single-call reset clears transport, hooks, RPC correlation, timers, and property-sync state.
+      session.reset();
+      assert.equal(session.isReady(), false);
+      assert.equal(session.isInitialTelemetryLoaded(), false);
+      assert.deepEqual(session.getCams(), []);
+      assert.equal(session.findCameraBySerial('SN0000000811'), undefined);
+      assert.equal(session.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.QUALITY, 'SN0000000811'), false);
+      assert.equal(session.isOfflinePollRefreshDue(120_000, 60_000), true);
+      t.mock.timers.tick(2_000);
+      assert.equal(pollTicks, 2, 'reset() must stop the session telemetry poller');
+
+      // Default facade resetEufyWsSession() resets default session and restores wired subsystems in one call.
+      registerEufySubsystems({
+        onEnsureInitialConnected: async () => {
+          throw new Error('temporary override');
+        },
+      });
+      configureEufyClientHooks({cams: [isoCam], bySerial: new Map([[isoCam.getSerial(), isoCam]])});
+      resetEufyWsSession();
+      assert.deepEqual(eufySession.getCams(), []);
+      assert.equal(isWsReady(), false);
+
+      // Structural checks: zero module-level let globals, no import-time registerEufySubsystems in leaf modules,
+      // and zero circular require() dependencies across src/.
+      const repoRoot = path.resolve(__dirname, '../../..');
+      for (const rel of [
+        'src/services/eufy-client.js',
+        'src/services/eufy/ws-transport.js',
+        'src/services/eufy/telemetry-sync.js',
+        'src/services/eufy/station-recovery.js',
+      ]) {
+        const code = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        assert.equal(/^let\s+/m.test(code), false, rel + ' must not declare module-level let state');
+      }
+      for (const leafRel of ['src/services/eufy/telemetry-sync.js', 'src/services/eufy/station-recovery.js']) {
+        const leafCode = fs.readFileSync(path.join(repoRoot, leafRel), 'utf8');
+        assert.equal(
+          leafCode.includes('registerEufySubsystems('),
+          false,
+          leafRel + ' must not perform import-time registerEufySubsystems() side effects'
+        );
+      }
+
+      const srcRoot = path.join(repoRoot, 'src');
+      /** @param {string} dir @returns {string[]} */
+      const listJs = (dir) =>
+        fs.readdirSync(dir, {withFileTypes: true}).flatMap((entry) => {
+          const abs = path.join(dir, entry.name);
+          return entry.isDirectory() ? listJs(abs) : abs.endsWith('.js') ? [abs] : [];
+        });
+      const allSrc = new Set(listJs(srcRoot));
+      /** @param {string} fromFile @param {string} spec @returns {string|null} */
+      const resolveLocal = (fromFile, spec) => {
+        if (!spec.startsWith('.')) return null;
+        const base = path.resolve(path.dirname(fromFile), spec);
+        for (const cand of [base, base + '.js', path.join(base, 'index.js')]) {
+          if (allSrc.has(cand)) return cand;
+        }
+        return null;
+      };
+      const visiting = new Set();
+      const visited = new Set();
+      /** @type {string[]} */
+      const cycles = [];
+      /** @param {string} file @param {string[]} stack */
+      const dfs = (file, stack) => {
+        if (visiting.has(file)) {
+          cycles.push([...stack, file].map((p) => path.relative(repoRoot, p)).join(' -> '));
+          return;
+        }
+        if (visited.has(file)) return;
+        visiting.add(file);
+        const src = fs.readFileSync(file, 'utf8');
+        for (const m of src.matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+          const target = resolveLocal(file, m[1]);
+          if (target) dfs(target, [...stack, file]);
+        }
+        visiting.delete(file);
+        visited.add(file);
+      };
+      for (const file of [...allSrc].sort()) {
+        dfs(file, []);
+      }
+      assert.deepEqual(cycles, [], 'Circular require() dependencies detected: ' + cycles.join('; '));
     }
   );
 });

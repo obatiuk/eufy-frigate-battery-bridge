@@ -24,6 +24,7 @@ const {
 } = require('../config');
 const {log, formatLocalHm, formatErrorMessage} = require('../logger');
 const {Camera} = require('../domain/camera');
+const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
 const {pushFrameToEncoder} = require('./encoder');
 const {FfmpegArgsBuilder} = require('./ffmpeg-args');
 
@@ -60,6 +61,7 @@ let decoderSpawnFn = spawn;
  *   p2pFailures: number,
  *   p2pRetryAfterAt: number,
  *   p2pSessionId: number,
+ *   p2pRetryTimer: ManagedTimer,
  *   rtspSpawnFailures: number,
  *   rtspSessionId: number
  * }>}
@@ -87,6 +89,7 @@ function configureDecoderHooks(hooks = {}) {
  *   p2pFailures: number,
  *   p2pRetryAfterAt: number,
  *   p2pSessionId: number,
+ *   p2pRetryTimer: ManagedTimer,
  *   rtspSpawnFailures: number,
  *   rtspSessionId: number
  * }}
@@ -98,6 +101,7 @@ function getDecoderSpawnState(cam) {
       p2pFailures: 0,
       p2pRetryAfterAt: 0,
       p2pSessionId: -1,
+      p2pRetryTimer: new ManagedTimer(),
       rtspSpawnFailures: 0,
       rtspSessionId: -1,
     };
@@ -119,7 +123,11 @@ function recordP2pDecoderSpawnFailure(cam, sessionId) {
     state.p2pSessionId = sessionId;
     state.p2pFailures = 0;
   }
-  const delayMs = Math.min(P2P_MAX_SPAWN_BACKOFF_MS, P2P_SPAWN_RETRY_DELAY_MS * 2 ** state.p2pFailures);
+  const delayMs = computeBackoffMs({
+    baseMs: P2P_SPAWN_RETRY_DELAY_MS,
+    maxMs: P2P_MAX_SPAWN_BACKOFF_MS,
+    attempt: state.p2pFailures,
+  });
   state.p2pFailures++;
   state.p2pRetryAfterAt = Date.now() + delayMs;
   return delayMs;
@@ -158,7 +166,11 @@ function computeRtspDecoderRetryDelay(cam, sessionId, isSpawnError) {
       return RTSP_RETRY_DELAY_MS;
     }
   }
-  const delayMs = Math.min(RTSP_MAX_SPAWN_BACKOFF_MS, RTSP_RETRY_DELAY_MS * 2 ** state.rtspSpawnFailures);
+  const delayMs = computeBackoffMs({
+    baseMs: RTSP_RETRY_DELAY_MS,
+    maxMs: RTSP_MAX_SPAWN_BACKOFF_MS,
+    attempt: state.rtspSpawnFailures,
+  });
   state.rtspSpawnFailures++;
   return delayMs;
 }
@@ -511,14 +523,11 @@ function handleP2pDecoderExit(cam, dec, exitMeta) {
  * @param {number} delayMs - Backoff delay in milliseconds.
  */
 function scheduleP2pDecoderSpawnRetry(cam, mySession, delayMs) {
-  const timer = setTimeout(() => {
+  getDecoderSpawnState(cam).p2pRetryTimer.after(delayMs, () => {
     if (!cam.hasDecoderProcess() && cam.isCurrentSession(mySession) && cam.hasPendingVideoPackets()) {
       startDecoder(cam);
     }
-  }, delayMs);
-  if (timer && typeof timer.unref === 'function') {
-    timer.unref();
-  }
+  });
 }
 
 /**
@@ -704,6 +713,10 @@ function flushDecoderInput(cam) {
  * @param {Camera} targetCam - Camera state object.
  */
 function stopDecoder(targetCam) {
+  const spawnState = decoderSpawnStateByCam.get(targetCam);
+  if (spawnState) {
+    spawnState.p2pRetryTimer.clear();
+  }
   const activeDec = targetCam.detachDecoder();
   if (!activeDec) {
     return;
@@ -723,7 +736,7 @@ function stopDecoder(targetCam) {
   } catch (err) {
     // Ignore errors when sending SIGTERM.
   }
-  const killTimer = setTimeout(() => {
+  new ManagedTimer().after(DECODER_SIGKILL_DELAY_MS, () => {
     if (!Camera.canSignalProcess(activeDec)) {
       return;
     }
@@ -732,10 +745,7 @@ function stopDecoder(targetCam) {
     } catch (err) {
       // Ignore errors if decoder already exited.
     }
-  }, DECODER_SIGKILL_DELAY_MS);
-  if (killTimer && typeof killTimer.unref === 'function') {
-    killTimer.unref();
-  }
+  });
 }
 
 /**

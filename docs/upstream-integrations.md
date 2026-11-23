@@ -23,7 +23,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   - Reads at most `64 KB` (`MAX_VERSION_RESPONSE_BYTES`, cancelling streaming bodies immediately), retries transient
     network/`5xx` failures up to `6` times (`10s` `.unref()` timer) for only the unverified service, aborts in-flight
     `fetch` calls immediately on `stopUpstreamVersionChecks()` (`SIGTERM`), ignores non-semver builds (`"dev"`), and
-    logs one `[WARN ]` per outdated service (deduplicating identical `eufy-security-ws` reconnect handshakes).
+    logs one `[WARN ]` per outdated service (`EpisodeLogGate` signature deduplication across `eufy-security-ws`
+    reconnect handshakes).
 
 ## `eufy-security-ws` Transport, Property Sync & Station Recovery (`src/services/eufy/*`)
 
@@ -37,16 +38,17 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     throws and resolving `{success: false, errorCode}` without rejecting).
   - On `close`, marks `wsReady = false`, fails pending RPCs, stops active Eufy streams (`error/ws-disconnect`), updates
     camera `wsConnected` health (`Grey` `Disconnected` card), and retries with jittered exponential backoff (`10s`
-    initial up to `60s` max, edge-logging the initial outage at `WARN`/`ERROR` and subsequent retries at `DEBUG` while
-    `/healthz` stays `200 OK` per `AT-08`).
+    initial up to `60s` max, routing outage/recovery state and error deduplication through `UpstreamHealthTracker` and
+    `EpisodeLogGate` while `/healthz` stays `200 OK` per `AT-08`).
 - **Property Unwrapping & Serialized Hardware Sync (`telemetry-sync.js`):**
   - `unwrapProperty()` normalizes both `{value}` metadata objects and raw scalars across `eufy-security-ws` schemas,
     while `DETECTION_PROPERTY_EVENT_MAP` maps boolean `'property changed'` updates (`motionDetected`, `personDetected`,
     `ringing`, etc.) to canonical trigger names.
   - `setCameraProperty()` chains `device.set_property` calls per camera serial (`propertySyncChains`) so `HomeBase`
-    never drops concurrent `P2P` `CMD_SET_PAYLOAD` writes when syncing opted-in `power_mode` (`powerWorkingMode` or
-    `recording*`), `streaming_quality` (`videoStreamingQuality` resolved via `device.get_properties_metadata` `states`),
-    and `rtspStream` (`AT-10`). Default `power_mode: "keep"` and `streaming_quality: "keep"` send zero writes; whenever
+    never drops concurrent `P2P` `CMD_SET_PAYLOAD` writes, while `runEpochGuardedSync()` guards in-flight
+    `power_mode` (`powerWorkingMode` or `recording*`), `streaming_quality` (`videoStreamingQuality` resolved via
+    `device.get_properties_metadata` `states`), and `rtspStream` syncs against duplicate passes and `propertySyncEpoch`
+    resets (`AT-10`). Default `power_mode: "keep"` and `streaming_quality: "keep"` send zero writes; whenever
     an opted-in `power_mode` or `streaming_quality` differs from the camera's reported settings, the bridge logs `WARN`
     with the camera's existing settings and target overrides before writing. Permanent device rejections
     (`device_invalid_property`, `device_invalid_property_value`, `device_not_supported`,
@@ -64,13 +66,14 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     forced or at most once per `60` minutes (`OFFLINE_POLL_REFRESH_COOLDOWN_MS`) while any Eufy camera is offline due to
     a recoverable power/link/timeout condition (`shouldPollRefreshWhileOffline()`, skipping `state: 2/4/5` manually
     disabled or unpaired cameras) before querying `device.get_properties` per camera.
-  - `ensureInitialDriverAndStationConnected()` checks `driver.is_connected` and `station.is_connected` after
+  - `ensureInitialDriverAndStationsConnected()` checks `driver.is_connected` and `station.is_connected` after
     `start_listening` and dispatches `driver.connect` / `station.connect` when disconnected.
   - If `driver.poll_refresh` fails, `station.is_connected` times out (`no_reply`), a `P2P` wake stalls to retry `>= 2`
     with zero device events, or an `RTSP` wake retry toggle (`rtspStream: false -> true`) still yields an empty
     `rtspStreamUrl`, `recoverUnresponsiveStation()` recycles wedged station sessions via
     `station.disconnect -> station.connect` (`60s` `STATION_RECOVERY_COOLDOWN_MS`, skipped whenever any camera on that
-    station is actively decoding video) and resets per-camera hardware sync flags (`resetStationSyncFlags`).
+    station is actively decoding video), resets per-camera hardware sync flags (`resetStationSyncFlags`), and guards
+    in-flight `RTSP`/`P2P` recovery steps with `SessionAttempt` (`cam.captureSessionAttempt`) tokens.
 
 ## `Frigate` HTTP Integration (`src/services/frigate-client.js`, `src/services/frigate-masks.js`)
 
@@ -92,11 +95,12 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   confirm early battery-saver sleep (`AT-11`, `AT-12`).
 - **Named Auto-Mask Sync (`syncFrigateMotionMasks`):**
   - Runs on initial telemetry load, every `60s` (`MASK_SYNC_INTERVAL_MS`), and `6s` after encoder drop recovery.
-  - Fetches `GET /api/config` (`5s` timeout) to track `frigateConnected` service health (`AT-08`, `AT-18`) and inspect
-    each camera's `motion.mask` and `objects.mask`.
+  - Fetches `GET /api/config` (`5s` timeout) to track `frigateConnected` service health via `UpstreamHealthTracker`
+    (`AT-08`, `AT-18`) and inspect each camera's `motion.mask` and `objects.mask`.
   - Applies normalized card polygons (`6px` chroma safety margin) via JSON `PUT /api/config/set` (`8s` timeout,
     `requires_restart: 0`) using named `eufy_bridge_card` mask entries (`friendly_name: "Eufy Bridge Status Card"`),
-    and warns once per episode when a configured camera name is absent from `Frigate`'s `cameras` dictionary.
+    and warns once per episode (`EpisodeLogGate`) when a configured camera name is absent from `Frigate`'s `cameras`
+    dictionary.
   - When `card_theme: "none"` or `card_position: "center"`, deletes only `eufy_bridge_card` (`maskEntry: ""`), leaving
     user-defined masks untouched (`AT-17`). When `Frigate` recovers from an outage, re-verifies masks and calls
     `seedOfflineCameraSnapshots()`.
@@ -104,9 +108,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
 ## `go2rtc` Viewer Polling (`src/services/go2rtc-viewers.js`) & `HA_WEBHOOK_URL` (`src/services/ha-notifier.js`)
 
 - **Bulk Stream Poll & Viewer Classification (`pollViewers`, every `750ms`):**
-  - Queries `GET /api/streams` once per tick (`2.5s` timeout) for all cameras, tracking `go2rtcConnected` health,
-    re-seeding offline snapshots on recovery, and warning once per episode if `go2rtc` returns a reachable but unusable
-    payload.
+  - Queries `GET /api/streams` once per tick (`2.5s` timeout) for all cameras, tracking `go2rtcConnected` health and
+    snapshot re-seeding via `UpstreamHealthTracker` and warning once per episode (`EpisodeLogGate`) if `go2rtc` returns
+    a reachable but unusable payload.
   - Filters out internal recorder consumers matching `/FFmpeg Frigate|^go2rtc/i` (`INTERNAL_RECORDER_USER_AGENT_REGEX`)
     and tracks human `WebRTC` / `MSE` / `MP4` / `HLS` viewers by `consumer.id` (triggering an immediate `15 fps`
     keyframe burst on attach).

@@ -109,12 +109,13 @@ async function runStationBackfillStep(stationKey, now) {
 
   const readyCam = Camera.selectReadyBackfillCam(stationCams, cams, {now, delayMs: BACKFILL_DELAY_MS});
   if (readyCam) {
-    const {clip, sessionId: mySession, wakeLog} = readyCam.startNextBackfillDownload(now);
+    const {clip, wakeLog} = readyCam.startNextBackfillDownload(now);
+    const attempt = readyCam.captureSessionAttempt(STREAM_MODES.DOWNLOAD, cams);
     log.info(readyCam, wakeLog);
     frigateEvent(readyCam, clip.event || 'motion detected', clip.personName || '');
 
     await getStationTransition(readyCam);
-    if (!readyCam.isCurrentSession(mySession, STREAM_MODES.DOWNLOAD)) return;
+    if (!attempt.isCurrent()) return;
 
     const res = await call({
       command: 'device.start_download',
@@ -122,7 +123,7 @@ async function runStationBackfillStep(stationKey, now) {
       path: clip.storagePath,
       cipherId: clip.cipherId,
     });
-    if (!res.success && readyCam.isCurrentSession(mySession, STREAM_MODES.DOWNLOAD)) {
+    if (!res.success && attempt.isCurrent()) {
       const rpcErr = formatRpcError(res);
       log.warn(readyCam, 'device.start_download failed (errorCode=' + rpcErr + ')');
       stop(readyCam, 'start_download RPC failed (' + rpcErr + ')', {

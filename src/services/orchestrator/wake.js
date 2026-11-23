@@ -42,6 +42,7 @@ const {
 } = require('./context');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
+/** @typedef {import("../../domain/camera/stream-session").SessionAttempt} SessionAttempt */
 
 const API_WAKE_EVENT_PRIORITY = 250;
 const API_WAKE_STALLED_RTSP_MS = 10000;
@@ -359,47 +360,80 @@ async function startRtspStream(cam, now = Date.now()) {
   if (!cam.canStartRtspStream()) {
     return;
   }
-  const mySession = cam.markRtspAttemptStart(now);
+  cam.markRtspAttemptStart(now);
+  const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
   if (cam.shouldFileInitialRtspEvent()) {
     frigateEvent(cam, cam.getReason(), '');
   }
   if (cam.isRtspDirect()) {
-    if (cam.canSpawnRtspDecoder(mySession)) {
+    if (cam.canSpawnRtspDecoder(attempt.id)) {
       startRtspDecoder(cam);
     }
     return;
   }
   await getStationTransition(cam);
-  if (!cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  if (!attempt.isCurrent()) {
     return;
   }
-  const serial = cam.getSerial();
-  const stationSn = cam.resolveHomeBaseStationSerial(getCams());
-  await prepareRtspWakeAttempt(cam, mySession, stationSn);
-  if (!cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  await prepareRtspWakeAttempt(cam, attempt);
+  if (!attempt.isCurrent()) {
     return;
   }
-  const r = await call({command: 'device.start_rtsp_livestream', serialNumber: serial});
+  const r = await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
   if (!r.success && r.errorCode && !ALREADY_RUNNING_ERROR_REGEX.test(r.errorCode)) {
-    maybeRecoverStationOnWakeRpcFailure(stationSn, 'start_rtsp_livestream', r.errorCode);
+    maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_rtsp_livestream', r.errorCode);
     log.debug(
       cam,
       'device.start_rtsp_livestream returned ' + formatRpcError(r) + ' (relying on rtspStream property wake)'
     );
   }
-  await ensureRtspUrlAfterWakeStart(cam, mySession, stationSn);
-  if (cam.canSpawnRtspDecoder(mySession)) {
+  await ensureRtspUrlAfterWakeStart(cam, attempt);
+  if (cam.canSpawnRtspDecoder(attempt.id)) {
     startRtspDecoder(cam);
-  } else if (!cam.getRtspUrl() && cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
+  } else if (!cam.getRtspUrl() && attempt.isCurrent()) {
     const logFn = cam.isFirstWakeAttempt() ? log.debug : log.warn;
     logFn(
       cam,
       'HomeBase did not provide rtspStreamUrl after start_rtsp_livestream - verify HomeBase P2P connection ' +
         'and NAS/RTSP setting (session=' +
-        mySession +
+        attempt.id +
         ')'
     );
   }
+}
+
+/**
+ * Marks `cam` ready for P2P video packets, sends `device.start_livestream`, and immediately sends
+ * `device.stop_livestream` if `attempt` was canceled or preempted while the RPC was in flight.
+ *
+ * @param {Camera} cam - Target Camera instance.
+ * @param {SessionAttempt} attempt - Captured P2P session attempt token.
+ * @param {boolean} [isRetry=false] - True when restarting after an `already_running` response.
+ * @returns {Promise<{ preempted: boolean, response: Record<string, *> }>}
+ */
+async function callStartLivestreamGuarded(cam, attempt, isRetry = false) {
+  const serial = cam.getSerial();
+  cam.markP2pStreamReady(Date.now());
+  const response = await call({command: 'device.start_livestream', serialNumber: serial});
+  if (!attempt.isCurrent()) {
+    if (response.success) {
+      const streamDesc = isRetry ? 'restarted stream' : 'newly woken stream';
+      const phaseDesc = isRetry ? 'retry' : 'wake';
+      log.info(
+        cam,
+        'stopping ' +
+          streamDesc +
+          ' because session ' +
+          attempt.id +
+          ' was preempted/closed during ' +
+          phaseDesc +
+          ' (initiator=bridge)'
+      );
+      await call({command: 'device.stop_livestream', serialNumber: serial});
+    }
+    return {preempted: true, response};
+  }
+  return {preempted: false, response};
 }
 
 /**
@@ -412,17 +446,18 @@ async function startLivestream(targetCam) {
   if (!cam.canBeginP2pStart()) {
     return;
   }
-  const mySession = cam.beginP2pStartAttempt();
+  cam.beginP2pStartAttempt();
+  const attempt = cam.captureSessionAttempt('', getCams());
   const serial = cam.getSerial();
 
   const runStart = async () => {
     try {
       await getStationTransition(cam);
-      if (!cam.isCurrentSession(mySession)) {
+      if (!attempt.isCurrent()) {
         log.debug(
           cam,
           'aborted start_livestream before RPC call (initiator=bridge, reason=session_canceled_or_preempted, session=' +
-            mySession +
+            attempt.id +
             ')'
         );
         return;
@@ -431,33 +466,21 @@ async function startLivestream(targetCam) {
       const cams = getCams();
       for (let i = 0; i < RTSP_HANDSHAKE_MAX_POLLS; i++) {
         const rtspWaking = cams.some((c) => c.isWakingRtspOnStation(cam, Date.now(), RTSP_HANDSHAKE_WINDOW_MS));
-        if (!rtspWaking || !cam.isCurrentSession(mySession)) {
+        if (!rtspWaking || !attempt.isCurrent()) {
           break;
         }
         await sleep(RTSP_HANDSHAKE_POLL_MS);
       }
-      if (!cam.isCurrentSession(mySession)) {
+      if (!attempt.isCurrent()) {
         return;
       }
-      const stationSn = cam.resolveHomeBaseStationSerial(getCams());
-      await ensureStationReadyForP2pRetry(cam, stationSn);
-      if (!cam.isCurrentSession(mySession)) {
+      await ensureStationReadyForP2pRetry(cam, attempt);
+      if (!attempt.isCurrent()) {
         return;
       }
 
-      cam.markP2pStreamReady(Date.now());
-      let r = await call({command: 'device.start_livestream', serialNumber: serial});
-
-      if (!cam.isCurrentSession(mySession)) {
-        if (r.success) {
-          log.info(
-            cam,
-            'stopping newly woken stream because session ' +
-              mySession +
-              ' was preempted/closed during wake (initiator=bridge)'
-          );
-          await call({command: 'device.stop_livestream', serialNumber: serial});
-        }
+      let {preempted, response: r} = await callStartLivestreamGuarded(cam, attempt);
+      if (preempted) {
         return;
       }
 
@@ -467,41 +490,31 @@ async function startLivestream(targetCam) {
           'eufy-security-ws reports stale livestream (errorCode=' +
             formatRpcError(r) +
             '), forcing stop and restart (initiator=bridge/eufy-ws, session=' +
-            mySession +
+            attempt.id +
             ')'
         );
         cam.markP2pStreamNotReady();
         await call({command: 'device.stop_livestream', serialNumber: serial});
         await sleep(ALREADY_RUNNING_RESTART_DELAY_MS);
-        if (!cam.isCurrentSession(mySession)) {
+        if (!attempt.isCurrent()) {
           return;
         }
-        cam.markP2pStreamReady(Date.now());
-        r = await call({command: 'device.start_livestream', serialNumber: serial});
-        if (!cam.isCurrentSession(mySession)) {
-          if (r.success) {
-            log.info(
-              cam,
-              'stopping restarted stream because session ' +
-                mySession +
-                ' was preempted/closed during retry (initiator=bridge)'
-            );
-            await call({command: 'device.stop_livestream', serialNumber: serial});
-          }
+        ({preempted, response: r} = await callStartLivestreamGuarded(cam, attempt, true));
+        if (preempted) {
           return;
         }
       }
 
       if (!r.success) {
-        maybeRecoverStationOnWakeRpcFailure(stationSn, 'start_livestream', r.errorCode);
+        maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_livestream', r.errorCode);
         log.error(
           cam,
-          'start_livestream failed (initiator=eufy-ws, errorCode=' + formatRpcError(r) + ', session=' + mySession + ')'
+          'start_livestream failed (initiator=eufy-ws, errorCode=' + formatRpcError(r) + ', session=' + attempt.id + ')'
         );
-        cam.applyFailedStartBackoff(mySession, Date.now(), FAILED_START_BACKOFF_MS);
+        cam.applyFailedStartBackoff(attempt.id, Date.now(), FAILED_START_BACKOFF_MS);
       }
     } finally {
-      cam.finishP2pStartAttempt(mySession);
+      cam.finishP2pStartAttempt(attempt.id);
     }
   };
 
@@ -669,6 +682,7 @@ module.exports = {
   wakeCameraExternal,
   trigger,
   startRtspStream,
+  callStartLivestreamGuarded,
   startLivestream,
   stop,
 };

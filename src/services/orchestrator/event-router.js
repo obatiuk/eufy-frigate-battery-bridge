@@ -12,6 +12,7 @@
 const {LIVE_FPS, STREAM_MODES, sleep, getEventPriority} = require('../../config');
 const {log} = require('../../logger');
 const {WAKE_KINDS} = require('../../domain/camera');
+const {ManagedTimer} = require('../../domain/timers');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../media/encoder');
 const {startRtspDecoder, stopDecoder, onVideo, onAudio} = require('../../media/decoder');
@@ -106,14 +107,11 @@ function handleStationEvent(e) {
         }
       }
       log.info('bridge', 'HomeBase station (' + stationId + ') P2P connected');
-      const timer = setTimeout(() => {
+      new ManagedTimer().after(STATION_RECONNECT_TELEMETRY_DELAY_MS, () => {
         if (isWsReady() && !isShuttingDown()) {
           void fetchAllCameraTelemetry();
         }
-      }, STATION_RECONNECT_TELEMETRY_DELAY_MS);
-      if (timer && typeof timer.unref === 'function') {
-        timer.unref();
-      }
+      });
       break;
     }
     default:
@@ -558,13 +556,14 @@ function handleDownloadStarted(cam) {
  * @param {Camera} cam - Camera domain instance.
  */
 function handleRtspLivestreamStarted(cam) {
-  const sessionId = cam.getSessionId();
+  const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
+  const sessionId = attempt.id;
   const serial = cam.getSerial();
   resumeOfflineCameraIfNeeded(cam, 'rtsp livestream started');
   cam.markDeviceHeardInSession();
-  if (cam.isCurrentSession(sessionId, STREAM_MODES.RTSP)) {
+  if (attempt.isCurrent()) {
     if (!cam.getRtspUrl()) {
-      void refreshMissingRtspUrlOnStart(cam, sessionId);
+      void refreshMissingRtspUrlOnStart(cam, attempt);
     }
     if (cam.canSpawnRtspDecoder()) {
       startRtspDecoder(cam);

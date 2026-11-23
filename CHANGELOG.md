@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Centralize background timer handles, exponential retry backoffs, concurrent property-write guards, upstream health and
+  warning deduplication, and wake cancellation tokens, and encapsulate WebSocket session and stream orchestrator state
+  inside isolated context instances with single-call test resets
 - Stamp immutable per-camera capability traits at startup, assemble camera settings, media arguments, wake triggers, and
   runtime configuration and status API responses through staged capability-gated builders, and drive motion channel
   checks, ignored-option warnings, viewer wake blocks, clip field lookups, and HTTP method routing from frozen rule

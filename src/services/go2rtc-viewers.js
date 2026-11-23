@@ -13,7 +13,12 @@ const {cfg} = require('../config');
 const {log, formatErrorMessage} = require('../logger');
 const {WAKE_KINDS} = require('../domain/camera');
 const {OFFLINE_SNAPSHOT_SEED_MS, pushFrameToEncoder, seedOfflineCameraSnapshots} = require('../media/encoder');
-const {syncServiceHealthFlags, readHttpErrorSnippet, FRIGATE_FAST_QUERY_TIMEOUT_MS} = require('./upstream-health');
+const {
+  readHttpErrorSnippet,
+  FRIGATE_FAST_QUERY_TIMEOUT_MS,
+  UpstreamHealthTracker,
+  EpisodeLogGate,
+} = require('./upstream-health');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
@@ -27,11 +32,21 @@ const DIRECT_RTSP_VIEWER_ACTIONS = Object.freeze({
 const NO_GO2RTC_POLL = Object.freeze({reachable: false, streams: null, error: ''});
 const NO_STREAM_INFO = Object.freeze({consumers: Object.freeze([])});
 
-let go2rtcApiDown = false;
-let go2rtcUnusableReplyLogged = false;
 let isPollingViewers = false;
+const go2rtcHealth = new UpstreamHealthTracker({
+  flagKey: 'go2rtcConnected',
+  onFirstOutage: ({url, reasonSuffix}) =>
+    log.warn('bridge', 'go2rtc API unreachable (' + url + reasonSuffix + '), keeping encoders running and retrying'),
+  onRepeatOutage: ({url, reasonSuffix}) =>
+    log.debug('bridge', 'go2rtc API still unreachable (' + url + reasonSuffix + ')'),
+  onRecovered: (cams) => {
+    log.info('bridge', 'go2rtc API recovered after restart/outage');
+    seedOfflineCameraSnapshots(cams);
+  },
+});
+const go2rtcReplyLogGate = new EpisodeLogGate();
 
-const isGo2rtcConnected = () => !go2rtcApiDown;
+const isGo2rtcConnected = () => go2rtcHealth.isConnected();
 
 const VIEWER_ACTIVE_ACTIONS = Object.freeze({
   EXTEND: 'extending active live view',
@@ -198,35 +213,24 @@ function applyStreamConsumers(cam, streamInfo, newConnections) {
 function updateGo2rtcHealthFromPoll(cams, poll, lastPollError) {
   // A reachable go2rtc with an unusable reply must not look like "nobody is watching": warn once per episode.
   const unusableReply = poll.reachable ? lastPollError : '';
-  if (unusableReply && !go2rtcUnusableReplyLogged) {
-    log.warn('bridge', 'go2rtc API returned an unusable stream list (' + cfg.go2rtc_url + ', ' + unusableReply + ')');
+  if (unusableReply) {
+    if (go2rtcReplyLogGate.acquire('unusable_streams')) {
+      log.warn('bridge', 'go2rtc API returned an unusable stream list (' + cfg.go2rtc_url + ', ' + unusableReply + ')');
+    }
+  } else {
+    go2rtcReplyLogGate.clearKey('unusable_streams');
   }
-  go2rtcUnusableReplyLogged = Boolean(unusableReply);
 
   if (cams.length > 0 && !poll.reachable) {
-    const wasGo2rtcApiDown = go2rtcApiDown;
-    go2rtcApiDown = true;
-    syncServiceHealthFlags(cams, {go2rtcConnected: false});
-    const reasonSuffix = lastPollError ? ', ' + lastPollError : '';
-    if (!wasGo2rtcApiDown) {
-      log.warn(
-        'bridge',
-        'go2rtc API unreachable (' + cfg.go2rtc_url + reasonSuffix + '), keeping encoders running and retrying'
-      );
-    } else {
-      log.debug('bridge', 'go2rtc API still unreachable (' + cfg.go2rtc_url + reasonSuffix + ')');
-    }
+    go2rtcHealth.markDown(cams, {
+      url: cfg.go2rtc_url,
+      reasonSuffix: lastPollError ? ', ' + lastPollError : '',
+    });
     return;
   }
 
   if (poll.reachable) {
-    const wasGo2rtcApiDown = go2rtcApiDown;
-    go2rtcApiDown = false;
-    syncServiceHealthFlags(cams, {go2rtcConnected: true});
-    if (wasGo2rtcApiDown) {
-      log.info('bridge', 'go2rtc API recovered after restart/outage');
-      seedOfflineCameraSnapshots(cams);
-    }
+    go2rtcHealth.markHealthy(cams);
   }
 }
 

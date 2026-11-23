@@ -10,6 +10,7 @@
 'use strict';
 
 const {AUDIO, STREAM_MODES} = require('../../config');
+const {ManagedTimer} = require('../timers');
 const {SESSION_STATES, DECODER_STATES, ALLOWED_DECODER_TRANSITIONS} = require('./states');
 
 const MS_PER_SECOND = 1000;
@@ -61,6 +62,52 @@ const STEADY_RTSP_FRAME = Object.freeze({isFirstVideo: false, isRewakeResume: fa
 const STEADY_P2P_PACKET = Object.freeze({isFirstVideo: false, elapsedSec: '0.0'});
 
 /**
+ * Immutable session-cancellation token captured before an async wake or RPC sequence so post-await
+ * steps check `attempt.isCurrent()` without threading `(cam, mySession, stationSn)` triples.
+ */
+class SessionAttempt {
+  /**
+   * @param {{
+   *   id: number,
+   *   mode?: string,
+   *   stationSerial?: string,
+   *   isCurrentFn: (id: number, mode: string) => boolean,
+   * }} spec - Captured session attempt options.
+   */
+  constructor(spec) {
+    /** @type {number} */
+    this._id = Number(spec.id) || 0;
+    /** @type {string} */
+    this._mode = String(spec.mode || '');
+    /** @type {string} */
+    this._stationSerial = String(spec.stationSerial || '');
+    /** @type {(id: number, mode: string) => boolean} */
+    this._isCurrentFn = spec.isCurrentFn;
+    Object.freeze(this);
+  }
+
+  /** @returns {number} */
+  get id() {
+    return this._id;
+  }
+
+  /** @returns {string} */
+  get mode() {
+    return this._mode;
+  }
+
+  /** @returns {string} */
+  get stationSerial() {
+    return this._stationSerial;
+  }
+
+  /** @returns {boolean} */
+  isCurrent() {
+    return Boolean(this._isCurrentFn(this._id, this._mode));
+  }
+}
+
+/**
  * Owns per-session streaming timestamps, hold windows, direct RTSP probe rules, health watchdogs, and decoder pipes.
  */
 class StreamSession {
@@ -101,8 +148,8 @@ class StreamSession {
     this.p2pReady = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
-    /** @type {ReturnType<typeof setTimeout>|null} */
-    this.rtspRetryTimer = null;
+    /** @type {ManagedTimer} */
+    this.rtspRetryTimer = new ManagedTimer();
     this.startedAt = 0;
     this.lastStartAt = 0;
     this.lastStoppedAt = 0;
@@ -223,6 +270,22 @@ class StreamSession {
    */
   isCurrent(sessionId, mode = '') {
     return Boolean(this.active && this.id === sessionId && (!mode || this.mode === mode));
+  }
+
+  /**
+   * Captures an immutable SessionAttempt token bound to the current session id and expected mode.
+   *
+   * @param {string} [mode=''] - Optional expected stream mode ('rtsp', 'p2p', 'download', or '').
+   * @param {string} [stationSerial=''] - Optional resolved HomeBase station serial for this wake attempt.
+   * @returns {SessionAttempt}
+   */
+  captureAttempt(mode = '', stationSerial = '') {
+    return new SessionAttempt({
+      id: this.id,
+      mode,
+      stationSerial,
+      isCurrentFn: (id, expectedMode) => this.isCurrent(id, expectedMode),
+    });
   }
 
   /**
@@ -426,10 +489,7 @@ class StreamSession {
    * Clears any pending RTSP decoder retry timer.
    */
   clearRtspRetryTimer() {
-    if (this.rtspRetryTimer) {
-      clearTimeout(this.rtspRetryTimer);
-      this.rtspRetryTimer = null;
-    }
+    this.rtspRetryTimer.clear();
   }
 
   /**
@@ -439,14 +499,7 @@ class StreamSession {
    * @param {() => void} onRetry - Callback invoked when the retry timer fires.
    */
   scheduleRtspDecoderRetry(delayMs, onRetry) {
-    this.clearRtspRetryTimer();
-    this.rtspRetryTimer = setTimeout(() => {
-      this.rtspRetryTimer = null;
-      onRetry();
-    }, delayMs);
-    if (this.rtspRetryTimer && typeof this.rtspRetryTimer.unref === 'function') {
-      this.rtspRetryTimer.unref();
-    }
+    this.rtspRetryTimer.after(delayMs, onRetry);
   }
 
   /**
@@ -2255,5 +2308,6 @@ module.exports = {
   MAX_LIVE_PENDING_VIDEO_PACKETS,
   MAX_DOWNLOAD_PENDING_VIDEO_PACKETS,
   MAX_LIVE_PENDING_AUDIO_PACKETS,
+  SessionAttempt,
   StreamSession,
 };

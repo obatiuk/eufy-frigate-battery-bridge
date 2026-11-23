@@ -9,6 +9,7 @@
  */
 'use strict';
 
+const {ManagedTimer} = require('../timers');
 const {FRIGATE_EVENT_STATES, ALLOWED_FRIGATE_EVENT_TRANSITIONS} = require('./states');
 
 const MOTION_LABEL = 'motion';
@@ -34,8 +35,8 @@ class FrigateEventFiling {
     this.onRefused = onRefused;
     /** @type {string} */
     this.state = FRIGATE_EVENT_STATES.IDLE;
-    /** @type {ReturnType<typeof setTimeout>|null} Scheduled dispatch timer. */
-    this.timer = null;
+    /** @type {ManagedTimer} Scheduled dispatch timer. */
+    this.dispatchTimer = new ManagedTimer();
     this.pending = false;
     this.label = '';
     this.person = '';
@@ -74,7 +75,7 @@ class FrigateEventFiling {
    * @returns {boolean}
    */
   hasPendingDispatch() {
-    return Boolean(this.pending || this.timer);
+    return Boolean(this.pending || this.dispatchTimer.isActive());
   }
 
   /**
@@ -84,7 +85,7 @@ class FrigateEventFiling {
    */
   isInFlight() {
     return Boolean(
-      this.timer ||
+      this.dispatchTimer.isActive() ||
       this.pending ||
       this.state === FRIGATE_EVENT_STATES.QUEUED ||
       this.state === FRIGATE_EVENT_STATES.WAITING_SNAPSHOT
@@ -102,7 +103,7 @@ class FrigateEventFiling {
       this.until = 0;
       this.transitionTo(FRIGATE_EVENT_STATES.IDLE, 'cooldown elapsed');
     }
-    if (this.until > 0 && now >= this.until && !this.pending && !this.timer) {
+    if (this.until > 0 && now >= this.until && !this.pending && !this.dispatchTimer.isActive()) {
       this.until = 0;
     }
     return this.state;
@@ -121,12 +122,23 @@ class FrigateEventFiling {
   }
 
   /**
-   * Stores the scheduled dispatch timer.
+   * Arms the Frigate event dispatch timer via ManagedTimer, replacing any pending dispatch handle.
    *
-   * @param {ReturnType<typeof setTimeout>|null} timer - Node.js timer handle.
+   * @param {number} delayMs - Dispatch coalesce delay in milliseconds.
+   * @param {() => void} onDispatch - Dispatch callback.
+   * @returns {ReturnType<typeof setTimeout>|ReturnType<typeof setInterval>|null}
+   */
+  scheduleDispatch(delayMs, onDispatch) {
+    return this.dispatchTimer.after(delayMs, onDispatch);
+  }
+
+  /**
+   * Stores (or clears) the scheduled dispatch timer handle.
+   *
+   * @param {ReturnType<typeof setTimeout>|null} timer - Node.js timer handle or null.
    */
   setTimer(timer) {
-    this.timer = timer;
+    this.dispatchTimer.adopt(timer);
   }
 
   /**
@@ -149,7 +161,7 @@ class FrigateEventFiling {
     if (waitId !== this.waitId || !this.pending) {
       return false;
     }
-    this.timer = null;
+    this.dispatchTimer.clear();
     this.transitionTo(FRIGATE_EVENT_STATES.WAITING_SNAPSHOT, 'dispatch timer fired');
     return this.state === FRIGATE_EVENT_STATES.WAITING_SNAPSHOT;
   }
@@ -163,10 +175,7 @@ class FrigateEventFiling {
     if (!this.isInFlight()) {
       return;
     }
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+    this.dispatchTimer.clear();
     this.waitId++;
     this.pending = false;
     this.until = 0;
@@ -360,7 +369,7 @@ class FrigateEventFiling {
    * @returns {ReturnType<typeof setTimeout>|null}
    */
   getTimer() {
-    return this.timer;
+    return /** @type {ReturnType<typeof setTimeout>|null} */ (this.dispatchTimer.getHandle());
   }
 
   /**

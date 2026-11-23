@@ -24,6 +24,7 @@ const {
 } = require('./config');
 const {log, formatErrorMessage} = require('./logger');
 const {Camera} = require('./domain/camera');
+const {ManagedTimer} = require('./domain/timers');
 const {loadCachedFrame, formatLoadedSnapshotLog, waitForPendingSnapshotSaves} = require('./overlay/snapshot-cache');
 const {renderCameraCards} = require('./overlay/card-renderer');
 const {configureEncoderHooks, startEncoder, startMediaTickers, stopMediaTickers} = require('./media/encoder');
@@ -63,10 +64,8 @@ const SHUTDOWN_MAX_DRAIN_MS = 5000;
 const VIEWER_POLL_INTERVAL_MS = 750;
 
 let bridgeShuttingDown = false;
-/** @type {ReturnType<typeof setInterval>|null} */
-let viewerPollTimer = null;
-/** @type {ReturnType<typeof setTimeout>|null} */
-let sigUsr1BackfillTimer = null;
+const viewerPollTimer = new ManagedTimer();
+const sigUsr1BackfillTimer = new ManagedTimer();
 const isShuttingDown = () => bridgeShuttingDown;
 
 /**
@@ -172,16 +171,9 @@ function handleSigUsr1BackfillTest(cams) {
   }
 
   targetCam.prepareSigUsr1BackfillTest(Date.now());
-  if (sigUsr1BackfillTimer) {
-    clearTimeout(sigUsr1BackfillTimer);
-  }
-  sigUsr1BackfillTimer = setTimeout(() => {
-    sigUsr1BackfillTimer = null;
+  sigUsr1BackfillTimer.after(SIGUSR1_BACKFILL_DELAY_MS, () => {
     void processBackfillQueue(Date.now());
-  }, SIGUSR1_BACKFILL_DELAY_MS);
-  if (sigUsr1BackfillTimer && typeof sigUsr1BackfillTimer.unref === 'function') {
-    sigUsr1BackfillTimer.unref();
-  }
+  });
 }
 
 /**
@@ -205,14 +197,8 @@ function shutdownBridge(cams, exitCode = 0) {
   }
   bridgeShuttingDown = true;
   clearBridgeReady();
-  if (viewerPollTimer) {
-    clearInterval(viewerPollTimer);
-    viewerPollTimer = null;
-  }
-  if (sigUsr1BackfillTimer) {
-    clearTimeout(sigUsr1BackfillTimer);
-    sigUsr1BackfillTimer = null;
-  }
+  viewerPollTimer.clear();
+  sigUsr1BackfillTimer.clear();
   stopHousekeepingLoop();
   stopTelemetryPoller();
   stopMediaTickers();
@@ -229,25 +215,18 @@ function shutdownBridge(cams, exitCode = 0) {
   const maxDrainMs = exitCode === 0 ? SHUTDOWN_MAX_DRAIN_MS : SHUTDOWN_EXIT_DELAY_MS;
   return new Promise((resolve) => {
     let finished = false;
-    /** @type {ReturnType<typeof setTimeout>|null} */
-    let maxExitTimer = null;
+    const maxExitTimer = new ManagedTimer();
     const finishExit = () => {
       if (finished) {
         return;
       }
       finished = true;
-      if (maxExitTimer) {
-        clearTimeout(maxExitTimer);
-        maxExitTimer = null;
-      }
+      maxExitTimer.clear();
       stopWsClient();
       resolve();
       process.exit(exitCode);
     };
-    maxExitTimer = setTimeout(finishExit, maxDrainMs);
-    if (maxExitTimer && typeof maxExitTimer.unref === 'function') {
-      maxExitTimer.unref();
-    }
+    maxExitTimer.after(maxDrainMs, finishExit);
     if (exitCode === 0) {
       void Promise.allSettled([waitForStationTransitions(), waitForPendingSnapshotSaves()]).finally(finishExit);
     }
@@ -265,12 +244,9 @@ function handleUncaughtException(cams, err) {
   log.error('bridge', 'fatal uncaught exception, shutting down: ' + formatErrorMessage(err, true));
   if (bridgeShuttingDown) {
     clearBridgeReady();
-    const fatalExitTimer = setTimeout(() => {
+    new ManagedTimer().after(SHUTDOWN_EXIT_DELAY_MS, () => {
       process.exit(1);
-    }, SHUTDOWN_EXIT_DELAY_MS);
-    if (fatalExitTimer && typeof fatalExitTimer.unref === 'function') {
-      fatalExitTimer.unref();
-    }
+    });
     return;
   }
   shutdownBridge(cams, 1);
@@ -374,13 +350,7 @@ function startServices(cams, snapshots = []) {
       triggerCam: trigger,
     });
   };
-  if (viewerPollTimer) {
-    clearInterval(viewerPollTimer);
-  }
-  viewerPollTimer = setInterval(runViewerPollTick, VIEWER_POLL_INTERVAL_MS);
-  if (viewerPollTimer && typeof viewerPollTimer.unref === 'function') {
-    viewerPollTimer.unref();
-  }
+  viewerPollTimer.every(VIEWER_POLL_INTERVAL_MS, runViewerPollTick);
 
   startHousekeepingLoop();
   startTelemetryPoller();

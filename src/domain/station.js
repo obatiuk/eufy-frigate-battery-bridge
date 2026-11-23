@@ -9,6 +9,8 @@
  */
 'use strict';
 
+const {ManagedTimer} = require('./timers');
+
 /**
  * Represents one HomeBase (or standalone device) station and its P2P channel coordination and recovery state.
  */
@@ -23,8 +25,8 @@ class Station {
     this.recycling = false;
     this.unresponsiveTimeouts = 0;
     this.lastRecoveryAt = 0;
-    /** @type {ReturnType<typeof setTimeout>|null} */
-    this.reconnectTimer = null;
+    /** @type {ManagedTimer} */
+    this.reconnectTimer = new ManagedTimer();
 
     /** @type {Promise<void>|null} */
     this.transitionPromise = null;
@@ -265,17 +267,14 @@ class Station {
    * @returns {boolean}
    */
   isReconnecting() {
-    return Boolean(this.reconnectTimer);
+    return this.reconnectTimer.isActive();
   }
 
   /**
    * Cancels any scheduled station.connect retry timer.
    */
   clearReconnectTimer() {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.reconnectTimer.clear();
   }
 
   /**
@@ -285,17 +284,10 @@ class Station {
    * @param {() => void} onFire - Callback invoked when the retry timer fires.
    */
   scheduleReconnect(delayMs, onFire) {
-    if (!this.serial || this.reconnectTimer) {
+    if (!this.serial || this.reconnectTimer.isActive()) {
       return;
     }
-    const timer = setTimeout(() => {
-      this.reconnectTimer = null;
-      onFire();
-    }, delayMs);
-    if (timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
-    this.reconnectTimer = timer;
+    this.reconnectTimer.after(delayMs, onFire);
   }
 
   /**

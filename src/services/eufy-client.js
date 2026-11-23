@@ -10,6 +10,9 @@
 'use strict';
 
 const {
+  EufyWsSession,
+  eufySession,
+  resetEufyWsSession,
   configureEufyClientHooks,
   isWsReady,
   isInitialTelemetryLoaded,
@@ -42,9 +45,23 @@ const {
   refreshMissingRtspUrlOnStart,
   recordStationWakeTimeout,
   scheduleStationReconnect,
+  recoverDriverAndStations,
+  ensureInitialDriverAndStationsConnected,
 } = require('./eufy/station-recovery');
 
+eufySession.registerSubsystems(
+  {
+    onEnsureInitialConnected: ensureInitialDriverAndStationsConnected,
+    onFetchAllTelemetry: fetchAllCameraTelemetry,
+    onApplyDeviceProperties: applyDeviceProperties,
+    onRecoverDriverAndStations: recoverDriverAndStations,
+  },
+  true
+);
+
 module.exports = {
+  EufyWsSession,
+  resetEufyWsSession,
   configureEufyClientHooks,
   isWsReady,
   isInitialTelemetryLoaded,

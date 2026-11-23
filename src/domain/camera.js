@@ -1053,6 +1053,17 @@ class Camera {
   }
 
   /**
+   * Captures an immutable SessionAttempt token bound to this camera's current session id and expected mode.
+   *
+   * @param {string} [mode=''] - Optional expected stream mode ('rtsp', 'p2p', 'download', or '').
+   * @param {Camera[]} [allCams=[]] - Optional configured camera list used to resolve HomeBase station serial.
+   * @returns {import('./camera/stream-session').SessionAttempt}
+   */
+  captureSessionAttempt(mode = '', allCams = []) {
+    return this.session.captureAttempt(mode, this.usesEufyWs() ? this.resolveHomeBaseStationSerial(allCams) : '');
+  }
+
+  /**
    * @param {*} dec - Spawned FFmpeg decoder process.
    * @param {number} sessionId - Expected session identifier.
    * @param {string} [mode=''] - Optional expected activeMode.
@@ -2017,6 +2028,15 @@ class Camera {
   /** @returns {Readonly<{ name: string, state: string }>} */
   getEventLogScope() {
     return Object.freeze({name: this.name, state: this.eventFiling.getState()});
+  }
+
+  /**
+   * @param {number} delayMs - Dispatch coalesce delay in milliseconds.
+   * @param {() => void} onDispatch - Dispatch callback.
+   * @returns {*}
+   */
+  scheduleFrigateEventDispatch(delayMs, onDispatch) {
+    return this.eventFiling.scheduleDispatch(delayMs, onDispatch);
   }
 
   /** @param {*} timer - Node.js Timeout handle. */

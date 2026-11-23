@@ -17,10 +17,10 @@ const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder, stopEncoder, seedOfflineCameraSnapshot} = require('../../media/encoder');
 const {startRtspDecoder} = require('../../media/decoder');
 const {
-  registerEufySubsystems,
+  PROPERTY_SYNC_KINDS,
+  eufySession,
   isWsReady,
   getCams,
-  isShuttingDown,
   getOfflineStopCallback,
   getOnlineResumeCallback,
   getOpenWsSocket,
@@ -107,32 +107,7 @@ const DETECTION_PROPERTY_EVENT_MAP = Object.freeze({
   ringing: 'rings',
 });
 
-/** @type {Map<string, Promise<Readonly<{ok: boolean, permanentRejection: boolean}>>>} */
-const propertySyncChains = new Map();
-/** @type {Map<string, object>} */
-const qualitySyncInFlight = new Map();
-/** @type {Map<string, object>} */
-const recordingSyncInFlight = new Map();
-/** @type {Map<string, object>} */
-const rtspSyncInFlight = new Map();
-/** @type {Promise<void>|null} */
-let telemetryFetchInFlight = null;
-let activeFetchForced = false;
-let pendingForcedFetch = false;
-/** @type {number|null} */
-let lastPollRefreshAt = null;
-
-/**
- * Clears per-device property serialization chains and poll-refresh cooldown state when the WebSocket resets.
- */
-function resetPropertySyncChains() {
-  propertySyncChains.clear();
-  qualitySyncInFlight.clear();
-  recordingSyncInFlight.clear();
-  rtspSyncInFlight.clear();
-  lastPollRefreshAt = null;
-  pendingForcedFetch = false;
-}
+const FAILED_PROPERTY_WRITE = Object.freeze({ok: false, permanentRejection: false});
 
 /**
  * Returns true if a Eufy 'property changed' event name is tracked by the bridge.
@@ -178,19 +153,14 @@ function isSettledPropertyWrite(res) {
 function setCameraPropertyDetailed(cam, name, value) {
   const targetWs = getOpenWsSocket();
   if (!targetWs) {
-    return Promise.resolve(Object.freeze({ok: false, permanentRejection: false}));
+    return Promise.resolve(FAILED_PROPERTY_WRITE);
   }
   const serial = cam.getSerial();
-  const prev = propertySyncChains.get(serial) || Promise.resolve(Object.freeze({ok: false, permanentRejection: false}));
-  const next = prev
-    .catch(() => {
-      // Keep the per-camera property serialization chain alive after any prior failure.
-      return Object.freeze({ok: false, permanentRejection: false});
-    })
-    .then(async () => {
-      if (getOpenWsSocket() !== targetWs) {
-        return Object.freeze({ok: false, permanentRejection: false});
-      }
+  return eufySession.enqueuePropertyWrite(serial, async () => {
+    if (getOpenWsSocket() !== targetWs) {
+      return FAILED_PROPERTY_WRITE;
+    }
+    try {
       const res = await call({
         command: 'device.set_property',
         serialNumber: serial,
@@ -215,13 +185,11 @@ function setCameraPropertyDetailed(cam, name, value) {
         }
       }
       return Object.freeze({ok: true, permanentRejection: false});
-    })
-    .catch((err) => {
+    } catch (err) {
       log.warn(cam, 'could not set ' + name + ': ' + formatErrorMessage(err));
-      return Object.freeze({ok: false, permanentRejection: false});
-    });
-  propertySyncChains.set(serial, next);
-  return next;
+      return FAILED_PROPERTY_WRITE;
+    }
+  });
 }
 
 /**
@@ -295,24 +263,50 @@ function logTriggerDetectionWarningIfNeeded(cam) {
 }
 
 /**
+ * Runs an async per-camera property sync task guarded against duplicate concurrent runs,
+ * WebSocket map resets (`inFlightMap.clear()`), and HomeBase station sync-epoch increments.
+ *
+ * @param {Map<string, object>} inFlightMap - Per-camera-serial in-flight token map.
+ * @param {Camera} cam - Target Camera domain instance.
+ * @param {(isCurrentEpoch: () => boolean) => Promise<void>} taskFn - Async property sync work.
+ * @returns {Promise<boolean>} Resolves true when launched, or false when already in flight.
+ */
+async function runEpochGuardedSync(inFlightMap, cam, taskFn) {
+  const serial = cam.getSerial();
+  if (inFlightMap.has(serial)) {
+    return false;
+  }
+  const token = {};
+  const epoch = cam.getPropertySyncEpoch();
+  inFlightMap.set(serial, token);
+  const isCurrentEpoch = () => inFlightMap.get(serial) === token && cam.getPropertySyncEpoch() === epoch;
+  try {
+    await taskFn(isCurrentEpoch);
+    return true;
+  } finally {
+    if (inFlightMap.get(serial) === token) {
+      inFlightMap.delete(serial);
+    }
+  }
+}
+
+/**
  * Enqueues a `videoStreamingQuality` update for `cam` after metadata/target resolution and latches
  * `qualityChecked` once confirmed or permanently rejected in the same sync epoch.
  *
  * @param {Camera} cam - Camera state object.
  * @param {Record<string, *>} props - Properties dictionary from device.get_properties.
- * @param {{token: object, epoch: number}} syncCtx - Active in-flight token and sync epoch.
+ * @param {() => boolean} isCurrentEpoch - Active in-flight token and sync-epoch predicate.
  * @returns {Promise<void>}
  */
-async function applyResolvedStreamingQuality(cam, props, syncCtx) {
-  const serial = cam.getSerial();
-  const {token, epoch} = syncCtx;
+async function applyResolvedStreamingQuality(cam, props, isCurrentEpoch) {
   const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props);
   if (!shouldUpdate || targetQuality === null) {
     if (
       targetQuality !== null &&
       'videoStreamingQuality' in props &&
       !Number.isNaN(Number(unwrapProperty(props.videoStreamingQuality))) &&
-      cam.getPropertySyncEpoch() === epoch
+      isCurrentEpoch()
     ) {
       cam.markQualityChecked();
     }
@@ -320,7 +314,7 @@ async function applyResolvedStreamingQuality(cam, props, syncCtx) {
   }
   logStreamingQualityOverride(cam, currentQuality, targetQuality);
   const res = await setCameraPropertyDetailed(cam, 'videoStreamingQuality', targetQuality);
-  if (qualitySyncInFlight.get(serial) === token && cam.getPropertySyncEpoch() === epoch) {
+  if (isCurrentEpoch()) {
     if (res.ok) {
       cam.applyConfirmedStreamingQuality(targetQuality);
     }
@@ -340,9 +334,14 @@ async function applyResolvedStreamingQuality(cam, props, syncCtx) {
  */
 function checkStreamingQuality(cam, props) {
   const serial = cam.getSerial();
-  if (qualitySyncInFlight.has(serial) || !props || !('videoStreamingQuality' in props)) {
+  if (
+    eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.QUALITY, serial) ||
+    !props ||
+    !('videoStreamingQuality' in props)
+  ) {
     return;
   }
+  const qualitySyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.QUALITY);
   if (!cam.needsQualityMetadataLookup()) {
     const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props);
     if (!shouldUpdate || targetQuality === null) {
@@ -351,20 +350,15 @@ function checkStreamingQuality(cam, props) {
       }
       return;
     }
-    const token = {};
-    const epoch = cam.getPropertySyncEpoch();
-    qualitySyncInFlight.set(serial, token);
-    logStreamingQualityOverride(cam, currentQuality, targetQuality);
-    void setCameraPropertyDetailed(cam, 'videoStreamingQuality', targetQuality).then((res) => {
-      if (qualitySyncInFlight.get(serial) === token) {
-        qualitySyncInFlight.delete(serial);
-        if (cam.getPropertySyncEpoch() === epoch) {
-          if (res.ok) {
-            cam.applyConfirmedStreamingQuality(targetQuality);
-          }
-          if (isSettledPropertyWrite(res)) {
-            cam.markQualityChecked();
-          }
+    void runEpochGuardedSync(qualitySyncMap, cam, async (isCurrentEpoch) => {
+      logStreamingQualityOverride(cam, currentQuality, targetQuality);
+      const res = await setCameraPropertyDetailed(cam, 'videoStreamingQuality', targetQuality);
+      if (isCurrentEpoch()) {
+        if (res.ok) {
+          cam.applyConfirmedStreamingQuality(targetQuality);
+        }
+        if (isSettledPropertyWrite(res)) {
+          cam.markQualityChecked();
         }
       }
     });
@@ -373,30 +367,21 @@ function checkStreamingQuality(cam, props) {
   if (!getOpenWsSocket()) {
     return;
   }
-  const token = {};
-  const epoch = cam.getPropertySyncEpoch();
-  qualitySyncInFlight.set(serial, token);
-  void (async () => {
-    try {
-      const metaRes = await call({command: 'device.get_properties_metadata', serialNumber: serial});
-      if (qualitySyncInFlight.get(serial) !== token || cam.getPropertySyncEpoch() !== epoch) {
-        return;
-      }
-      if (metaRes.success) {
-        const states = metaRes.result?.properties?.videoStreamingQuality?.states ?? null;
-        cam.setQualityMetadataStates(states);
-      } else if (PERMANENT_SET_PROPERTY_ERROR_CODES.has(String(metaRes.errorCode || ''))) {
-        cam.setQualityMetadataStates(null);
-      } else {
-        return;
-      }
-      await applyResolvedStreamingQuality(cam, props, {token, epoch});
-    } finally {
-      if (qualitySyncInFlight.get(serial) === token) {
-        qualitySyncInFlight.delete(serial);
-      }
+  void runEpochGuardedSync(qualitySyncMap, cam, async (isCurrentEpoch) => {
+    const metaRes = await call({command: 'device.get_properties_metadata', serialNumber: serial});
+    if (!isCurrentEpoch()) {
+      return;
     }
-  })();
+    if (metaRes.success) {
+      const states = metaRes.result?.properties?.videoStreamingQuality?.states ?? null;
+      cam.setQualityMetadataStates(states);
+    } else if (PERMANENT_SET_PROPERTY_ERROR_CODES.has(String(metaRes.errorCode || ''))) {
+      cam.setQualityMetadataStates(null);
+    } else {
+      return;
+    }
+    await applyResolvedStreamingQuality(cam, props, isCurrentEpoch);
+  });
 }
 
 /**
@@ -408,8 +393,7 @@ function checkStreamingQuality(cam, props) {
  * @param {Record<string, *>} props - Properties dictionary from device.get_properties.
  */
 function checkHardwareRecordingSettings(cam, props) {
-  const serial = cam.getSerial();
-  if (recordingSyncInFlight.has(serial)) {
+  if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.RECORDING, cam.getSerial())) {
     return;
   }
   const updates = cam.evaluateRecordingModeChanges(props);
@@ -419,39 +403,41 @@ function checkHardwareRecordingSettings(cam, props) {
     }
     return;
   }
-  const token = {};
-  const epoch = cam.getPropertySyncEpoch();
-  recordingSyncInFlight.set(serial, token);
-  const override = cam.describeRecordingOverride(props, updates);
-  log.warn(
-    cam,
-    'overriding existing Eufy power settings with configured power_mode="' +
-      override.powerMode +
-      '" (existing: ' +
-      override.existingSummary +
-      ' -> applying: ' +
-      override.targetSummary +
-      ')'
-  );
-  const writes = updates.map((upd) => {
-    log.debug(
+  const recordingSyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.RECORDING);
+  void runEpochGuardedSync(recordingSyncMap, cam, async (isCurrentEpoch) => {
+    const override = cam.describeRecordingOverride(props, updates);
+    log.warn(
       cam,
-      'syncing Eufy hardware property ' + upd.name + ' (' + (upd.currentValue ?? 'n/a') + ' -> ' + upd.targetValue + ')'
+      'overriding existing Eufy power settings with configured power_mode="' +
+        override.powerMode +
+        '" (existing: ' +
+        override.existingSummary +
+        ' -> applying: ' +
+        override.targetSummary +
+        ')'
     );
-    return setCameraPropertyDetailed(cam, upd.name, upd.targetValue);
-  });
-  void Promise.all(writes).then((results) => {
-    if (recordingSyncInFlight.get(serial) === token) {
-      recordingSyncInFlight.delete(serial);
-      if (cam.getPropertySyncEpoch() === epoch) {
-        for (let i = 0; i < updates.length; i++) {
-          if (results[i] && results[i].ok) {
-            cam.applyConfirmedRecordingProperty(updates[i].name, updates[i].targetValue);
-          }
+    const writes = updates.map((upd) => {
+      log.debug(
+        cam,
+        'syncing Eufy hardware property ' +
+          upd.name +
+          ' (' +
+          (upd.currentValue ?? 'n/a') +
+          ' -> ' +
+          upd.targetValue +
+          ')'
+      );
+      return setCameraPropertyDetailed(cam, upd.name, upd.targetValue);
+    });
+    const results = await Promise.all(writes);
+    if (isCurrentEpoch()) {
+      for (let i = 0; i < updates.length; i++) {
+        if (results[i] && results[i].ok) {
+          cam.applyConfirmedRecordingProperty(updates[i].name, updates[i].targetValue);
         }
-        if (results.every(isSettledPropertyWrite)) {
-          cam.markRecordingModeChecked();
-        }
+      }
+      if (results.every(isSettledPropertyWrite)) {
+        cam.markRecordingModeChecked();
       }
     }
   });
@@ -464,20 +450,15 @@ function checkHardwareRecordingSettings(cam, props) {
  * @param {boolean} targetEnabled - Target rtspStream boolean value.
  */
 function enqueueRtspStreamPropertySync(cam, targetEnabled) {
-  const serial = cam.getSerial();
-  const token = {};
-  const epoch = cam.getPropertySyncEpoch();
-  rtspSyncInFlight.set(serial, token);
-  const verb = targetEnabled
-    ? 'enabling HomeBase RTSP stream (rtspStream=true)'
-    : 'disabling HomeBase RTSP stream (rtspStream=false)';
-  log.info(cam, verb + ' via eufy-security-ws');
-  void setCameraPropertyDetailed(cam, 'rtspStream', targetEnabled).then((res) => {
-    if (rtspSyncInFlight.get(serial) === token) {
-      rtspSyncInFlight.delete(serial);
-      if (isSettledPropertyWrite(res) && cam.getPropertySyncEpoch() === epoch) {
-        cam.setRtspPropertyChecked(true);
-      }
+  const rtspSyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.RTSP);
+  void runEpochGuardedSync(rtspSyncMap, cam, async (isCurrentEpoch) => {
+    const verb = targetEnabled
+      ? 'enabling HomeBase RTSP stream (rtspStream=true)'
+      : 'disabling HomeBase RTSP stream (rtspStream=false)';
+    log.info(cam, verb + ' via eufy-security-ws');
+    const res = await setCameraPropertyDetailed(cam, 'rtspStream', targetEnabled);
+    if (isSettledPropertyWrite(res) && isCurrentEpoch()) {
+      cam.setRtspPropertyChecked(true);
     }
   });
 }
@@ -497,7 +478,7 @@ function syncCameraRtspProperties(cam, rtspProps) {
       startRtspDecoder(cam);
     }
   }
-  if (rtspSyncInFlight.has(cam.getSerial())) {
+  if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.RTSP, cam.getSerial())) {
     return;
   }
   if (cam.shouldEnableRtspProperty(rtspStreamProp)) {
@@ -609,7 +590,7 @@ function applyDeviceProperties(cam, props, options) {
  * @returns {boolean}
  */
 function isOfflinePollRefreshDue(now) {
-  return lastPollRefreshAt === null ? true : now - lastPollRefreshAt >= OFFLINE_POLL_REFRESH_COOLDOWN_MS;
+  return eufySession.isOfflinePollRefreshDue(now, OFFLINE_POLL_REFRESH_COOLDOWN_MS);
 }
 
 /**
@@ -652,7 +633,7 @@ async function runTelemetryFetchPass(forceRefresh) {
   const shouldRefreshHomeBase = shouldPollRefreshHomeBase(eufyCams, forceRefresh, refreshNow);
   const onOnlineResume = getOnlineResumeCallback();
   if (shouldRefreshHomeBase) {
-    lastPollRefreshAt = refreshNow;
+    eufySession.markPollRefreshed(refreshNow);
     log.debug('bridge', 'polling HomeBase via driver.poll_refresh for fresh battery telemetry');
     const pollRes = await call({command: 'driver.poll_refresh'});
     if (!pollRes.success) {
@@ -698,63 +679,23 @@ async function runTelemetryFetchPass(forceRefresh) {
  * @returns {Promise<void>}
  */
 function fetchAllCameraTelemetry(forceRefresh = false) {
-  const wantForce = Boolean(forceRefresh);
-  if (telemetryFetchInFlight) {
-    if (wantForce && !activeFetchForced) {
-      pendingForcedFetch = true;
-    }
-    return telemetryFetchInFlight;
-  }
-  telemetryFetchInFlight = (async () => {
-    try {
-      let runForced = wantForce;
-      for (;;) {
-        activeFetchForced = runForced;
-        pendingForcedFetch = false;
-        await runTelemetryFetchPass(runForced);
-        if (!pendingForcedFetch || !isWsReady() || isShuttingDown()) {
-          break;
-        }
-        runForced = true;
-      }
-    } finally {
-      telemetryFetchInFlight = null;
-      activeFetchForced = false;
-      pendingForcedFetch = false;
-    }
-  })();
-  return telemetryFetchInFlight;
+  return eufySession.runCoalescedTelemetryFetch(forceRefresh, runTelemetryFetchPass);
 }
-
-/** @type {ReturnType<typeof setInterval>|null} */
-let telemetryPollTimer = null;
 
 /**
  * Stops the periodic background telemetry refresh timer when shutting down or resetting tests.
  */
 function stopTelemetryPoller() {
-  if (telemetryPollTimer) {
-    clearInterval(telemetryPollTimer);
-    telemetryPollTimer = null;
-  }
+  eufySession.stopTelemetryPoller();
 }
 
 /**
  * Starts the periodic background telemetry refresh timer if telemetry_poll_secs > 0.
  */
 function startTelemetryPoller() {
-  stopTelemetryPoller();
-  if (TELEMETRY_POLL_MS > 0) {
-    const runTelemetryRefresh = () => {
-      if (isWsReady() && !isShuttingDown()) {
-        void fetchAllCameraTelemetry(false);
-      }
-    };
-    telemetryPollTimer = setInterval(runTelemetryRefresh, TELEMETRY_POLL_MS);
-    if (telemetryPollTimer && typeof telemetryPollTimer.unref === 'function') {
-      telemetryPollTimer.unref();
-    }
-  }
+  eufySession.startTelemetryPoller(TELEMETRY_POLL_MS, () => {
+    void fetchAllCameraTelemetry(false);
+  });
 }
 
 /**
@@ -780,15 +721,10 @@ function extractRecognizedPerson(e, forwardEnabled = FORWARD_FACE_NAMES) {
   return cleaned;
 }
 
-registerEufySubsystems({
-  onFetchAllTelemetry: fetchAllCameraTelemetry,
-  onApplyDeviceProperties: applyDeviceProperties,
-  onResetPropertyChains: resetPropertySyncChains,
-});
-
 module.exports = {
   isTrackedPropertyEvent,
   resolvePropertyTriggerEvent,
+  runEpochGuardedSync,
   setCameraProperty,
   applyDeviceProperties,
   fetchAllCameraTelemetry,

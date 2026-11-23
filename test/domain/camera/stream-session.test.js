@@ -12,7 +12,8 @@ const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
 
-const {StreamSession} = require('../../../src/domain/camera/stream-session');
+const {StreamSession, SessionAttempt} = require('../../../src/domain/camera/stream-session');
+const {Camera} = require('../../../src/domain/camera');
 
 afterEach(() => {
   mock.timers.reset();
@@ -90,6 +91,39 @@ describe('StreamSession lifecycle and P2P/RTSP state', () => {
 
     s.end(6000, false);
     assert.equal(s.gotVideo, false, 'ending with hadVideo=false clears gotVideo');
+  });
+
+  it('captures frozen SessionAttempt tokens that invalidate on session end, mode change, or restart', () => {
+    // Verify: SessionAttempt exposes {id, mode, stationSerial, isCurrent()} and reflects live session currency.
+    const cam = new Camera({
+      serial: 'SN0000000802',
+      name: 'attempt_cam',
+      mode: 'rtsp',
+      station_serial: 'SN0000000800',
+    });
+    const idleAttempt = cam.captureSessionAttempt('rtsp');
+    assert.equal(idleAttempt instanceof SessionAttempt, true);
+    assert.equal(Object.isFrozen(idleAttempt), true);
+    assert.equal(idleAttempt.isCurrent(), false);
+
+    cam.beginSession('rtsp', 1000, true);
+    const rtspAttempt = cam.captureSessionAttempt('rtsp');
+    const wrongModeAttempt = cam.captureSessionAttempt('p2p');
+    const anyModeAttempt = cam.captureSessionAttempt();
+
+    assert.equal(rtspAttempt.id, cam.getSessionId());
+    assert.equal(rtspAttempt.mode, 'rtsp');
+    assert.equal(rtspAttempt.stationSerial, 'SN0000000800');
+    assert.equal(rtspAttempt.isCurrent(), true);
+    assert.equal(wrongModeAttempt.isCurrent(), false);
+    assert.equal(anyModeAttempt.isCurrent(), true);
+
+    cam.endSession(2000, {hadVideo: false, closedMode: 'rtsp'});
+    assert.equal(rtspAttempt.isCurrent(), false);
+    assert.equal(anyModeAttempt.isCurrent(), false);
+
+    cam.beginSession('rtsp', 3000, true);
+    assert.equal(rtspAttempt.isCurrent(), false);
   });
 
   it('tracks P2P start attempts, failed start backoff, and RTSP re-wake transitions', () => {

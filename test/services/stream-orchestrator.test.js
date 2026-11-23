@@ -27,6 +27,8 @@ const {syncFrigateMotionMasks, pollViewers} = require('../../src/services/frigat
 const {notifyHA} = require('../../src/services/ha-notifier');
 const {buildHealthPayload, canServeWakeRequest} = require('../../src/services/http-server');
 const {
+  OrchestratorContext,
+  resetOrchestratorContext,
   initOrchestrator,
   onEvent,
   stop,
@@ -39,6 +41,7 @@ const {
 installDefaultFetchStub();
 
 afterEach(() => {
+  resetOrchestratorContext();
   mock.timers.reset();
 });
 
@@ -49,6 +52,7 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
     async () => {
       // Verify: posts Home Assistant webhook payloads on event trigger and after Frigate event creation when
       // ha_webhook is configured.
+      assert.deepEqual(new OrchestratorContext().getCams(), []);
       const cam = new Camera({serial: 'T8214T2222222222', name: 'doorbell', title: 'Front Doorbell'});
       cam.setFrigateEventLabel('person');
       cam.setFrigateEventPerson('Alice');

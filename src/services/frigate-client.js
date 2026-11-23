@@ -258,7 +258,7 @@ function frigateEvent(cam, ev, personName = '') {
       break;
   }
   const waitId = cam.getFrigateEventWaitId();
-  const timer = setTimeout(async () => {
+  cam.scheduleFrigateEventDispatch(EVENT_DISPATCH_DELAY_MS, async () => {
     if (!cam.beginFrigateSnapshotWait(waitId)) {
       return;
     }
@@ -297,11 +297,7 @@ function frigateEvent(cam, ev, personName = '') {
     } catch (err) {
       log.error(cam, 'Frigate event review follow-up failed: ' + formatErrorMessage(err));
     }
-  }, EVENT_DISPATCH_DELAY_MS);
-  if (timer && typeof timer.unref === 'function') {
-    timer.unref();
-  }
-  cam.setFrigateEventTimer(timer);
+  });
 }
 
 /**

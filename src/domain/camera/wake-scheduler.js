@@ -10,6 +10,7 @@
 'use strict';
 
 const {DEFAULT_EVENT_PRIORITY} = require('../../config');
+const {ManagedTimer} = require('../timers');
 
 const DEFAULT_DEFERRED_INITIATOR = 'api-wake';
 
@@ -169,8 +170,8 @@ class WakeRequest {
  */
 class WakeScheduler {
   constructor() {
-    /** @type {ReturnType<typeof setTimeout>|null} Paced /api/wake timer. */
-    this.apiTimer = null;
+    /** @type {ManagedTimer} Paced /api/wake timer. */
+    this.apiTimer = new ManagedTimer();
     /** @type {{durationMs: number, reason: string, createEvent: boolean}|null} Options of the pending paced wake. */
     this.apiPendingOpts = null;
     /** Epoch ms at which the paced wake timer fires (0 when none is scheduled). */
@@ -185,7 +186,7 @@ class WakeScheduler {
    * @returns {boolean}
    */
   hasPendingApiTimer() {
-    return Boolean(this.apiTimer);
+    return this.apiTimer.isActive();
   }
 
   /**
@@ -201,10 +202,7 @@ class WakeScheduler {
    * Cancels the paced wake timer and forgets its options and schedule time.
    */
   clearApiTimer() {
-    if (this.apiTimer) {
-      clearTimeout(this.apiTimer);
-      this.apiTimer = null;
-    }
+    this.apiTimer.clear();
     this.apiPendingOpts = null;
     this.apiScheduledAt = 0;
   }
@@ -227,14 +225,11 @@ class WakeScheduler {
     this.clearApiTimer();
     this.apiPendingOpts = {durationMs, reason, createEvent};
     this.apiScheduledAt = now + delayMs;
-    this.apiTimer = setTimeout(() => {
+    this.apiTimer.after(delayMs, () => {
       const pending = this.apiPendingOpts || {durationMs, reason, createEvent};
       this.clearApiTimer();
       onFire(pending);
-    }, delayMs);
-    if (this.apiTimer && typeof this.apiTimer.unref === 'function') {
-      this.apiTimer.unref();
-    }
+    });
   }
 
   /**
