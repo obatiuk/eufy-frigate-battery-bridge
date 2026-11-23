@@ -682,6 +682,129 @@ class StatusCard {
   }
 
   /**
+   * Returns the resolved status card configuration ({ theme, position, sleepScreen }).
+   *
+   * @returns {{ theme: string, position: string, sleepScreen: string }}
+   */
+  getConfig() {
+    return this.config;
+  }
+
+  /**
+   * Returns the resolved sleep_screen mode ('snapshot', 'slate', or 'black').
+   *
+   * @returns {string}
+   */
+  getSleepScreen() {
+    return this.sleepScreen;
+  }
+
+  /**
+   * Formats the card theme and placement summary (for example 'glance@top-left').
+   *
+   * @param {string} [sep='@'] - Separator character.
+   * @returns {string}
+   */
+  formatPlacementSummary(sep = '@') {
+    return this.theme + sep + this.position;
+  }
+
+  /**
+   * Returns true when automatic Frigate motion/object mask synchronization is enabled.
+   *
+   * @returns {boolean}
+   */
+  hasAutoFrigateMask() {
+    return Boolean(this.autoFrigateMask);
+  }
+
+  /**
+   * Returns true once a non-empty Frigate mask polygon has been synced.
+   *
+   * @returns {boolean}
+   */
+  hasSyncedMaskPolygon() {
+    return Boolean(this.lastSyncedMaskPoly);
+  }
+
+  /**
+   * Returns true when poly matches the last synced Frigate mask polygon.
+   *
+   * @param {string} poly - Candidate normalized polygon string.
+   * @returns {boolean}
+   */
+  matchesSyncedMaskPolygon(poly) {
+    return this.lastSyncedMaskPoly === poly;
+  }
+
+  /**
+   * Returns true when live card rendering is temporarily suppressed for clean event snapshots.
+   *
+   * @returns {boolean}
+   */
+  isLiveCardSuppressed() {
+    return Boolean(this.suppressLiveCard);
+  }
+
+  /**
+   * Updates whether live card rendering is temporarily suppressed.
+   *
+   * @param {boolean} suppressed - Suppression flag.
+   */
+  setLiveCardSuppressed(suppressed) {
+    this.suppressLiveCard = Boolean(suppressed);
+  }
+
+  /**
+   * Clears live card suppression if active, returning true when cleared.
+   *
+   * @returns {boolean}
+   */
+  disableLiveCardSuppression() {
+    if (this.suppressLiveCard) {
+      this.suppressLiveCard = false;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Returns the pre-allocated YUV420p sleeping status card buffer.
+   *
+   * @returns {Uint8Array}
+   */
+  getAsleepBuffer() {
+    return this.asleep;
+  }
+
+  /**
+   * Returns the YUV420p waking status card buffer (allocating and rendering lazily on first read).
+   *
+   * @returns {Uint8Array}
+   */
+  getWakingBuffer() {
+    return this.waking;
+  }
+
+  /**
+   * Returns the YUV420p busy/waiting status card buffer (allocating and rendering lazily on first read).
+   *
+   * @returns {Uint8Array}
+   */
+  getBusyBuffer() {
+    return this.busy;
+  }
+
+  /**
+   * Returns the alternating two-slot live overlay scratch buffers (or null before first live overlay).
+   *
+   * @returns {Buffer[]|null}
+   */
+  getLiveOverlayBuffers() {
+    return this.liveOverlayBufs;
+  }
+
+  /**
    * Returns the waking status card frame buffer, allocating and rendering it on first access.
    *
    * @returns {Uint8Array}
@@ -872,8 +995,9 @@ class StatusCard {
    * @returns {CardBox|null}
    */
   getBounds(telemetry = null) {
-    if (telemetry && telemetry.config && telemetry.config !== this._telemetryConfig) {
-      return CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telemetry.config).build().maskBounds;
+    const telCfg = telemetry ? telemetry.getConfig() : null;
+    if (telCfg && telCfg !== this._telemetryConfig) {
+      return CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telCfg).build().maskBounds;
     }
     return this.layout.maskBounds;
   }

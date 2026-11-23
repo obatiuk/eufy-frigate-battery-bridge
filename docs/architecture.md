@@ -35,17 +35,22 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   ├── resolvers.js                    # Mode, timer, card, telemetry & Power Manager resolvers + ignored warnings
 │   │   └── builder.js                      # Fluent BridgeConfigBuilder producing deeply frozen config instances
 │   ├── domain/
-│   │   ├── camera.js                       # Camera entity composing StatusCard, Telemetry & stream collaborators
+│   │   ├── camera.js                       # Camera aggregate root composing StatusCard, Telemetry & coordinator
 │   │   ├── camera/
 │   │   │   ├── states.js                   # Session, Frigate event & decoder FSM enums and transition maps
+│   │   │   ├── camera-coordinator.js       # CameraCoordinator: cross-sub-model coordination & pure CQS queries
+│   │   │   ├── camera-summaries.js         # Pure /api/config, /api/status, /api/wake, card & FSM-log projections
 │   │   │   ├── debug-hud.js                # HudRowBuilder & DebugHudBuilder: 110-char diagnostic HUD rail & rows
+│   │   │   ├── frame-pipeline.js           # FramePipeline: encoder process, FPS pacing & pre-allocated YUV pools
+│   │   │   ├── idle-radio-guard.js         # IdleRadioGuard: post-sleep guard, idle RSSI drain & stuck spotlight
+│   │   │   ├── frigate-activity.js         # FrigateActivityTracker: hold-extension & early-sleep poll evaluation
 │   │   │   ├── viewer-set.js               # ViewerSet model: connected go2rtc consumers & who may wake the camera
 │   │   │   ├── hardware-trigger-ledger.js  # HardwareTriggerLedger: active Eufy trigger events, expiry & duplicates
 │   │   │   ├── frigate-event-filing.js     # FrigateEventFiling: queued/waiting/filed/cooldown Frigate event lifecycle
 │   │   │   ├── audio-queue.js              # AudioQueue: bounded PCM FIFO feeding the encoder without per-tick allocations
 │   │   │   ├── session-lifecycle.js        # SessionLifecycle: session state machine & post-session cooldown clock
 │   │   │   ├── offline-state.js            # OfflineState: offline encoder pause flag & snapshot seed window timer
-│   │   │   ├── wake-scheduler.js           # WakeRequest value object & WakeScheduler: paced api wake & deferred live wake
+│   │   │   ├── wake-scheduler.js           # WakeRequest, WakeScheduler & AT-* boundary option normalizers
 │   │   │   ├── stream-session.js           # StreamSession: session state, holds/caps, direct RTSP probes, watchdogs & decoder FSM
 │   │   │   └── backfill-state.js           # BackfillState: pending/queued/active BackfillJobs, clip queues & playback counters
 │   │   ├── status-card.js                  # StatusCard model & CardLayoutBuilder (layout, theme flags & Frigate mask)
@@ -97,7 +102,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     ├── scripts/                            # check-docs.test.js & check-docs-regression.test.js (docs budget, parity & release checks)
     ├── config/                             # config, env, resolvers & modules tests (mirrors src/config/*)
     ├── domain/                             # camera, status-card, station, telemetry, telemetry-visuals & backfill-job tests
-    │   └── camera/                         # debug-hud, viewer-set, trigger-ledger, frigate-event-filing, audio-queue & lifecycle tests
+    │   └── camera/                         # coordinator, summaries, frame-pipeline, frigate-activity, idle-radio-guard & FSM tests
     ├── overlay/                            # card-renderer & snapshot-cache tests (mirrors src/overlay/*)
     ├── media/                              # encoder & decoder tests (mirrors src/media/*)
     ├── services/                           # eufy-client, frigate-client, http-server, service-versions, orchestrator & wake tests
@@ -148,7 +153,8 @@ Data and dependencies flow top-down from the composition root (`src/app.js`) thr
   `IDLE | COOLDOWN -> WAKING_RTSP | WAKING_P2P -> STREAMING_LIVE (<-> WAKING_RTSP) -> COOLDOWN | IDLE` (plus direct
   wake aborts `WAKING_* -> IDLE` and `COOLDOWN -> IDLE`) for live sessions and
   `IDLE | COOLDOWN -> HANDSHAKING_BACKFILL -> PLAYING_BACKFILL (-> DRAINING_BACKFILL_TAIL) -> IDLE` for backfill clip
-  downloads, enforced by `canTransitionSession(fromState, toState)` in `cam.transitionTo(nextState, now, reason)`.
+  downloads, enforced by `canTransitionSession(fromState, toState)` in `SessionLifecycle.transitionTo(next, now,
+reason)`.
   Every log line for a stateful scope (an explicit `{name, state}` object, or a `Camera` or `BackfillJob` that hands the
   logger one through `getLogScope()`) across all severity levels (`DEBUG`, `INFO`, `WARN`, `ERROR`) prefixes the
   current uppercase state

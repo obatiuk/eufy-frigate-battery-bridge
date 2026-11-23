@@ -72,11 +72,11 @@ describe('Regression 27. MSE Live Keyframe Burst, Live Frame Drain Drift & High-
       const sid = burstCam.getSessionId();
 
       // Frame A and Frame B arrive 2ms apart -> A encodes immediately, B queues in liveFrames (length=1)
-      handleDecodedRtspFrame(burstCam, scratch, t0 + 100, sid);
+      handleDecodedRtspFrame(burstCam, scratch, {now: t0 + 100, sessionId: sid});
       scratch.fill(0x52);
-      handleDecodedRtspFrame(burstCam, scratch, t0 + 102, sid);
+      handleDecodedRtspFrame(burstCam, scratch, {now: t0 + 102, sessionId: sid});
       assert.deepEqual(encodedFirstBytes, [0x51]);
-      assert.equal(burstCam.getBufferedLiveFrameCount(), 1);
+      assert.equal(burstCam.toStatusSummary(t0 + 102).session.queued_live_frames, 1);
 
       // Steady 15 fps frames arrive every 66ms before setInterval(67ms) ticks -> each arrival
       // drains the due frame so queue stays at 1!
@@ -84,9 +84,9 @@ describe('Regression 27. MSE Live Keyframe Burst, Live Frame Drain Drift & High-
       for (let i = 0; i < 20; i++) {
         now += 66;
         scratch.fill(0x60 + i);
-        handleDecodedRtspFrame(burstCam, scratch, now, sid);
+        handleDecodedRtspFrame(burstCam, scratch, {now, sessionId: sid});
         assert.equal(
-          burstCam.getBufferedLiveFrameCount(),
+          burstCam.toStatusSummary(now).session.queued_live_frames,
           1,
           'Continuous 15 fps RTSP stream must drain due frame on decode instead of drifting ' +
             'up to MAX_LIVE_BURST_FRAMES (12)'

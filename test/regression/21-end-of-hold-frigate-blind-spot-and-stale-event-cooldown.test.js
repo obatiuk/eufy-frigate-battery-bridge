@@ -43,15 +43,15 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
       rtspCam.tryUpgradeOrQueueFrigateEvent('motion', '', t0 + 2000);
       rtspCam.beginFrigateSnapshotWait();
       rtspCam.completeFrigateEventFiling(t0 + 2000, 15);
-      assert.equal(rtspCam.getFrigateEventUntil(), t0 + 62000);
+      assert.equal(rtspCam.toStatusSummary(t0 + 2000).frigate_event.remaining_secs, 60);
       rtspCam.endSession(t0 + 60000, true, false, 'rtsp');
 
       // Session 2 starts 30s later (t2 = t0 + 90000) after Session 1's evUntil has elapsed.
       const t2 = t0 + 90000;
-      assert.equal(rtspCam.getFrigateEventState(t2), 'idle');
+      assert.equal(rtspCam.advanceFrigateEventCooldown(t2), 'idle');
       assert.equal(
-        rtspCam.getFrigateEventUntil(),
-        0,
+        rtspCam.toStatusSummary(t0 + 2000).frigate_event.remaining_secs,
+        null,
         'Advancing Frigate event state from COOLDOWN to IDLE must reset expired evUntil to 0'
       );
 
@@ -94,9 +94,8 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
 
       rtspCam.setExtendCheckInFlight(true);
       assert.equal(rtspCam.isExtendCheckInFlight(), true);
-      rtspCam.setLastExtendCheckAt(0);
       assert.deepEqual(
-        rtspCam.shouldPollFrigateForHoldOrBackfill(t2 + 60000, 12000, 5000, 4000),
+        rtspCam.shouldPollFrigateForHoldOrBackfill(t2 + 65000, 12000, 5000, 4000),
         {shouldPoll: false, needsTimeoutExtendCheck: false},
         'Overlapping Frigate extend checks must be suppressed while extendCheckInFlight is true'
       );
@@ -108,8 +107,8 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
       assert.deepEqual(expiryExt, {extended: true, extendMs: 30000, holdSecs: 30});
       assert.equal(rtspCam.getMotionUntil(), t2 + 90050);
       assert.equal(
-        rtspCam.getViewUntil(),
-        0,
+        rtspCam.hasPendingViewerWake(),
+        false,
         'Expiry-tick hold extension on a motion session must keep extending motionUntil rather than setting viewUntil'
       );
 
@@ -133,7 +132,7 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
         {extended: false, extendMs: 0, holdSecs: 54},
         'extendActiveHold must report extended=false and extendMs=0 when wantUntil already exceeds nextUntil'
       );
-      assert.equal(backfillCam.isRuntimeExtended(), false);
+      assert.equal(backfillCam.cancelBackfillIfLiveConfirmed(t0 + 6000, 60000), false);
       assert.equal(
         backfillCam.hasPendingBackfill(),
         true,
@@ -185,8 +184,9 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
       storageCam.setGotVideo(true);
       storageCam.setFirstVideoAt(t0 + 2000);
       storageCam.setLastVideoAt(t0 + 57000);
-      storageCam.setFrigateEventUntil(t0 + 60000);
-      storageCam.setStoredFrigateEventState('cooldown');
+      storageCam.tryUpgradeOrQueueFrigateEvent('motion', '', t0);
+      storageCam.beginFrigateSnapshotWait();
+      storageCam.completeFrigateEventFiling(t0, 15);
 
       garageCam.setMotionUntil(t0 + 60000);
       garageCam.setLastMotionAt(t0);
@@ -257,7 +257,9 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
       try {
         // 1. At t0 + 6000 (54s left on garageCam's 60s /api/wake hold, > 30s base hold), backfill object check polls
         //    Frigate: must confirm object detection without logging a bogus "+15s (holdExtendedTo=54s)" hold extension.
-        garageCam.setFrigateEventUntil(t0 + 12000);
+        garageCam.tryUpgradeOrQueueFrigateEvent('person', '', t0);
+        garageCam.beginFrigateSnapshotWait();
+        garageCam.completeFrigateEventFiling(t0, 15);
         runHousekeepingTick(t0 + 6000);
         await new Promise((r) => setImmediate(r));
         assert.equal(garageCam.getMotionUntil(), t0 + 60000);
@@ -271,7 +273,10 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
         runHousekeepingTick(t0 + 57000);
         await new Promise((r) => setImmediate(r));
         assert.equal(storageCam.isSessionActive(), true);
-        assert.equal(storageCam.getLastExtendCheckAt(), t0 + 57000);
+        assert.deepEqual(storageCam.shouldPollFrigateForHoldOrBackfill(t0 + 58000, 12000, 5000, 4000), {
+          shouldPoll: false,
+          needsTimeoutExtendCheck: false,
+        });
 
         // 3. Person enters storage_room at t0 + 58500 (1.5s before hold expiry).
         activeEventsByCam.storage_room = [
@@ -304,7 +309,11 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
           t0 + 90000,
           'storageCam motionUntil must extend by +30s to t0 + 90000'
         );
-        assert.equal(storageCam.getViewUntil(), 0, 'Expiry extension on motion session must not set viewUntil');
+        assert.equal(
+          storageCam.hasPendingViewerWake(),
+          false,
+          'Expiry extension on motion session must not set viewUntil'
+        );
 
         // 4. At t0 + 90000, person has left (Frigate idle); final expiry check resolves idle
         // and stops via bridge-timer.

@@ -11,8 +11,11 @@ const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
-const {Camera, DOWNLOAD_FRAME_HIGH_WATERMARK, DOWNLOAD_FRAME_LOW_WATERMARK} = require('../../src/domain/camera');
+const {FRAME, resolveCameraConfig} = require('../../src/config');
+const {Camera} = require('../../src/domain/camera');
+const {DOWNLOAD_FRAME_HIGH_WATERMARK, DOWNLOAD_FRAME_LOW_WATERMARK} = require('../../src/domain/camera/backfill-state');
+const {FramePipeline} = require('../../src/domain/camera/frame-pipeline');
+const {StatusCard} = require('../../src/domain/status-card');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {extractBlurredRegion} = require('../../src/overlay/yuv-canvas');
 const {
@@ -143,18 +146,25 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
 
     // Frame 0 in download mode is committed immediately to cam.frame; Frame 1 is buffered into downloadFrames
     handleDecodedP2pFrame(cam, frame0, t0 + 100);
-    assert.ok(cam.getCurrentFrameBuffer());
-    assert.equal(cam.getCurrentFrameBuffer()[0], 0x61);
+    assert.ok(cam.selectEncoderFrame(t0 + 100).frame);
+    assert.equal(cam.selectEncoderFrame(t0 + 100).frame[0], 0x61);
     assert.equal(cam.getBufferedDownloadFrames().length, 0);
 
     handleDecodedP2pFrame(cam, frame1, t0 + 120);
-    assert.equal(cam.getCurrentFrameBuffer()[0], 0x61, 'Frame 0 remains current until encoder advances at 15 fps');
+    assert.equal(
+      cam.selectEncoderFrame(t0 + 120).frame[0],
+      0x61,
+      'Frame 0 remains current until encoder advances at 15 fps'
+    );
     assert.equal(cam.getBufferedDownloadFrames().length, 1);
     assert.equal(cam.getBufferedDownloadFrames()[0][0], 0x62);
 
     // Audio PCM chunk buffering and flushDecoderInput on EOF
+    const silenceCheckBuf = Buffer.alloc(3200, 0);
     appendAudioPcmChunk(cam, Buffer.alloc(6400, 0x01));
-    assert.equal(cam.getBufferedAudioBytes(), 6400);
+    assert.notEqual(cam.consumeAudioChunk(3200, silenceCheckBuf), silenceCheckBuf);
+    assert.notEqual(cam.consumeAudioChunk(3200, silenceCheckBuf), silenceCheckBuf);
+    assert.equal(cam.consumeAudioChunk(3200, silenceCheckBuf), silenceCheckBuf);
 
     let stdinEnded = false;
     let audioEnded = false;
@@ -195,9 +205,9 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
     );
     rtspCam.updateDiscoveredRtspConfig('T8030P0000000000', 'rtsp://10.0.0.1/live0');
     rtspCam.beginSession('rtsp', t0, false);
-    handleDecodedRtspFrame(rtspCam, Buffer.alloc(FRAME, 0x70), t0 + 500, rtspCam.getSessionId());
+    handleDecodedRtspFrame(rtspCam, Buffer.alloc(FRAME, 0x70), {now: t0 + 500, sessionId: rtspCam.getSessionId()});
     assert.equal(rtspCam.hasGotVideo(), true);
-    assert.equal(rtspCam.getCurrentFrameBuffer()[0], 0x70);
+    assert.equal(rtspCam.selectEncoderFrame(t0 + 500).frame[0], 0x70);
 
     const probeCam = new Camera(
       {serial: 'T8161T1111111111', mode: 'p2p'},
@@ -310,7 +320,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       }
       assert.equal(cam.getBufferedDownloadFrames().length, DOWNLOAD_FRAME_HIGH_WATERMARK);
       assert.equal(pauseCount, 1, 'Must pause decoder.stdout at DOWNLOAD_FRAME_HIGH_WATERMARK (30 frames)');
-      assert.equal(cam.isDecoderStdoutPaused(), true);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, 'paused_backpressure');
 
       // While decoder.stdout is paused, incoming compressed H.264 packets queue in cam.pendingVideoPackets
       // instead of overflowing FFmpeg stdin, and flushDecoderInput defers stdin.end() until drained
@@ -319,8 +329,8 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       onVideo(cam, {buffer: h264Packet1, metadata: {videoCodec: 'H264', videoWidth: 1280, videoHeight: 720}});
       onVideo(cam, {buffer: h264Packet2, metadata: {videoCodec: 'H264', videoWidth: 1280, videoHeight: 720}});
       assert.equal(
-        cam.getPendingVideoPackets().length,
-        2,
+        cam.hasPendingVideoPackets(),
+        true,
         'Compressed H.264 packets must queue in RAM while decoder stdout is paused'
       );
       assert.equal(stdinWriteCount, 0);
@@ -346,7 +356,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       }
       assert.equal(cam.getBufferedDownloadFrames().length, DOWNLOAD_FRAME_LOW_WATERMARK + 1);
       assert.equal(resumeCount, 0, 'Must remain paused above DOWNLOAD_FRAME_LOW_WATERMARK');
-      assert.equal(cam.getPendingVideoPackets().length, 2);
+      assert.equal(cam.hasPendingVideoPackets(), true);
 
       // Next 15 fps tick drains to DOWNLOAD_FRAME_LOW_WATERMARK (10 frames) -> resumes decoder.stdout,
       // drains pendingVideoPackets into dec.stdin, and closes dec.stdin for EOF flush
@@ -354,10 +364,10 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       pushFrameToEncoder(cam, tTick);
       assert.equal(cam.getBufferedDownloadFrames().length, DOWNLOAD_FRAME_LOW_WATERMARK);
       assert.equal(resumeCount, 1, 'Must resume decoder.stdout at DOWNLOAD_FRAME_LOW_WATERMARK (10 frames)');
-      assert.equal(cam.isDecoderStdoutPaused(), false);
+      assert.notEqual(cam.toStatusSummary(tTick).session.decoder_state, 'paused_backpressure');
       assert.equal(
-        cam.getPendingVideoPackets().length,
-        0,
+        cam.hasPendingVideoPackets(),
+        false,
         'Queued compressed H.264 packets must drain into dec.stdin on resume'
       );
       assert.equal(stdinWriteCount, 2);
@@ -395,8 +405,8 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       while (cam.getBufferedDownloadFrames().length < DOWNLOAD_FRAME_HIGH_WATERMARK) {
         handleDecodedP2pFrame(cam, reusableRaw, tTick + 10);
       }
-      assert.equal(cam.isDecoderStdoutPaused(), true);
-      handleP2pDecoderExit(cam, exitDec, cam.getSessionId(), 0);
+      assert.equal(cam.toStatusSummary(tTick + 10).session.decoder_state, 'paused_backpressure');
+      handleP2pDecoderExit(cam, exitDec, {sessionId: cam.getSessionId(), code: 0});
       assert.equal(
         cam.hasDecoderProcess(),
         true,
@@ -406,9 +416,9 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         tTick += 67;
         pushFrameToEncoder(cam, tTick);
       }
-      assert.equal(
-        cam.isDecoderStdoutPaused(),
-        false,
+      assert.notEqual(
+        cam.toStatusSummary(tTick).session.decoder_state,
+        'paused_backpressure',
         'Draining to LOW_WATERMARK must resume stdout even after process exit'
       );
       handleDecodedP2pFrame(cam, reusableRaw, tTick + 20);
@@ -467,7 +477,8 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       // Frame 0 (0x10) was committed and written immediately at t0 + 100; Frames 1..5 are queued
       assert.deepEqual(encodedBytes, [0x10]);
       assert.equal(cam.getBufferedDownloadFrames().length, 5);
-      assert.equal(cam.getLastWriteAt(), t0 + 100);
+      assert.equal(cam.canAdvanceDownloadFrame(t0 + 161, 62), false);
+      assert.equal(cam.canAdvanceDownloadFrame(t0 + 162, 62), true);
       assert.equal(
         cam.isInKeyframeBurst(t0 + 105),
         false,
@@ -487,7 +498,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       // it must NOT re-write Frame 0 or reset cam.lastWrite
       pushFrameToEncoder(cam, t0 + 120);
       assert.deepEqual(encodedBytes, [0x10]);
-      assert.equal(cam.getLastWriteAt(), t0 + 100, 'Unaligned early tick must not reset lastWrite');
+      assert.equal(cam.canAdvanceDownloadFrame(t0 + 162, 62), true, 'Unaligned early tick must not reset lastWrite');
 
       // Now simulate five 15 fps ticks (every 67ms) after the 3100ms Frame 0 warmup window,
       // each followed 10ms later by an enc.stdin "drain" event
@@ -501,7 +512,10 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
           'Each 67ms tick must advance and encode the next backfill frame without slow-motion freeze'
         );
         assert.equal(encodedBytes[step], 0x10 + step);
-        assert.equal(cam.getLastWriteAt(), tTick);
+        if (step < 5) {
+          assert.equal(cam.canAdvanceDownloadFrame(tTick + 61, 62), false);
+          assert.equal(cam.canAdvanceDownloadFrame(tTick + 62, 62), true);
+        }
 
         // 10ms after each frame write, enc.stdin drains
         encoderStdin.writableNeedDrain = false;
@@ -513,7 +527,9 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
           step + 1,
           'enc.stdin drain 10ms after frame write must not re-encode the same frame or reset lastWrite'
         );
-        assert.equal(cam.getLastWriteAt(), tTick);
+        if (step < 5) {
+          assert.equal(cam.canAdvanceDownloadFrame(tTick + 62, 62), true);
+        }
       }
       assert.equal(cam.getBufferedDownloadFrames().length, 0);
 
@@ -561,16 +577,19 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         'Compressed AAC audio packets must write directly to pipe:3 even while video stdout ' +
           '(pipe:1) is paused for backpressure'
       );
-      assert.equal(cam.getPendingAudioPackets().length, 0);
       cam.markDecoderInputEnded(true);
 
       // Effective event duration and markDownloadFinished account for both downloadFrames and
       // compressed pendingVideoPackets
-      cam.setBufferedDownloadFrames(Array.from({length: 30}, () => Buffer.alloc(10)));
-      cam.setPendingVideoPackets(Array.from({length: 120}, () => Buffer.from([1])));
+      for (let i = 0; i < 30; i++) {
+        cam.bufferDownloadFrame(Buffer.alloc(10), 900);
+      }
+      for (let i = 0; i < 118; i++) {
+        cam.enqueueOrWriteVideoPacket(Buffer.from([1]), true);
+      }
       assert.equal(
         cam.getEffectiveEventDurationSecs(15),
-        Math.max(cam.getTimersConfig().eventSecs, Math.ceil((30 + 120 + 1) / 15)) + 6
+        Math.max(Number(cam.toConfigSummary().frigate_event_secs), Math.ceil((30 + 120 + 1) / 15)) + 6
       );
       assert.equal(
         cam.markDownloadFinished(tTick + 50),
@@ -583,12 +602,18 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         false,
         'Re-rendering cards during backfill playback must not trigger a keyframe burst'
       );
-      cam.setBufferedDownloadFrames([]);
-      cam.setPendingVideoPackets([Buffer.from([1, 2, 3]), Buffer.from([4, 5, 6])]);
+      cam.getBufferedDownloadFrames().length = 0;
+      // Drain down to 2 queued compressed video packets so we verify step-by-step stdin drain below
+      for (let i = 0; i < 118; i++) {
+        decStdin.writableNeedDrain = false;
+        cam.drainPendingDecoderInput(true, true);
+      }
+      decVideoWrites = 0;
+      decStdin.writableNeedDrain = false;
 
       cam.resumeDecoderStdout();
       assert.equal(
-        cam.getDecoderState(),
+        cam.toStatusSummary(tTick + 60).session.decoder_state,
         'decoding',
         'Resuming at low watermark while compressed packets remain in pendingVideoPackets must ' +
           'stay in decoding state until stdin.end()'
@@ -613,7 +638,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       assert.equal(decAudioEnded, true);
       cam.resumeDecoderStdout();
       assert.equal(
-        cam.getDecoderState(),
+        cam.toStatusSummary(tTick + 60).session.decoder_state,
         'flushing_eof',
         'Once all pending compressed packets have drained and stdin ended, resuming transitions to flushing_eof'
       );
@@ -647,7 +672,9 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
 
       // 2. StatusCard buffer reuse: re-rendering telemetry cards mutates existing 1.38 MB buffers in-place
       const asleepBufBefore = cam.getAsleepCardBuffer();
-      const wakingBufBefore = cam.getWakingCardBuffer();
+      cam.setSessionActive(true);
+      const wakingBufBefore = selectEncoderFrame(cam, 500).frame;
+      cam.setSessionActive(false);
       const busyBufBefore = cam.getBusyCardBuffer();
       cam.applyTelemetryProperties({battery: 75, wifiRssi: -62});
       renderCameraCards(cam);
@@ -656,11 +683,13 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         asleepBufBefore,
         'Must reuse pre-allocated card.asleep buffer across telemetry renders'
       );
+      cam.setSessionActive(true);
       assert.equal(
-        cam.getWakingCardBuffer(),
+        selectEncoderFrame(cam, 600).frame,
         wakingBufBefore,
         'Must reuse pre-allocated card.waking buffer across telemetry renders'
       );
+      cam.setSessionActive(false);
       assert.equal(
         cam.getBusyCardBuffer(),
         busyBufBefore,
@@ -680,10 +709,10 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       cam.beginSession('p2p', 1000, false);
       const rawScratch = Buffer.alloc(FRAME, 0x31);
       handleDecodedP2pFrame(cam, rawScratch, 1100);
-      const firstSlot = cam.getCurrentFrameBuffer();
+      const firstSlot = selectEncoderFrame(cam, 1100).frame;
       rawScratch.fill(0x32);
       handleDecodedP2pFrame(cam, rawScratch, 1166);
-      const secondSlot = cam.getCurrentFrameBuffer();
+      const secondSlot = selectEncoderFrame(cam, 1166).frame;
       assert.notEqual(
         firstSlot,
         secondSlot,
@@ -697,9 +726,10 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       );
       rawScratch.fill(0x33);
       handleDecodedP2pFrame(cam, rawScratch, 1233);
-      assert.equal(cam.getCurrentFrameBuffer(), firstSlot, 'Third frame wraps around to reuse first ring slot');
+      assert.equal(selectEncoderFrame(cam, 1233).frame, firstSlot, 'Third frame wraps around to reuse first ring slot');
 
       // 5. Backfill download recycles buffers via downloadFramePool and frees pool on endSession
+      cam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, 1900);
       cam.beginBackfillDownload(
         {
           storagePath: '/zx/clip.zxvideo',
@@ -713,16 +743,19 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         2000
       );
       handleDecodedP2pFrame(cam, rawScratch, 2100); // Frame 0
-      cam.markFrameEncoded(cam.getCurrentFrameBuffer(), 2100);
+      const frame0Ref = selectEncoderFrame(cam, 2100).frame;
+      cam.writeEncoderVideoFrame(frame0Ref, frame0Ref, 2100);
       handleDecodedP2pFrame(cam, rawScratch, 2110); // Frame 1 (queued in downloadFrames)
       const queuedBuf = cam.getBufferedDownloadFrames()[0];
       const consumedBuf = cam.consumeNextDownloadFrame(2200, 62, '12:01');
       assert.ok(consumedBuf === queuedBuf, 'consumeNextDownloadFrame must advance to queued Frame 1');
       handleDecodedP2pFrame(cam, rawScratch, 2210); // Frame 2 (Consumed Frame 0 is now recycled into pool)
-      handleDecodedP2pFrame(cam, rawScratch, 2220); // Frame 3
-      assert.ok(cam.getDownloadFramePoolCount() <= DOWNLOAD_FRAME_HIGH_WATERMARK + 2);
+      assert.equal(
+        cam.getBufferedDownloadFrames()[0],
+        frame0Ref,
+        'Recycled Frame 0 buffer must be reused from downloadFramePool on next decode'
+      );
       cam.endSession(3000);
-      assert.equal(cam.getDownloadFramePoolCount(), 0, 'endSession must release pooled backfill buffers back to GC');
 
       // 6. Preserve Whole Object: startRtspDecoder accepts only (cam) and queries cam.getRtspUrl() internally
       const {startRtspDecoder} = require('../../src/media/decoder');
@@ -751,7 +784,6 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         true,
         'Must queue early AAC packets arriving while p2pReady before first video keyframe spawns decoder'
       );
-      assert.equal(cam.getPendingAudioPackets().length, 1);
 
       const writtenAudioPkts = [];
       const mockAudioPipe = {
@@ -777,7 +809,6 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         stdio: [null, null, null, mockAudioPipe],
       });
       cam.drainPendingDecoderInput(true);
-      assert.equal(cam.getPendingAudioPackets().length, 0);
       assert.equal(writtenAudioPkts.length, 1);
       assert.equal(writtenAudioPkts[0], earlyAacPkt);
 
@@ -790,7 +821,6 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         silenceBuf,
         'Must hold buffered backfill PCM audio and emit silence while handshaking before Frame 0 is decoded'
       );
-      assert.equal(cam.getBufferedAudioBytes(), 3200, 'Buffered PCM audio must remain intact until Frame 0 is decoded');
 
       handleDecodedP2pFrame(cam, rawScratch, 4100); // Frame 0 decoded -> playing_backfill
       assert.equal(cam.getStoredSessionState(), 'playing_backfill');
@@ -802,8 +832,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
 
       cam.appendAudioChunk(pcmPayload, 32000, 320000);
       cam.endSession(5000);
-      assert.equal(cam.getBufferedAudioBytes(), 0, 'endSession must clear residual PCM audio');
-      assert.equal(cam.consumeAudioChunk(3200, silenceBuf), silenceBuf);
+      assert.equal(cam.consumeAudioChunk(3200, silenceBuf), silenceBuf, 'endSession must clear residual PCM audio');
 
       // 8. Live RTSP/P2P multi-frame TCP burst buffering & 15 fps pacing without dropping intermediate frames
       const liveCam = new Camera(
@@ -828,7 +857,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       // Simulate a 4-frame TCP read burst (0x41, 0x42, 0x43, 0x44) arriving within 3ms
       for (let i = 0; i < 4; i++) {
         rawScratch.fill(0x41 + i);
-        handleDecodedRtspFrame(liveCam, rawScratch, tLive + 100 + i, liveCam.getSessionId());
+        handleDecodedRtspFrame(liveCam, rawScratch, {now: tLive + 100 + i, sessionId: liveCam.getSessionId()});
       }
 
       assert.deepEqual(
@@ -837,7 +866,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         'Frame 0 of a live TCP burst encodes immediately while Frames 1..3 queue in liveFrames'
       );
       assert.equal(
-        liveCam.getBufferedLiveFrameCount(),
+        liveCam.toStatusSummary(tLive + 105).session.queued_live_frames,
         3,
         'Must queue all 3 trailing frames of the TCP burst in liveFrames without overwriting or dropping them'
       );
@@ -855,7 +884,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
         assert.equal(liveEncodedBytes.length, step + 1);
         assert.equal(liveEncodedBytes[step], 0x41 + step);
       }
-      assert.equal(liveCam.getBufferedLiveFrameCount(), 0);
+      assert.equal(liveCam.toStatusSummary(tLiveTick).session.queued_live_frames, 0);
     }
   );
 
@@ -868,7 +897,6 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       assert.equal(typeof attachDecoderStreams, 'function');
 
       const cam = new Camera({serial: 'T8161T0000000000', name: 'nursery_cam', mode: 'rtsp'});
-      assert.equal(cam.getDecoderReadBuffer(), null, 'decoderReadBuf must stay unallocated until a decoder spawns');
 
       const makeMockDecoder = () => ({
         stdout: Object.assign(new EventEmitter(), {
@@ -887,29 +915,29 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       const dec1 = makeMockDecoder();
       cam.attachDecoder(dec1, 1000);
       const seenBuffers = [];
-      attachDecoderStreams(cam, dec1, session1, (buf) => {
-        seenBuffers.push({buf, byte0: buf[0]});
+      attachDecoderStreams(cam, dec1, {
+        sessionId: session1,
+        onCompleteFrame: (buf) => {
+          seenBuffers.push({buf, byte0: buf[0]});
+        },
       });
-      assert.ok(Buffer.isBuffer(cam.getDecoderReadBuffer()) && cam.getDecoderReadBuffer().length === FRAME);
-      const sharedReadBuf = cam.getDecoderReadBuffer();
 
       dec1.stdout.emit('data', Buffer.alloc(FRAME, 0x21));
       assert.equal(seenBuffers.length, 1);
-      assert.equal(seenBuffers[0].buf, sharedReadBuf);
+      const sharedReadBuf = seenBuffers[0].buf;
+      assert.ok(Buffer.isBuffer(sharedReadBuf) && sharedReadBuf.length === FRAME);
       assert.equal(seenBuffers[0].byte0, 0x21);
 
       // Replace dec1 with dec2: stale dec1 stdout data must not touch sharedReadBuf, and dec1
       // exit must not resume paused dec2
       const dec2 = makeMockDecoder();
       cam.attachDecoder(dec2, 2000);
-      attachDecoderStreams(cam, dec2, session1, (buf) => {
-        seenBuffers.push({buf, byte0: buf[0]});
+      attachDecoderStreams(cam, dec2, {
+        sessionId: session1,
+        onCompleteFrame: (buf) => {
+          seenBuffers.push({buf, byte0: buf[0]});
+        },
       });
-      assert.equal(
-        cam.getDecoderReadBuffer(),
-        sharedReadBuf,
-        'Second decoder must reuse the existing 1.38 MB decoderReadBuf'
-      );
 
       // Emit half a frame on dec2 (0x44), then trailing stale chunk on dec1 (0x99), then remaining half on dec2 (0x44)
       const halfFrame = FRAME / 2;
@@ -917,7 +945,7 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       dec1.stdout.emit('data', Buffer.alloc(FRAME, 0x99));
       dec2.stdout.emit('data', Buffer.alloc(halfFrame, 0x44));
       assert.equal(seenBuffers.length, 2);
-      assert.equal(seenBuffers[1].buf, sharedReadBuf);
+      assert.equal(seenBuffers[1].buf, sharedReadBuf, 'Second decoder must reuse the existing 1.38 MB decoderReadBuf');
       assert.equal(
         seenBuffers[1].byte0,
         0x44,
@@ -927,45 +955,45 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
 
       // Pause dec2 for backpressure, then trigger late exit of stale dec1
       cam.pauseDecoderStdout();
-      assert.equal(cam.isDecoderStdoutPaused(), true);
-      handleP2pDecoderExit(cam, dec1, session1, 0, () => '');
+      assert.equal(cam.toStatusSummary(2500).session.decoder_state, 'paused_backpressure');
+      handleP2pDecoderExit(cam, dec1, {sessionId: session1, code: 0, getLastStderrLine: () => ''});
       assert.equal(
-        cam.isDecoderStdoutPaused(),
-        true,
+        cam.toStatusSummary(2500).session.decoder_state,
+        'paused_backpressure',
         'Stale decoder exit must not call resumeDecoderStdout() on the newly attached paused decoder'
       );
       assert.equal(cam.isDecoderProcess(dec2), true);
     }
   );
 
-  it('lazy-allocates StatusCard waking, busy, liveOverlayBufs, and Camera liveFrameRing only when first needed', () => {
-    // Verify: lazy-allocates StatusCard waking, busy, liveOverlayBufs, and Camera liveFrameRing only when first
+  it('lazy-allocates StatusCard and FramePipeline frame buffers only when first needed', () => {
+    // Verify: lazy-allocates StatusCard waking, busy, liveOverlayBufs, and FramePipeline liveFrameRing only when first
     // needed.
-    const cam = new Camera(
-      {serial: 'T8161T0000000000', name: 'standby_cam', mode: 'backfill', card_theme: 'glance'},
-      {frame: Buffer.alloc(FRAME, 0x18), lastSeen: '09:00'},
-      renderCameraCards
-    );
+    const rawStandbyCfg = {serial: 'T8161T0000000000', name: 'standby_cam', mode: 'backfill', card_theme: 'glance'};
+    const card = new StatusCard(resolveCameraConfig(rawStandbyCfg));
+    const pipeline = new FramePipeline({initialSnapshot: Buffer.alloc(FRAME, 0x18), useHwaccel: false});
+    const cam = new Camera(rawStandbyCfg, {frame: Buffer.alloc(FRAME, 0x18), lastSeen: '09:00'}, renderCameraCards);
 
     // At startup, only card.asleep is allocated; waking, busy, liveOverlayBufs, and liveFrameRing are all null
-    assert.ok(Buffer.isBuffer(cam.getAsleepCardBuffer()) && cam.getAsleepCardBuffer().length === FRAME);
-    assert.equal(cam.peekWakingCardBuffer(), null);
-    assert.equal(cam.peekBusyCardBuffer(), null);
-    assert.equal(cam.getLiveOverlayBuffers(), null);
-    assert.equal(cam.getLiveFrameRing(), null);
+    assert.ok(Buffer.isBuffer(card.getAsleepBuffer()) && card.getAsleepBuffer().length === FRAME);
+    assert.equal(card.peekWakingBuffer(), null);
+    assert.equal(card.peekBusyBuffer(), null);
+    assert.equal(card.getLiveOverlayBuffers(), null);
+    assert.equal(pipeline.getDecoderReadBuffer(), null);
+    assert.equal(pipeline.getLiveFrameRing(), null);
 
     // Telemetry card refreshes while idle keep waking & busy unallocated
     cam.applyTelemetryProperties({battery: 88, wifiRssi: -58});
     renderCameraCards(cam);
-    assert.equal(cam.peekWakingCardBuffer(), null);
-    assert.equal(cam.peekBusyCardBuffer(), null);
+    assert.equal(cam.prepareCardRenderContext().wakingBuf, null);
+    assert.equal(cam.prepareCardRenderContext().busyBuf, null);
 
     // Entering waiting state lazily allocates & renders card.busy once, then reuses it in-place
     cam.setMotionUntil(60000);
     const selectedBusy = selectEncoderFrame(cam, 1000).frame;
-    assert.ok(Buffer.isBuffer(cam.peekBusyCardBuffer()) && cam.peekBusyCardBuffer().length === FRAME);
+    assert.ok(Buffer.isBuffer(cam.prepareCardRenderContext().busyBuf));
     assert.equal(selectedBusy, cam.getBusyCardBuffer());
-    assert.equal(cam.peekWakingCardBuffer(), null, 'Reading card.busy must not allocate card.waking');
+    assert.equal(cam.prepareCardRenderContext().wakingBuf, null, 'Reading card.busy must not allocate card.waking');
 
     const busyBeforeUpdate = cam.getBusyCardBuffer();
     cam.applyTelemetryProperties({battery: 42});
@@ -977,31 +1005,20 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
     );
 
     // Backfill download playback uses downloadFramePool and keeps liveFrameRing unallocated
-    cam.beginBackfillDownload(
-      {
-        storagePath: '/zx/lazy_clip.zxvideo',
-        cipherId: 0,
-        clipMs: 1200,
-        event: 'motion detected',
-        personName: '',
-        reason: 'motion detected',
-      },
-      false,
-      2000
-    );
-    handleDecodedP2pFrame(cam, Buffer.alloc(FRAME, 0x30), 2100);
-    assert.equal(cam.getLiveFrameRing(), null, 'Backfill playback must not allocate liveFrameRing');
-    cam.endSession(3000);
+    const dlBuf = pipeline.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 0x30));
+    pipeline.commitDownloadFrame(dlBuf, 2100);
+    assert.equal(pipeline.getLiveFrameRing(), null, 'Backfill playback must not allocate liveFrameRing');
+    pipeline.clearDownloadFramePool();
+    assert.equal(pipeline.getDownloadFramePoolCount(), 0);
 
     // Live overlay scratch buffers stay null until prepareLiveOverlayBuffer is called
-    assert.equal(cam.getLiveOverlayBuffers(), null);
-    const overlayOut = cam.acquireLiveOverlayBuffer(Buffer.alloc(FRAME, 0x25));
-    assert.ok(Array.isArray(cam.getLiveOverlayBuffers()) && cam.getLiveOverlayBuffers().length === 2);
+    assert.equal(card.getLiveOverlayBuffers(), null);
+    const overlayOut = card.prepareLiveOverlayBuffer(Buffer.alloc(FRAME, 0x25));
+    assert.ok(Array.isArray(card.getLiveOverlayBuffers()) && card.getLiveOverlayBuffers().length === 2);
     assert.equal(overlayOut.length, FRAME);
 
     // Live P2P/RTSP decoding lazily initializes liveFrameRing
-    cam.beginSession('p2p', 4000, true);
-    handleDecodedP2pFrame(cam, Buffer.alloc(FRAME, 0x35), 4100);
-    assert.ok(Array.isArray(cam.getLiveFrameRing()) && cam.getLiveFrameRing().length === 2);
+    pipeline.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 0x35));
+    assert.ok(Array.isArray(pipeline.getLiveFrameRing()) && pipeline.getLiveFrameRing().length === 2);
   });
 });

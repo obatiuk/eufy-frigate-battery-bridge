@@ -71,7 +71,7 @@ describe('Regression 16. `"backfill"` Mode `/api/wake` With No Eufy Clip, Viewer
 
       const t0 = Date.now();
       bfCam.queueEventBackfill(t0, 'person detected', '', 'person detected', 200, true);
-      assert.equal(bfCam.isWaitingForBackfill(t0), true);
+      assert.equal(bfCam.isWaitingForSlotOrBackfill(t0), true);
       assert.equal(bfCam.isViewerBlockedByBackfill(), true);
       const activeBfWake = wakeCameraExternal(bfCam, {durationMs: 25000, reason: 'garage sensor', createEvent: false});
       assert.equal(activeBfWake.status, 'backfill');

@@ -20,12 +20,40 @@ const CAMERA_FILE = path.join(ROOT, 'src', 'domain', 'camera.js');
 const RETIRED_INTERNALS_HELPER = path.join(__dirname, 'helpers', 'camera-internals.js');
 const RETIRED_INTERNALS_TEST = path.join(__dirname, 'camera-internals.test.js');
 const MAX_LISTED_VIOLATIONS = 25;
+const LOCKED_ACCEPTANCE_RE = /^test[\\/]acceptance[\\/]AT-\d+\.test\.js$/;
+const CAMERA_SUBMODEL_PROPS = new Set([
+  'card',
+  'telemetry',
+  'radioGuard',
+  'backfill',
+  'hardwareTriggers',
+  'sessionLifecycle',
+  'session',
+  'frigateActivity',
+  'wake',
+  'eventFiling',
+  'offline',
+  'frames',
+  'audioQueue',
+  'viewerSet',
+  'coordinator',
+  'triggers',
+]);
 
 /** @type {ReadonlyArray<{ className: string, ownerRel: string }>} */
 const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
   {className: 'Station', ownerRel: 'src/domain/station.js'},
   {className: 'BackfillJob', ownerRel: 'src/domain/backfill-job.js'},
+  {className: 'Telemetry', ownerRel: 'src/domain/telemetry.js'},
+  {className: 'StatusCard', ownerRel: 'src/domain/status-card.js'},
+  {className: 'CameraCoordinator', ownerRel: 'src/domain/camera/camera-coordinator.js'},
   {className: 'SessionLifecycle', ownerRel: 'src/domain/camera/session-lifecycle.js'},
+  {className: 'StreamSession', ownerRel: 'src/domain/camera/stream-session.js'},
+  {className: 'BackfillState', ownerRel: 'src/domain/camera/backfill-state.js'},
+  {className: 'FrigateEventFiling', ownerRel: 'src/domain/camera/frigate-event-filing.js'},
+  {className: 'FramePipeline', ownerRel: 'src/domain/camera/frame-pipeline.js'},
+  {className: 'IdleRadioGuard', ownerRel: 'src/domain/camera/idle-radio-guard.js'},
+  {className: 'FrigateActivityTracker', ownerRel: 'src/domain/camera/frigate-activity.js'},
   {className: 'AudioQueue', ownerRel: 'src/domain/camera/audio-queue.js'},
   {className: 'HardwareTriggerLedger', ownerRel: 'src/domain/camera/hardware-trigger-ledger.js'},
   {className: 'ViewerSet', ownerRel: 'src/domain/camera/viewer-set.js'},
@@ -178,8 +206,7 @@ describe('Camera Coupling Guard', () => {
   });
 
   it('keeps production code from accessing encapsulated domain model fields outside their owning files', (t) => {
-    // Verify: Station, BackfillJob, SessionLifecycle, ViewerSet, HardwareTriggerLedger, AudioQueue, WakeScheduler,
-    // OfflineState, BridgeConfigBuilder, and FfmpegArgsBuilder hide internal fields behind methods across src/.
+    // Verify: all composed domain models in ENCAPSULATED_DOMAIN_MODELS hide internal fields behind methods across src/.
     if (!ts) {
       t.skip('typescript is not installed');
       return;
@@ -282,5 +309,81 @@ describe('Camera Coupling Guard', () => {
       });
     }
     assert.deepEqual(deadMethods, [], 'Unused class methods found: ' + deadMethods.join(', '));
+  });
+
+  it('keeps Camera free of unlocked-test-only pass-through wrappers', (t) => {
+    // Verify: every Camera method is called by production code in src/ or by a locked AT-01..AT-19 acceptance test,
+    // preventing test-only raw field pass-through getters/setters from accumulating on Camera.
+    if (!ts) {
+      t.skip('typescript is not installed');
+      return;
+    }
+    const allSrcFiles = listJsFiles(path.join(ROOT, 'src'));
+    const lockedTestFiles = testFiles.filter((f) => LOCKED_ACCEPTANCE_RE.test(path.relative(ROOT, f)));
+    const program = ts.createProgram([...allSrcFiles, ...lockedTestFiles], {
+      allowJs: true,
+      checkJs: false,
+      noEmit: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      moduleResolution: ts.ModuleResolutionKind.Node10,
+      baseUrl: ROOT,
+      paths: {'*': ['./.venv/node_modules/*', './.venv/node_modules/@types/*']},
+      typeRoots: [path.join(ROOT, '.venv/node_modules/@types')],
+      types: ['node'],
+      skipLibCheck: true,
+      strict: false,
+    });
+    const checker = program.getTypeChecker();
+    const nonCamModelNames = new Set(ENCAPSULATED_DOMAIN_MODELS.map((m) => m.className));
+    const camSource = program.getSourceFile(CAMERA_FILE);
+    /** @type {Array<{ name: string, line: number }>} */
+    const camMethods = [];
+    ts.forEachChild(camSource, function findCam(node) {
+      if (ts.isClassDeclaration(node) && node.name && node.name.text === 'Camera') {
+        for (const member of node.members) {
+          if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
+            const line = camSource.getLineAndCharacterOfPosition(member.getStart(camSource)).line + 1;
+            camMethods.push({name: member.name.text, line});
+          }
+        }
+      }
+      ts.forEachChild(node, findCam);
+    });
+    const methodSet = new Set(camMethods.map((m) => m.name));
+    const calledByProdOrAt = new Set();
+
+    for (const file of [...allSrcFiles, ...lockedTestFiles]) {
+      const sf = program.getSourceFile(file);
+      const isCameraFile = file === CAMERA_FILE;
+      ts.forEachChild(sf, function walk(node) {
+        if (ts.isPropertyAccessExpression(node) && methodSet.has(node.name.text)) {
+          if (isCameraFile) {
+            const expr = node.expression;
+            const isSubModel = ts.isPropertyAccessExpression(expr) && CAMERA_SUBMODEL_PROPS.has(expr.name.text);
+            if (!isSubModel) {
+              calledByProdOrAt.add(node.name.text);
+            }
+          } else {
+            const receiverType = checker.getTypeAtLocation(node.expression);
+            const sym = receiverType && receiverType.getSymbol && receiverType.getSymbol();
+            const symName = sym ? sym.getName() : '';
+            if (!nonCamModelNames.has(symName)) {
+              calledByProdOrAt.add(node.name.text);
+            }
+          }
+        }
+        ts.forEachChild(node, walk);
+      });
+    }
+
+    const unlockedOnly = camMethods
+      .filter((m) => !calledByProdOrAt.has(m.name))
+      .map((m) => 'src/domain/camera.js:' + m.line + ' Camera.' + m.name);
+    assert.deepEqual(
+      unlockedOnly.slice(0, MAX_LISTED_VIOLATIONS),
+      [],
+      unlockedOnly.length + ' unlocked-test-only Camera wrapper(s) found'
+    );
   });
 });

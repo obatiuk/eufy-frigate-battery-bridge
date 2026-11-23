@@ -1,7 +1,8 @@
 # Media pipeline: FFmpeg encoders, decoders, hardware acceleration, and buffers
 
 Read when: changing `src/media/encoder.js`, `src/media/decoder.js`, `src/media/ffmpeg-args.js`,
-`src/domain/camera/audio-queue.js`, `src/overlay/snapshot-cache.js`, or hot-path frame/audio buffers.
+`src/domain/camera/frame-pipeline.js`, `src/domain/camera/audio-queue.js`, `src/overlay/snapshot-cache.js`, or hot-path
+frame/audio buffers.
 Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecycle.md),
 [status-card-and-hud.md](status-card-and-hud.md), [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-05`, `AT-06`, `AT-07`, `AT-08`,
 `AT-14`, `AT-16`, `AT-18`).
@@ -107,12 +108,12 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
   pre-allocates `asleep` (`1.38 MB` `FRAME` `YUV420p` at `1280x720`) at construction, lazy-allocates `waking`, `busy`,
   and the 2-slot `liveOverlayBufs` ring on first use, and mutates them in place on card redraws; `yuv-canvas.js` reuses
   module-level `blurScratch`, `regionScratch`, and `bgCanvasScratch` planes.
-- **Decoder & Playback Frame Pools (`src/domain/camera/stream-session.js`, `backfill-state.js`):**
-  `attachDecoderStreams()` chunks `pipe:1` reads into one reusable `1.38 MB` `cam.decoderReadBuf` per camera; live
-  frames alternate across a 2-slot `cam.liveFrameRing`, Wi-Fi/TCP decode bursts queue up to `12` frames in
-  `cam.liveFrames`, and `.zxvideo` downloads (up to `120s` / `MAX_DOWNLOAD_BUFFER_SECS`) recycle buffers through a
-  bounded `cam.downloadFramePool` (capped at `32` reusable buffers) so steady-state streaming performs zero `1.38 MB`
-  heap allocations.
+- **Decoder & Playback Frame Pools (`src/domain/camera/frame-pipeline.js`, `backfill-state.js`):**
+  `attachDecoderStreams()` chunks `pipe:1` reads into one reusable `1.38 MB` `decoderReadBuf` per camera inside
+  `FramePipeline`; live frames alternate across a 2-slot `liveFrameRing`, Wi-Fi/TCP decode bursts queue up to `12`
+  frames in `liveFrames`, and `.zxvideo` downloads (up to `120s` / `MAX_DOWNLOAD_BUFFER_SECS`) recycle buffers through a
+  bounded `downloadFramePool` (capped at `32` reusable buffers) so steady-state streaming performs zero `1.38 MB` heap
+  allocations.
 - **O(1) PCM `AudioQueue` (`src/domain/camera/audio-queue.js`):** Caps queued PCM at `1s` for live streams (`120s`
   during backfill downloads), slices exact `AUDIO_CHUNK` subarrays from the head chunk without `Buffer.concat`, and
   copies into a single reusable `outBuf` only when a `100ms` tick straddles two chunks (returning `SILENCE` while muted

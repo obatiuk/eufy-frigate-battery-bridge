@@ -89,7 +89,10 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
         // whereas > 15s without frames triggers a drop.
         const tLive = t0 + 20_000;
         kidsCam.beginRtspDirectProbeSession(tLive);
-        handleDecodedRtspFrame(kidsCam, Buffer.alloc(frameBytes, 0x42), tLive + 500, kidsCam.getSessionId());
+        handleDecodedRtspFrame(kidsCam, Buffer.alloc(frameBytes, 0x42), {
+          now: tLive + 500,
+          sessionId: kidsCam.getSessionId(),
+        });
         assert.equal(kidsCam.getStoredSessionState(), 'streaming_live');
         assert.equal(
           kidsCam.evaluateRtspHealth(tLive + 11_500).action,
@@ -236,7 +239,7 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
           const target = handleSigUsr2SyntheticEventTest([kidsCam, eufyStorageCam]);
           assert.equal(target, eufyStorageCam, 'SIGUSR2 must select the first non-direct Eufy camera');
         } finally {
-          eufyStorageCam.abortPendingFrigateEvent('test cleanup');
+          eufyStorageCam.endSession(Date.now(), {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
           global.fetch = origFetchSig;
         }
       } finally {

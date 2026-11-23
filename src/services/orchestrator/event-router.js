@@ -134,11 +134,16 @@ function handleLivestreamStoppedEvent(cam) {
   const outcome = cam.evaluateExternalLivestreamStop(now, MIN_CLEAN_EVENT_VIDEO_MS);
   if (outcome.action === 'inactive') {
     if (cam.hasPendingBackfill()) {
-      cam.recordMotionCleared(now, EUFY_CLEARED_SETTLE_MS, MIN_EVENT_VIDEO_DURATION_MS, 'livestream started');
+      cam.recordMotionCleared(now, {
+        settleMs: EUFY_CLEARED_SETTLE_MS,
+        minVideoMs: MIN_EVENT_VIDEO_DURATION_MS,
+        eventName: 'livestream started',
+      });
     }
     log.debug(cam, 'eufy confirmed livestream stopped (initiator=bridge/eufy)');
     return;
   }
+  cam.commitExternalLivestreamStop(outcome.action);
   stopDecoder(cam);
 
   switch (outcome.action) {
@@ -174,11 +179,15 @@ function handleLivestreamStoppedEvent(cam) {
 function handleTriggerEvent(cam, e) {
   const now = Date.now();
   const personName = extractRecognizedPerson(e);
-  if (cam.isDuplicateTriggerEvent(e.event, e.state !== false, personName, now)) {
+  if (cam.isDuplicateTriggerEvent(e.event, e.state !== false, {personName, now})) {
     return;
   }
   if (e.state === false) {
-    const shortenedSecs = cam.recordMotionCleared(now, EUFY_CLEARED_SETTLE_MS, MIN_EVENT_VIDEO_DURATION_MS, e.event);
+    const shortenedSecs = cam.recordMotionCleared(now, {
+      settleMs: EUFY_CLEARED_SETTLE_MS,
+      minVideoMs: MIN_EVENT_VIDEO_DURATION_MS,
+      eventName: e.event,
+    });
     if (shortenedSecs !== null) {
       log.info(
         cam,
@@ -200,7 +209,13 @@ function handleTriggerEvent(cam, e) {
     cam.prepareForMotionTrigger();
     const triggerDesc = personName ? e.event + ' (' + personName + ')' : e.event;
     const evPrio = getEventPriority(e.event);
-    cam.queueEventBackfill(now, e.event, personName, triggerDesc, evPrio, true);
+    cam.queueEventBackfill(now, {
+      eventName: e.event,
+      personName,
+      reason: triggerDesc,
+      evPriority: evPrio,
+      recordingActive: true,
+    });
     if (cam.shouldBackfillOnlyOnEvent()) {
       pushFrameToEncoder(cam, now);
       log.info(
@@ -333,13 +348,18 @@ function forceStopWedgedP2pRadio(cam) {
     'detected wedged-awake P2P radio while idle (rapid wifiRssi updates while asleep) - ' +
       'forcing P2P stop to restore deep sleep'
   );
-  if (cam.shouldTurnOffStuckIdleLight(Date.now())) {
+  if (cam.canTurnOffStuckIdleLight(Date.now())) {
+    cam.setTurningOffStuckLight(true);
     log.warn(cam, 'turning off stuck spotlight during idle wifiRssi drain (light=false) to restore deep sleep');
-    void setCameraProperty(cam, 'light', false).then((ok) => {
-      if (!ok) {
-        cam.restoreSpotlightOnFailedTurnOff();
-      }
-    });
+    void setCameraProperty(cam, 'light', false)
+      .then((ok) => {
+        if (ok) {
+          cam.confirmStuckSpotlightTurnedOff();
+        }
+      })
+      .finally(() => {
+        cam.setTurningOffStuckLight(false);
+      });
   }
   cam.markP2pStopInFlight();
   setStationTransition(
@@ -373,7 +393,13 @@ function handleNonLiveRtspStreamStarted(cam, now) {
   }
   const extPrio = getEventPriority(DEFAULT_EXTERNAL_WAKE_EVENT);
   if (cam.shouldBackfillOnlyOnEvent() || cam.isBackfillPlayback()) {
-    cam.queueEventBackfill(now, 'rtsp livestream started', '', 'rtsp livestream started', extPrio, true);
+    cam.queueEventBackfill(now, {
+      eventName: 'rtsp livestream started',
+      personName: '',
+      reason: 'rtsp livestream started',
+      evPriority: extPrio,
+      recordingActive: true,
+    });
     if (!cam.isSessionActive()) {
       pushFrameToEncoder(cam, now);
     } else {
@@ -467,8 +493,10 @@ function handleLivestreamVideoData(cam, e) {
     if (cam.isStoppingP2p()) {
       return;
     }
-    const {shouldStop, sleptAgo} = cam.shouldStopUnsolicitedVideo(Date.now(), UNSOLICITED_VIDEO_STOP_DELAY_MS);
+    const now = Date.now();
+    const {shouldStop, sleptAgo} = cam.shouldStopUnsolicitedVideo(now, UNSOLICITED_VIDEO_STOP_DELAY_MS);
     if (shouldStop) {
+      cam.markUnsolicitedVideoStopped(now);
       log.warn(
         cam,
         'received video while inactive, forcing stop of late stream ' +
@@ -550,6 +578,9 @@ function handleRtspLivestreamStarted(cam) {
     return;
   }
   const {shouldStopRtsp, shouldDisableRtspProp, shouldRestartP2p} = cam.evaluateUnexpectedRtspStart();
+  if (shouldStopRtsp) {
+    cam.markUnexpectedRtspStarted();
+  }
   if (shouldDisableRtspProp) {
     log.warn(
       cam,
@@ -577,7 +608,11 @@ function handleRtspLivestreamStopped(cam) {
   if (cam.isCurrentSession(sessionId, STREAM_MODES.RTSP)) {
     handleRtspStreamDropped(cam, 0, 'rtsp livestream stopped event');
   } else if (!cam.isActiveLiveSession() && cam.hasPendingBackfill()) {
-    cam.recordMotionCleared(Date.now(), EUFY_CLEARED_SETTLE_MS, MIN_EVENT_VIDEO_DURATION_MS, 'rtsp livestream started');
+    cam.recordMotionCleared(Date.now(), {
+      settleMs: EUFY_CLEARED_SETTLE_MS,
+      minVideoMs: MIN_EVENT_VIDEO_DURATION_MS,
+      eventName: 'rtsp livestream started',
+    });
   }
 }
 
@@ -600,14 +635,13 @@ function handleLivestreamStarted(cam) {
       return;
     }
     if (cam.shouldBackfillOnlyOnEvent()) {
-      cam.queueEventBackfill(
-        now,
-        'livestream started',
-        '',
-        'livestream started',
-        getEventPriority(DEFAULT_EXTERNAL_WAKE_EVENT),
-        true
-      );
+      cam.queueEventBackfill(now, {
+        eventName: 'livestream started',
+        personName: '',
+        reason: 'livestream started',
+        evPriority: getEventPriority(DEFAULT_EXTERNAL_WAKE_EVENT),
+        recordingActive: true,
+      });
       pushFrameToEncoder(cam, now);
       log.debug(cam, 'livestream started while idle in backfill mode, queued/extended BackfillJob');
       return;

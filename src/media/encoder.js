@@ -27,7 +27,7 @@ const {
   ACTIVE_HWACCEL,
   HWACCEL_DEVICE,
 } = require('../config');
-const {log, formatLocalHm, formatErrorMessage} = require('../logger');
+const {log, formatErrorMessage} = require('../logger');
 const {renderLiveFrameWithCard} = require('../overlay/card-renderer');
 const {FfmpegArgsBuilder} = require('./ffmpeg-args');
 
@@ -45,6 +45,23 @@ const ENCODER_MAX_RESTART_DELAY_MS = 30000;
 const OFFLINE_SNAPSHOT_SEED_MS = 6000;
 const OFFLINE_SNAPSHOT_MAX_WAIT_MS = 30000;
 const MS_PER_SECOND = 1000;
+const WRITE_STATE_COMBINATIONS = 8;
+const WRITE_LIVE_BIT = 4;
+const WRITE_CHANGED_BIT = 2;
+const WRITE_BURST_BIT = 1;
+const WRITE_OPTS_BY_MASK = Object.freeze(
+  Array.from({length: WRITE_STATE_COMBINATIONS}, (_, mask) =>
+    Object.freeze({
+      isLive: Boolean(mask & WRITE_LIVE_BIT),
+      stateChanged: Boolean(mask & WRITE_CHANGED_BIT),
+      inBurst: Boolean(mask & WRITE_BURST_BIT),
+      liveFps: LIVE_FPS,
+      idleFps: IDLE_FPS,
+      downloadPaceLeadMs: DOWNLOAD_PACE_LEAD_MS,
+      liveHeartbeatWriteMs: LIVE_HEARTBEAT_WRITE_MS,
+    })
+  )
+);
 const HWACCEL_FAILURE_STDERR_REGEX = new RegExp(
   [
     'vaapi',
@@ -174,7 +191,7 @@ function scheduleEncoderRestartBackoff(cam, resetBackoff) {
  */
 function advanceDownloadPlaybackFrame(cam, now) {
   const frameIntervalMs = Math.floor(MS_PER_SECOND / LIVE_FPS) - DOWNLOAD_PACE_LEAD_MS;
-  cam.consumeNextDownloadFrame(now, frameIntervalMs, formatLocalHm(new Date(now)));
+  cam.consumeNextDownloadFrame(now, frameIntervalMs, true);
 }
 
 /**
@@ -186,7 +203,7 @@ function advanceDownloadPlaybackFrame(cam, now) {
  */
 function advanceLivePlaybackFrame(cam, now) {
   const frameIntervalMs = Math.floor(MS_PER_SECOND / LIVE_FPS) - DOWNLOAD_PACE_LEAD_MS;
-  cam.consumeNextLiveFrame(now, frameIntervalMs, formatLocalHm(new Date(now)));
+  cam.consumeNextLiveFrame(now, frameIntervalMs, true);
 }
 
 /**
@@ -202,26 +219,45 @@ function selectEncoderFrame(cam, now) {
 }
 
 /**
+ * Maps `(isLive, stateChanged, inBurst)` booleans to a pre-frozen encoder write options entry.
+ *
+ * @param {boolean} isLive - Whether the selected frame is live video.
+ * @param {boolean} stateChanged - Whether the source frame reference changed.
+ * @param {boolean} inBurst - Whether the camera is in a keyframe burst window.
+ * @returns {Readonly<{
+ *   isLive: boolean,
+ *   stateChanged: boolean,
+ *   inBurst: boolean,
+ *   liveFps: number,
+ *   idleFps: number,
+ *   downloadPaceLeadMs: number,
+ *   liveHeartbeatWriteMs: number,
+ * }>}
+ */
+function getWriteOptsForFlags(isLive, stateChanged, inBurst) {
+  const mask = (isLive ? WRITE_LIVE_BIT : 0) | (stateChanged ? WRITE_CHANGED_BIT : 0) | (inBurst ? WRITE_BURST_BIT : 0);
+  return WRITE_OPTS_BY_MASK[mask];
+}
+
+/**
  * Determines whether a frame should be written to the FFmpeg encoder stdin on the current tick.
  *
  * @param {Camera} cam - Camera state object.
- * @param {boolean} isLive - Whether the camera is currently streaming live video.
- * @param {boolean} stateChanged - Whether the selected frame buffer changed since last write.
- * @param {boolean} inBurst - Whether the camera is in a keyframe burst window.
- * @param {number} now - Current epoch timestamp in milliseconds.
+ * @param {number|boolean} nowOrIsLive - Current epoch timestamp in ms (or legacy AT-18 `isLive` boolean).
+ * @param {{ isLive: boolean, stateChanged: boolean, inBurst: boolean }|boolean} state - Selected frame state flags.
  * @returns {boolean}
  */
-function shouldWriteEncoderFrame(cam, isLive, stateChanged, inBurst, now) {
-  return cam.shouldWriteEncoderFrame(
-    isLive,
-    stateChanged,
-    inBurst,
-    now,
-    LIVE_FPS,
-    IDLE_FPS,
-    DOWNLOAD_PACE_LEAD_MS,
-    LIVE_HEARTBEAT_WRITE_MS
-  );
+function shouldWriteEncoderFrame(cam, nowOrIsLive, state) {
+  if (typeof nowOrIsLive === 'boolean') {
+    const opts = getWriteOptsForFlags(nowOrIsLive, Boolean(state), Boolean(arguments[3]));
+    return cam.shouldWriteEncoderFrame(Number(arguments[4]), opts);
+  }
+  const flags = /** @type {Record<string, *>} */ (state);
+  const opts =
+    'liveFps' in flags
+      ? flags
+      : getWriteOptsForFlags(Boolean(flags.isLive), Boolean(flags.stateChanged), Boolean(flags.inBurst));
+  return cam.shouldWriteEncoderFrame(nowOrIsLive, opts);
 }
 
 /**
@@ -255,7 +291,7 @@ function pushFrameToEncoder(cam, now = Date.now()) {
   }
   const inBurst = cam.isInKeyframeBurst(now);
 
-  if (shouldWriteEncoderFrame(cam, isLive, stateChanged, inBurst, now)) {
+  if (shouldWriteEncoderFrame(cam, now, getWriteOptsForFlags(isLive, stateChanged, inBurst))) {
     const outFrame = (isLive || cam.hasDynamicDebugCard()) && frame ? renderLiveFrameWithCard(cam, frame, now) : frame;
     cam.writeEncoderVideoFrame(outFrame, frame, now);
   }

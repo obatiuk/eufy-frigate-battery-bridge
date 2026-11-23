@@ -55,7 +55,7 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
     assert.equal(upgradeCam.getPendingBackfillJob().priority, 250);
     assert.equal(upgradeCam.getPendingBackfillJob().reason, 'garage sensor');
     assert.equal(upgradeCam.getPendingBackfillJob().event, 'motion detected');
-    assert.equal(upgradeCam.getActiveBackfillJob(), null);
+    assert.equal(upgradeCam.toStatusSummary(tUpg).backfill.state, 'recording');
 
     const personUpgradeCam = new Camera({serial: 'T8161T4444444447', name: 'person_upg_cam', mode: 'backfill'});
     personUpgradeCam.queueEventBackfill(tUpg, 'person detected', '', 'person detected', 200, true);
@@ -82,23 +82,23 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
       backfill_downloads: true,
     });
     dlCam.queueEventBackfill(tUpg, 'motion detected', '', 'motion detected', 10, false);
+    dlCam.tryMatchBackfillCandidate({
+      devSn: 'T8161T4444444449',
+      storagePath: '/zx/dl1.zxvideo',
+      cipherId: 0,
+      clipMs: tUpg + 1000,
+    });
     dlCam.beginSession(STREAM_MODES.DOWNLOAD, tUpg, false);
-    dlCam.getBackfillClipQueue().push(
-      Object.freeze({
-        storagePath: '/zx/dl1.zxvideo',
-        cipherId: 0,
-        clipMs: tUpg - 5000,
-        event: 'motion detected',
-        personName: '',
-        reason: 'motion detected',
-      })
-    );
     const dlViewRes = dlCam.applyViewTrigger(tUpg + 20000, 'api-view-wake', 30000, 'api-wake', [dlCam], 15000);
-    assert.equal(dlCam.isRuntimeExtended(), false, 'View api-wake during DOWNLOAD must not set runtimeExtended');
+    assert.equal(
+      dlCam.cancelBackfillIfLiveConfirmed(tUpg + 20000, 60000),
+      false,
+      'View api-wake during DOWNLOAD must not set runtimeExtended'
+    );
     assert.equal(dlCam.hasPendingBackfill(), true, 'View api-wake during DOWNLOAD must preserve pendingBackfill');
     assert.equal(
-      dlCam.getBackfillClipQueue().length,
-      1,
+      dlCam.getBackfillClip()?.storagePath,
+      '/zx/dl1.zxvideo',
       'View api-wake during DOWNLOAD must preserve backfillClipQueue'
     );
     assert.equal(dlViewRes.shouldLog, false);
@@ -153,7 +153,7 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
         assert.equal(bfMotionCam.getPendingBackfillJob().priority, 250);
         assert.equal(bfMotionCam.getPendingBackfillJob().reason, 'garage sensor');
         assert.equal(bfMotionCam.getPendingBackfillJob().event, 'motion detected');
-        assert.equal(bfMotionCam.getActiveBackfillJob(), null);
+        assert.equal(bfMotionCam.toStatusSummary(now).backfill.state, 'recording');
 
         bfPersonCam.queueEventBackfill(now, 'person detected', '', 'person detected', 200, true);
         const personWakeRes = wakeCameraExternal(bfPersonCam, {
@@ -184,9 +184,14 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
         assert.equal(bfRingCam.getPendingBackfillJob().reason, 'rings');
 
         bfActiveCam.queueEventBackfill(now, 'motion detected', '', 'motion detected', 10, true);
-        bfActiveCam.beginBackfillDownload({storagePath: '/zx/active.zxvideo', cipherId: 0, clipMs: now - 5000}, now);
-        assert.ok(
-          bfActiveCam.getActiveBackfillJob(),
+        bfActiveCam.beginBackfillDownload(
+          {storagePath: '/zx/active.zxvideo', cipherId: 0, clipMs: now - 5000},
+          false,
+          now
+        );
+        assert.equal(
+          bfActiveCam.toStatusSummary(now).backfill.state,
+          'downloading',
           'beginBackfillDownload shifts pendingBackfill into activeBackfillJob'
         );
         assert.equal(bfActiveCam.getPendingBackfillJob(), null);
@@ -197,8 +202,12 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
           delayMs: 0,
         });
         assert.equal(activeWakeRes.status, 'backfill');
-        assert.equal(bfActiveCam.getActiveBackfillJob().priority, 250);
-        assert.equal(bfActiveCam.getActiveBackfillJob().reason, 'active job api wake');
+        assert.equal(bfActiveCam.getBackfillPriority(), 250);
+        assert.ok(
+          bfActiveCam
+            .formatBackfillClipMatchLog({storagePath: '/zx/active.zxvideo', cipherId: 0})
+            .includes('reason="active job api wake"')
+        );
         assert.equal(
           bfActiveCam.getPendingBackfillJob(),
           null,

@@ -341,6 +341,7 @@ async function pollViewers(cams, hooks) {
       const offlineRefreshCams = [...distinctNewCams].filter(shouldRefreshOfflineViewer);
       if (offlineRefreshCams.length > 0) {
         for (const offlineCam of offlineRefreshCams) {
+          offlineCam.markOfflineRefreshedOnView(pollNow);
           log.info(
             offlineCam,
             'viewer activity detected while camera is offline (' +

@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Coordinate per-camera stream sessions, frame buffering, idle radio guards, Frigate activity checks, and status
+  projections through encapsulated sub-models with pure read-only queries, explicit state-commit commands, and
+  structured boundary options
 - Pre-compute immutable status card geometry, crystal surfaces, icon slots, and theme capabilities once per camera at
   startup, assemble diagnostic HUD rows and rail indicators from encapsulated sub-model slices, and split overlay
   drawing into one layout-bound renderer per theme with byte-identical rendered frames

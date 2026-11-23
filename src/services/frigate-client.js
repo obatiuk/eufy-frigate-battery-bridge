@@ -137,7 +137,11 @@ async function lookupFrigateReviewId(cameraName, eventId) {
 async function waitForFrigateEventSnapshot(cam, waitId) {
   const requiredDelayMs = computeRequiredSnapshotDelay(cam.getActiveMode());
   const needsWait = () =>
-    cam.shouldWaitForEventSnapshot(Date.now(), requiredDelayMs, FRESH_LIVE_FRAME_MS, RECENT_VIDEO_FALLBACK_MS);
+    cam.shouldWaitForEventSnapshot(Date.now(), {
+      requiredDelayMs,
+      freshFrameMs: FRESH_LIVE_FRAME_MS,
+      recentFallbackMs: RECENT_VIDEO_FALLBACK_MS,
+    });
   const maxWaitLoops = Math.max(
     MIN_SNAPSHOT_WAIT_LOOPS,
     Math.ceil((SNAP_DELAY_MS + SNAPSHOT_EXTRA_WAIT_MS) / SNAPSHOT_POLL_INTERVAL_MS)

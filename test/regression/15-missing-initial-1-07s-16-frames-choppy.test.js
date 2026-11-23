@@ -26,6 +26,7 @@ describe('Regression 15. Missing Initial Backfill Frames, Choppy Audio & Clip Ga
       const backfillDoorbell = new Camera({serial: 'T8214T2222222222', mode: 'backfill'});
 
       assert.equal(rtspCam.shouldEnableRtspProperty(false), true);
+      rtspCam.setRtspPropertyChecked(true);
       assert.equal(rtspCam.shouldEnableRtspProperty(false), false, 'Only checks rtspStream once per session');
       assert.equal(rtspCam.updateDiscoveredRtspConfig('T8030T0000000000', 'rtsp://192.168.1.50/live0'), true);
       assert.equal(rtspCam.isRtspCapable(), true);
@@ -35,6 +36,7 @@ describe('Regression 15. Missing Initial Backfill Frames, Choppy Audio & Clip Ga
       assert.equal(p2pCam.isRtspCapable(), false);
       assert.equal(p2pCam.getStationSerial(), 'T8030T0000000000');
 
+      backfillRtspCam.updateDiscoveredRtspConfig('', '', false);
       assert.equal(backfillRtspCam.shouldEnableRtspProperty(false), true);
       assert.equal(
         backfillRtspCam.isRtspCapable(),

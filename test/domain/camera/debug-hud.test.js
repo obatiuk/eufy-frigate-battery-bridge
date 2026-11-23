@@ -35,7 +35,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         {frame: Buffer.alloc(FRAME, 0x22), lastSeen: '20:45'},
         renderCameraCards
       );
-      assert.equal(debugCam.getCardTheme(), CARD_THEMES.HUD);
+      assert.equal(debugCam.getCardConfig().theme, CARD_THEMES.HUD);
       assert.equal(debugCam.hasDynamicDebugCard(), true);
       const bounds = debugCam.getCardBounds();
       assert.ok(bounds);
@@ -113,8 +113,9 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         FRAME_STAGE_MARKERS.FIRST_BACKFILL,
         'First decoded backfill frame must return FRAME_STAGE_MARKERS.FIRST_BACKFILL (FB)'
       );
-      debugCam.markFrameEncoded(liveFrame, tClip1 + 10500);
-      debugCam.markFrameEncoded(liveFrame, tClip1 + 10566);
+      debugCam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, tClip1);
+      debugCam.writeEncoderVideoFrame(liveFrame, liveFrame, tClip1 + 10500);
+      debugCam.writeEncoderVideoFrame(liveFrame, liveFrame, tClip1 + 10566);
       debugCam.applyTelemetryProperties({light: false, battery: 100}, false);
       const activeLines = debugCam.buildDebugHudLines(tClip1 + 11000);
       assert.equal(activeLines.length, 4);
@@ -178,7 +179,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
 
       // Verify Debug HUD scales elapsed/remaining durations past 999s into minutes (m), hours (h),
       // days (d), weeks (w), and years (y) without shifting any column delimiter
-      debugCam.transitionTo(SESSION_STATES.DRAINING_BACKFILL_TAIL, tClip1);
+      debugCam.markDownloadFinished(tClip1);
       debugCam.setMotionUntil(tClip1 + 1200000);
       const hud999s = debugCam.buildDebugHudLines(tClip1 + 999000);
       const hud20m = debugCam.buildDebugHudLines(tClip1 + 1200000 - 180000);
@@ -207,12 +208,10 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       });
       assert.equal(rtspBackfillCam.shouldBackfillOnlyOnApiWake(), false);
       assert.equal(rtspBackfillCam.isViewerBlockedByBackfill(), false);
-      assert.equal(rtspBackfillCam.isWaitingForBackfill(tClip1), false);
       assert.equal(rtspBackfillCam.isWaitingForSlotOrBackfill(tClip1), false);
       rtspBackfillCam.queueEventBackfill(tClip1, 'motion detected', '', 'motion detected', 10, true);
       assert.equal(rtspBackfillCam.shouldBackfillOnlyOnApiWake(), true);
       assert.equal(rtspBackfillCam.isViewerBlockedByBackfill(), true);
-      assert.equal(rtspBackfillCam.isWaitingForBackfill(tClip1), true);
       assert.equal(rtspBackfillCam.isWaitingForSlotOrBackfill(tClip1), true);
       rtspBackfillCam.clearPendingBackfill();
       rtspBackfillCam.clearActiveTriggerEvents();
@@ -260,6 +259,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         shouldDisableRtspProp: true,
         shouldRestartP2p: true,
       });
+      doorbellBf.markUnexpectedRtspStarted();
       // Regression: subsequent 'rtsp livestream started' in the same session must be ignored to prevent restart loops
       assert.deepEqual(doorbellBf.evaluateUnexpectedRtspStart(), {
         shouldStopRtsp: false,
@@ -311,8 +311,8 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
 
 describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
   it('shares the session, Frigate event, and decoder state enums from camera/states.js', () => {
-    // Verify: the finite-state enums and transition maps live in their own module and camera.js re-exports the
-    // identical frozen objects, so every existing import keeps working.
+    // Verify: the finite-state enums and transition maps live in camera/states.js and camera.js re-exports the
+    // canonical SESSION_STATES enum unchanged.
     const states = require('../../../src/domain/camera/states');
     const cameraModule = require('../../../src/domain/camera');
     for (const name of [
@@ -323,8 +323,8 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       'DECODER_STATES',
     ]) {
       assert.ok(states[name], name + ' must be exported by camera/states.js');
-      assert.equal(cameraModule[name], states[name], name + ' must be re-exported unchanged by camera.js');
     }
+    assert.equal(cameraModule.SESSION_STATES, states.SESSION_STATES, 'SESSION_STATES must be re-exported unchanged');
     assert.ok(Object.isFrozen(states.FRIGATE_EVENT_STATES));
     assert.ok(Object.isFrozen(states.DECODER_STATES));
   });

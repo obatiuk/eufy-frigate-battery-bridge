@@ -81,8 +81,8 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
 - `card_show_on_live` (`true` by default): Composites corner status cards onto live/backfill video frames via the 2-slot
   alternating `liveOverlayBufs` scratch ring (`prepareLiveOverlayBuffer`) using `Red` status indicators (Lucide
   `play`/`rewind` contours in `"glance"` and `"pebbles"`, or a solid pill / hollow pill ring in `"minimal"`), while
-  keeping `cam.lastFrame` and `/config/cache` snapshots clean (`"hud"` always renders on live frames unless
-  `suppressLiveCard` is active).
+  keeping `FramePipeline`'s `lastFrame` (`cam.getLastFrame()`) and `/config/cache` snapshots clean (`"hud"` always
+  renders on live frames unless `suppressLiveCard` is active).
 - `auto_frigate_mask` (`true` by default): Computes the normalized polygon bounding box for each camera's corner status
   card (with a `6px` chroma/anti-aliasing safety margin) and syncs both `motion.mask.eufy_bridge_card` and
   `objects.mask.eufy_bridge_card` into Frigate via `GET /api/config` and `PUT /api/config/set` (`requires_restart: 0`)
@@ -157,7 +157,7 @@ hardware property, and backfill clip directly inside Frigate Live View or record
    - `VID:<age>`: Time since the last decoded video frame arrived (`0.0s-9.9s`).
    - `VW:<waking>/<total>`: Active single-camera waking viewers vs total `go2rtc` viewers.
    - `TRIG:ACTIVE <age>  Q:<live>/<dl>` / `TRIG:CLEAR  <age>  Q:<live>/<dl>`: Whether Eufy hardware trigger state
-     (`activeTriggerEvents`) is currently active or cleared, for how long, and queued frames in `liveFrames` /
+     (`HardwareTriggerLedger`) is currently active or cleared, for how long, and queued frames in `liveFrames` /
      `downloadFrames` RAM buffers.
    - `STOP:<N|P2P>`: Whether an in-flight `device.stop_livestream` (`P2P`) is currently active.
 4. **Row 4 - Frigate Event Lifecycle & Backfill Clip Progress:**

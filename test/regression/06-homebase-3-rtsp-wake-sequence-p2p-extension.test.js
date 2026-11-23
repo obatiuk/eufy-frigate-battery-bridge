@@ -67,9 +67,10 @@ describe('Regression 6. HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Bur
         false,
         20000
       );
+      bfCam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, 19000);
       bfCam.recordDecodedFrame(frame, frame, 20000, '12:00');
       bfCam.bufferDownloadFrame(frame, 1800);
-      bfCam.markFrameEncoded(frame, 20000);
+      bfCam.writeEncoderVideoFrame(frame, frame, 20000);
       assert.equal(bfCam.canAdvanceDownloadFrame(20020, 66), false);
       assert.equal(bfCam.canAdvanceDownloadFrame(20070, 66), true);
     }

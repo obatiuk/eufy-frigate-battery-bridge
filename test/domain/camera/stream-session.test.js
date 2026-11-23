@@ -124,7 +124,11 @@ describe('StreamSession lifecycle and P2P/RTSP state', () => {
     assert.equal(s.isEstablishedRtsp(), true);
 
     s.motionUntil = 29000;
-    const remSecs = s.beginRtspRewake(27000, {minHoldMs: 10000, canExtendHold: false, baseHoldMs: 30000});
+    const {remainingSecs: remSecs} = s.prepareRtspRewake(27000, {
+      minHoldMs: 10000,
+      canExtendHold: false,
+      baseHoldMs: 30000,
+    });
     assert.equal(remSecs, 10);
     assert.equal(s.rtspRewaking, true);
     assert.equal(s.isEstablishedRtsp(), false);
@@ -224,7 +228,9 @@ describe('StreamSession direct rtsp_url probe rules', () => {
     assert.equal(s.shouldStartRtspDirect(1000, true, 5000), false);
     assert.equal(s.shouldStartRtspDirect(6000, true, 5000), true);
 
-    s.beginRtspDirectProbe(6000, 30000);
+    s.markRtspDirectProbeMeta();
+    s.begin('rtsp', 6000, true);
+    s.extendMotionUntil(36000);
     assert.equal(s.isPassiveRtspDirectProbe(), true);
     assert.equal(s.hasExpiredLiveHold(999999), false);
     assert.equal(s.hasReachedMaxDuration(999999), false);

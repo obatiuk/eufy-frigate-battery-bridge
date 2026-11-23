@@ -4,36 +4,14 @@
       "count": 1
     }
   },
-  "src/domain/camera.js": {
-    "complexity": {
-      "count": 1
-    },
-    "max-lines": {
-      "count": 1
-    },
-    "max-params": {
-      "count": 21
-    },
-    "no-magic-numbers": {
-      "count": 5
-    }
-  },
   "src/logger.js": {
     "max-params": {
       "count": 1
     }
   },
   "src/media/decoder.js": {
-    "max-params": {
-      "count": 4
-    },
     "no-magic-numbers": {
       "count": 6
-    }
-  },
-  "src/media/encoder.js": {
-    "max-params": {
-      "count": 1
     }
   },
   "src/overlay/yuv-canvas.js": {

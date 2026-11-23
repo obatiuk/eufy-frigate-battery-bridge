@@ -73,7 +73,7 @@ function arbitrateStationP2pSlot(stationKey, now) {
   }
 
   if (cur) {
-    if (!pick.canPreempt(cur, now, P2P_WAKE_STALL_PREEMPT_MS)) {
+    if (!pick.canPreempt(cur, now, {stallPreemptMs: P2P_WAKE_STALL_PREEMPT_MS})) {
       const curName = cur.getName();
       for (const c of wanting) {
         if (!c.isInMotion(now)) {

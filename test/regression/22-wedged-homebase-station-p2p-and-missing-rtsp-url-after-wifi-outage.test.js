@@ -225,7 +225,9 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
 
         // 2. Failed driver.poll_refresh (no_reply) must NOT falsely clear wakeTimedOutOffline
         // and must recycle wedged driver/station
-        doorbellP2p.markWakeTimedOut();
+        doorbellP2p.beginSession('p2p', fakeNow - 20000, false);
+        doorbellP2p.terminateSession(fakeNow, 'watchdog', false, 'error/watchdog-timeout');
+        doorbellP2p.clearP2pStopInFlight();
         doorbellP2p.pauseEncoderForOffline();
         assert.equal(doorbellP2p.isDeviceOffline(), true);
         pollRefreshFails = true;
@@ -254,7 +256,7 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         assert.equal(rtspBfCam.hasServiceDisruption(), false);
         assert.equal(rtspBfCam.buildDebugHudLines(fakeNow)[0].includes('HB:OK'), true);
         assert.equal(
-          rtspBfCam.hasRecordingModeChecked(),
+          rtspBfCam.hasRtspPropertyChecked(),
           false,
           'Station connect must reset one-time sync flags so dropped property writes are re-applied'
         );

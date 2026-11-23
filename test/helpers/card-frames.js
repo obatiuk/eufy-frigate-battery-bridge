@@ -23,6 +23,7 @@ const CHROMA_ROW_MASK = 0x3f;
 const FIXED_NOW_MS = 1_700_000_000_000;
 const LIVE_NOW_MS = 1500;
 const FIRST_FRAME_AT_MS = 1000;
+const STALE_FRAME_AT_MS = -10000;
 const BACKFILL_PLAYED_FRAMES = 2;
 
 const ALL_TELEMETRY = Object.freeze({
@@ -95,11 +96,15 @@ function digestCardFrames(theme, position, variantName) {
     if (variant.props) {
       cam.applyTelemetryProperties(variant.props, false, FIXED_NOW_MS);
     }
+    cam.setSessionActive(true);
+    cam.selectEncoderFrame(FIXED_NOW_MS);
+    cam.setSessionActive(false);
     renderCameraCards(cam);
 
+    const wakingBuf = /** @type {Uint8Array} */ (cam.prepareCardRenderContext().wakingBuf);
     const digest = crypto.createHash('sha1');
     digest.update(cam.getAsleepCardBuffer());
-    digest.update(cam.getWakingCardBuffer());
+    digest.update(wakingBuf);
     digest.update(cam.getBusyCardBuffer());
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
 
@@ -110,7 +115,13 @@ function digestCardFrames(theme, position, variantName) {
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
 
     cam.setActiveMode('download');
-    cam.setDownloadPlayedFrameCount(BACKFILL_PLAYED_FRAMES);
+    for (let i = 0; i < BACKFILL_PLAYED_FRAMES; i++) {
+      cam.getBufferedDownloadFrames().push(backdrop);
+      cam.setFrameNew(false);
+      cam.setLastWriteAt(STALE_FRAME_AT_MS);
+      cam.consumeNextDownloadFrame(STALE_FRAME_AT_MS, 0);
+    }
+    cam.setLastVideoAt(0);
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
     return digest.digest('hex');
   } finally {

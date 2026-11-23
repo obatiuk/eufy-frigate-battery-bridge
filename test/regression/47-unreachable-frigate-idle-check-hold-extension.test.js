@@ -47,8 +47,9 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
         cam.setGotVideo(true);
         cam.setFirstVideoAt(t0 + 1_000);
         cam.setLastVideoAt(t0 + 29_500);
-        cam.setFrigateEventUntil(t0 + 30_000);
-        cam.setStoredFrigateEventState('cooldown');
+        cam.tryUpgradeOrQueueFrigateEvent('motion', '', t0);
+        cam.beginFrigateSnapshotWait();
+        cam.completeFrigateEventFiling(t0, 15);
         return cam;
       };
 

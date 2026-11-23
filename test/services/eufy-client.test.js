@@ -98,16 +98,22 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
         false
       );
 
+      const autoSummary = autoCam.toStatusSummary();
       assert.equal(autoCam.isRtspCapable(), true);
       assert.equal(autoCam.getStationSerial(), 'T8030T0000000000');
       assert.equal(autoCam.getDisplayTitle(), 'Garage S350');
       assert.equal(autoCam.getBatteryPct(), 88);
-      assert.equal(autoCam.isCharging(), true);
-      assert.equal(autoCam.getPowerLabel(), 'Solar');
+      assert.equal(autoSummary.telemetry.charging, true);
+      assert.equal(autoSummary.telemetry.power_source, 'solar');
       assert.equal(autoCam.hasQualityChecked(), false, 'Unconfirmed writes with closed WS must not latch quality flag');
       assert.equal(
-        autoCam.hasRecordingModeChecked(),
-        false,
+        autoCam.evaluateRecordingModeChanges({
+          powerWorkingMode: {value: 0},
+          recordingClipLength: {value: 20},
+          recordingEndClipMotionStops: {value: true},
+          recordingRetriggerInterval: {value: 5},
+        }).length > 0,
+        true,
         'Unconfirmed writes with closed WS must not latch Power Manager flag'
       );
       assert.equal(

@@ -66,7 +66,7 @@ describe('StatusCard Bounding Boxes & Frigate Polygon Masks', () => {
 
       for (const c of [glanceCam, pebblesCam, minimalCam]) {
         c.applyTelemetryProperties({battery: 85, chargingStatus: 4, wifiRssi: -61, batteryTemperature: 23}, false);
-        c.updateLastSeen('14:30');
+        c.recordDecodedFrame(Buffer.alloc(1382400, 0x10), Buffer.alloc(1382400, 0x10), 1000, '14:30');
       }
       assert.equal(
         glanceCam.computeMaskPolygon(),

@@ -327,12 +327,11 @@ function appendAudioPcmChunk(cam, chunk) {
  * Updates the camera live frame buffers, lastSeen timestamp, and pushes the frame to the encoder.
  *
  * @param {Camera} cam - Camera state object.
- * @param {Uint8Array} liveFrame - Frame buffer assigned to cam.frame.
- * @param {Uint8Array} snapshotCopy - Independent Buffer copy assigned to cam.lastFrame.
+ * @param {Uint8Array} frameBuf - Frame buffer assigned to cam.frame and cam.lastFrame.
  * @param {number} now - Current epoch timestamp in milliseconds.
  */
-function commitDecodedFrame(cam, liveFrame, snapshotCopy, now) {
-  cam.recordDecodedFrame(liveFrame, snapshotCopy, now, formatLocalHm(new Date(now)));
+function commitDecodedFrame(cam, frameBuf, now) {
+  cam.recordDecodedFrame(frameBuf, frameBuf, {now, lastSeenHm: formatLocalHm(new Date(now))});
   pushFrameToEncoder(cam, now);
 }
 
@@ -352,23 +351,25 @@ function handleDecodedP2pFrame(cam, rawBuf, now) {
   if (cam.isBackfillPlayback()) {
     const frameCopy = cam.acquireDownloadFrameBuffer(rawBuf);
     if (!cam.bufferDownloadFrame(frameCopy, LIVE_FPS * MAX_DOWNLOAD_BUFFER_SECS)) {
-      commitDecodedFrame(cam, frameCopy, frameCopy, now);
+      commitDecodedFrame(cam, frameCopy, now);
     }
     return;
   }
 
-  if (cam.bufferLiveFrame(rawBuf, now, formatLocalHm(new Date(now)))) {
+  if (cam.bufferLiveFrame(rawBuf, now)) {
     pushFrameToEncoder(cam, now);
   } else {
     const slot = cam.acquireNextLiveFrameSlot(rawBuf);
-    commitDecodedFrame(cam, slot, slot, now);
+    commitDecodedFrame(cam, slot, now);
   }
 
-  if (cam.completeStartupProbeIfReady(now, STARTUP_PROBE_CAPTURE_MS) && stopCameraCallback) {
-    stopCameraCallback(cam, 'startup snapshot captured after 2s stable video', {
-      preemptedByViewer: false,
-      initiator: 'bridge-startup-probe',
-    });
+  if (cam.isStartupProbeCaptureComplete(now, STARTUP_PROBE_CAPTURE_MS) && cam.finishStartupProbe(now)) {
+    if (stopCameraCallback) {
+      stopCameraCallback(cam, 'startup snapshot captured after 2s stable video', {
+        preemptedByViewer: false,
+        initiator: 'bridge-startup-probe',
+      });
+    }
   }
 }
 
@@ -377,25 +378,28 @@ function handleDecodedP2pFrame(cam, rawBuf, now) {
  *
  * @param {Camera} cam - Camera state object.
  * @param {Uint8Array} rawBuf - Raw frame buffer of length FRAME.
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @param {number} mySession - Session identifier associated with the decoder.
+ * @param {number|{ now: number, sessionId: number }} nowOrMeta - Frame timestamp or `{now, sessionId}` metadata.
  */
-function handleDecodedRtspFrame(cam, rawBuf, now, mySession) {
+function handleDecodedRtspFrame(cam, rawBuf, nowOrMeta) {
+  const isNum = typeof nowOrMeta === 'number';
+  const now = isNum ? nowOrMeta : nowOrMeta.now;
   const spawnState = decoderSpawnStateByCam.get(cam);
   if (spawnState) {
     spawnState.rtspSpawnFailures = 0;
   }
   const {isFirstVideo, isRewakeResume, elapsedSec} = cam.markRtspFrameReceived(now);
   if (isFirstVideo) {
-    log.info(cam, 'first RTSP video ' + elapsedSec + ' s after wake (session=' + mySession + ')');
+    const sessionId = isNum ? cam.getSessionId() : nowOrMeta.sessionId;
+    log.info(cam, 'first RTSP video ' + elapsedSec + ' s after wake (session=' + sessionId + ')');
   } else if (isRewakeResume) {
-    log.debug(cam, 'RTSP video resumed ' + elapsedSec + ' s after mid-session re-wake (session=' + mySession + ')');
+    const sessionId = isNum ? cam.getSessionId() : nowOrMeta.sessionId;
+    log.debug(cam, 'RTSP video resumed ' + elapsedSec + ' s after mid-session re-wake (session=' + sessionId + ')');
   }
-  if (cam.bufferLiveFrame(rawBuf, now, formatLocalHm(new Date(now)))) {
+  if (cam.bufferLiveFrame(rawBuf, now)) {
     pushFrameToEncoder(cam, now);
   } else {
     const slot = cam.acquireNextLiveFrameSlot(rawBuf);
-    commitDecodedFrame(cam, slot, slot, now);
+    commitDecodedFrame(cam, slot, now);
   }
 }
 
@@ -407,11 +411,14 @@ const ignorePipeWriteError = () => {};
  *
  * @param {Camera} cam - Camera state object.
  * @param {import("child_process").ChildProcess} decoderProcess - Spawned FFmpeg decoder.
- * @param {number} sessionId - Session identifier.
- * @param {(buf: Uint8Array, now: number) => void} onCompleteFrame - Callback invoked for each complete YUV420p frame.
+ * @param {{
+ *   sessionId: number,
+ *   onCompleteFrame: (buf: Uint8Array, now: number) => void,
+ * }} streamOpts - Decoder session ID and complete-frame callback.
  * @returns {(includeAllLines?: boolean) => string} Getter returning cleaned stderr diagnostic line(s).
  */
-function attachDecoderStreams(cam, decoderProcess, sessionId, onCompleteFrame) {
+function attachDecoderStreams(cam, decoderProcess, streamOpts) {
+  const {sessionId, onCompleteFrame} = streamOpts;
   const frameScratchBuffer = cam.acquireDecoderReadBuffer();
   let bufferedBytes = 0;
   decoderProcess.stdout.on('data', (rawChunk) => {
@@ -456,11 +463,14 @@ function attachDecoderStreams(cam, decoderProcess, sessionId, onCompleteFrame) {
  *
  * @param {Camera} cam - Camera state object.
  * @param {*} dec - Exiting FFmpeg decoder process.
- * @param {number} mySession - Session identifier.
- * @param {number|null} code - Process exit code.
- * @param {(includeAllLines?: boolean) => string} [getLastStderrLine=() => ''] - Callback returning stderr diagnostic.
+ * @param {{
+ *   sessionId: number,
+ *   code: number|null,
+ *   getLastStderrLine?: (includeAllLines?: boolean) => string,
+ * }} exitMeta - Exiting session identifier, exit code, and optional stderr getter.
  */
-function handleP2pDecoderExit(cam, dec, mySession, code, getLastStderrLine = () => '') {
+function handleP2pDecoderExit(cam, dec, exitMeta) {
+  const {sessionId: mySession, code, getLastStderrLine = () => ''} = exitMeta;
   if (cam.shouldDeferDecoderDetachOnExit(dec)) {
     const detachWhenStdoutCloses = () => {
       cam.detachDecoderIfMatch(dec, false);
@@ -564,8 +574,11 @@ function startDecoder(cam, codec = cam.getVideoCodec()) {
     decoderProcess.stdio[3].on('drain', () => cam.drainPendingDecoderInput(AUDIO, true));
   }
 
-  const getLastStderrLine = attachDecoderStreams(cam, decoderProcess, mySession, (frameBuf, now) => {
-    handleDecodedP2pFrame(cam, frameBuf, now);
+  const getLastStderrLine = attachDecoderStreams(cam, decoderProcess, {
+    sessionId: mySession,
+    onCompleteFrame: (frameBuf, now) => {
+      handleDecodedP2pFrame(cam, frameBuf, now);
+    },
   });
 
   decoderProcess.on('exit', (exitCode) => {
@@ -573,7 +586,7 @@ function startDecoder(cam, codec = cam.getVideoCodec()) {
       return;
     }
     settled = true;
-    handleP2pDecoderExit(cam, decoderProcess, mySession, exitCode, getLastStderrLine);
+    handleP2pDecoderExit(cam, decoderProcess, {sessionId: mySession, code: exitCode, getLastStderrLine});
   });
 }
 
@@ -622,8 +635,11 @@ function startRtspDecoder(cam) {
   cam.attachDecoder(rtspProcess, Date.now());
   log.debug(cam, 'started FFmpeg RTSP pull decoder (session=' + mySession + ')');
 
-  const getLastStderrLine = attachDecoderStreams(cam, rtspProcess, mySession, (frameBuf, now) => {
-    handleDecodedRtspFrame(cam, frameBuf, now, mySession);
+  const getLastStderrLine = attachDecoderStreams(cam, rtspProcess, {
+    sessionId: mySession,
+    onCompleteFrame: (frameBuf, now) => {
+      handleDecodedRtspFrame(cam, frameBuf, now);
+    },
   });
 
   let settled = false;

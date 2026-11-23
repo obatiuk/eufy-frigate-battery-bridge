@@ -171,7 +171,6 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
 
       offlineDoorbell.setSleptAt(stopNow - 4000);
       offlineDoorbell.setLastStoppedAt(stopNow - 4000);
-      offlineDoorbell.setLastUnsolicitedStopAt(0);
       sentCommands.length = 0;
       onEvent({
         event: 'livestream video data',

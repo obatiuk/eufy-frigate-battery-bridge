@@ -23,6 +23,7 @@ const {
   COLOR_BLUE,
   COLOR_YELLOW,
   COLOR_PURPLE,
+  resolveCameraConfig,
 } = require('../../src/config');
 const {WAKE_KINDS, WakeRequest, Camera} = require('../../src/domain/camera');
 const {
@@ -572,13 +573,14 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       assert.equal(swapped.stateChanged, true);
       assert.ok(tel.formatStateChangeLog(swapped.prevBattery, swapped.nowLowBat).includes('48% -> 95%'));
 
-      assert.deepEqual(tel.evaluateQualityChange({videoStreamingQuality: {value: 1}}, 'T8161T0000000000'), {
+      assert.deepEqual(tel.evaluateQualityChange({videoStreamingQuality: {value: 1}}), {
         shouldUpdate: true,
         currentQuality: 1,
         targetQuality: 3,
       });
+      tel.markQualityChecked();
       assert.deepEqual(
-        tel.evaluateQualityChange({videoStreamingQuality: {value: 3}}, 'T8161T0000000000'),
+        tel.evaluateQualityChange({videoStreamingQuality: {value: 3}}),
         {shouldUpdate: false, currentQuality: 0, targetQuality: 3},
         'Only checks streaming quality once per session'
       );
@@ -587,6 +589,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       tel.applyProperties({battery: 15, chargingStatus: 2});
       assert.equal(tel.isLowBattery(), true);
       assert.equal(tel.shouldRefreshLowBatteryOnView(400000), true);
+      tel.markLowBatteryRefreshedOnView(400000);
       assert.equal(tel.shouldRefreshLowBatteryOnView(500000), false, 'Respects 300s poll cooldown');
       assert.equal(tel.shouldRefreshLowBatteryOnView(705000), true);
     }
@@ -647,22 +650,25 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
 
       // Verify Telemetry visual states use CARD_STATUS_TITLES input and produce STATUS_KINDS
       // output without mixing meanings
-      const cam = new Camera({
+      const camCfg = {
         serial: 'T8161T0000000000',
         name: 'driveway',
         card_theme: CARD_THEMES.GLANCE,
         card_position: CARD_POSITIONS.BOTTOM_LEFT,
         telemetry: {temperature: true, last_seen: true},
-      });
-      cam.applyTelemetryProperties({battery: 90, chargingStatus: 1, wifiRssi: -58, batteryTemperature: 22}, false);
-      const liveVisual = cam.evaluateVisualState(CARD_STATUS_TITLES.LIVE);
-      const backfillVisual = cam.evaluateVisualState(CARD_STATUS_TITLES.BACKFILL);
-      const asleepVisual = cam.evaluateVisualState(CARD_STATUS_TITLES.ASLEEP);
+      };
+      const cam = new Camera(camCfg);
+      const resolvedCfg = resolveCameraConfig(camCfg);
+      const telemetry = new Telemetry(resolvedCfg, '', resolvedCfg.timers);
+      telemetry.applyProperties({battery: 90, chargingStatus: 1, wifiRssi: -58, batteryTemperature: 22});
+      const liveVisual = telemetry.evaluateVisualState(CARD_STATUS_TITLES.LIVE);
+      const backfillVisual = telemetry.evaluateVisualState(CARD_STATUS_TITLES.BACKFILL);
+      const asleepVisual = telemetry.evaluateVisualState(CARD_STATUS_TITLES.ASLEEP);
       assert.equal(liveVisual.statusKind, STATUS_KINDS.LIVE);
       assert.equal(backfillVisual.statusKind, STATUS_KINDS.BACKFILL);
       assert.equal(asleepVisual.statusKind, STATUS_KINDS.ASLEEP);
       assert.equal(asleepVisual.powerLabel, POWER_LABELS.CHARGING);
-      const snapshot = cam.toTelemetryStatusSnapshot();
+      const snapshot = telemetry.toStatusSnapshot();
       assert.equal(snapshot.powerLabel, POWER_LABELS.CHARGING);
       assert.equal(snapshot.battery, 90);
 
@@ -705,11 +711,11 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       // 1. Initial battery property arrives before wifiRssi
       const firstOutcome = doorbell.applyTelemetryProperties({battery: 9}, false);
       assert.equal(firstOutcome.shouldRebuildCard, true);
-      assert.equal(doorbell.getWifiSignal(), null);
+      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, null);
 
       // 2. Subsequent wifiRssi property arrives (-26 dBm -> wifi=4 bars): must rebuild card so 3rd dot turns Green
       const wifiLoadedOutcome = doorbell.applyTelemetryProperties({wifiRssi: -26}, false);
-      assert.equal(doorbell.getWifiSignal(), 4);
+      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, 4);
       assert.equal(
         wifiLoadedOutcome.shouldRebuildCard,
         true,
@@ -718,40 +724,46 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
 
       // 3. Minor 1 dBm RSSI fluctuation within the same 4-bar tier (-26 -> -27 dBm) must not rebuild card
       const jitterOutcome = doorbell.applyTelemetryProperties({wifiRssi: -27}, false);
-      assert.equal(doorbell.getWifiSignal(), 4);
+      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, 4);
       assert.equal(jitterOutcome.shouldRebuildCard, false);
 
       // 4. Signal drop across bar tiers (-27 -> -76 dBm, 4 -> 2 bars) must rebuild card
       const tierChangeOutcome = doorbell.applyTelemetryProperties({wifiRssi: -76}, false);
-      assert.equal(doorbell.getWifiSignal(), 2);
+      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, 2);
       assert.equal(tierChangeOutcome.shouldRebuildCard, true);
 
       // 5. Subsequent batteryTemperature property arriving (null -> 21°C) must rebuild card so
       // Grey thermometer turns Green
       const tempLoadedOutcome = doorbell.applyTelemetryProperties({batteryTemperature: 21}, false);
-      assert.equal(doorbell.getTemperature(), 21);
+      assert.equal(doorbell.toStatusSummary().telemetry.temperature_c, 21);
       assert.equal(tempLoadedOutcome.shouldRebuildCard, true);
     }
   );
 
   it('requires all 4 Power Manager recording keys before evaluating or latching recordingModeChecked', () => {
     // Verify partial 1..3-key recording bags do not latch recordingModeChecked or emit n/a writes.
-    const cam = new Camera({serial: 'T8161T0000000054', name: 'yard', mode: 'custom', power_mode: 'custom'});
+    const resolved = resolveCameraConfig({
+      serial: 'T8161T0000000054',
+      name: 'yard',
+      mode: 'custom',
+      power_mode: 'custom',
+    });
+    const tel = new Telemetry(resolved, '', resolved.timers);
 
-    assert.deepEqual(cam.evaluateRecordingModeChanges({powerWorkingMode: {value: 2}}), []);
-    assert.equal(cam.hasRecordingModeChecked(), false);
+    assert.deepEqual(tel.evaluateRecordingModeChanges({powerWorkingMode: {value: 2}}), []);
+    assert.equal(tel.hasRecordingModeChecked(), false);
 
     assert.deepEqual(
-      cam.evaluateRecordingModeChanges({
+      tel.evaluateRecordingModeChanges({
         powerWorkingMode: {value: 2},
         recordingClipLength: {value: 60},
         recordingEndClipMotionStops: {value: false},
       }),
       []
     );
-    assert.equal(cam.hasRecordingModeChecked(), false);
+    assert.equal(tel.hasRecordingModeChecked(), false);
 
-    const fullUpdates = cam.evaluateRecordingModeChanges({
+    const fullUpdates = tel.evaluateRecordingModeChanges({
       powerWorkingMode: {value: 2},
       recordingClipLength: {value: 60},
       recordingEndClipMotionStops: {value: false},
@@ -761,7 +773,11 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       {name: 'recordingClipLength', currentValue: 60, targetValue: 30},
       {name: 'recordingEndClipMotionStops', currentValue: false, targetValue: true},
     ]);
-    assert.equal(cam.hasRecordingModeChecked(), true);
+    assert.equal(tel.hasRecordingModeChecked(), false);
+    tel.markRecordingModeChecked();
+    assert.equal(tel.hasRecordingModeChecked(), true);
+
+    const cam = new Camera({serial: 'T8161T0000000054', name: 'yard', mode: 'custom', power_mode: 'custom'});
 
     const recOverride = cam.describeRecordingOverride(
       {
@@ -897,4 +913,64 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       assert.equal(ringOnlyCam.consumeTriggerDetectionWarning(), null);
     }
   );
+
+  it('separates pure CQS queries from explicit state-commit commands without spotlight rollback shims', () => {
+    // Verify: evaluateQualityChange, evaluateRecordingModeChanges, and shouldRefreshLowBatteryOnView are pure queries
+    // that only latch state on explicit mark* commands, and restoreLightOn rollback shim is retired.
+    const resolved = resolveCameraConfig({
+      serial: 'T8161T0000000061',
+      name: 'cqs_tel',
+      mode: 'custom',
+      power_mode: 'custom',
+      streaming_quality: 7,
+    });
+    const tel = new Telemetry(resolved, '', resolved.timers);
+
+    assert.equal('restoreLightOn' in tel, false, 'Telemetry must not retain restoreLightOn rollback shim');
+
+    // 1. evaluateQualityChange is pure (1-arg, repeatable without latching qualityChecked)
+    assert.equal(tel.evaluateQualityChange.length, 1);
+    assert.deepEqual(tel.evaluateQualityChange({videoStreamingQuality: {value: 3}}), {
+      shouldUpdate: true,
+      currentQuality: 3,
+      targetQuality: 7,
+    });
+    assert.equal(tel.hasQualityChecked(), false);
+    assert.deepEqual(tel.evaluateQualityChange({videoStreamingQuality: {value: 7}}), {
+      shouldUpdate: false,
+      currentQuality: 7,
+      targetQuality: 7,
+    });
+    assert.equal(tel.hasQualityChecked(), false, 'Pure evaluateQualityChange must not latch qualityChecked on read');
+    tel.markQualityChecked();
+    assert.equal(tel.hasQualityChecked(), true);
+
+    // 2. evaluateRecordingModeChanges is pure (1-arg, repeatable without latching recordingModeChecked)
+    const alignedProps = {
+      powerWorkingMode: {value: 2},
+      recordingClipLength: {value: 30},
+      recordingEndClipMotionStops: {value: true},
+      recordingRetriggerInterval: {value: 5},
+    };
+    const driftProps = {...alignedProps, recordingClipLength: {value: 60}};
+    assert.equal(tel.evaluateRecordingModeChanges.length, 1);
+    assert.equal(tel.evaluateRecordingModeChanges(driftProps).length, 1);
+    assert.equal(tel.hasRecordingModeChecked(), false);
+    assert.deepEqual(tel.evaluateRecordingModeChanges(alignedProps), []);
+    assert.equal(tel.isRecordingModeAligned(alignedProps), true);
+    assert.equal(
+      tel.hasRecordingModeChecked(),
+      false,
+      'Pure evaluateRecordingModeChanges must not latch recordingModeChecked on read'
+    );
+    tel.markRecordingModeChecked();
+    assert.equal(tel.hasRecordingModeChecked(), true);
+
+    // 3. shouldRefreshLowBatteryOnView is pure until markLowBatteryRefreshedOnView commits
+    assert.equal(tel.shouldRefreshLowBatteryOnView(400000), true);
+    assert.equal(tel.shouldRefreshLowBatteryOnView(400100), true, 'Pure query must not stamp cooldown timestamp');
+    tel.markLowBatteryRefreshedOnView(400100);
+    assert.equal(tel.shouldRefreshLowBatteryOnView(500000), false);
+    assert.equal(tel.shouldRefreshLowBatteryOnView(705000), true);
+  });
 });

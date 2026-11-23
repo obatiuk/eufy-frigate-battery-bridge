@@ -54,6 +54,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         'A 2% -> 1% property changed event without state must not clear OFFLINE_LOWBAT while still in low battery'
       );
       assert.equal(doorbell.shouldRefreshOfflineOnView(400000), true);
+      doorbell.markOfflineRefreshedOnView(400000);
       assert.equal(
         doorbell.shouldRefreshOfflineOnView(500000),
         false,
@@ -213,7 +214,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         // 1. Eager boot helper starts non-offline Eufy encoder immediately with wsConnected=false
         ensureCameraEncodersStarted({wsConnected: false});
         assert.deepEqual(resumed, ['eufy_boot_cam']);
-        assert.equal(bootCam.isWsConnected(), false);
+        assert.equal(bootCam.toStatusSummary().services.ws_connected, false);
         assert.equal(bootCam.hasServiceDisruption(), true);
         assert.equal(bootCam.prepareCardRenderContext().asleepTitle, 'Disconnected');
 
@@ -224,7 +225,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         configureEufyClientHooks({isShuttingDown: () => true});
         await wsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         assert.equal(isWsReady(), false);
-        assert.equal(bootCam.isWsConnected(), false);
+        assert.equal(bootCam.toStatusSummary().services.ws_connected, false);
         assert.deepEqual(resumed, ['eufy_boot_cam']);
       } finally {
         alreadyRunningCam.attachEncoder(null);

@@ -101,7 +101,7 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
           0,
           'Aborted 0-frame backfill attempt must NOT POST a stale-snapshot Frigate event'
         );
-        assert.equal(cam.isLiveCardSuppressed(), false);
+        assert.equal(cam.disableCleanSnapshotCardSuppression(), false);
 
         // 4s retry succeeds and decodes Frame 0 -> files exactly one real Frigate event
         await advanceFakeClock(3000);

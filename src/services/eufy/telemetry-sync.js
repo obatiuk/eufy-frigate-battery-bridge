@@ -306,7 +306,7 @@ function logTriggerDetectionWarningIfNeeded(cam) {
 async function applyResolvedStreamingQuality(cam, props, syncCtx) {
   const serial = cam.getSerial();
   const {token, epoch} = syncCtx;
-  const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props, {commit: false});
+  const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props);
   if (!shouldUpdate || targetQuality === null) {
     if (
       targetQuality !== null &&
@@ -344,7 +344,7 @@ function checkStreamingQuality(cam, props) {
     return;
   }
   if (!cam.needsQualityMetadataLookup()) {
-    const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props, {commit: false});
+    const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props);
     if (!shouldUpdate || targetQuality === null) {
       if (targetQuality !== null && !Number.isNaN(Number(unwrapProperty(props.videoStreamingQuality)))) {
         cam.markQualityChecked();
@@ -412,8 +412,11 @@ function checkHardwareRecordingSettings(cam, props) {
   if (recordingSyncInFlight.has(serial)) {
     return;
   }
-  const updates = cam.evaluateRecordingModeChanges(props, {commit: false});
+  const updates = cam.evaluateRecordingModeChanges(props);
   if (updates.length === 0) {
+    if (cam.isRecordingModeAligned(props)) {
+      cam.markRecordingModeChecked();
+    }
     return;
   }
   const token = {};
@@ -488,7 +491,7 @@ function enqueueRtspStreamPropertySync(cam, targetEnabled) {
 function syncCameraRtspProperties(cam, rtspProps) {
   const {stationSn, rtspUrlProp, rtspStreamProp} = rtspProps;
   stations.registerKnown(stationSn);
-  if (cam.updateDiscoveredRtspConfig(stationSn, rtspUrlProp)) {
+  if (cam.updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp)) {
     log.info(cam, 'discovered HomeBase RTSP URL (' + cam.getMaskedRtspUrl() + ')');
     if (cam.canSpawnRtspDecoder()) {
       startRtspDecoder(cam);
@@ -497,9 +500,9 @@ function syncCameraRtspProperties(cam, rtspProps) {
   if (rtspSyncInFlight.has(cam.getSerial())) {
     return;
   }
-  if (cam.shouldEnableRtspProperty(rtspStreamProp, {commit: false})) {
+  if (cam.shouldEnableRtspProperty(rtspStreamProp)) {
     enqueueRtspStreamPropertySync(cam, true);
-  } else if (cam.shouldDisableRtspProperty(rtspStreamProp, {commit: false})) {
+  } else if (cam.shouldDisableRtspProperty(rtspStreamProp)) {
     enqueueRtspStreamPropertySync(cam, false);
   }
 }

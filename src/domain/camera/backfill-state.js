@@ -186,6 +186,225 @@ class BackfillState {
   }
 
   /**
+   * Returns true once the HomeBase 'download finished' event has been received for the active transfer.
+   *
+   * @returns {boolean}
+   */
+  isFinished() {
+    return Boolean(this.finished);
+  }
+
+  /**
+   * Returns true when a pending BackfillJob is still actively recording on the camera hardware.
+   *
+   * @returns {boolean}
+   */
+  isActiveRecording() {
+    return Boolean(this.pending && this.pending.isRecordingActive());
+  }
+
+  /**
+   * Returns the recognized person name on the pending or active BackfillJob (or empty string).
+   *
+   * @returns {string}
+   */
+  getActiveOrPendingPerson() {
+    const job = this.pending || this.active;
+    return (job && job.getPersonName()) || '';
+  }
+
+  /**
+   * Returns the recognized person name on the pending BackfillJob (or empty string).
+   *
+   * @returns {string}
+   */
+  getPendingPerson() {
+    return this.pending ? this.pending.getPersonName() : '';
+  }
+
+  /**
+   * Returns true when decoded backfill frames are buffered waiting for 15 fps output.
+   *
+   * @returns {boolean}
+   */
+  hasBufferedFrames() {
+    return this.frames.length > 0;
+  }
+
+  /**
+   * Shifts and returns the next buffered backfill frame, incrementing playedFrames when present.
+   *
+   * @returns {Uint8Array|null}
+   */
+  consumeBufferedFrame() {
+    const nextBuf = this.frames.shift() || null;
+    if (nextBuf) {
+      this.playedFrames++;
+    }
+    return nextBuf;
+  }
+
+  /**
+   * Returns true when the buffered backfill frame queue is at or below DOWNLOAD_FRAME_LOW_WATERMARK.
+   *
+   * @returns {boolean}
+   */
+  isBelowLowWatermark() {
+    return this.frames.length <= DOWNLOAD_FRAME_LOW_WATERMARK;
+  }
+
+  /**
+   * Records the epoch timestamp when Frame 0 of the active backfill clip began playback.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  markPlaybackStarted(now) {
+    this.playbackStartedAt = now;
+  }
+
+  /**
+   * Updates continuation, decodedFrames, and playedFrames when Frame 0 of an active backfill clip commits.
+   */
+  recordFirstActiveFrame() {
+    this.continuation = false;
+    this.decodedFrames++;
+    this.playedFrames++;
+  }
+
+  /**
+   * Increments the compressed P2P video packet count during backfill download.
+   */
+  recordVideoPacket() {
+    this.videoPackets++;
+  }
+
+  /**
+   * Returns true when at least one backfill video frame has been decoded in the active download.
+   *
+   * @returns {boolean}
+   */
+  hasDecodedAnyFrame() {
+    return this.decodedFrames > 0;
+  }
+
+  /**
+   * Returns true once backfill playback has advanced past Frame 0 (or is in a multi-clip continuation).
+   *
+   * @param {number} [threshold=1] - Played frame count threshold for Frame 0.
+   * @returns {boolean}
+   */
+  hasPlayedPastFirstFrame(threshold = 1) {
+    return this.playedFrames > threshold || Boolean(this.continuation);
+  }
+
+  /**
+   * Computes total remaining backfill frames across buffered frames, queued decoder packets, and packet counters.
+   *
+   * @param {number} pendingVideoPacketsCount - Queued compressed video packets awaiting decode.
+   * @returns {number}
+   */
+  computeRemainingFrames(pendingVideoPacketsCount) {
+    const remainingFromPackets = Math.max(0, Math.max(this.decodedFrames, this.videoPackets) - this.playedFrames);
+    return Math.max(this.frames.length + pendingVideoPacketsCount + 1, remainingFromPackets);
+  }
+
+  /**
+   * Returns true when a HomeBase database query was dispatched within queryCooldownMs.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} queryCooldownMs - Minimum interval between HomeBase database queries in ms.
+   * @returns {boolean}
+   */
+  isWithinQueryCooldown(now, queryCooldownMs) {
+    return Boolean(this.lastQueryAt > 0 && now - this.lastQueryAt < queryCooldownMs);
+  }
+
+  /**
+   * Builds the frozen HomeBase backfill status sub-object for GET /api/status.
+   *
+   * @param {boolean} playing - Whether backfill playback is currently active.
+   * @param {string} idleState - Fallback state label when no job is active or pending.
+   * @returns {Readonly<Record<string, *>>}
+   */
+  toStatusSummary(playing, idleState) {
+    const bfJob = this.pending || this.active;
+    return Object.freeze({
+      state: bfJob && bfJob.getState() ? bfJob.getState() : idleState,
+      pending: this.hasPending(),
+      playing,
+      label: bfJob && bfJob.getEvent() ? bfJob.getEvent() : null,
+      query_attempts: bfJob ? bfJob.getQueryAttempts() || 0 : 0,
+      queued_clips: this.clipQueue.length + (this.clip ? 1 : 0),
+      played_frames: playing ? this.playedFrames || 0 : 0,
+      decoded_frames: playing ? this.decodedFrames || 0 : 0,
+    });
+  }
+
+  /**
+   * Returns the pending BackfillJob waiting for settlement or HomeBase query (or null).
+   *
+   * @returns {BackfillJob|null}
+   */
+  getPendingJob() {
+    return this.pending;
+  }
+
+  /**
+   * Sets the pending BackfillJob.
+   *
+   * @param {BackfillJob|null} job - Pending BackfillJob or null.
+   */
+  setPendingJob(job) {
+    this.pending = job;
+  }
+
+  /**
+   * Returns the secondary BackfillJob queued behind an already-settled pending job (or null).
+   *
+   * @returns {BackfillJob|null}
+   */
+  getQueuedJob() {
+    return this.queued;
+  }
+
+  /**
+   * Returns the next matched HomeBase clip ready for download (or null).
+   *
+   * @returns {MatchedBackfillClip|null}
+   */
+  getNextClip() {
+    return this.clip;
+  }
+
+  /**
+   * Returns the epoch timestamp of the latest HomeBase database query.
+   *
+   * @returns {number}
+   */
+  getLastQueryAt() {
+    return this.lastQueryAt;
+  }
+
+  /**
+   * Returns true when storagePath is recorded in bounded downloadedPaths history.
+   *
+   * @param {string} storagePath - HomeBase .zxvideo storage path.
+   * @returns {boolean}
+   */
+  hasDownloadedPath(storagePath) {
+    return this.downloadedPaths.has(storagePath);
+  }
+
+  /**
+   * Returns the array of decoded YUV420p frames buffered for 15 fps backfill playback.
+   *
+   * @returns {Uint8Array[]}
+   */
+  getBufferedFrames() {
+    return this.frames;
+  }
+
+  /**
    * Returns true if an urgent SIGUSR1 test BackfillJob is queued.
    *
    * @returns {boolean}

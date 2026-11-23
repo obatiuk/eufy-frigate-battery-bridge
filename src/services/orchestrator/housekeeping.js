@@ -81,6 +81,7 @@ async function evaluateEarlySleep(cam, now) {
   if (!due) {
     return;
   }
+  cam.markEarlySleepChecked(now);
 
   const frigateState = await isFrigateCameraIdle(cam);
   const checkNow = Date.now();
@@ -104,10 +105,11 @@ async function evaluateEarlySleep(cam, now) {
  */
 async function evaluateActiveHoldExtension(cam, clockNow) {
   const pollNow = clockNow === undefined ? Date.now() : clockNow;
-  const {shouldPoll, needsTimeoutExtendCheck} = cam.shouldPollFrigateForHoldOrBackfill(pollNow);
+  const {shouldPoll, needsTimeoutExtendCheck} = cam.evaluateFrigateHoldOrBackfillPoll(pollNow);
   if (!shouldPoll) {
     return;
   }
+  cam.markFrigateExtendChecked(pollNow);
 
   cam.setExtendCheckInFlight(true);
   try {
@@ -280,18 +282,25 @@ function prepareExpiredCameraHolds(now, clockNow) {
  * @param {number} [clockNow] - Optional synthetic timestamp in milliseconds.
  */
 function inspectCameraOnTick(cam, now, clockNow) {
+  cam.advanceSessionCooldown(now);
+  cam.advanceFrigateEventCooldown(now);
   if (!cam.isSessionActive()) {
     if (cam.shouldStartRtspDirectSession(now)) {
       void startRtspStream(cam, now);
       return;
     }
-    if (isWsReady() && cam.shouldTurnOffStuckIdleLight(now)) {
+    if (isWsReady() && cam.canTurnOffStuckIdleLight(now)) {
+      cam.setTurningOffStuckLight(true);
       log.warn(cam, 'turning off stuck spotlight while idle (light=false) to restore deep sleep');
-      void setCameraProperty(cam, 'light', false).then((ok) => {
-        if (!ok) {
-          cam.restoreSpotlightOnFailedTurnOff();
-        }
-      });
+      void setCameraProperty(cam, 'light', false)
+        .then((ok) => {
+          if (ok) {
+            cam.confirmStuckSpotlightTurnedOff();
+          }
+        })
+        .finally(() => {
+          cam.setTurningOffStuckLight(false);
+        });
     }
     return;
   }

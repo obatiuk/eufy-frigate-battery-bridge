@@ -60,7 +60,7 @@ describe('Regression 50. Graceful Shutdown Drain for Station Stops, Snapshot Sav
       arbitrate(Date.now());
       assert.equal(idleCam.isSessionActive(), false);
       assert.equal(idleCam.getMotionUntil(), 0);
-      assert.equal(idleCam.getViewUntil(), 0);
+      assert.equal(idleCam.wantUntil(), 0);
 
       // 2. prepareForShutdown clears viewUntil as well as motionUntil, and shutdownBridge awaits both
       //    device.stop_livestream teardown and async FFmpeg snapshot save before calling process.exit(0).
@@ -87,7 +87,7 @@ describe('Regression 50. Graceful Shutdown Drain for Station Stops, Snapshot Sav
       try {
         sentCommands.length = 0;
         const drainingShutdown = shutdownBridge([cam, idleCam]);
-        assert.equal(cam.getViewUntil(), 0, 'prepareForShutdown must clear viewUntil');
+        assert.equal(cam.wantUntil(), 0, 'prepareForShutdown must clear viewUntil');
 
         await waitUntil(() => spawned.length > 0 && sentCommands.includes('device.stop_livestream'));
         assert.equal(exitCodes.length, 0, 'process.exit must wait while snapshot FFmpeg encode is still running');

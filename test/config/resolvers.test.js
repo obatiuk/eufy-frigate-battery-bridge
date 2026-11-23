@@ -622,10 +622,10 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       // Constructing a Camera from the pre-built immutable camera config reuses exact frozen sub-objects
       // without re-building
       const cam = new Camera(camSlice);
-      assert.equal(cam.getTimersConfig(), camSlice.timers);
-      assert.equal(cam.getTriggersSet(), camSlice.triggers);
+      assert.equal(cam.getEventHoldMs(), camSlice.timers.holdMs);
+      assert.equal(cam.shouldTriggerOnEvent('person detected'), camSlice.triggers.has('person detected'));
       assert.equal(cam.getTelemetryConfig(), camSlice.telemetryConfig);
-      assert.equal(cam.getHardwareRecordingConfig(), camSlice.hwRecordingConfig);
+      assert.equal(cam.toConfigSummary().power_mode, camSlice.hwRecordingConfig.powerMode);
 
       // CameraConfig and Camera share unified identity domain methods
       // (no duplicated cam && !cam.name && cam.serial checks)

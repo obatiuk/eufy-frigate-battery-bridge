@@ -11,15 +11,13 @@ classes, not line numbers (they drift); find them with `grep`.
   strict full-repo type-checking
 - [C. Security, logging, and error handling](#c-security-logging-and-error-handling) - HTTP API authentication,
   method/header checks, and exposure documentation
-- [D. Domain and status card cleanups](#d-domain-and-status-card-cleanups) - `Camera` sub-model encapsulation and
-  command/query separation
 
 ### A. Reliability and runtime bugs
 
 - [ ] Refine experimental stuck-spotlight detection (`track_stuck_spotlight`) (low)
-  - `shouldTurnOffStuckIdleLight()` and `hasStuckIdleLightPastGrace()` (disabled by default) rely on a fixed `130s`
-    grace and cached `light` events. Handle missed `light=false` updates, manual toggles, and active schedules before
-    enabling by default.
+  - `canTurnOffStuckIdleLight()` and `IdleRadioGuard.hasStuckLightPastGrace()` (disabled by default) rely on a fixed
+    `130s` grace and cached `light` events. Handle missed `light=false` updates, manual toggles, and active schedules
+    before enabling by default.
 
 ### B. Configuration and validation
 
@@ -42,18 +40,3 @@ classes, not line numbers (they drift); find them with `grep`.
   - Add optional `BRIDGE_HTTP_TOKEN` Bearer auth, make `GET /api/wake` opt-in (or `POST`-only), require
     `Content-Type: application/json` for `POST`, reject unexpected `Host` values, and document the exposure and
     recommended network setup in `README.md`.
-
-### D. Domain and status card cleanups
-
-- [ ] Encapsulate remaining internal `Camera` sub-model field accesses behind intention-revealing methods
-  - `Camera` (`camera.js`) still reads and writes fields directly on its composed `StreamSession`, `BackfillState`,
-    `Telemetry`, `FrigateEventFiling`, and `StatusCard` instances. Move remaining field reads/writes behind sub-model
-    methods and add all five classes to the cross-model AST guard in `test/camera-coupling.test.js`.
-- [ ] Use monomorphic options objects and separate commands from `is*` / `should*` / `get*` queries on `Camera` and
-      `Telemetry`
-  - `applyMotionTrigger()` / `applyViewTrigger()` take 8 positional args (`camera.js` still carries legacy `max-params`
-    suppressions), and `evaluateExternalLivestreamStop()`, `getSessionState()`, `getFrigateEventState()`,
-    `shouldEnableRtspProperty()`, `shouldDisableRtspProperty()`, `evaluateUnexpectedRtspStart()`,
-    `shouldTurnOffStuckIdleLight()`, `shouldPollFrigateForHoldOrBackfill()`, `checkEarlySleepDue()`,
-    `shouldStopUnsolicitedVideo()`, `completeStartupProbeIfReady()`, and `Telemetry.shouldRefreshLowBatteryOnView()`
-    mutate state. Use options objects and split pure predicates from explicit commands.

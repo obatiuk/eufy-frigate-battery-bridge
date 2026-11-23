@@ -176,11 +176,17 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.deepEqual(minimalBounds, {boxX: 24, boxY: 684, boxW: 64, boxH: 12});
       const maskPolyBefore = minimalMarkerCam.computeMaskPolygon();
       assert.equal(minimalMarkerCam.getFrameMarker(), 'S');
-      minimalMarkerCam.setSessionActive(true);
-      minimalMarkerCam.setActiveMode('download');
-      minimalMarkerCam.setDownloadPlayedFrameCount(1);
+      minimalMarkerCam.beginBackfillDownload(
+        {storagePath: '/zx/min.zxvideo', cipherId: 0, event: 'motion', personName: '', reason: 'motion'},
+        false,
+        1000
+      );
+      minimalMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, 1000);
       assert.equal(minimalMarkerCam.getFrameMarker(), 'FB');
-      minimalMarkerCam.setDownloadPlayedFrameCount(2);
+      minimalMarkerCam.bufferDownloadFrame(cachedFrame, 10);
+      minimalMarkerCam.setFrameNew(false);
+      minimalMarkerCam.setLastWriteAt(1000);
+      minimalMarkerCam.consumeNextDownloadFrame(1100, 62);
       assert.equal(minimalMarkerCam.getFrameMarker(), 'B');
       const bMinimalBuf = Buffer.from(renderLiveFrameWithCard(minimalMarkerCam, cachedFrame));
       minimalMarkerCam.setActiveMode('p2p');
@@ -216,13 +222,17 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'HUD [S] stage square must remain green when camera is Asleep'
       );
 
-      hudMarkerCam.setSessionActive(true);
-      hudMarkerCam.setActiveMode('download');
-      hudMarkerCam.setFirstFrameAt(1000);
-      hudMarkerCam.setGotVideo(true);
-      hudMarkerCam.setDownloadPlayedFrameCount(1);
+      hudMarkerCam.beginBackfillDownload(
+        {storagePath: '/zx/hud.zxvideo', cipherId: 0, event: 'motion', personName: '', reason: 'motion'},
+        false,
+        1000
+      );
+      hudMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, 1000);
       const fbDebugBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
-      hudMarkerCam.setDownloadPlayedFrameCount(2);
+      hudMarkerCam.bufferDownloadFrame(cachedFrame, 10);
+      hudMarkerCam.setFrameNew(false);
+      hudMarkerCam.setLastWriteAt(1000);
+      hudMarkerCam.consumeNextDownloadFrame(1100, 62);
       const bDebugBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
       hudMarkerCam.setActiveMode('p2p');
       const lDebugBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
@@ -528,10 +538,10 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         {frame: brightSkyFrame, lastSeen: '13:45'},
         renderCameraCards
       );
-      assert.equal(centerTopCam.getCardPosition(), 'top-center');
-      assert.equal(topCenterCam.getCardPosition(), 'top-center');
-      assert.equal(centerBottomCam.getCardPosition(), 'bottom-center');
-      assert.equal(bottomCenterCam.getCardPosition(), 'bottom-center');
+      assert.equal(centerTopCam.getCardConfig().position, 'top-center');
+      assert.equal(topCenterCam.getCardConfig().position, 'top-center');
+      assert.equal(centerBottomCam.getCardConfig().position, 'bottom-center');
+      assert.equal(bottomCenterCam.getCardConfig().position, 'bottom-center');
       assert.deepEqual(centerTopCam.getCardBounds(), {boxX: 608, boxY: 24, boxW: 64, boxH: 12});
       assert.deepEqual(topCenterCam.getCardBounds(), {boxX: 608, boxY: 24, boxW: 64, boxH: 12});
       assert.deepEqual(centerBottomCam.getCardBounds(), {boxX: 608, boxY: 684, boxW: 64, boxH: 12});
@@ -630,7 +640,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       );
 
       // Verify zero glare under status icon in Glance: open corner inside moon curve matches adjacent crystal luma
-      glanceCam.setLastFrameBuffer(darkScene);
+      glanceCam.recordDecodedFrame(darkScene, darkScene, 2000);
       renderCameraCards(glanceCam);
       const glanceOpenGlass = glanceCam.getAsleepCardBuffer()[glanceCy * 1280 + (glanceBounds.boxX + 46)];
       const insideMoonConcavity = glanceCam.getAsleepCardBuffer()[(glanceCy - 4) * 1280 + (glanceBounds.boxX + 32)];
@@ -686,7 +696,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Pebbles must render only the 44x44 Status pebble when all sensor icons are disabled'
       );
 
-      pebblesCam.setLastFrameBuffer(darkScene);
+      pebblesCam.recordDecodedFrame(darkScene, darkScene, 2000);
       renderCameraCards(pebblesCam);
       const pebblesCy = pebblesBounds.boxY + 22;
       // All-icons layout: [44, 44, 44, 44, 44] with 8px gaps at x offsets 44..51, 96..103, 148..155, 200..207
@@ -763,7 +773,10 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Odd-X battery charge fill bar in Pebbles must blend sky-blue U chroma (> 134) on its left edge ' +
           'without odd-column chroma drop'
       );
-      const wakingIconCenterLuma = glanceCam.getWakingCardBuffer()[glanceCy * 1280 + (glanceBounds.boxX + 28)];
+      glanceCam.setSessionActive(true);
+      const wakingBuf = glanceCam.selectEncoderFrame(5000).frame;
+      glanceCam.setSessionActive(false);
+      const wakingIconCenterLuma = wakingBuf[glanceCy * 1280 + (glanceBounds.boxX + 28)];
       assert.ok(
         wakingIconCenterLuma - glanceOpenGlass >= 55,
         'Waking status icon (zap) must be solid-filled in its interior'

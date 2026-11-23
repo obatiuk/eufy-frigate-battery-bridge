@@ -14,6 +14,7 @@ const {SESSION_STATES, DECODER_STATES, ALLOWED_DECODER_TRANSITIONS} = require('.
 
 const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60000;
+const TENTHS_ROUNDING_FACTOR = 10;
 const DECODER_AUDIO_PIPE_INDEX = 3;
 
 const MAX_LIVE_PENDING_VIDEO_PACKETS = 150;
@@ -56,6 +57,8 @@ const RTSP_NETWORK_UNREACHABLE_REGEX = new RegExp(
 );
 const RTSP_BARE_INVALID_DATA_REGEX = /\binvalid data found when processing input\b/i;
 const RTSP_COMPONENT_TAG_REGEX = /\[rtsp\s*@/i;
+const STEADY_RTSP_FRAME = Object.freeze({isFirstVideo: false, isRewakeResume: false, elapsedSec: '0.0'});
+const STEADY_P2P_PACKET = Object.freeze({isFirstVideo: false, elapsedSec: '0.0'});
 
 /**
  * Owns per-session streaming timestamps, hold windows, direct RTSP probe rules, health watchdogs, and decoder pipes.
@@ -478,14 +481,14 @@ class StreamSession {
         elapsedSec: ((now - refAt) / MS_PER_SECOND).toFixed(1),
       };
     }
-    return {isFirstVideo: false, isRewakeResume: false, elapsedSec: '0.0'};
+    return STEADY_RTSP_FRAME;
   }
 
   /**
    * Updates session timing state when an incoming P2P video packet is ingested.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @returns {{ isFirstVideo: boolean, elapsedSec: string }}
+   * @returns {Readonly<{ isFirstVideo: boolean, elapsedSec: string }>}
    */
   markP2pVideoPacketReceived(now) {
     this.lastVideoAt = now;
@@ -494,7 +497,7 @@ class StreamSession {
       this.firstVideoAt = now;
       return {isFirstVideo: true, elapsedSec: ((now - this.startedAt) / MS_PER_SECOND).toFixed(1)};
     }
-    return {isFirstVideo: false, elapsedSec: '0.0'};
+    return STEADY_P2P_PACKET;
   }
 
   /**
@@ -770,17 +773,6 @@ class StreamSession {
   }
 
   /**
-   * Convenience wrapper preparing an RTSP re-wake and returning remaining hold seconds directly.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{ minHoldMs?: number, canExtendHold?: boolean, baseHoldMs: number }} opts - Re-wake hold parameters.
-   * @returns {number}
-   */
-  beginRtspRewake(now, opts) {
-    return this.prepareRtspRewake(now, opts).remainingSecs;
-  }
-
-  /**
    * Returns true if the camera is running a passive background RTSP direct probe before Frame 0 decodes.
    *
    * @returns {boolean}
@@ -835,20 +827,6 @@ class StreamSession {
   markRtspDirectProbeMeta() {
     this.reason = RTSP_DIRECT_STREAM_REASON;
     this.initiator = RTSP_DIRECT_PROBE_INITIATOR;
-  }
-
-  /**
-   * Starts a passive background direct-RTSP probe session and ensures motionUntil covers holdMs.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} holdMs - Initial probe hold duration in milliseconds.
-   * @returns {string} Initial SESSION_STATES state.
-   */
-  beginRtspDirectProbe(now, holdMs) {
-    this.markRtspDirectProbeMeta();
-    const state = this.begin(STREAM_MODES.RTSP, now, true);
-    this.motionUntil = Math.max(this.motionUntil, now + holdMs);
-    return state;
   }
 
   /**
@@ -1116,6 +1094,235 @@ class StreamSession {
     this.decoderInputEnded = false;
     this.decoderStdoutPaused = false;
     this.firstFrameAt = 0;
+  }
+
+  /**
+   * Pure evaluation of how the orchestrator should handle a 'livestream stopped' event from eufy-security-ws.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{
+   *   stoppingP2p: boolean,
+   *   isPiggybackedExternal: boolean,
+   *   cleanEventEnd: boolean,
+   *   hasWakingViewer: boolean,
+   * }} ctx - External stop evaluation predicates.
+   * @returns {Readonly<{ action: 'clean_end'|'interrupted'|'expired'|'inactive', warnMsg: string }>}
+   */
+  evaluateExternalStop(now, ctx) {
+    if (
+      this.isBackfillPlayback() ||
+      (ctx.stoppingP2p && (!this.active || (this.starting && !this.gotVideo))) ||
+      (this.active && this.starting)
+    ) {
+      return Object.freeze({action: 'inactive', warnMsg: ''});
+    }
+    if (ctx.isPiggybackedExternal || ctx.cleanEventEnd) {
+      return Object.freeze({action: 'clean_end', warnMsg: ''});
+    }
+    if (this.active && !this.isInMotion(now) && !ctx.hasWakingViewer && this.gotVideo) {
+      return Object.freeze({action: 'expired', warnMsg: ''});
+    }
+    if (this.active && now < this.wantUntil()) {
+      const remainingSecs = Math.round((this.wantUntil() - now) / MS_PER_SECOND);
+      const warnMsg =
+        'stream interrupted by eufy/camera (initiator=eufy/camera, ' +
+        'reason="livestream stopped event while session active", live=' +
+        this.getLiveDurationSecs(now) +
+        's, gotVideo=' +
+        this.gotVideo +
+        ', lastVideoAgo=' +
+        this.formatLastVideoAgo(now) +
+        ', remainingHold=' +
+        remainingSecs +
+        's) - re-requesting livestream';
+      return Object.freeze({action: 'interrupted', warnMsg});
+    }
+    if (this.active) {
+      return Object.freeze({action: 'expired', warnMsg: ''});
+    }
+    return Object.freeze({action: 'inactive', warnMsg: ''});
+  }
+
+  /**
+   * Applies the session mutations corresponding to a non-inactive `evaluateExternalStop` outcome.
+   *
+   * @param {'clean_end'|'interrupted'|'expired'|'inactive'} action - Evaluated external stop action.
+   */
+  commitExternalStop(action) {
+    if (action === 'inactive') {
+      return;
+    }
+    this.p2pReady = false;
+    if (action === 'clean_end') {
+      this.motionUntil = 0;
+      this.viewUntil = 0;
+    }
+  }
+
+  /**
+   * Formats the structured SLEEP log line from a captured session snapshot.
+   *
+   * @param {{
+   *   initiator: string,
+   *   why: string,
+   *   effectiveNow: number,
+   *   hadVideo: boolean,
+   *   backfillSummary: string,
+   * }} meta - Termination log metadata.
+   * @returns {string}
+   */
+  formatSleepLog(meta) {
+    const liveSecs = Math.round((meta.effectiveNow - this.startedAt) / MS_PER_SECOND);
+    return (
+      'SLEEP (initiator=' +
+      meta.initiator +
+      ', reason="' +
+      meta.why +
+      '", live=' +
+      liveSecs +
+      's, gotVideo=' +
+      meta.hadVideo +
+      ', lastVideoAgo=' +
+      this.formatLastVideoAgo(meta.effectiveNow) +
+      ', restarts=' +
+      this.restarts +
+      meta.backfillSummary +
+      ', session=' +
+      this.id +
+      ')'
+    );
+  }
+
+  /**
+   * Applies a motion/event wake or mid-stream hold extension on this session.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{
+   *   reason: string,
+   *   ms: number,
+   *   initiator: string,
+   *   evPriority: number,
+   *   prevPriority: number,
+   *   midStreamGraceMs: number,
+   *   minExtendMs: number,
+   *   debounceMs: number,
+   *   companionBurstMs: number,
+   *   lowBattery: boolean,
+   *   effectivePriorityFn: () => number,
+   * }} ctx - Resolved motion trigger parameters and camera state callbacks.
+   * @returns {{
+   *   nextEventPriority: number,
+   *   sustainedLive: boolean,
+   *   shouldLog: boolean,
+   *   isDebug: boolean,
+   *   message: string,
+   * }}
+   */
+  applyMotionHold(now, ctx) {
+    if (now >= this.wantUntil()) {
+      this.setWakeMeta(ctx.reason, ctx.initiator);
+    }
+    let nextEventPriority = ctx.prevPriority;
+    if (!this.isInMotion(now) && !this.active) {
+      this.setWakeMeta(ctx.reason, ctx.initiator);
+      nextEventPriority = ctx.evPriority;
+    } else if (ctx.evPriority >= ctx.prevPriority) {
+      nextEventPriority = ctx.evPriority;
+      this.reason = ctx.reason;
+    }
+    const prevMotionAt = this.lastMotionAt || 0;
+    const isCompanionBurst = prevMotionAt > 0 && now - prevMotionAt < ctx.companionBurstMs;
+    const videoStartRef = this.getVideoStartRef();
+    const sustainedLive =
+      this.isActiveLive() && this.gotVideo && videoStartRef > 0 && now - videoStartRef >= ctx.minExtendMs;
+    const isMidStream = sustainedLive && now - this.startedAt > ctx.midStreamGraceMs;
+    const targetUntil = this.computeTriggerHoldUntil(now, ctx.ms, {
+      minExtendMs: ctx.minExtendMs,
+      isMidStream,
+      isCompanionBurst,
+    });
+    this.extendMotionUntil(targetUntil);
+    this.lastMotionAt = now;
+    if (sustainedLive) {
+      this.runtimeExtended = true;
+    }
+    if (!this.active) {
+      return {nextEventPriority, sustainedLive, shouldLog: false, isDebug: false, message: ''};
+    }
+    const holdSecs = Math.round((this.wantUntil() - now) / MS_PER_SECOND);
+    const ecoNote = ctx.lowBattery ? ', low-battery eco hold ' + Math.round(ctx.ms / MS_PER_SECOND) + 's' : '';
+    const isDebug = now - prevMotionAt < ctx.debounceMs && ctx.evPriority <= ctx.prevPriority;
+    const message =
+      'activity trigger "' +
+      ctx.reason +
+      '" (initiator=' +
+      ctx.initiator +
+      ', already live, holdExtendedTo=' +
+      holdSecs +
+      's, priority=' +
+      ctx.effectivePriorityFn() +
+      ecoNote +
+      ')';
+    return {nextEventPriority, sustainedLive, shouldLog: true, isDebug, message};
+  }
+
+  /**
+   * Applies a viewer or external API wake hold extension on this session.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{
+   *   reason: string,
+   *   ms: number,
+   *   initiator: string,
+   *   midStreamGraceMs: number,
+   *   minExtendMs: number,
+   *   debounceMs: number,
+   *   lastApiLogAt: number,
+   * }} ctx - Resolved viewer trigger parameters.
+   * @returns {{
+   *   newViewerWindow: boolean,
+   *   isMidStreamView: boolean,
+   *   nextApiLogAt: number,
+   *   shouldLog: boolean,
+   *   isDebug: boolean,
+   *   message: string,
+   * }}
+   */
+  applyViewHold(now, ctx) {
+    if (now >= this.wantUntil()) {
+      this.setWakeMeta(ctx.reason, ctx.initiator);
+    }
+    const newViewerWindow = now >= this.viewUntil;
+    if (newViewerWindow) {
+      this.viewSince = now;
+    }
+    const isMidStreamView =
+      this.isActiveLive() &&
+      now - this.startedAt > ctx.midStreamGraceMs &&
+      (ctx.initiator === 'eufy-ws' || ctx.initiator === 'api-wake');
+    const targetUntil = this.computeTriggerHoldUntil(now, ctx.ms, {
+      minExtendMs: ctx.minExtendMs,
+      isMidStream: isMidStreamView,
+    });
+    this.extendViewUntil(targetUntil);
+    if (isMidStreamView) {
+      this.runtimeExtended = true;
+    }
+    if (!this.isActiveLive() || ctx.initiator !== 'api-wake') {
+      return {
+        newViewerWindow,
+        isMidStreamView,
+        nextApiLogAt: ctx.lastApiLogAt,
+        shouldLog: false,
+        isDebug: false,
+        message: '',
+      };
+    }
+    const holdSecs = Math.round((this.wantUntil() - now) / MS_PER_SECOND);
+    const isDebug = now - ctx.lastApiLogAt < ctx.debounceMs;
+    const message =
+      'activity trigger "' + ctx.reason + '" (initiator=api-wake, already live, holdExtendedTo=' + holdSecs + 's)';
+    return {newViewerWindow, isMidStreamView, nextApiLogAt: now, shouldLog: true, isDebug, message};
   }
 
   /**
@@ -1496,6 +1703,550 @@ class StreamSession {
       droppedFrames: this.droppedFrames || 0,
       restarts: this.restarts || 0,
       wakeInitiator: this.initiator,
+    });
+  }
+
+  /**
+   * Returns the current monotonic session identifier.
+   *
+   * @returns {number}
+   */
+  getId() {
+    return this.id;
+  }
+
+  /**
+   * Returns true when a live or backfill session is currently active.
+   *
+   * @returns {boolean}
+   */
+  isActive() {
+    return Boolean(this.active);
+  }
+
+  /**
+   * Sets whether a stream session is marked active.
+   *
+   * @param {boolean} active - Active flag.
+   */
+  setActive(active) {
+    this.active = Boolean(active);
+  }
+
+  /**
+   * Returns the active stream mode ('rtsp', 'p2p', 'download', or '').
+   *
+   * @returns {string}
+   */
+  getMode() {
+    return this.mode;
+  }
+
+  /**
+   * Sets the active stream mode.
+   *
+   * @param {string} mode - Stream mode identifier.
+   */
+  setMode(mode) {
+    this.mode = mode;
+  }
+
+  /**
+   * Returns the in-flight start_livestream Promise (or null if none).
+   *
+   * @returns {Promise<*>|null}
+   */
+  getStartPromise() {
+    return this.startPromise;
+  }
+
+  /**
+   * Returns true once the P2P livestream channel has reported ready.
+   *
+   * @returns {boolean}
+   */
+  isP2pReady() {
+    return Boolean(this.p2pReady);
+  }
+
+  /**
+   * Returns true while an RTSP session is performing a mid-session re-wake.
+   *
+   * @returns {boolean}
+   */
+  isRtspRewaking() {
+    return Boolean(this.rtspRewaking);
+  }
+
+  /**
+   * Returns true once video data has been received in the active session.
+   *
+   * @returns {boolean}
+   */
+  hasGotVideo() {
+    return Boolean(this.gotVideo);
+  }
+
+  /**
+   * Sets whether video data has been received in the session.
+   *
+   * @param {boolean} gotVideo - Video received flag.
+   */
+  setGotVideo(gotVideo) {
+    this.gotVideo = Boolean(gotVideo);
+  }
+
+  /**
+   * Returns true once any device event or packet arrived during the active session.
+   *
+   * @returns {boolean}
+   */
+  hasHeardFromDevice() {
+    return Boolean(this.heardFromDevice);
+  }
+
+  /**
+   * Returns the number of wake or start retries made in the active session.
+   *
+   * @returns {number}
+   */
+  getRestartCount() {
+    return this.restarts;
+  }
+
+  /**
+   * Increments droppedFrames by one when a burst frame is evicted.
+   */
+  recordDroppedFrame() {
+    this.droppedFrames++;
+  }
+
+  /**
+   * Returns the human-readable wake/event reason string.
+   *
+   * @returns {string}
+   */
+  getReason() {
+    return this.reason;
+  }
+
+  /**
+   * Sets the human-readable wake/event reason string.
+   *
+   * @param {string} reason - Session wake reason.
+   */
+  setReason(reason) {
+    this.reason = reason;
+  }
+
+  /**
+   * Returns the structured initiator tag for the current or most recent session.
+   *
+   * @returns {string}
+   */
+  getInitiator() {
+    return this.initiator;
+  }
+
+  /**
+   * Sets both wake reason and initiator metadata together.
+   *
+   * @param {string} reason - Session wake reason.
+   * @param {string} initiator - Session initiator tag.
+   */
+  setWakeMeta(reason, initiator) {
+    this.reason = reason;
+    this.initiator = initiator;
+  }
+
+  /**
+   * Returns true when the current session's hold window was extended mid-stream.
+   *
+   * @returns {boolean}
+   */
+  isRuntimeExtended() {
+    return Boolean(this.runtimeExtended);
+  }
+
+  /**
+   * Returns the epoch timestamp when the current session started.
+   *
+   * @returns {number}
+   */
+  getStartedAt() {
+    return this.startedAt;
+  }
+
+  /**
+   * Returns the epoch timestamp of the latest stream start attempt.
+   *
+   * @returns {number}
+   */
+  getLastStartAt() {
+    return this.lastStartAt;
+  }
+
+  /**
+   * Sets the epoch timestamp of the latest stream start attempt.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setLastStartAt(ts) {
+    this.lastStartAt = ts;
+  }
+
+  /**
+   * Returns the epoch timestamp when the camera session last stopped.
+   *
+   * @returns {number}
+   */
+  getLastStoppedAt() {
+    return this.lastStoppedAt;
+  }
+
+  /**
+   * Sets the epoch timestamp when the camera session last stopped.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setLastStoppedAt(ts) {
+    this.lastStoppedAt = ts;
+  }
+
+  /**
+   * Returns the epoch timestamp of the first video packet/frame in the current session.
+   *
+   * @returns {number}
+   */
+  getFirstVideoAt() {
+    return this.firstVideoAt;
+  }
+
+  /**
+   * Sets the epoch timestamp of the first video packet/frame in the current session.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setFirstVideoAt(ts) {
+    this.firstVideoAt = ts;
+  }
+
+  /**
+   * Returns the epoch timestamp of the first decoded YUV420p frame in the current session.
+   *
+   * @returns {number}
+   */
+  getFirstFrameAt() {
+    return this.firstFrameAt;
+  }
+
+  /**
+   * Sets the epoch timestamp of the first decoded YUV420p frame in the current session.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setFirstFrameAt(ts) {
+    this.firstFrameAt = ts;
+  }
+
+  /**
+   * Returns firstFrameAt when decoded, falling back to firstVideoAt.
+   *
+   * @returns {number}
+   */
+  getVideoStartRef() {
+    return this.firstFrameAt || this.firstVideoAt;
+  }
+
+  /**
+   * Records Frame 0 arrival at now when firstFrameAt is unset, returning true on Frame 0.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} isBackfill - Whether the active session is backfill playback.
+   * @returns {boolean}
+   */
+  markFirstDecodedFrame(now, isBackfill) {
+    if (this.firstFrameAt) {
+      return false;
+    }
+    this.firstFrameAt = now;
+    if (isBackfill && !this.gotVideo) {
+      this.gotVideo = true;
+      this.firstVideoAt = now;
+    }
+    return true;
+  }
+
+  /**
+   * Returns the epoch timestamp of the latest video packet/frame in the current session.
+   *
+   * @returns {number}
+   */
+  getLastVideoAt() {
+    return this.lastVideoAt;
+  }
+
+  /**
+   * Sets the epoch timestamp of the latest video packet/frame in the current session.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setLastVideoAt(ts) {
+    this.lastVideoAt = ts;
+  }
+
+  /**
+   * Formats elapsed seconds since lastVideoAt (or 'none' when 0).
+   *
+   * @param {number} now - Reference epoch timestamp in milliseconds.
+   * @returns {string}
+   */
+  formatLastVideoAgo(now) {
+    return this.lastVideoAt ? ((now - this.lastVideoAt) / MS_PER_SECOND).toFixed(1) + 's' : 'none';
+  }
+
+  /**
+   * Returns the motion/event hold expiry timestamp in milliseconds.
+   *
+   * @returns {number}
+   */
+  getMotionUntil() {
+    return this.motionUntil;
+  }
+
+  /**
+   * Sets the motion/event hold expiry timestamp in milliseconds.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setMotionUntil(ts) {
+    this.motionUntil = ts;
+  }
+
+  /**
+   * Extends motionUntil to at least until.
+   *
+   * @param {number} until - Target expiry timestamp in milliseconds.
+   */
+  extendMotionUntil(until) {
+    this.motionUntil = Math.max(this.motionUntil, until);
+  }
+
+  /**
+   * Returns the latest motion trigger timestamp in milliseconds.
+   *
+   * @returns {number}
+   */
+  getLastMotionAt() {
+    return this.lastMotionAt;
+  }
+
+  /**
+   * Sets the latest motion trigger timestamp in milliseconds.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setLastMotionAt(ts) {
+    this.lastMotionAt = ts;
+  }
+
+  /**
+   * Returns the epoch timestamp when Eufy reported motion cleared in the current session.
+   *
+   * @returns {number}
+   */
+  getMotionClearedAt() {
+    return this.motionClearedAt;
+  }
+
+  /**
+   * Sets the epoch timestamp when Eufy reported motion cleared in the current session.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setMotionClearedAt(ts) {
+    this.motionClearedAt = ts;
+  }
+
+  /**
+   * Returns true when motion has not cleared since the latest motion trigger.
+   *
+   * @returns {boolean}
+   */
+  hasActiveMotionUnclear() {
+    return this.motionClearedAt <= this.lastMotionAt;
+  }
+
+  /**
+   * Returns true when Eufy reported motion cleared after the latest motion trigger.
+   *
+   * @returns {boolean}
+   */
+  hasMotionClearedSinceLast() {
+    return this.motionClearedAt > this.lastMotionAt;
+  }
+
+  /**
+   * Returns the live viewer hold expiry timestamp in milliseconds.
+   *
+   * @returns {number}
+   */
+  getViewUntil() {
+    return this.viewUntil;
+  }
+
+  /**
+   * Sets the live viewer hold expiry timestamp in milliseconds.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setViewUntil(ts) {
+    this.viewUntil = ts;
+  }
+
+  /**
+   * Extends viewUntil to at least until.
+   *
+   * @param {number} until - Target expiry timestamp in milliseconds.
+   */
+  extendViewUntil(until) {
+    this.viewUntil = Math.max(this.viewUntil, until);
+  }
+
+  /**
+   * Returns the epoch timestamp when the current viewer session started.
+   *
+   * @returns {number}
+   */
+  getViewSince() {
+    return this.viewSince;
+  }
+
+  /**
+   * Sets the epoch timestamp when the current viewer session started.
+   *
+   * @param {number} ts - Epoch timestamp in milliseconds.
+   */
+  setViewSince(ts) {
+    this.viewSince = ts;
+  }
+
+  /**
+   * Returns the current session video codec name.
+   *
+   * @returns {string}
+   */
+  getVideoCodec() {
+    return this.videoCodec;
+  }
+
+  /**
+   * Formats the current stream 'WxH' dimensions string.
+   *
+   * @returns {string}
+   */
+  getDimensionsSummary() {
+    return this.videoWidth + 'x' + this.videoHeight;
+  }
+
+  /**
+   * Returns true when the attached FFmpeg decoder stdout stream is paused for backpressure.
+   *
+   * @returns {boolean}
+   */
+  isDecoderStdoutPaused() {
+    return Boolean(this.decoderStdoutPaused);
+  }
+
+  /**
+   * Returns true when decoder input packets, stdout backpressure, and unread stdout bytes are all drained.
+   *
+   * @returns {boolean}
+   */
+  isDecoderPipeDrained() {
+    const hasUnreadStdout = Boolean(this.dec && this.dec.stdout && this.dec.stdout.readableLength > 0);
+    return this.pendingVideoPackets.length === 0 && !this.decoderStdoutPaused && !hasUnreadStdout;
+  }
+
+  /**
+   * Returns the count of queued compressed video packets awaiting decoder consumption.
+   *
+   * @returns {number}
+   */
+  getPendingVideoPacketCount() {
+    return this.pendingVideoPackets.length;
+  }
+
+  /**
+   * Populates session reason, initiator, and motion/viewer holds when adopting an external Eufy wake.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{ reason: string, initiator: string, eventHoldMs: number, baseHoldMs: number }} opts - Wake metadata.
+   */
+  prepareExternalWake(now, opts) {
+    this.reason = opts.reason;
+    this.initiator = opts.initiator;
+    this.lastMotionAt = now;
+    this.motionUntil = Math.max(this.motionUntil, now + opts.eventHoldMs);
+    this.viewSince = now;
+    this.viewUntil = Math.max(this.viewUntil, now + opts.baseHoldMs);
+  }
+
+  /**
+   * Returns true when a motion-woken stream has played minVideoMs, satisfied holdMs, and settled past motion clear.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{ holdMs: number, settleMs: number, minVideoMs: number }} opts - Hold and settle thresholds.
+   * @returns {boolean}
+   */
+  didMotionStreamFinishCleanly(now, opts) {
+    return Boolean(
+      this.gotVideo &&
+      this.firstVideoAt > 0 &&
+      now - this.firstVideoAt >= opts.minVideoMs &&
+      now - this.lastMotionAt >= opts.holdMs &&
+      this.motionClearedAt > this.lastMotionAt &&
+      now - this.motionClearedAt >= opts.settleMs
+    );
+  }
+
+  /**
+   * Builds the frozen active stream session and decoder status sub-object for GET /api/status.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{
+   *   isRtspDirect: boolean,
+   *   isBackfillPlayback: boolean,
+   *   queuedLiveFrames: number,
+   *   queuedDownloadFrames: number,
+   * }} opts - Mode flags and frame queue counts.
+   * @returns {Readonly<Record<string, *>>}
+   */
+  toStatusSummary(now, opts) {
+    const wantUntilMs = this.wantUntil();
+    const hasFiniteHold =
+      this.active && !opts.isRtspDirect && !opts.isBackfillPlayback && wantUntilMs > 0 && Number.isFinite(wantUntilMs);
+    const hasDimensions = this.active && this.videoWidth > 0 && this.videoHeight > 0;
+    const roundTenths = (val) => Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
+    return Object.freeze({
+      id: this.id,
+      active_mode: this.active ? this.mode || null : null,
+      initiator: this.active ? this.initiator || null : null,
+      reason: this.active ? this.reason || null : null,
+      got_video: Boolean(this.gotVideo),
+      video_codec: this.active && this.videoCodec ? this.videoCodec : null,
+      resolution: hasDimensions ? this.getDimensionsSummary() : null,
+      uptime_secs:
+        this.active && this.startedAt > 0 ? Math.max(0, Math.round((now - this.startedAt) / MS_PER_SECOND)) : null,
+      hold_remaining_secs: hasFiniteHold ? Math.max(0, Math.round((wantUntilMs - now) / MS_PER_SECOND)) : null,
+      last_video_ago_secs:
+        this.lastVideoAt > 0 ? Math.max(0, roundTenths((now - this.lastVideoAt) / MS_PER_SECOND)) : null,
+      decoder_running: this.hasDecoderProcess(),
+      decoder_state: this.decoderState,
+      restarts: this.restarts || 0,
+      dropped_frames: this.droppedFrames || 0,
+      queued_live_frames: opts.queuedLiveFrames,
+      queued_download_frames: opts.queuedDownloadFrames,
     });
   }
 }

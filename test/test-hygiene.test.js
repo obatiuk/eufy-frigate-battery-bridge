@@ -293,13 +293,27 @@ describe('test hygiene', () => {
     if (fs.existsSync(suppressionsPath)) {
       const suppressions = JSON.parse(fs.readFileSync(suppressionsPath, 'utf8'));
       const forbiddenSuppressedFiles = [
+        'src/domain/camera/camera-coordinator.js',
+        'src/domain/camera/camera-summaries.js',
+        'src/domain/camera/frame-pipeline.js',
+        'src/domain/camera/frigate-activity.js',
+        'src/domain/camera/idle-radio-guard.js',
         'src/domain/camera/wake-scheduler.js',
         'src/domain/telemetry-visuals.js',
+        'src/media/encoder.js',
         'src/services/frigate-masks.js',
         'src/services/go2rtc-viewers.js',
       ];
       const present = forbiddenSuppressedFiles.filter((rel) => Object.hasOwn(suppressions, rel));
       assert.deepEqual(present, []);
+
+      const camSuppressed = suppressions['src/domain/camera.js'] || {};
+      assert.equal('max-lines' in camSuppressed, false, 'camera.js must not carry max-lines suppression');
+      assert.equal('complexity' in camSuppressed, false, 'camera.js must not carry complexity suppression');
+      assert.equal('max-params' in camSuppressed, false, 'camera.js must not carry max-params suppression');
+
+      const decSuppressed = suppressions['src/media/decoder.js'] || {};
+      assert.equal('max-params' in decSuppressed, false, 'decoder.js must not carry max-params suppression');
     }
 
     const wakeText = fs.readFileSync(path.join(SRC_DIR, 'services', 'orchestrator', 'wake.js'), 'utf8');

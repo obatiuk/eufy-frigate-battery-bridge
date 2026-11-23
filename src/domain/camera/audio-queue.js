@@ -90,15 +90,6 @@ class AudioQueue {
   }
 
   /**
-   * Returns the total bytes of decoded PCM audio currently buffered in the queue.
-   *
-   * @returns {number}
-   */
-  getBufferedBytes() {
-    return this.bytes;
-  }
-
-  /**
    * Drops all queued audio.
    */
   clear() {

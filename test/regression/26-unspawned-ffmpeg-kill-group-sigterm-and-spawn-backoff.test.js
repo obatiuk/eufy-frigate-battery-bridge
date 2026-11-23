@@ -149,8 +149,8 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
           'RTSP decoder error without exit must immediately detach cam.dec'
         );
         assert.equal(
-          rtspCam.getDecoderSpawnedAt(),
-          0,
+          rtspCam.evaluateRtspHealth(fakeNow + 2000, fakeNow, 1500, 15000, 500, 5, 30000).action,
+          'retry',
           'RTSP decoder error must reset decSpawnedAt so station handshake never wedges'
         );
         assert.equal(scheduledDelays.at(-1), 750);

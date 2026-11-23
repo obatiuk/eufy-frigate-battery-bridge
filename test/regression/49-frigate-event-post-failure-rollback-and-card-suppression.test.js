@@ -77,7 +77,7 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
             };
           }
           if (u.includes('/api/review')) {
-            suppressedDuringReviewLookup = cam.isLiveCardSuppressed();
+            suppressedDuringReviewLookup = cam.disableCleanSnapshotCardSuppression();
             return {
               ok: true,
               status: 200,
@@ -114,7 +114,7 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
         await tickUntilAttempt(1, 20);
         assert.equal(postAttempts, 1);
         assert.equal(cam.getFrigateEventState(Date.now()), 'idle');
-        assert.equal(cam.getFrigateEventUntil(), 0);
+        assert.equal(cam.toStatusSummary(Date.now()).frigate_event.remaining_secs, null);
 
         // Attempt 2: Immediate follow-up motion trigger is NOT dropped by a bogus cooldown; network throw rolls back.
         cam.recordDecodedFrame(cleanSnap, cleanSnap, Date.now(), '12:01');
@@ -122,7 +122,7 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
         await tickUntilAttempt(2, 20);
         assert.equal(postAttempts, 2);
         assert.equal(cam.getFrigateEventState(Date.now()), 'idle');
-        assert.equal(cam.getFrigateEventUntil(), 0);
+        assert.equal(cam.toStatusSummary(Date.now()).frigate_event.remaining_secs, null);
 
         // Attempt 3 (with noVideo clean-snapshot fallback): wakes without decoded frames so clean snapshot suppression
         // activates, succeeds on POST, and releases BEFORE the 1500ms review lookup delay elapses.
@@ -137,7 +137,7 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
         assert.equal(postAttempts, 3);
         assert.equal(cam.getFrigateEventState(Date.now()), 'cooldown');
         assert.equal(
-          cam.isLiveCardSuppressed(),
+          cam.disableCleanSnapshotCardSuppression(),
           false,
           'Clean-snapshot card suppression must be released immediately after POST before review lookup'
         );

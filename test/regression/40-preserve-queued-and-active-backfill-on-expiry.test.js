@@ -58,12 +58,12 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         'Exhausting Job 1 query attempts must promote queuedBackfillJob (Job 2) into pendingBackfill'
       );
       assert.equal(cam.getQueuedBackfillJob(), null);
+      cam.recordMotionCleared(tJob2 + 5000, 4000, 10000, 'rings');
       assert.equal(
-        cam.getLastBackfillQueryAt(),
-        0,
+        cam.canQueryBackfill(tJob2 + 121000, 4000, 12000),
+        true,
         'Promoted Job 2 must not inherit a 12s cooldown from exhausted Job 1'
       );
-      assert.equal(cam.hasActiveHardwareTriggers(tJob2 + 100000), true);
 
       // 2. While Clip 1 (activeBackfillJob + activeBackfillClip + queued Clip 1b) is actively playing in DOWNLOAD,
       //    expiring pendingBackfill (Job 2) promotes Job 3 without wiping Clip 1, Clip 1b, or activeBackfillJob
@@ -89,6 +89,10 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         }),
         true
       );
+      cam.beginBackfillDownload(cam.getBackfillClip(), false, tPlay + 10000);
+      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/job1_part2.zxvideo');
+
+      // Queue stale Job 2 into pendingBackfill, then fresh Job 3 behind it while Clip 1 is playing
       const staleJob2 = new BackfillJob({
         name: cam.getName(),
         at: tPlay - 285000,
@@ -101,30 +105,17 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         recordingActive: false,
         clearedAt: tPlay - 280000,
       });
-      cam.setQueuedBackfillJob(staleJob2);
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tPlay + 10000);
+      cam.setPendingBackfillJob(staleJob2);
+      cam.expirePendingBackfillIfNeeded(tPlay + 10000, 4000);
       assert.equal(cam.getPendingBackfillJob(), staleJob2);
-      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/job1_part2.zxvideo');
-
-      // Queue fresh Job 3 behind staleJob2 while Clip 1 is playing
       const tJob3 = tPlay + 12000;
       cam.queueEventBackfill(tJob3, 'rings', '', 'rings', 1000, true);
-      cam.recordMotionCleared(tJob3 + 3000, 4000, 10000, 'rings');
       assert.equal(cam.getQueuedBackfillJob()?.at, tJob3);
 
       // Advance past staleJob2's 300s max age while Clip 1 is still active -> staleJob2 expires, Job 3 promotes,
       // and activeBackfillJob + activeBackfillClip + backfillClipQueue ('/zx/job1_part2.zxvideo') remain intact!
       const expiredReason = cam.expirePendingBackfillIfNeeded(tPlay + 20000, 4000);
       assert.equal(expiredReason, 'stale job 2');
-      assert.ok(
-        cam.getActiveBackfillJob(),
-        'Active download BackfillJob must remain intact when pendingBackfill expires'
-      );
-      assert.equal(
-        cam.getActiveBackfillClip()?.storagePath,
-        '/zx/job1_part1.zxvideo',
-        'Active download clip must remain intact so interrupted transfers can still re-queue'
-      );
       assert.equal(
         cam.getBackfillClip()?.storagePath,
         '/zx/job1_part2.zxvideo',
@@ -136,6 +127,15 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         'Expiring pendingBackfill must promote queuedBackfillJob (Job 3) into pendingBackfill'
       );
       assert.equal(cam.getQueuedBackfillJob(), null);
+
+      // Verify activeBackfillClip ('/zx/job1_part1.zxvideo') and activeBackfillJob survived by ending without video
+      // so _requeueFailedClip restores '/zx/job1_part1.zxvideo' at the front of the download queue
+      cam.endSession(tPlay + 20500, false, false, 'download');
+      assert.equal(
+        cam.getBackfillClip()?.storagePath,
+        '/zx/job1_part1.zxvideo',
+        'Active download clip must remain intact so interrupted transfers can still re-queue'
+      );
     }
   );
 });

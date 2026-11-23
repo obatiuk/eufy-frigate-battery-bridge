@@ -14,13 +14,13 @@ const path = require('node:path');
 const {TEST_CACHE_DIR} = require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
+const {Camera} = require('../../src/domain/camera');
+const {MAX_DOWNLOADED_PATHS_HISTORY} = require('../../src/domain/camera/backfill-state');
 const {
-  MAX_DOWNLOADED_PATHS_HISTORY,
   MAX_LIVE_PENDING_VIDEO_PACKETS,
   MAX_DOWNLOAD_PENDING_VIDEO_PACKETS,
   MAX_LIVE_PENDING_AUDIO_PACKETS,
-  Camera,
-} = require('../../src/domain/camera');
+} = require('../../src/domain/camera/stream-session');
 const {buildDecodeJpegArgs, buildEncodeJpegArgs} = require('../../src/overlay/snapshot-cache');
 const {buildP2pDecoderArgs, buildScaleFilter, buildRtspDecoderArgs} = require('../../src/media/decoder');
 const {buildEncoderArgs, buildVideoCodecArgs} = require('../../src/media/encoder');
@@ -60,7 +60,10 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
         );
         bfCam.endSession(10001 + i, true, false, 'download');
       }
-      assert.equal(bfCam.getDownloadedClipPathCount(), MAX_DOWNLOADED_PATHS_HISTORY);
+      const retainedCount = Array.from({length: 505}, (_, idx) => idx).filter((idx) =>
+        bfCam.hasDownloadedClipPath('/zx/clip_' + idx + '.zxvideo')
+      ).length;
+      assert.equal(retainedCount, MAX_DOWNLOADED_PATHS_HISTORY);
       assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_0.zxvideo'), false);
       assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_4.zxvideo'), false);
       assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_5.zxvideo'), true);
@@ -70,27 +73,50 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
       // drop-oldest policy and increments HUD DROP
       const liveCam = new Camera({serial: 'T8161T1111111111', name: 'patio', mode: 'p2p', card_theme: 'hud'});
       liveCam.beginSession('p2p', 20000, true);
+      const drainedVideo = [];
+      const drainedAudio = [];
+      const liveStdin = {
+        writable: true,
+        writableNeedDrain: true,
+        write(buf) {
+          drainedVideo.push(buf);
+          return true;
+        },
+        end() {},
+      };
+      const liveAudioPipe = {
+        writable: true,
+        writableNeedDrain: true,
+        write(buf) {
+          drainedAudio.push(buf);
+          return true;
+        },
+        end() {},
+      };
       liveCam.attachDecoder({
-        stdin: {writable: true, writableNeedDrain: true, write() {}},
-        stdio: [null, null, null, {writable: true, writableNeedDrain: true, write() {}}],
+        stdin: liveStdin,
+        stdio: [null, null, null, liveAudioPipe],
         stdout: {pause() {}, resume() {}},
       });
 
       for (let i = 0; i < MAX_LIVE_PENDING_VIDEO_PACKETS + 5; i++) {
         liveCam.enqueueOrWriteVideoPacket(Buffer.from([i & 0xff]));
       }
-      assert.equal(liveCam.getPendingVideoPackets().length, MAX_LIVE_PENDING_VIDEO_PACKETS);
-      assert.equal(liveCam.getPendingVideoPackets()[0][0], 5, 'Drop-oldest policy must evict oldest 5 video packets');
-      assert.equal(liveCam.getDroppedFrameCount(), 5);
+      assert.equal(liveCam.toStatusSummary(20500).session.dropped_frames, 5);
       assert.ok(liveCam.buildDebugHudLines(20500)[0].includes('DROP:5'));
 
       for (let i = 0; i < MAX_LIVE_PENDING_AUDIO_PACKETS + 3; i++) {
         liveCam.enqueueOrWriteAudioPacket(Buffer.from([i & 0xff]), true);
       }
-      assert.equal(liveCam.getPendingAudioPackets().length, MAX_LIVE_PENDING_AUDIO_PACKETS);
-      assert.equal(liveCam.getPendingAudioPackets()[0][0], 3, 'Drop-oldest policy must evict oldest 3 audio packets');
-      assert.equal(liveCam.getDroppedFrameCount(), 8);
+      assert.equal(liveCam.toStatusSummary(20600).session.dropped_frames, 8);
       assert.ok(liveCam.buildDebugHudLines(20600)[0].includes('DROP:8'));
+      liveStdin.writableNeedDrain = false;
+      liveAudioPipe.writableNeedDrain = false;
+      liveCam.drainPendingDecoderInput(true, true);
+      assert.equal(drainedVideo.length, MAX_LIVE_PENDING_VIDEO_PACKETS);
+      assert.equal(drainedVideo[0][0], 5, 'Drop-oldest policy must evict oldest 5 video packets');
+      assert.equal(drainedAudio.length, MAX_LIVE_PENDING_AUDIO_PACKETS);
+      assert.equal(drainedAudio[0][0], 3, 'Drop-oldest policy must evict oldest 3 audio packets');
 
       // Backfill download mode allows up to MAX_DOWNLOAD_PENDING_VIDEO_PACKETS (2400) so full 120s clips never truncate
       bfCam.beginBackfillDownload(
@@ -114,8 +140,12 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
       for (let i = 0; i < 1800; i++) {
         bfCam.enqueueOrWriteVideoPacket(Buffer.from([1]));
       }
-      assert.equal(bfCam.getPendingVideoPackets().length, 1800);
-      assert.equal(bfCam.getDroppedFrameCount(), 0, '120s backfill clip (1800 frames @ 15 fps) must not drop packets');
+      assert.equal(bfCam.markDownloadFinished(30100), 1800);
+      assert.equal(
+        bfCam.toStatusSummary(30100).session.dropped_frames,
+        0,
+        '120s backfill clip (1800 frames @ 15 fps) must not drop packets'
+      );
     }
   );
 

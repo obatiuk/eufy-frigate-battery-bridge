@@ -161,9 +161,17 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       onEvent({event: 'property changed', serialNumber: cam.getSerial(), name: 'powerWorkingMode', value: 0});
       await flushAsync(4);
 
+      const checkRecordingUnlatched = () =>
+        cam.evaluateRecordingModeChanges({
+          powerWorkingMode: {value: 2},
+          recordingClipLength: {value: 60},
+          recordingEndClipMotionStops: {value: false},
+          recordingRetriggerInterval: {value: 5},
+        }).length > 0;
+
       assert.equal(sock.sent.filter((m) => m.command === 'device.set_property').length, 0);
       assert.equal(cam.hasQualityChecked(), false);
-      assert.equal(cam.hasRecordingModeChecked(), false);
+      assert.equal(checkRecordingUnlatched(), true);
 
       // 2. Single-key rtspStreamUrl and rtspStream property changed events still update RTSP discovery/enabling
       onEvent({
@@ -178,7 +186,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       applyDeviceProperties(cam, {recordingClipLength: {value: 60}, battery: {value: 77}}, false);
       await flushAsync(4);
       assert.equal(sock.sent.filter((m) => m.command === 'device.set_property').length, 0);
-      assert.equal(cam.hasRecordingModeChecked(), false);
+      assert.equal(checkRecordingUnlatched(), true);
     }
   );
 
@@ -252,7 +260,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       applyDeviceProperties(cam, fullProps, false);
       applyDeviceProperties(cam, fullProps, false);
       assert.equal(cam.hasQualityChecked(), false);
-      assert.equal(cam.hasRecordingModeChecked(), false);
+      assert.equal(cam.evaluateRecordingModeChanges(fullProps).length, 2);
       assert.equal(cam.hasRtspPropertyChecked(), false);
 
       // Release gated failing replies (allowWrites = false)
@@ -273,7 +281,11 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         'videoStreamingQuality=7',
       ]);
       assert.equal(cam.hasQualityChecked(), false, 'Failed videoStreamingQuality write must stay uncommitted');
-      assert.equal(cam.hasRecordingModeChecked(), false, 'Failed Power Manager writes must stay uncommitted');
+      assert.equal(
+        cam.evaluateRecordingModeChanges(fullProps).length,
+        2,
+        'Failed Power Manager writes must stay uncommitted'
+      );
       assert.equal(cam.hasRtspPropertyChecked(), false, 'Failed rtspStream write must stay uncommitted');
 
       // Direct setCameraProperty resolves false on failure and true on success
@@ -298,10 +310,10 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         'videoStreamingQuality=7',
       ]);
       assert.equal(cam.hasQualityChecked(), true);
-      assert.equal(cam.hasRecordingModeChecked(), true);
+      assert.equal(cam.evaluateRecordingModeChanges(fullProps).length, 0);
       assert.equal(cam.hasRtspPropertyChecked(), true);
 
-      // 3. Stuck spotlight: failed light=false RPC restores spotlight state so the next housekeeping tick retries
+      // 3. Stuck spotlight: failed light=false RPC keeps spotlight state active so the next housekeeping tick retries
       const t0 = 500_000;
       cam.applyTelemetryProperties({light: false}, false, t0 - 1000);
       cam.applyTelemetryProperties({light: true}, false, t0);
@@ -317,7 +329,11 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         sock.sent.filter((m) => m.command === 'device.set_property').map((m) => m.name + '=' + m.value),
         ['light=false']
       );
-      assert.equal(cam.isSpotlightOn(), true, 'Failed light=false RPC must restore spotlight state for retry');
+      assert.equal(
+        cam.toStatusSummary().telemetry.light_on,
+        true,
+        'Failed light=false RPC must keep spotlight state active for retry'
+      );
 
       sock.sent.length = 0;
       allowWrites = true;
@@ -328,7 +344,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         sock.sent.filter((m) => m.command === 'device.set_property').map((m) => m.name + '=' + m.value),
         ['light=false']
       );
-      assert.equal(cam.isSpotlightOn(), false);
+      assert.equal(cam.toStatusSummary().telemetry.light_on, false);
     }
   );
 });

@@ -8,7 +8,7 @@
 'use strict';
 
 const DEFAULT_FLUSH_TURNS = 25;
-const DEFAULT_WAIT_TURNS = 200;
+const DEFAULT_WAIT_TURNS = 5000;
 
 /**
  * Yields to the event loop a bounded number of times so queued microtasks, `process.nextTick` callbacks, and

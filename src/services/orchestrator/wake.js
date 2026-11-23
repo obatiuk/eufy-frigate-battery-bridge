@@ -121,6 +121,7 @@ function refreshOfflineCameraOnApiWake(cam, spec) {
   if (!cam.shouldRefreshOfflineOnView(now)) {
     return;
   }
+  cam.markOfflineRefreshedOnView(now);
   log.info(
     cam,
     'api-wake "' +
@@ -618,7 +619,7 @@ function stop(cam, why, opts = {}) {
     wokeWithoutDeviceReply,
     shouldPersistSnapshot,
     sleepMsg,
-  } = cam.terminateSession(Date.now(), why, preemptedByViewer, initiator);
+  } = cam.terminateSession(Date.now(), why, {preemptedByViewer, initiator});
   const serial = cam.getSerial();
   if (wokeWithoutDeviceReply) void recordStationWakeTimeout(cam.resolveHomeBaseStationSerial(cams), initiator);
 

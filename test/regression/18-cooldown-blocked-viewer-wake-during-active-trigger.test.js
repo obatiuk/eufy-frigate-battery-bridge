@@ -50,7 +50,6 @@ describe('Regression 18. Viewer Cooldown Must Not Block Wakes During Active Eufy
 
       // 2. P2P lifecycle: IDLE -> WAKING_P2P -> STREAMING_LIVE -> COOLDOWN -> IDLE
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.IDLE);
-      assert.equal(p2pCam.transitionTo(SESSION_STATES.WAKING_P2P, t0), SESSION_STATES.WAKING_P2P);
       p2pCam.beginSession('p2p', t0, false);
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.WAKING_P2P);
       const p2pFrame = Buffer.alloc(FRAME, 0x44);
@@ -73,7 +72,7 @@ describe('Regression 18. Viewer Cooldown Must Not Block Wakes During Active Eufy
       p2pCam.setMotionClearedAt(t0 + 35000);
       assert.equal(p2pCam.hasActiveHardwareTriggers(), false);
 
-      assert.equal(p2pCam.getSessionState(t0 + 30000), SESSION_STATES.IDLE);
+      assert.equal(p2pCam.advanceSessionCooldown(t0 + 30000), SESSION_STATES.IDLE);
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.IDLE);
 
       // 3. Backfill lifecycle: IDLE -> HANDSHAKING_BACKFILL -> PLAYING_BACKFILL -> DRAINING_BACKFILL_TAIL -> IDLE

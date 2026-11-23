@@ -10,7 +10,7 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
 - **Per-Station P2P Stream Arbitration (`arbitrate`, `getStationKey`):** Eufy HomeBase stations multiplex one active P2P
   stream (`activeMode === 'p2p'` or `'download'`) at a time per `stationSerial`. Standalone Wi-Fi cameras/doorbells
   (`stationSerial === cam.serial`) and multiple HomeBase stations are arbitrated independently with per-station
-  transition locks (`stationTransitions`), allowing concurrent P2P streaming across distinct stations. Station wake
+  transition locks (`Station.trackTransition`), allowing concurrent P2P streaming across distinct stations. Station wake
   pacing (`STATION_WAKE_PACING_MS = 2500ms`) spaces consecutive wake START commands on the same station to avoid
   radio collisions, but when a station P2P slot is released by a stopped session, any waiting camera on that station
   starts immediately with zero pacing delay (pacing still applies to external `/api/wake` requests and RTSP wakes).
@@ -83,7 +83,7 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   built-in `EVENT_PRIORITIES` (`ring`: `+1000`, `identity person`: `+300`, `person`/`stranger`/`loitering`: `+200`,
   `package`: `+150`, `vehicle`/`pet`/`dog`: `+100`, `crying`/`sound`: `+50`, `radar`/`motion`: `+10`, plus optional
   `event_priorities` overrides and `+250` `API_WAKE_EVENT_PRIORITY` for `/api/wake`). Companion events arriving while a
-  camera is already live automatically upgrade `cam.eventPriority` in-place.
+  camera is already live automatically upgrade `eventPriority` in `StreamSession` (`cam.setEventPriority`) in-place.
 - **Zero-Dwell Event Switching:** Higher-priority events (`pickScore > curScore`,
   `initiator=bridge-arbitrator/higher-priority-event`) and newer events on equal-priority cameras
   (`pickScore === curScore`, `initiator=bridge-arbitrator/newer-motion` when `view_has_priority` is `true`, or once the
@@ -92,23 +92,23 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   active higher-priority event until its motion clears (`motionClearedAt > lastMotionAt`) or stalls (`>= 8s` without
   video).
 - **Drain-Aware & Burst-Paced Frame Pipeline (`live_fps: 15`, `idle_fps: 5`):** Multi-frame live TCP decode bursts are
-  buffered in `cam.liveFrames` (`bufferLiveFrame`, `consumeNextLiveFrame`) and drained both on the `15 fps` ticker and
-  immediately on decoded frame arrival (`handleDecodedRtspFrame`, `handleDecodedP2pFrame`) so continuous `15 fps`
-  streams never drift into a standing queue backlog, while `RTSP` pull decoders decimate `> 15 fps` inputs via a
-  non-duplicating Bresenham VFR `select` filter (`buildRtspVideoFilter`), live viewer keyframe bursts (`inBurst`) pace
-  encoder writes at `15 fps` for sub-second `MSE` keyframe attach, and `enc.stdin.on('drain')` immediately flushes any
-  pending `cam.frameNew` frame that arrived while the `1.38 MB` raw YUV420p pipe buffer was full.
-- **Immediate Snapshot Persistence (`lastFrame`, `/config/cache`):** `cam.lastFrame` and `cam.telemetry.lastSeen` update
-  in RAM on the first decoded frame of every live/backfill session (`lastFrame` also updates after `2s` on first-boot
-  `startup_snapshot` probes). Clean un-overlayed `JPEG` frames are persisted to
-  `/config/cache/<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when `serial === name` (or
+  buffered in `FramePipeline`'s `liveFrames` (`bufferLiveFrame`, `consumeNextLiveFrame`) and drained both on the
+  `15 fps` ticker and immediately on decoded frame arrival (`handleDecodedRtspFrame`, `handleDecodedP2pFrame`) so
+  continuous `15 fps` streams never drift into a standing queue backlog, while `RTSP` pull decoders decimate `> 15 fps`
+  inputs via a non-duplicating Bresenham VFR `select` filter (`buildRtspVideoFilter`), live viewer keyframe bursts
+  (`inBurst`) pace encoder writes at `15 fps` for sub-second `MSE` keyframe attach, and `enc.stdin.on('drain')`
+  immediately flushes any pending `frameNew` frame (`hasUnflushedFrame`) that arrived while the `1.38 MB` raw YUV420p
+  pipe buffer was full.
+- **Immediate Snapshot Persistence (`lastFrame`, `/config/cache`):** `FramePipeline`'s `lastFrame` (`cam.setLastFrame`)
+  and `Telemetry`'s `lastSeen` (`cam.touchLastSeen`) update in RAM on the first decoded frame of every live/backfill
+  session (`lastFrame` also updates after `2s` on first-boot `startup_snapshot` probes). Clean un-overlayed `JPEG`
+  frames are persisted to `/config/cache/<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when `serial === name` (or
   `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when they differ, automatically migrating legacy `last_*.jpg`
-  files and removing superseded snapshots) when a session that decoded video (or is not a passive
-  `rtsp-direct-probe` without video) stops (`stop()`, falling back to `os.tmpdir()` / `TMPDIR` if `BRIDGE_CACHE_DIR` is
-  unwritable)
-  so container restarts never need to wake cameras that already have a cached snapshot. While
-  `cam.active && cam.gotVideo`, the encoder holds `cam.frame || cam.lastFrame` so preempted or stopping streams never
-  flash the pre-stream `waking` card.
+  files and removing superseded snapshots) when a session that decoded video (or is not a passive `rtsp-direct-probe`
+  without video) stops (`stop()`, falling back to `os.tmpdir()` / `TMPDIR` if `BRIDGE_CACHE_DIR` is unwritable) so
+  container restarts never need to wake cameras that already have a cached snapshot. While
+  `cam.isSessionActive() && cam.hasGotVideo()`, the encoder holds the current session frame or cached `lastFrame` so
+  preempted or stopping streams never flash the pre-stream `waking` card.
 - **External Stream Adoption (`initiator=eufy-ws`) & HTTP Server (`BRIDGE_HTTP_PORT`, `startHttpServer`,
   `wakeCameraExternal`):** `RTSP` and `P2P` wakes initiated externally through `eufy-security-ws` while inactive
   outside the `3s` post-sleep guard (`adoptExternalRtspWake`, `adoptExternalP2pWake`) are adopted for

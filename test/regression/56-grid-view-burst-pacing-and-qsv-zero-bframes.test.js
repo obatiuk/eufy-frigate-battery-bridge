@@ -44,13 +44,13 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
       cam.setFrameNew(false);
 
       // 1. Sleeping keyframe burst paces at livePaceMs (62ms) instead of writing on back-to-back calls
-      assert.equal(shouldWriteEncoderFrame(cam, false, false, true, t0 + 5), false);
-      assert.equal(shouldWriteEncoderFrame(cam, false, false, true, t0 + 62), true);
+      assert.equal(shouldWriteEncoderFrame(cam, t0 + 5, {isLive: false, stateChanged: false, inBurst: true}), false);
+      assert.equal(shouldWriteEncoderFrame(cam, t0 + 62, {isLive: false, stateChanged: false, inBurst: true}), true);
 
       // 2. Live keyframe burst waits 67ms so a ticker firing at +65ms/+66ms never duplicates ahead of real decode
-      assert.equal(shouldWriteEncoderFrame(cam, true, false, true, t0 + 65), false);
-      assert.equal(shouldWriteEncoderFrame(cam, true, false, true, t0 + 66), false);
-      assert.equal(shouldWriteEncoderFrame(cam, true, false, true, t0 + 67), true);
+      assert.equal(shouldWriteEncoderFrame(cam, t0 + 65, {isLive: true, stateChanged: false, inBurst: true}), false);
+      assert.equal(shouldWriteEncoderFrame(cam, t0 + 66, {isLive: true, stateChanged: false, inBurst: true}), false);
+      assert.equal(shouldWriteEncoderFrame(cam, t0 + 67, {isLive: true, stateChanged: false, inBurst: true}), true);
 
       /** @type {number[]} */
       const writtenFirstBytes = [];
@@ -73,7 +73,7 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
       const decodedBuf = Buffer.alloc(FRAME, 0x70);
 
       let now = t0 + 100;
-      handleDecodedRtspFrame(cam, decodedBuf, now, sid);
+      handleDecodedRtspFrame(cam, decodedBuf, {now, sessionId: sid});
       assert.deepEqual(writtenFirstBytes, [0x70]);
 
       for (let i = 1; i <= 5; i++) {
@@ -83,9 +83,13 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
 
         now += 66;
         decodedBuf.fill(0x70 + i);
-        handleDecodedRtspFrame(cam, decodedBuf, now, sid);
+        handleDecodedRtspFrame(cam, decodedBuf, {now, sessionId: sid});
         assert.equal(writtenFirstBytes.length, i + 1);
-        assert.equal(cam.getBufferedLiveFrameCount(), 0, 'Real 66ms live frame must encode directly without queuing');
+        assert.equal(
+          cam.toStatusSummary(now).session.queued_live_frames,
+          0,
+          'Real 66ms live frame must encode directly without queuing'
+        );
       }
       cam.endSession(now + 100, true, false, 'rtsp');
     }

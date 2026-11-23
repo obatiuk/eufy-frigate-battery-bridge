@@ -283,6 +283,145 @@ class FrigateEventFiling {
   }
 
   /**
+   * Returns the stored Frigate event lifecycle state without mutating an elapsed cooldown.
+   *
+   * @returns {string}
+   */
+  getState() {
+    return this.state;
+  }
+
+  /**
+   * Returns the currently queued or filed Frigate event label.
+   *
+   * @returns {string}
+   */
+  getLabel() {
+    return this.label;
+  }
+
+  /**
+   * Sets the queued or filed Frigate event label.
+   *
+   * @param {string} label - Frigate event label.
+   */
+  setLabel(label) {
+    this.label = label;
+  }
+
+  /**
+   * Returns true when the pending event is a synthetic 'test' event.
+   *
+   * @returns {boolean}
+   */
+  isTestEvent() {
+    return this.label === 'test';
+  }
+
+  /**
+   * Returns the recognized person name attached to the current Frigate event (or empty string).
+   *
+   * @returns {string}
+   */
+  getPerson() {
+    return this.person || '';
+  }
+
+  /**
+   * Sets the recognized person name for Frigate event filing.
+   *
+   * @param {string} person - Recognized person name.
+   */
+  setPerson(person) {
+    this.person = person;
+  }
+
+  /**
+   * Returns the epoch timestamp when the filed Frigate event window ends (0 when none).
+   *
+   * @returns {number}
+   */
+  getUntil() {
+    return this.until;
+  }
+
+  /**
+   * Returns true once an event has been dispatched in the current window.
+   *
+   * @returns {boolean}
+   */
+  hasDispatched() {
+    return this.dispatchedAt > 0;
+  }
+
+  /**
+   * Returns the scheduled Frigate event dispatch timer handle (or null if none).
+   *
+   * @returns {ReturnType<typeof setTimeout>|null}
+   */
+  getTimer() {
+    return this.timer;
+  }
+
+  /**
+   * Returns the current monotonic Frigate event wait token.
+   *
+   * @returns {number}
+   */
+  getWaitId() {
+    return this.waitId;
+  }
+
+  /**
+   * Returns the Frigate event ID created by the most recent filing (or empty string).
+   *
+   * @returns {string}
+   */
+  getLastCreatedId() {
+    return this.lastCreatedId;
+  }
+
+  /**
+   * Builds the frozen Frigate external event and auto-mask status sub-object for GET /api/status.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean|null} maskSynced - Synced Frigate mask status (or null when auto_frigate_mask is off).
+   * @returns {Readonly<Record<string, *>>}
+   */
+  toStatusSummary(now, maskSynced) {
+    const hasRemaining = this.until > now && Number.isFinite(this.until);
+    return Object.freeze({
+      state: this.peekEffectiveState(now),
+      label: this.label || null,
+      remaining_secs: hasRemaining ? Math.max(0, Math.round((this.until - now) / MS_PER_SECOND)) : null,
+      last_event_id: this.lastCreatedId || null,
+      mask_synced: maskSynced,
+    });
+  }
+
+  /**
+   * Builds the JSON payload sent to the Home Assistant webhook for this camera's filed event.
+   *
+   * @param {string} cameraName - Internal camera stream name.
+   * @param {string} displayTitle - Human-readable camera display title.
+   * @param {Record<string, *>} [extra={}] - Additional webhook fields (event_id, review_id, no_video).
+   * @returns {Record<string, *>}
+   */
+  toHaWebhookPayload(cameraName, displayTitle, extra = {}) {
+    /** @type {Record<string, *>} */
+    const payload = {
+      camera: cameraName,
+      title: displayTitle,
+      label: this.label,
+      ...extra,
+    };
+    if (this.person) {
+      payload.person = this.person;
+    }
+    return payload;
+  }
+
+  /**
    * Populates the Frigate external event filing FSM state, window, and event ID on a DebugHudBuilder.
    *
    * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.

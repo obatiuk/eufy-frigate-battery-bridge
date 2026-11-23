@@ -569,8 +569,6 @@ class Telemetry {
     this.recordingModeChecked = false;
     this.lightOn = false;
     this.lightOnAt = 0;
-    this.pendingLightRestore = false;
-    this.lastClearedLightOnAt = 0;
     /** @type {number|null} */
     this.hwPowerMode = this.hwRecordingCfg.powerWorkingMode;
     /** @type {number|null} */
@@ -628,27 +626,128 @@ class Telemetry {
   }
 
   /**
-   * Clears the cached spotlight state once a light=false reset command has been queued,
-   * remembering the prior activation timestamp in case the RPC fails and must retry.
+   * Returns the epoch timestamp when the spotlight turned on (0 when off).
+   *
+   * @returns {number}
    */
-  clearLightOn() {
-    this.pendingLightRestore = this.lightOn;
-    this.lastClearedLightOnAt = this.lightOnAt;
-    this.lightOn = false;
-    this.lightOnAt = 0;
+  getLightOnAt() {
+    return this.lightOnAt || 0;
   }
 
   /**
-   * Restores the cached spotlight state when a queued light=false RPC fails before any
-   * newer hardware spotlight reading arrives.
+   * Returns the resolved telemetry visibility configuration object.
+   *
+   * @returns {Record<string, boolean>}
    */
-  restoreLightOn() {
-    if (this.pendingLightRestore && !this.lightOn) {
-      this.lightOn = true;
-      this.lightOnAt = this.lastClearedLightOnAt;
-    }
-    this.pendingLightRestore = false;
-    this.lastClearedLightOnAt = 0;
+  getConfig() {
+    return this.config;
+  }
+
+  /**
+   * Returns the resolved Eufy Power Manager hardware recording configuration.
+   *
+   * @returns {Record<string, *>}
+   */
+  getHardwareRecordingConfig() {
+    return this.hwRecordingCfg;
+  }
+
+  /**
+   * Returns the trimmed Eufy device name (or empty string before telemetry loads).
+   *
+   * @returns {string}
+   */
+  getDeviceName() {
+    return this.deviceName;
+  }
+
+  /**
+   * Returns the latest battery percentage reading (or null if unreported).
+   *
+   * @returns {number|null}
+   */
+  getBatteryPct() {
+    return this.battery;
+  }
+
+  /**
+   * Returns the latest negative Wi-Fi RSSI in dBm (or null if unreported).
+   *
+   * @returns {number|null}
+   */
+  getRssi() {
+    return this.rssi;
+  }
+
+  /**
+   * Returns the configured low-battery economy threshold percentage.
+   *
+   * @returns {number}
+   */
+  getLowBatteryThreshold() {
+    return this.lowBatThreshold;
+  }
+
+  /**
+   * Returns the configured critical-battery threshold percentage.
+   *
+   * @returns {number}
+   */
+  getCriticalBatteryThreshold() {
+    return this.criticalBatThreshold;
+  }
+
+  /**
+   * Returns true when viewer wakes are configured to remain allowed in low-battery mode.
+   *
+   * @returns {boolean}
+   */
+  allowsLowBatteryWakeOnView() {
+    return Boolean(this.lowBatWakeOnView);
+  }
+
+  /**
+   * Returns true when a live viewer may wake this camera under its current battery and lowBatWakeOnView state.
+   *
+   * @returns {boolean}
+   */
+  canWakeOnViewerInLowBattery() {
+    return !this.isLowBattery() || Boolean(this.lowBatWakeOnView);
+  }
+
+  /**
+   * Returns true once the Eufy videoStreamingQuality sync check has completed.
+   *
+   * @returns {boolean}
+   */
+  hasQualityChecked() {
+    return Boolean(this.qualityChecked);
+  }
+
+  /**
+   * Returns true once the Eufy Power Manager recording mode sync check has completed.
+   *
+   * @returns {boolean}
+   */
+  hasRecordingModeChecked() {
+    return Boolean(this.recordingModeChecked);
+  }
+
+  /**
+   * Resets one-time quality and Power Manager sync flags when a HomeBase station reconnects.
+   */
+  resetSyncChecks() {
+    this.qualityChecked = false;
+    this.qualityStatesLoaded = false;
+    this.recordingModeChecked = false;
+  }
+
+  /**
+   * Clears the cached spotlight state once a light=false reset command has been confirmed.
+   */
+  clearLightOn() {
+    this.lightOn = false;
+    this.lightOnAt = 0;
   }
 
   /**
@@ -1170,17 +1269,13 @@ class Telemetry {
   }
 
   /**
-   * Evaluates whether the camera's `videoStreamingQuality` property needs to be updated when an
-   * explicit `streaming_quality` profile or integer is configured (`"keep"` never writes), committing
-   * `qualityChecked` immediately when no write is needed (or when `commit !== false`).
+   * Pure evaluation of whether the camera's `videoStreamingQuality` property needs to be updated when an
+   * explicit `streaming_quality` profile or integer is configured (`"keep"` never writes).
    *
    * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
-   * @param {string|{serial?: string, commit?: boolean}} [serialOrOpts={}] - Serial or evaluation options.
    * @returns {Readonly<{ shouldUpdate: boolean, currentQuality: number, targetQuality: number|null }>}
    */
-  evaluateQualityChange(props, serialOrOpts = {}) {
-    const isOpts = serialOrOpts !== null && typeof serialOrOpts === 'object';
-    const commit = !isOpts || serialOrOpts.commit !== false;
+  evaluateQualityChange(props) {
     const targetQuality = this.resolveTargetStreamingQuality();
     if (targetQuality === null || this.qualityChecked || !props || !('videoStreamingQuality' in props)) {
       return Object.freeze({shouldUpdate: false, currentQuality: 0, targetQuality});
@@ -1190,34 +1285,25 @@ class Telemetry {
       return Object.freeze({shouldUpdate: false, currentQuality: 0, targetQuality});
     }
     const shouldUpdate = currentQuality !== targetQuality;
-    if (!shouldUpdate || commit) {
-      this.qualityChecked = true;
-    }
     return Object.freeze({shouldUpdate, currentQuality, targetQuality});
   }
 
   /**
-   * Evaluates whether any opted-in Eufy hardware Power Manager properties (`powerWorkingMode` for
+   * Pure evaluation of whether any opted-in Eufy hardware Power Manager properties (`powerWorkingMode` for
    * `"battery"`/`"surveillance"`, or all 4 recording keys for `"custom"`) need to be synced to the camera
    * via `device.set_property` once every required target key is present in `props`.
    *
    * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
-   * @param {{commit?: boolean}} [opts={}] - Evaluation options.
    * @returns {ReadonlyArray<Readonly<{ name: string, currentValue: *, targetValue: * }>>}
    */
-  evaluateRecordingModeChanges(props, opts = {}) {
+  evaluateRecordingModeChanges(props) {
     if (this.recordingModeChecked || !props || typeof props !== 'object') {
       return Object.freeze([]);
     }
     const activeSpecs = RECORDING_MODE_PROPERTIES.filter((spec) => this._hasConfiguredRecordingTarget(spec.name));
-    if (activeSpecs.length === 0) {
+    if (activeSpecs.length === 0 || !activeSpecs.every((spec) => hasPresentProperty(props, spec.name))) {
       return Object.freeze([]);
     }
-    const hasRequiredKeys = activeSpecs.every((spec) => hasPresentProperty(props, spec.name));
-    if (!hasRequiredKeys) {
-      return Object.freeze([]);
-    }
-    const commit = !opts || opts.commit !== false;
     const updates = [];
     for (const {name, coerce} of activeSpecs) {
       const targetValue = this.hwRecordingCfg[name];
@@ -1226,10 +1312,24 @@ class Telemetry {
         updates.push(Object.freeze({name, currentValue: cur, targetValue}));
       }
     }
-    if (updates.length === 0 || commit) {
-      this.recordingModeChecked = true;
-    }
     return Object.freeze(updates);
+  }
+
+  /**
+   * Returns true when all configured Power Manager recording target keys are present in `props` and already match.
+   *
+   * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+   * @returns {boolean}
+   */
+  isRecordingModeAligned(props) {
+    if (this.recordingModeChecked || !props || typeof props !== 'object') {
+      return false;
+    }
+    const activeSpecs = RECORDING_MODE_PROPERTIES.filter((spec) => this._hasConfiguredRecordingTarget(spec.name));
+    if (activeSpecs.length === 0 || !activeSpecs.every((spec) => hasPresentProperty(props, spec.name))) {
+      return false;
+    }
+    return activeSpecs.every(({name, coerce}) => coerce(unwrapProperty(props[name])) === this.hwRecordingCfg[name]);
   }
 
   /**
@@ -1320,8 +1420,6 @@ class Telemetry {
     if (light === null) {
       return;
     }
-    this.pendingLightRestore = false;
-    this.lastClearedLightOnAt = 0;
     if (light && !this.lightOn) {
       this.lightOnAt = now;
     } else if (!light) {
@@ -1760,19 +1858,53 @@ class Telemetry {
   }
 
   /**
-   * Returns true if a viewer connecting while in low-battery economy mode should trigger
-   * an immediate HomeBase poll_refresh to check for a physical battery swap.
+   * Pure predicate returning true when the low-battery / offline viewer refresh cooldown has elapsed.
    *
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @param {number} [cooldownMs=LOW_BAT_VIEWER_REFRESH_COOLDOWN_MS] - Minimum interval between refreshes.
    * @returns {boolean}
    */
   shouldRefreshLowBatteryOnView(now = Date.now(), cooldownMs = LOW_BAT_VIEWER_REFRESH_COOLDOWN_MS) {
-    if (now - this.lastLowBatRefreshAt <= cooldownMs) {
-      return false;
-    }
+    return now - this.lastLowBatRefreshAt > cooldownMs;
+  }
+
+  /**
+   * Records that an immediate viewer-triggered HomeBase telemetry refresh was requested at `now`.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   */
+  markLowBatteryRefreshedOnView(now = Date.now()) {
     this.lastLowBatRefreshAt = now;
-    return true;
+  }
+
+  /**
+   * Resolves the structured log level and message after applying raw Eufy device properties.
+   *
+   * @param {ReturnType<typeof detectTelemetryChanges>} summary - Property application summary.
+   * @returns {{ logLevel: 'warn'|'info'|'debug'|'', logMsg: string }}
+   */
+  resolveLogOutput(summary) {
+    const {hadInitialTelemetry, prevBattery, nowLowBat, nowOffline, stateChanged, minorTelemetryChanged, model, swVer} =
+      summary;
+    if (!hadInitialTelemetry && (this.hasBatteryReading() || nowOffline)) {
+      return {
+        logLevel: nowOffline ? 'warn' : 'info',
+        logMsg: this.formatLoadedLog(model, swVer, nowLowBat),
+      };
+    }
+    if (stateChanged) {
+      return {
+        logLevel: nowOffline ? 'warn' : 'info',
+        logMsg: this.formatStateChangeLog(prevBattery, nowLowBat),
+      };
+    }
+    if (minorTelemetryChanged) {
+      return {
+        logLevel: 'debug',
+        logMsg: this.formatUpdateLog(),
+      };
+    }
+    return {logLevel: '', logMsg: ''};
   }
 
   /**

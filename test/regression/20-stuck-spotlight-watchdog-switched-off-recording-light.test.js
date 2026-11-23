@@ -82,7 +82,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     // 3. Backfill download/query filters, station resolution, and comparators
     p2pCam.endSession(t0 + 16000, false, false, 'p2p');
     p2pCam.queueEventBackfill(t0, 'person detected', 'Alice', 'person detected (Alice)', 200, false);
-    assert.equal(p2pCam.getBackfillPriority(), p2pCam.getBasePriority() + 200);
+    assert.equal(p2pCam.getBackfillPriority(), p2pCam.toConfigSummary().priority + 200);
     assert.equal(Camera.compareBackfillPriority(rtspCam, p2pCam) > 0, true);
     assert.equal(Camera.compareRtspFirst(rtspCam, p2pCam) < 0, true);
     assert.equal(p2pCam.resolveHomeBaseStationSerial(allCams), 'T8030P0000000000');
@@ -102,16 +102,35 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     assert.equal(p2pCam.hasConnectedViewers(), false);
     p2pCam.pruneDisconnectedViewers(new Set(['v1', 'v2']), 2);
     assert.equal(p2pCam.hasConnectedViewers(), true);
-    p2pCam.setFrigateEventPerson('Alice');
-    assert.equal(p2pCam.isNonSyntheticFrigateEvent({sub_label: 'eufy'}), false);
-    assert.equal(p2pCam.isNonSyntheticFrigateEvent({sub_label: 'Alice'}), false);
-    assert.equal(p2pCam.isNonSyntheticFrigateEvent({data: {type: 'api'}, sub_label: null}), false);
+    const evCheckCam = new Camera({serial: 'T8161T0000000105', mode: 'rtsp'});
+    evCheckCam.setFrigateEventPerson('Alice');
     assert.equal(
-      p2pCam.isNonSyntheticFrigateEvent({data: {type: 'object'}, sub_label: 'Alice'}),
+      evCheckCam.evaluateFrigateEventsActivity([{id: 'e1', label: 'person', end_time: null, sub_label: 'eufy'}], t0),
+      false
+    );
+    assert.equal(
+      evCheckCam.evaluateFrigateEventsActivity([{id: 'e2', label: 'person', end_time: null, sub_label: 'Alice'}], t0),
+      false
+    );
+    assert.equal(
+      evCheckCam.evaluateFrigateEventsActivity(
+        [{id: 'e3', label: 'person', end_time: null, data: {type: 'api'}, sub_label: null}],
+        t0
+      ),
+      false
+    );
+    assert.equal(
+      evCheckCam.evaluateFrigateEventsActivity(
+        [{id: 'e4', label: 'person', end_time: null, data: {type: 'object'}, sub_label: 'Alice'}],
+        t0
+      ),
       true,
       'Real Frigate detector object (data.type === "object") must extend hold even if sub_label matches evPerson'
     );
-    assert.equal(p2pCam.isNonSyntheticFrigateEvent({sub_label: null}), true);
+    assert.equal(
+      evCheckCam.evaluateFrigateEventsActivity([{id: 'e5', label: 'person', end_time: null, sub_label: null}], t0),
+      true
+    );
     assert.equal(p2pCam.resolveApiWakeDurationSecs(undefined, 5), 30);
     assert.equal(p2pCam.resolveApiWakeDurationSecs(2, 5), 5);
     assert.equal(p2pCam.shouldClearQueueForSigUsr1Test(), true);
@@ -226,7 +245,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
         cardRenderCount++;
         c.commitRenderedCards({
           asleep: c.getAsleepCardBuffer(),
-          waking: c.getWakingCardBuffer(),
+          waking: Buffer.alloc(1382400),
           busy: c.getBusyCardBuffer(),
         });
       }
@@ -308,7 +327,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
 
     // If spotlight turns on and gets stuck while idle, recordIdleRssiChange and shouldTurnOffStuckIdleLight detect it
     freshStartupCam.applyTelemetryProperties({light: true, battery: 80, wifiRssi: -72}, false);
-    assert.equal(freshStartupCam.isSpotlightOn(), true);
+    assert.equal(freshStartupCam.toStatusSummary().telemetry.light_on, true);
     assert.equal(freshStartupCam.recordIdleRssiChange(t0 + 20000), false);
     assert.equal(freshStartupCam.recordIdleRssiChange(t0 + 22000), false);
     assert.equal(freshStartupCam.recordIdleRssiChange(t0 + 24000), false);
@@ -323,7 +342,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
       'Grace must outlast a hardware clip'
     );
     assert.equal(freshStartupCam.shouldTurnOffStuckIdleLight(Date.now() + 200000), true);
-    assert.equal(freshStartupCam.isSpotlightOn(), false);
+    assert.equal(freshStartupCam.toStatusSummary().telemetry.light_on, false);
 
     // Regression: recordIdleRssiChange must not treat a freshly lit spotlight (<=130s) or pending BackfillJob as stuck
     const freshLightRtspCam = new Camera({
@@ -386,7 +405,9 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
 
     // Transient wakeTimedOutOffline clears on normal standby properties even when battery is
     // <= low_battery_threshold (20%)
-    p2pCam.markWakeTimedOut();
+    p2pCam.beginSession('p2p', t0, false);
+    p2pCam.terminateSession(t0 + 15000, 'watchdog', false, 'error/watchdog-timeout');
+    p2pCam.clearP2pStopInFlight();
     assert.equal(p2pCam.isDeviceOffline(), true);
     p2pCam.applyTelemetryProperties({state: 0, battery: 15, wifiRssi: -25}, false);
     assert.equal(
@@ -397,32 +418,23 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     );
 
     // Split backfill clips skip the 2.5s post-playback hold when another clip is already queued in backfillClipQueue
-    p2pCam.beginBackfillDownload(
-      {
-        storagePath: '/zx/clip1.zxvideo',
-        cipherId: 0,
-        clipMs: t0,
-        event: 'person detected',
-        personName: 'Alice',
-        reason: 'person detected (Alice)',
-      },
-      false,
-      t0
-    );
-    p2pCam.setGotVideo(true);
-    p2pCam.setFirstFrameAt(t0 + 500);
+    p2pCam.queueEventBackfill(t0, 'person detected', 'Alice', 'person detected (Alice)', 200, false);
+    p2pCam.tryMatchBackfillCandidate({
+      devSn: 'T8214T2222222222',
+      storagePath: '/zx/clip1_split.zxvideo',
+      cipherId: 0,
+      clipMs: t0,
+    });
+    p2pCam.tryMatchBackfillCandidate({
+      devSn: 'T8214T2222222222',
+      storagePath: '/zx/clip2_split.zxvideo',
+      cipherId: 0,
+      clipMs: t0 + 10000,
+    });
+    p2pCam.beginBackfillDownload(p2pCam.getBackfillClip(), false, t0);
+    p2pCam.recordDecodedFrame(Buffer.alloc(1382400, 0x44), Buffer.alloc(1382400, 0x44), t0 + 500);
     p2pCam.setLastVideoAt(t0 + 5000);
     p2pCam.markDownloadFinished(t0 + 5000);
-    p2pCam.setBackfillClipQueue([
-      {
-        storagePath: '/zx/clip2.zxvideo',
-        cipherId: 0,
-        clipMs: t0 + 30000,
-        event: 'person detected',
-        personName: 'Alice',
-        reason: 'person detected (Alice)',
-      },
-    ]);
     assert.equal(
       p2pCam.isDownloadComplete(t0 + 6100, 3000, 2500, 4500),
       true,
@@ -432,14 +444,12 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     // Back-to-back doorbell clips: while Clip 1 is draining in RAM (downloadFinished=true), a newly settled
     // pendingBackfill job can query HomeBase in the background, skips the 2.5s postPlaybackHoldMs, and keeps
     // isStreamingLive() === true across the brief Clip 2 handshake so the stream never flashes the Asleep (S) card
-    p2pCam.setBackfillClipQueue([]);
-    p2pCam.setBackfillClip(null);
-    p2pCam.setLastBackfillQueryAt(0);
+    p2pCam.clearPendingBackfill();
     const tNewTrigger = t0 + 5200;
     p2pCam.queueEventBackfill(tNewTrigger, 'person detected', '', 'person detected', 200, true);
     p2pCam.recordMotionCleared(tNewTrigger + 9000, 5000, 10000, 'person detected');
     assert.equal(p2pCam.getPendingBackfillJob().recordingActive, false);
-    assert.equal(p2pCam.getActiveBackfillJob().recordingActive, false);
+    assert.equal(p2pCam.isBackfillRecordingCleared(), true);
     assert.equal(
       p2pCam.canQueryBackfillNow([p2pCam], tNewTrigger + 13500, 8000, 12000, 5000),
       true,
@@ -450,7 +460,6 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
       true,
       'Must skip 2.5s postPlaybackHoldMs when a new pendingBackfill job is waiting'
     );
-    p2pCam.setCurrentFrameBuffer(Buffer.alloc(1382400, 0x44));
     p2pCam.terminateSession(
       tNewTrigger + 14000,
       'post-event clip download stream completed',
@@ -488,21 +497,18 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     // 2. isReadyForEventSnapshot must return true immediately for mid-session event extensions
     //    (evDispatchedAt > 0) even while rtspRewaking has no fresh frame
     // 3. hasRecentRtspStartAttempt detects start_rtsp_livestream calls within 2s to prevent duplicate wake resets
-    extendCam.setMotionUntil(t0 + 95000);
-    extendCam.setFrigateEventUntil(t0 + 81000);
-    extendCam.setLastExtendCheckAt(0);
+    extendCam.setMotionUntil(t0 + 105000);
     assert.deepEqual(
-      extendCam.shouldPollFrigateForHoldOrBackfill(t0 + 75000, 12000, 5000, 4000),
+      extendCam.shouldPollFrigateForHoldOrBackfill(t0 + 84000, 12000, 5000, 4000),
       {shouldPoll: true, needsTimeoutExtendCheck: true},
-      'Must poll Frigate and extend evUntil when evUntil is within 12s even if motionUntil is 20s away'
+      'Must poll Frigate and extend evUntil when evUntil is within 12s even if motionUntil is 21s away'
     );
-    extendCam.setFrameTimestamp(t0 + 70000);
-    extendCam.setLastFrameBuffer(Buffer.alloc(1382400, 0x66));
-    extendCam.beginRtspRewake(t0 + 75000, 20000);
-    assert.equal(extendCam.hasRecentRtspStartAttempt(t0 + 76000, 2000), true);
-    assert.equal(extendCam.hasRecentRtspStartAttempt(t0 + 78000, 2000), false);
+    extendCam.recordDecodedFrame(Buffer.alloc(1382400, 0x66), Buffer.alloc(1382400, 0x66), t0 + 70000);
+    extendCam.beginRtspRewake(t0 + 84000, 20000);
+    assert.equal(extendCam.hasRecentRtspStartAttempt(t0 + 85000, 2000), true);
+    assert.equal(extendCam.hasRecentRtspStartAttempt(t0 + 87000, 2000), false);
     assert.equal(
-      extendCam.isReadyForEventSnapshot(t0 + 76000, 1500, 1500, 5000),
+      extendCam.isReadyForEventSnapshot(t0 + 85000, 1500, 1500, 5000),
       true,
       'Mid-session Frigate event extension must not block waiting for a fresh frame when ' +
         'gotVideo and lastFrame are already established'

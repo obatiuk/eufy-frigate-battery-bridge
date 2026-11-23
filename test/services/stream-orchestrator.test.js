@@ -415,7 +415,7 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         // 4. First RTSP frame transitions to STREAMING_LIVE and updates lastFrame
         fakeNow += 1000;
         const liveFrame = Buffer.alloc(FRAME, 0x66);
-        handleDecodedRtspFrame(babyCam, liveFrame, fakeNow, babyCam.getSessionId());
+        handleDecodedRtspFrame(babyCam, liveFrame, {now: fakeNow, sessionId: babyCam.getSessionId()});
         assert.equal(babyCam.getSessionState(fakeNow), 'streaming_live');
         assert.equal(babyCam.hasServiceDisruption(), false);
         assert.equal(babyCam.getLastFrameBuffer()[0], 0x66);
@@ -539,6 +539,8 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
       assert.equal(isWsReady(), true);
 
       mock.timers.enable({apis: ['setTimeout']});
+      cam1.setLastMotionAt(100000);
+      cam1.addActiveTriggerEvent('motion detected');
       cam1.setMotionClearedAt(123456);
       const schedRes = wakeCameraExternal(cam1, {
         durationMs: 30000,
@@ -559,7 +561,7 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
         warnings.some((w) => w.msg.includes('eufy-security-ws disconnected')),
         'Must warn when scheduled /api/wake is aborted due to WS disconnect'
       );
-      assert.equal(cam1.getMotionClearedAt(), 123456, 'Aborted wake must not mutate cam.motionClearedAt');
+      assert.equal(cam1.hasActiveHardwareTriggers(130000), false, 'Aborted wake must not mutate cam.motionClearedAt');
       assert.equal(cam1.isSessionActive(), false);
       assert.equal(cam1.getMotionUntil(), 0);
       assert.equal(cam1.hasPendingApiWakeTimer(), false);

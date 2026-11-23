@@ -57,7 +57,7 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
 
       // camA queries HomeBase 1 at t0
       assert.equal(camA.beginBackfillDatabaseQuery(t0, 10).allowed, true);
-      assert.equal(camB.getLastBackfillQueryAt(), 0);
+      assert.equal(camB.canQueryBackfill(t0, 4000, 4000), true);
 
       // Within 4000ms of camA's query, sibling camB on HomeBase 1 is paced, while HomeBase 2 is unaffected
       assert.equal(
@@ -313,7 +313,7 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
         //    while HomeBase 1 queried at t0 -> < 4000ms dispatches zero HB1 queries, >= 4000ms allows one!
         camB.queueEventBackfill(t0 - 10000, 'motion detected', '', 'motion detected', 200, true);
         camB.recordMotionCleared(t0 - 5000, 4000, 10000, 'motion detected');
-        assert.equal(camB.getLastBackfillQueryAt(), 0);
+        assert.equal(camB.canQueryBackfill(t0 + 2500, 4000, 4000), true);
         rpcLog.length = 0;
 
         await processBackfillQueue(t0 + 2500);

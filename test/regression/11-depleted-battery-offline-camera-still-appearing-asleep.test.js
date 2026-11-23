@@ -69,10 +69,15 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
 
       const now = 50000;
       doorbell.setViewUntil(now + 20000);
-      doorbell.setRequiresStartupSnapshot(true);
+      const snapProbeCam = new Camera(
+        {serial: 'T8214T2222222299', sleep_screen: 'snapshot', startup_snapshot: true},
+        {frame: null, lastSeen: ''}
+      );
+      assert.equal(snapProbeCam.requiresStartupSnapshot(), true);
+      snapProbeCam.applyTelemetryProperties({battery: 0, chargingStatus: 2}, false);
       assert.equal(doorbell.wantsWake(now), false, 'Offline camera must not request wake');
       assert.equal(
-        doorbell.canStartStartupProbe([doorbell], now),
+        snapProbeCam.canStartStartupProbe([snapProbeCam], now),
         false,
         'Offline camera must not start startup snapshot probe'
       );

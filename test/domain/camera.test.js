@@ -169,8 +169,7 @@ describe('Camera & Telemetry Domain Models', () => {
     assert.ok(p2pCam.getPendingBackfillJob() instanceof BackfillJob);
     assert.equal(p2pCam.getPendingBackfillJob().event, 'motion detected');
 
-    p2pCam.setSessionActive(true);
-    p2pCam.setSessionStartedAt(t0);
+    p2pCam.beginSession('p2p', t0, true);
     // Companion person event 4s later before 5s of video is decoded -> must upgrade, NOT cancel pendingBackfill
     p2pCam.queueEventBackfill(
       t0 + 4000,
@@ -374,16 +373,31 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
       cam.setMotionUntil(t0 + 60000);
 
       // Not near expiry yet (30s remaining > 4s window) -> no poll needed
-      assert.deepEqual(cam.shouldPollFrigateForHoldOrBackfill(t0 + 30000, 4000, 2000, 2000), {
-        shouldPoll: false,
-        needsTimeoutExtendCheck: false,
-      });
+      assert.deepEqual(
+        cam.evaluateFrigateHoldOrBackfillPoll(t0 + 30000, {
+          checkWindowMs: 4000,
+          safetyMarginMs: 2000,
+          pollCooldownMs: 2000,
+        }),
+        {
+          shouldPoll: false,
+          needsTimeoutExtendCheck: false,
+        }
+      );
 
       // Within 4s of expiry -> polls and extends by holdMs / 2 (30s)
-      assert.deepEqual(cam.shouldPollFrigateForHoldOrBackfill(t0 + 58000, 4000, 2000, 2000), {
-        shouldPoll: true,
-        needsTimeoutExtendCheck: true,
-      });
+      assert.deepEqual(
+        cam.evaluateFrigateHoldOrBackfillPoll(t0 + 58000, {
+          checkWindowMs: 4000,
+          safetyMarginMs: 2000,
+          pollCooldownMs: 2000,
+        }),
+        {
+          shouldPoll: true,
+          needsTimeoutExtendCheck: true,
+        }
+      );
+      cam.markFrigateExtendChecked(t0 + 58000);
       const ext = cam.extendActiveHold(t0 + 58000, 5000, true);
       assert.equal(ext.extendMs, 30000);
       assert.equal(cam.getMotionUntil(), t0 + 90000);
@@ -436,8 +450,8 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
       rtspCam.markRtspFrameReceived(t0 + 1066);
       rtspCam.beginRtspRewake(t0 + 5000, 10000);
       rtspCam.markRtspFrameReceived(t0 + 6000);
-      rtspCam.endSession(t0 + 10000, true, false, 'rtsp');
-      rtspCam.getSessionState(t0 + 30000);
+      rtspCam.endSession(t0 + 10000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
+      rtspCam.advanceSessionCooldown(t0 + 30000);
 
       // 2. P2P transitions including viewer preemption
       p2pCam.beginSession('p2p', t0, false);
@@ -1029,8 +1043,8 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       );
 
       // 1. Direct rtsp_url camera streaming live video
-      directCam.beginSession('rtsp', t0, true);
-      directCam.setWakeInitiator('viewer');
+      directCam.beginRtspDirectProbeSession(t0);
+      directCam.promotePassiveRtspDirectProbeToViewer(t0);
       directCam.setReason('rtsp direct stream');
       directCam.markRtspFrameReceived(t0 + 400);
       directCam.updateStreamFormat('h264', 1920, 1080);
@@ -1126,19 +1140,20 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       // 4. Cooldown expiry in toStatusSummary() is pure (does not mutate sessionState or evState)
       eufyCam.beginSession('rtsp', t0 + 2000, true);
       eufyCam.markRtspFrameReceived(t0 + 2500);
+      eufyCam.tryUpgradeOrQueueFrigateEvent('motion', '', t0 + 2500);
+      eufyCam.beginFrigateSnapshotWait();
+      eufyCam.completeFrigateEventFiling(t0 + 3000, 15);
       eufyCam.endSession(t0 + 4000, true, false, 'rtsp');
-      eufyCam.setStoredFrigateEventState('cooldown');
-      eufyCam.setFrigateEventUntil(t0 + 5000);
       assert.equal(eufyCam.getStoredSessionState(), 'cooldown');
-      const postCooldown = eufyCam.toStatusSummary(t0 + 20000);
+      const postCooldown = eufyCam.toStatusSummary(t0 + 120000);
       assert.equal(postCooldown.session_state, 'idle');
       assert.equal(postCooldown.frigate_event.state, 'idle');
       assert.equal(eufyCam.getStoredSessionState(), 'cooldown', 'toStatusSummary must not mutate sessionState');
-      assert.equal(eufyCam.getStoredFrigateEventState(), 'cooldown', 'toStatusSummary must not mutate evState');
+      assert.equal(eufyCam.getEventLogScope().state, 'cooldown', 'toStatusSummary must not mutate evState');
 
       // 5. Encoder hwaccel fallback reporting
       eufyCam.disableHwaccel();
-      assert.equal(eufyCam.toStatusSummary(t0 + 20000).encoder.codec, 'libx264');
+      assert.equal(eufyCam.toStatusSummary(t0 + 120000).encoder.codec, 'libx264');
     }
   );
 });
@@ -1167,9 +1182,30 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
     assert.equal(cam.hasGotVideo(), false);
     cam.beginSession('rtsp', 1000, false);
     assert.equal(cam.getRestartCount(), 0);
-    cam.evaluateRtspHealth(2000, 1000, 1500, 15000, 500, 5, 30000);
-    cam.evaluateRtspHealth(3000, 2000, 1500, 15000, 500, 5, 30000);
-    cam.evaluateRtspHealth(4000, 3000, 1500, 15000, 500, 5, 30000);
+    cam.evaluateRtspHealth(2000, {
+      quietSince: 1000,
+      handshakeMinMs: 1500,
+      decStallMs: 15000,
+      retryMs: 500,
+      maxRetries: 5,
+      timeoutMs: 30000,
+    });
+    cam.evaluateRtspHealth(3000, {
+      quietSince: 2000,
+      handshakeMinMs: 1500,
+      decStallMs: 15000,
+      retryMs: 500,
+      maxRetries: 5,
+      timeoutMs: 30000,
+    });
+    cam.evaluateRtspHealth(4000, {
+      quietSince: 3000,
+      handshakeMinMs: 1500,
+      decStallMs: 15000,
+      retryMs: 500,
+      maxRetries: 5,
+      timeoutMs: 30000,
+    });
     assert.equal(cam.getRestartCount(), 3);
 
     assert.equal(cam.hasHeardFromDeviceInSession(), false);
@@ -1192,8 +1228,13 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
     assert.equal(cam.hasBackfillContinuation(), true);
 
     assert.equal(cam.hasPendingVideoPackets(), false);
-    cam.getPendingVideoPackets().push(Buffer.from([1]));
+    cam.attachDecoder({
+      stdin: {writable: true, writableNeedDrain: true, write() {}},
+      stdout: {pause() {}, resume() {}},
+    });
+    cam.enqueueOrWriteVideoPacket(Buffer.from([1]));
     assert.equal(cam.hasPendingVideoPackets(), true);
+    cam.detachDecoder();
 
     const decoderProc = {pid: 1};
     assert.equal(cam.isDecoderProcess(decoderProc), false);
@@ -1208,14 +1249,17 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
     assert.equal(cam.hasSyncedMaskPolygon(), false);
 
     assert.equal(cam.getCardConfig(), cam.getCardConfig());
-    assert.equal(cam.getCardPosition(), cam.getCardPosition());
+    assert.equal(cam.getCardConfig().position, 'bottom-left');
     assert.equal(cam.getCardLayout().isDynamic, false);
     const hudCam = new Camera({serial: 'T8161T0000000052', name: 'accessor_hud_cam', card_theme: 'hud'});
     assert.equal(hudCam.getCardLayout().isDynamic, true);
 
-    assert.deepEqual(cam.evaluateVisualState('Live'), cam.evaluateVisualState('Live'));
+    assert.deepEqual(
+      cam.prepareLiveCardOverlay(Buffer.alloc(FRAME, 0x10)).st,
+      cam.prepareLiveCardOverlay(Buffer.alloc(FRAME, 0x10)).st
+    );
 
-    const overlay = cam.acquireLiveOverlayBuffer(Buffer.alloc(FRAME, 0x10));
+    const overlay = cam.prepareLiveCardOverlay(Buffer.alloc(FRAME, 0x10)).out;
     assert.equal(overlay.length, FRAME);
 
     let capturedTitle = '';
@@ -1224,7 +1268,8 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
       targetBuf[0] = 0x22;
       return targetBuf;
     });
-    assert.equal(cam.getWakingCardBuffer()?.[0], 0x22);
+    cam.beginSession('p2p', 7000, false);
+    assert.equal(cam.selectEncoderFrame(7100).frame?.[0], 0x22);
     assert.equal(capturedTitle, 'Waking Up...');
   });
 });
@@ -1235,7 +1280,7 @@ describe('Camera Log Scope Contract', () => {
     // read-only sessionState getter only for logging. Camera now hands the logger an explicit scope.
     const scopeCam = new Camera({serial: 'T8161T0000000061', name: 'log_scope_cam', mode: 'rtsp'});
     assert.deepEqual(scopeCam.getLogScope(), {name: 'log_scope_cam', state: 'idle'});
-    scopeCam.transitionTo('waking_rtsp', 1000, 'test wake');
+    scopeCam.beginSession('rtsp', 1000, false);
     assert.deepEqual(scopeCam.getLogScope(), {name: 'log_scope_cam', state: 'waking_rtsp'});
     assert.equal(Object.isFrozen(scopeCam.getLogScope()), true);
     assert.equal('sessionState' in scopeCam, false);
@@ -1251,7 +1296,7 @@ describe('Camera Log Scope Contract', () => {
     const stamp = '2026-11-05 08:04:09 - [INFO ] - ';
     const scopeCam = new Camera({serial: 'T8161T0000000063', name: 'log_scope_cam2', mode: 'rtsp'});
     assert.equal(formatLogLine('info', scopeCam, ['hi'], fixedDate), stamp + '[log_scope_cam2] [IDLE] hi');
-    scopeCam.transitionTo('waking_rtsp', 1000, 'test wake');
+    scopeCam.beginSession('rtsp', 1000, false);
     assert.equal(formatLogLine('info', scopeCam, ['hi'], fixedDate), stamp + '[log_scope_cam2] [WAKING_RTSP] hi');
 
     const job = new BackfillJob({name: 'doorbell_job', recordingActive: false, ignoreTimeWindow: true});
@@ -1271,16 +1316,115 @@ describe('Camera Log Scope Contract', () => {
     log.debug = (_scope, ...args) => debugLines.push(args.join(' '));
     try {
       const fsmCam = new Camera({serial: 'T8161T0000000064', name: 'fsm_cam', mode: 'rtsp'});
-      fsmCam.transitionTo('streaming_live', 1000, 'skip');
+      fsmCam.beginSession('download', 900);
+      fsmCam.recordDecodedFrame(Buffer.alloc(FRAME), Buffer.alloc(FRAME), {now: 950});
+      debugLines.length = 0;
+      fsmCam.beginRtspRewake(1000);
       fsmCam.completeFrigateEventFiling(1000);
       fsmCam.markDecoderDecoding();
       assert.deepEqual(debugLines, [
-        'refused session state: idle -> streaming_live (skip)',
+        'refused session state: playing_backfill -> waking_rtsp (rtsp stream dropped, re-waking)',
         'refused frigate event state: idle -> cooldown (event filed)',
         'refused decoder state: detached -> decoding (first frame decoded)',
       ]);
     } finally {
       log.debug = origDebug;
     }
+  });
+
+  it('enforces CQS purity and <= 3-arg monomorphic options objects across Camera queries and commands', () => {
+    // Verify: Camera queries perform zero state mutation until explicit commit commands run, and accept <= 3 args.
+    const t0 = 1_000_000;
+    const cam = new Camera({
+      serial: 'T8161T0000000065',
+      name: 'cqs_cam',
+      mode: 'custom',
+      use_rtsp: true,
+      end_early: true,
+      idle_timeout_secs: 10,
+      track_stuck_spotlight: true,
+      station_serial: 'T8030P0000000001',
+    });
+
+    assert.equal('restoreSpotlightOnFailedTurnOff' in cam, false);
+
+    // 1. shouldEnableRtspProperty / shouldDisableRtspProperty are pure 1-arg queries
+    assert.equal(cam.shouldEnableRtspProperty(false), true);
+    assert.equal(cam.shouldEnableRtspProperty(false), true);
+    assert.equal(cam.hasRtspPropertyChecked(), false);
+    cam.setRtspPropertyChecked(true);
+    assert.equal(cam.shouldEnableRtspProperty(false), false);
+
+    const p2pCam = new Camera({serial: 'T8161T0000000066', name: 'cqs_p2p', mode: 'p2p'});
+    assert.equal(p2pCam.shouldDisableRtspProperty(true), true);
+    assert.equal(p2pCam.shouldDisableRtspProperty(true), true);
+    assert.equal(p2pCam.hasRtspPropertyChecked(), false);
+
+    // 2. evaluateUnexpectedRtspStart is pure until markUnexpectedRtspStarted commits
+    assert.equal(p2pCam.evaluateUnexpectedRtspStart().shouldStopRtsp, true);
+    assert.equal(p2pCam.evaluateUnexpectedRtspStart().shouldStopRtsp, true);
+    p2pCam.markUnexpectedRtspStarted();
+    assert.equal(p2pCam.evaluateUnexpectedRtspStart().shouldStopRtsp, false);
+
+    // 3. evaluateExternalLivestreamStop is pure until commitExternalLivestreamStop runs
+    p2pCam.beginSession('p2p', t0, true);
+    p2pCam.setGotVideo(true);
+    p2pCam.setFirstVideoAt(t0 + 500);
+    p2pCam.setEventActive(true);
+    p2pCam.setLastMotionAt(t0);
+    p2pCam.setMotionUntil(t0 + 30000);
+    p2pCam.recordMotionCleared(t0 + 12000, {settleMs: 5000, minVideoMs: 10000});
+    const stopOut = p2pCam.evaluateExternalLivestreamStop(t0 + 13000, 3000);
+    assert.equal(stopOut.action, 'clean_end');
+    assert.equal(p2pCam.isP2pReady(), true);
+    assert.ok(p2pCam.getMotionUntil() > 0);
+    p2pCam.commitExternalLivestreamStop(stopOut.action);
+    assert.equal(p2pCam.isP2pReady(), false);
+    assert.equal(p2pCam.getMotionUntil(), 0);
+    p2pCam.endSession(t0 + 13500, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'});
+
+    // 4. getSessionState & getFrigateEventState are pure; advance*Cooldown commits
+    cam.beginSession('rtsp', t0, true);
+    cam.markRtspFrameReceived(t0 + 500);
+    cam.tryUpgradeOrQueueFrigateEvent('motion', '', t0 + 500);
+    cam.beginFrigateSnapshotWait();
+    cam.completeFrigateEventFiling(t0 + 1000, 15);
+    cam.endSession(t0 + 2000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
+    assert.equal(cam.getSessionState(t0 + 120000), 'idle');
+    assert.equal(cam.getStoredSessionState(), 'cooldown');
+    assert.equal(cam.getFrigateEventState(t0 + 120000), 'idle');
+    assert.equal(cam.getEventLogScope().state, 'cooldown');
+    cam.advanceSessionCooldown(t0 + 120000);
+    cam.advanceFrigateEventCooldown(t0 + 120000);
+    assert.equal(cam.getStoredSessionState(), 'idle');
+    assert.equal(cam.getEventLogScope().state, 'idle');
+
+    // 5. canTurnOffStuckIdleLight, shouldStopUnsolicitedVideo, evaluateFrigateHoldOrBackfillPoll,
+    //    checkEarlySleepDue, isStartupProbeCaptureComplete, and shouldRefreshOfflineOnView are pure
+    cam.applyTelemetryProperties({light: true, battery: 80}, false, t0 + 130000);
+    assert.equal(cam.canTurnOffStuckIdleLight(t0 + 270000), true);
+    assert.equal(cam.toStatusSummary().telemetry.light_on, true);
+    cam.confirmStuckSpotlightTurnedOff();
+    assert.equal(cam.toStatusSummary().telemetry.light_on, false);
+
+    assert.equal(cam.shouldStopUnsolicitedVideo(t0 + 130000, 3000).shouldStop, true);
+    assert.equal(cam.shouldStopUnsolicitedVideo(t0 + 130500, 3000).shouldStop, true);
+    cam.markUnsolicitedVideoStopped(t0 + 130500);
+    assert.equal(cam.shouldStopUnsolicitedVideo(t0 + 131000, 3000).shouldStop, false);
+
+    cam.startStartupProbe();
+    cam.beginSession('p2p', t0 + 300000, true);
+    cam.setFirstFrameAt(t0 + 300500);
+    assert.equal(cam.isStartupProbeCaptureComplete(t0 + 303000, 2000), true);
+    assert.equal(cam.isStartupProbeCaptureComplete(t0 + 303100, 2000), true);
+    assert.equal(cam.finishStartupProbe(t0 + 303100), true);
+    assert.equal(cam.isStartupProbeCaptureComplete(t0 + 303200, 2000), false);
+    cam.endSession(t0 + 303500, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'});
+
+    cam.applyTelemetryProperties({battery: 0, chargingStatus: 2}, false, t0 + 400000);
+    assert.equal(cam.shouldRefreshOfflineOnView(t0 + 400000), true);
+    assert.equal(cam.shouldRefreshOfflineOnView(t0 + 400100), true);
+    cam.markOfflineRefreshedOnView(t0 + 400100);
+    assert.equal(cam.shouldRefreshOfflineOnView(t0 + 410000), false);
   });
 });

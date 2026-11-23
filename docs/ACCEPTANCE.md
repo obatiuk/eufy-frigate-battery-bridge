@@ -64,8 +64,13 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | File                                           | Read these criteria first                                                                 |
 | :--------------------------------------------- | :---------------------------------------------------------------------------------------- |
 | `src/domain/camera.js`                         | Section 3.1 concern map (read the matching concern rows)                                  |
+| `src/domain/camera/camera-coordinator.js`      | Section 3.1 concern map (read the matching concern rows)                                  |
+| `src/domain/camera/camera-summaries.js`        | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-18, AT-19                                    |
 | `src/domain/camera/states.js`                  | Section 3.1 concern map (read the matching concern rows)                                  |
 | `src/domain/camera/debug-hud.js`               | AT-18                                                                                     |
+| `src/domain/camera/frame-pipeline.js`          | AT-05, AT-06, AT-07, AT-08, AT-14, AT-16, AT-18                                           |
+| `src/domain/camera/idle-radio-guard.js`        | AT-01, AT-02, AT-05, AT-08, AT-10                                                         |
+| `src/domain/camera/frigate-activity.js`        | AT-11, AT-12, AT-15, AT-17                                                                |
 | `src/domain/camera/viewer-set.js`              | AT-03, AT-04, AT-09, AT-14                                                                |
 | `src/domain/camera/hardware-trigger-ledger.js` | AT-08, AT-09, AT-11, AT-12                                                                |
 | `src/domain/camera/frigate-event-filing.js`    | AT-11, AT-17                                                                              |

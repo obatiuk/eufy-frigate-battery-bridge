@@ -22,15 +22,13 @@ const {
   BACKFILL_POST_CLEAR_SETTLE_MS,
   DEFAULT_BACKFILL_MAX_AGE_MS,
 } = require('../../src/domain/backfill-job');
+const {SESSION_STATES, Camera, WakeRequest} = require('../../src/domain/camera');
 const {
-  SESSION_STATES,
   ALLOWED_SESSION_TRANSITIONS,
   canTransitionSession,
-  Camera,
   FRIGATE_EVENT_STATES,
   DECODER_STATES,
-  WakeRequest,
-} = require('../../src/domain/camera');
+} = require('../../src/domain/camera/states');
 const {pollViewers} = require('../../src/services/frigate-client');
 const {stop} = require('../../src/services/stream-orchestrator');
 
@@ -51,8 +49,10 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       assert.equal(canTransitionSession(SESSION_STATES.IDLE, SESSION_STATES.DRAINING_BACKFILL_TAIL), false);
 
       const cam = new Camera({serial: 'T8161T0000000000', mode: 'p2p', hold_secs: 60});
+      const {SessionLifecycle} = require('../../src/domain/camera/session-lifecycle');
+      const lifecycle = new SessionLifecycle(5000);
       assert.equal(
-        cam.transitionTo(SESSION_STATES.PLAYING_BACKFILL, 1000, 'illegal jump'),
+        lifecycle.transitionTo(SESSION_STATES.PLAYING_BACKFILL, 1000, 'illegal jump'),
         SESSION_STATES.IDLE,
         'Must reject illegal transition from IDLE directly to PLAYING_BACKFILL'
       );
@@ -213,19 +213,19 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       // 4. Decoder Backpressure FSM: DETACHED -> HANDSHAKING -> DECODING -> PAUSED_BACKPRESSURE ->
       // FLUSHING_EOF -> DETACHED
       assert.ok(Object.isFrozen(DECODER_STATES));
-      assert.equal(cam.getDecoderState(), DECODER_STATES.DETACHED);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DETACHED);
       cam.attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
-      assert.equal(cam.getDecoderState(), DECODER_STATES.HANDSHAKING);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.HANDSHAKING);
       cam.markDecoderDecoding();
-      assert.equal(cam.getDecoderState(), DECODER_STATES.DECODING);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DECODING);
       cam.pauseDecoderStdout();
-      assert.equal(cam.getDecoderState(), DECODER_STATES.PAUSED_BACKPRESSURE);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.PAUSED_BACKPRESSURE);
       cam.resumeDecoderStdout();
-      assert.equal(cam.getDecoderState(), DECODER_STATES.DECODING);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DECODING);
       cam.markDecoderInputEnded();
-      assert.equal(cam.getDecoderState(), DECODER_STATES.FLUSHING_EOF);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.FLUSHING_EOF);
       cam.detachDecoder();
-      assert.equal(cam.getDecoderState(), DECODER_STATES.DETACHED);
+      assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DETACHED);
 
       // 5. Immutable WakeRequest Builder & default health policy methods
       const req = WakeRequest.motion('person detected (Alice)', 45000)
@@ -272,7 +272,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
         logCam.tryUpgradeOrQueueFrigateEvent('person', 'Alice', t0);
         logCam.beginFrigateSnapshotWait();
         logCam.completeFrigateEventFiling(t0 + 2000, 15);
-        logCam.getFrigateEventState(t0 + 120000);
+        logCam.advanceFrigateEventCooldown(t0 + 120000);
 
         logCam.attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
         logCam.markDecoderDecoding();

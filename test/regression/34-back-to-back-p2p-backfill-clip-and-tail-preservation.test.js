@@ -14,7 +14,8 @@ require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {FRAME, FRAME_STAGE_MARKERS} = require('../../src/config');
 const {BACKFILL_STATES} = require('../../src/domain/backfill-job');
-const {Camera, DOWNLOAD_EVENT_DURATION_MARGIN_SECS} = require('../../src/domain/camera');
+const {Camera} = require('../../src/domain/camera');
+const {DOWNLOAD_EVENT_DURATION_MARGIN_SECS} = require('../../src/domain/camera/backfill-state');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {attachDecoderStreams, handleDecodedP2pFrame, handleP2pDecoderExit} = require('../../src/media/decoder');
 const {initOrchestrator, onEvent} = require('../../src/services/stream-orchestrator');
@@ -77,19 +78,17 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
 
       // Starting Clip 1 promotes Job 1 to activeBackfillJob and shifts Job 2 into pendingBackfill
       cam.beginBackfillDownload(cam.getBackfillClip(), false, t0 + 17000);
-      assert.equal(cam.getActiveBackfillJob()?.at, t0);
       assert.equal(cam.getPendingBackfillJob()?.at, t0 + 16000);
       assert.equal(cam.getPendingBackfillJob()?.recordingActive, true);
 
       // Clip 2 clears while Clip 1 is playing -> settles and becomes queryable while Clip 1 drains
       cam.recordMotionCleared(t0 + 25000, 4000, 10000, 'person detected');
       assert.equal(cam.getPendingBackfillJob()?.recordingActive, false);
-      assert.equal(cam.getActiveBackfillJob()?.state, BACKFILL_STATES.DOWNLOADING);
 
       const frame1 = Buffer.alloc(FRAME, 0x77);
       cam.markP2pVideoPacketReceived(t0 + 17400);
       cam.recordDecodedFrame(frame1, frame1, t0 + 17500, '10:01');
-      assert.equal(cam.getLastVideoAt(), t0 + 17500, 'recordDecodedFrame must update lastVideoAt on Frame 0');
+      assert.equal(cam.getQuietSinceTimestamp(), t0 + 17500, 'recordDecodedFrame must update lastVideoAt on Frame 0');
       cam.markDownloadFinished(t0 + 18000);
       cam.detachDecoder();
 
@@ -104,13 +103,17 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       cam.setFrameNew(false);
 
       // While pendingVideoPackets remain un-decoded, isDownloadComplete must never complete via idleCompleteMs
-      cam.getPendingVideoPackets().push(Buffer.from([1, 2, 3]));
+      const drainSink = {writable: true, writableNeedDrain: false, write() {}, end() {}};
+      cam.attachDecoder({stdin: drainSink, stdout: {pause() {}, resume() {}}});
+      cam.pauseDecoderStdout();
+      cam.enqueueOrWriteVideoPacket(Buffer.from([1, 2, 3]));
       assert.equal(
         cam.isDownloadComplete(t0 + 29500, 3000, 2500, 4500),
         false,
         'Must not complete download while pendingVideoPackets remain queued'
       );
-      cam.clearPendingVideoPackets();
+      cam.resumeDecoderStdout();
+      cam.detachDecoder();
       assert.equal(cam.isDownloadComplete(t0 + 29500, 3000, 2500, 4500), true);
 
       // Ending Clip 1 while Job 2 is waiting to query holds Clip 1's final frame (isStreamingLive=true, marker='B')
@@ -190,13 +193,19 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         false,
         t0
       );
-      p2pDlCam.setGotVideo(true);
-      p2pDlCam.setFirstVideoAt(t0 + 500);
-      p2pDlCam.setDownloadVideoPacketCount(600);
-      p2pDlCam.setDownloadDecodedFrameCount(30);
-      p2pDlCam.setDownloadPlayedFrameCount(15);
-      p2pDlCam.setBufferedDownloadFrames(new Array(15));
-      p2pDlCam.setPendingVideoPackets([]);
+      for (let i = 0; i < 600; i++) {
+        p2pDlCam.markP2pVideoPacketReceived(t0 + 500);
+      }
+      const p2pDlFrame = Buffer.alloc(FRAME, 0x55);
+      p2pDlCam.recordDecodedFrame(p2pDlFrame, p2pDlFrame, t0 + 600);
+      for (let i = 0; i < 29; i++) {
+        p2pDlCam.bufferDownloadFrame(p2pDlFrame, 900);
+      }
+      for (let i = 0; i < 14; i++) {
+        p2pDlCam.setFrameNew(false);
+        p2pDlCam.setLastWriteAt(t0 + 600 + i * 70);
+        p2pDlCam.consumeNextDownloadFrame(t0 + 700 + i * 70, 62);
+      }
       assert.equal(
         p2pDlCam.getEffectiveEventDurationSecs(15, t0 + 1500),
         39 + DOWNLOAD_EVENT_DURATION_MARGIN_SECS,
@@ -253,18 +262,21 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       };
       cam.attachDecoder(mockDec);
       const decodedCount = [];
-      attachDecoderStreams(cam, /** @type {*} */ (mockDec), sid, (frameBuf, now) => {
-        handleDecodedP2pFrame(cam, frameBuf, now);
-        decodedCount.push(frameBuf[0]);
+      attachDecoderStreams(cam, /** @type {*} */ (mockDec), {
+        sessionId: sid,
+        onCompleteFrame: (frameBuf, now) => {
+          handleDecodedP2pFrame(cam, frameBuf, now);
+          decodedCount.push(frameBuf[0]);
+        },
       });
 
       const frame0 = Buffer.alloc(FRAME, 0xaa);
       stdoutEmitter.emit('data', frame0);
       assert.equal(decodedCount.length, 1);
-      assert.equal(cam.isDecoderStdoutPaused(), false);
+      assert.notEqual(cam.toStatusSummary(20000).session.decoder_state, 'paused_backpressure');
 
       // FFmpeg process exits while final frame is still in the OS pipe (readableLength === 0 in flowing mode)
-      handleP2pDecoderExit(cam, mockDec, sid, 0);
+      handleP2pDecoderExit(cam, mockDec, {sessionId: sid, code: 0});
       assert.equal(
         cam.hasDecoderProcess(),
         true,

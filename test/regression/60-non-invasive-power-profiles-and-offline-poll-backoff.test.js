@@ -307,7 +307,7 @@ describe(
         };
         applyDeviceProperties(customRejectCam, customProps, false);
         await flushAsync(8);
-        assert.equal(customRejectCam.hasRecordingModeChecked(), true);
+        assert.deepEqual(customRejectCam.evaluateRecordingModeChanges(customProps), []);
 
         sock.sent.length = 0;
         applyDeviceProperties(customRejectCam, customProps, false);

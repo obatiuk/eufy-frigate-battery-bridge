@@ -86,8 +86,11 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
 
     // Waking state before first frame selects card.waking
     cam.beginSession('p2p', t0 + 200, false);
-    assert.equal(selectEncoderFrame(cam, t0 + 300).frame === cam.getWakingCardBuffer(), true);
-    assert.equal(shouldWriteEncoderFrame(cam, false, true, true, t0 + 300), true);
+    const wakingSelected = selectEncoderFrame(cam, t0 + 300).frame;
+    assert.notEqual(wakingSelected, cam.getAsleepCardBuffer());
+    assert.notEqual(wakingSelected, cam.getBusyCardBuffer());
+    assert.equal(selectEncoderFrame(cam, t0 + 350).frame, wakingSelected);
+    assert.equal(shouldWriteEncoderFrame(cam, t0 + 300, {isLive: false, stateChanged: true, inBurst: true}), true);
 
     // Backpressure handling: when writableNeedDrain is true for > 10s, kills wedged encoder process
     let killedSignal = '';
@@ -133,42 +136,53 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
 
       // Sleeping camera (isLive=false, waking=false, changed=false): skips 66ms tick, writes
       // once 1000/IDLE_FPS (200ms) elapses
-      assert.equal(shouldWriteEncoderFrame(cam, false, false, false, t0 + liveTickMs), false);
-      assert.equal(shouldWriteEncoderFrame(cam, false, false, false, t0 + idleIntervalMs), true);
+      assert.equal(
+        shouldWriteEncoderFrame(cam, t0 + liveTickMs, {isLive: false, stateChanged: false, inBurst: false}),
+        false
+      );
+      assert.equal(
+        shouldWriteEncoderFrame(cam, t0 + idleIntervalMs, {isLive: false, stateChanged: false, inBurst: false}),
+        true
+      );
 
       // Active camera (isLive=true, frameNew=true): writes on every 15 fps tick,
       // and never floods duplicate frames during keyframe bursts when frameNew=false
       cam.setFrameNew(true);
-      assert.equal(shouldWriteEncoderFrame(cam, true, false, false, t0 + liveTickMs), true);
+      assert.equal(
+        shouldWriteEncoderFrame(cam, t0 + liveTickMs, {isLive: true, stateChanged: false, inBurst: false}),
+        true
+      );
       cam.setFrameNew(false);
       assert.equal(
-        shouldWriteEncoderFrame(cam, true, false, true, t0 + 10),
+        shouldWriteEncoderFrame(cam, t0 + 10, {isLive: true, stateChanged: false, inBurst: true}),
         false,
         'Live stream must NOT write duplicate frames during inBurst when frameNew is false'
       );
       assert.equal(
-        shouldWriteEncoderFrame(cam, true, false, true, t0 + 66),
+        shouldWriteEncoderFrame(cam, t0 + 66, {isLive: true, stateChanged: false, inBurst: true}),
         false,
         'Live inBurst must not preempt steady 66ms 15 fps decodes with a duplicate frame'
       );
       assert.equal(
-        shouldWriteEncoderFrame(cam, true, false, true, t0 + 67),
+        shouldWriteEncoderFrame(cam, t0 + 67, {isLive: true, stateChanged: false, inBurst: true}),
         true,
         'Live inBurst still writes at 67ms on VFR/static streams'
       );
       assert.equal(
-        shouldWriteEncoderFrame(cam, false, false, true, t0 + 10),
+        shouldWriteEncoderFrame(cam, t0 + 10, {isLive: false, stateChanged: false, inBurst: true}),
         false,
         'Sleeping keyframe burst must pace writes by livePaceMs instead of writing back-to-back'
       );
-      assert.equal(shouldWriteEncoderFrame(cam, false, false, true, t0 + 62), true);
+      assert.equal(shouldWriteEncoderFrame(cam, t0 + 62, {isLive: false, stateChanged: false, inBurst: true}), true);
 
       // Clean event thumbnail fallback (instant_event_snapshot: true): while waking before live video arrives,
       // suppressing the waking status card causes selectEncoderFrame to emit clean cam.lastFrame
       cam.beginSession('p2p', t0 + 500, false);
       assert.equal(cam.canInjectCleanEventSnapshot(true), true);
       assert.equal(cam.canInjectCleanEventSnapshot(false), false);
-      assert.equal(selectEncoderFrame(cam, t0 + 600).frame === cam.getWakingCardBuffer(), true);
+      const wakingBeforeSuppress = selectEncoderFrame(cam, t0 + 600).frame;
+      assert.notEqual(wakingBeforeSuppress, cleanSnapshot);
+      assert.notEqual(wakingBeforeSuppress, cam.getAsleepCardBuffer());
 
       cam.setLiveCardSuppressed(true);
       const suppressedSelection = selectEncoderFrame(cam, t0 + 650);

@@ -145,7 +145,7 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
 
         // While actively playing backfill (DOWNLOAD), a new 'rtsp livestream started' still queues background
         // BackfillJob
-        fakeNow = bfRtspCam.getLastStoppedAt() + 500;
+        fakeNow = 5000000;
         bfRtspCam.beginBackfillDownload(
           {
             storagePath: '/zx/playing.zxvideo',
