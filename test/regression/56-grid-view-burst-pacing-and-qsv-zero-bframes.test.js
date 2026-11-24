@@ -102,6 +102,7 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
       // Regression: applyStreamConsumers pushed frames inside the consumer loop across every sleeping tile on Grid
       // View attach.
       t.mock.timers.enable({apis: ['Date'], now: 600_000});
+      /** @param {number} idx */
       const makeGridCam = (idx) => {
         const cam = new Camera(
           {serial: 'T8161T000000056' + idx, name: 'grid_cam_' + idx, mode: 'backfill'},
@@ -133,35 +134,37 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
       const origFetch = global.fetch;
       try {
         // 1. Simultaneous multi-camera Grid View attach across 3 sleeping cameras -> 0 synchronous writes in poll
-        global.fetch = /** @type {*} */ (
-          async () => ({
-            ok: true,
-            status: 200,
-            async json() {
-              return {
-                grid_cam_1: {
-                  consumers: [
-                    {id: 'rec-1', user_agent: 'FFmpeg Frigate'},
-                    {id: 'mse-1', user_agent: 'Mozilla/5.0', format_name: 'mse'},
-                    {id: 'rtc-1', user_agent: 'Mozilla/5.0', format_name: 'webrtc'},
-                  ],
-                },
-                grid_cam_2: {
-                  consumers: [
-                    {id: 'rec-2', user_agent: 'FFmpeg Frigate'},
-                    {id: 'mse-2', user_agent: 'Mozilla/5.0', format_name: 'mse'},
-                  ],
-                },
-                grid_cam_3: {
-                  consumers: [
-                    {id: 'rec-3', user_agent: 'FFmpeg Frigate'},
-                    {id: 'mse-3', user_agent: 'Mozilla/5.0', format_name: 'mse'},
-                  ],
-                },
-              };
-            },
-          })
-        );
+        const mockGridFetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  grid_cam_1: {
+                    consumers: [
+                      {id: 'rec-1', user_agent: 'FFmpeg Frigate'},
+                      {id: 'mse-1', user_agent: 'Mozilla/5.0', format_name: 'mse'},
+                      {id: 'rtc-1', user_agent: 'Mozilla/5.0', format_name: 'webrtc'},
+                    ],
+                  },
+                  grid_cam_2: {
+                    consumers: [
+                      {id: 'rec-2', user_agent: 'FFmpeg Frigate'},
+                      {id: 'mse-2', user_agent: 'Mozilla/5.0', format_name: 'mse'},
+                    ],
+                  },
+                  grid_cam_3: {
+                    consumers: [
+                      {id: 'rec-3', user_agent: 'FFmpeg Frigate'},
+                      {id: 'mse-3', user_agent: 'Mozilla/5.0', format_name: 'mse'},
+                    ],
+                  },
+                };
+              },
+            })
+          );
+        global.fetch = /** @type {typeof fetch} */ (mockGridFetch);
         await pollViewers(
           tiles.map((x) => x.cam),
           {
@@ -179,23 +182,25 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
 
         // 2. Single-camera attach with 2 simultaneous consumers writes once (never twice back-to-back)
         const single = makeGridCam(4);
-        global.fetch = /** @type {*} */ (
-          async () => ({
-            ok: true,
-            status: 200,
-            async json() {
-              return {
-                grid_cam_4: {
-                  consumers: [
-                    {id: 'rec-4', user_agent: 'FFmpeg Frigate'},
-                    {id: 'mse-4', user_agent: 'Mozilla/5.0', format_name: 'mse'},
-                    {id: 'rtc-4', user_agent: 'Mozilla/5.0', format_name: 'webrtc'},
-                  ],
-                },
-              };
-            },
-          })
-        );
+        const mockSingleFetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  grid_cam_4: {
+                    consumers: [
+                      {id: 'rec-4', user_agent: 'FFmpeg Frigate'},
+                      {id: 'mse-4', user_agent: 'Mozilla/5.0', format_name: 'mse'},
+                      {id: 'rtc-4', user_agent: 'Mozilla/5.0', format_name: 'webrtc'},
+                    ],
+                  },
+                };
+              },
+            })
+          );
+        global.fetch = /** @type {typeof fetch} */ (mockSingleFetch);
         await pollViewers([single.cam], {
           isShuttingDown: () => false,
           fetchAllCameraTelemetry: async () => {},

@@ -82,7 +82,7 @@ const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
  * Loads the TypeScript compiler API, or returns null when dev dependencies are not installed (for example inside the
  * production image builder stage).
  *
- * @returns {*}
+ * @returns {typeof import('typescript')|null}
  */
 function loadTypeScript() {
   try {
@@ -111,7 +111,7 @@ function listJsFiles(dir) {
 /**
  * Finds every direct Camera instance-field access in the given files.
  *
- * @param {*} ts - TypeScript compiler API.
+ * @param {typeof import('typescript')} ts - TypeScript compiler API.
  * @param {string[]} files - Absolute paths whose accesses are reported.
  * @returns {string[]} 'relative/path.js:line receiver.field' entries for direct field accesses.
  */
@@ -131,6 +131,7 @@ function findCameraFieldAccesses(ts, files) {
     strict: false,
   });
   const checker = program.getTypeChecker();
+  /** @param {import('typescript').Type|undefined} type @returns {boolean} */
   const isCamera = (type) => {
     if (!type) return false;
     if (type.isUnion && type.isUnion()) return type.types.some(isCamera);
@@ -141,24 +142,30 @@ function findCameraFieldAccesses(ts, files) {
   /** @type {Set<string>} */
   let fieldNames = new Set();
   const cameraSource = program.getSourceFile(CAMERA_FILE);
-  ts.forEachChild(cameraSource, function findClass(node) {
+  assert.ok(cameraSource);
+  ts.forEachChild(cameraSource, function findClass(/** @type {import('typescript').Node} */ node) {
     if (ts.isClassDeclaration(node) && node.name && node.name.text === 'Camera') {
-      const declared = checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(node.name));
-      fieldNames = new Set(
-        checker
-          .getPropertiesOfType(declared)
-          .filter((s) => (s.flags & ts.SymbolFlags.Property) !== 0 && (s.flags & ts.SymbolFlags.Method) === 0)
-          .map((s) => s.getName())
-      );
+      const sym = checker.getSymbolAtLocation(node.name);
+      if (sym) {
+        const declared = checker.getDeclaredTypeOfSymbol(sym);
+        fieldNames = new Set(
+          checker
+            .getPropertiesOfType(declared)
+            .filter((s) => (s.flags & ts.SymbolFlags.Property) !== 0 && (s.flags & ts.SymbolFlags.Method) === 0)
+            .map((s) => s.getName())
+        );
+      }
     }
     ts.forEachChild(node, findClass);
   });
   assert.ok(fieldNames.size > 20, 'Camera instance fields must be discoverable through the type checker');
 
+  /** @type {string[]} */
   const violations = [];
   for (const file of files) {
     const source = program.getSourceFile(file);
-    ts.forEachChild(source, function visit(node) {
+    if (!source) continue;
+    ts.forEachChild(source, function visit(/** @type {import('typescript').Node} */ node) {
       if (ts.isPropertyAccessExpression(node) && fieldNames.has(node.name.text)) {
         const receiver = node.expression;
         if (isCamera(checker.getTypeAtLocation(receiver))) {
@@ -238,22 +245,27 @@ describe('Camera Coupling Guard', () => {
       strict: false,
     });
     const checker = program.getTypeChecker();
+    /** @type {string[]} */
     const violations = [];
 
     for (const {className, ownerRel} of ENCAPSULATED_DOMAIN_MODELS) {
       const ownerAbs = path.join(ROOT, ownerRel);
       const ownerSource = program.getSourceFile(ownerAbs);
+      assert.ok(ownerSource);
       /** @type {Set<string>} */
       let fieldNames = new Set();
-      ts.forEachChild(ownerSource, function findClass(node) {
+      ts.forEachChild(ownerSource, function findClass(/** @type {import('typescript').Node} */ node) {
         if (ts.isClassDeclaration(node) && node.name && node.name.text === className) {
-          const declared = checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(node.name));
-          fieldNames = new Set(
-            checker
-              .getPropertiesOfType(declared)
-              .filter((s) => (s.flags & ts.SymbolFlags.Property) !== 0 && (s.flags & ts.SymbolFlags.Method) === 0)
-              .map((s) => s.getName())
-          );
+          const sym = checker.getSymbolAtLocation(node.name);
+          if (sym) {
+            const declared = checker.getDeclaredTypeOfSymbol(sym);
+            fieldNames = new Set(
+              checker
+                .getPropertiesOfType(declared)
+                .filter((s) => (s.flags & ts.SymbolFlags.Property) !== 0 && (s.flags & ts.SymbolFlags.Method) === 0)
+                .map((s) => s.getName())
+            );
+          }
         }
         ts.forEachChild(node, findClass);
       });
@@ -261,6 +273,7 @@ describe('Camera Coupling Guard', () => {
         fieldNames.size > 0,
         'Encapsulated model ' + className + ' must declare instance fields in ' + ownerRel
       );
+      /** @param {import('typescript').Type|undefined} type @returns {boolean} */
       const matchesClass = (type) => {
         if (!type) return false;
         if (type.isUnion && type.isUnion()) return type.types.some(matchesClass);
@@ -270,7 +283,8 @@ describe('Camera Coupling Guard', () => {
       for (const file of allSrcFiles) {
         if (file === ownerAbs) continue;
         const source = program.getSourceFile(file);
-        ts.forEachChild(source, function visit(node) {
+        if (!source) continue;
+        ts.forEachChild(source, function visit(/** @type {import('typescript').Node} */ node) {
           if (ts.isPropertyAccessExpression(node) && fieldNames.has(node.name.text)) {
             if (matchesClass(checker.getTypeAtLocation(node.expression))) {
               const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
@@ -303,11 +317,12 @@ describe('Camera Coupling Guard', () => {
       ...(fs.existsSync(scriptsDir) ? listJsFiles(scriptsDir) : []),
     ];
     const allTexts = allRepoJs.map((f) => fs.readFileSync(f, 'utf8'));
+    /** @type {string[]} */
     const deadMethods = [];
 
     for (const srcFile of allSrcFiles) {
       const sf = ts.createSourceFile(srcFile, fs.readFileSync(srcFile, 'utf8'), ts.ScriptTarget.ES2022, true);
-      ts.forEachChild(sf, function find(node) {
+      ts.forEachChild(sf, function find(/** @type {import('typescript').Node} */ node) {
         if (ts.isClassDeclaration(node) && node.name) {
           for (const member of node.members) {
             if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
@@ -352,9 +367,10 @@ describe('Camera Coupling Guard', () => {
     const checker = program.getTypeChecker();
     const nonCamModelNames = new Set(ENCAPSULATED_DOMAIN_MODELS.map((m) => m.className));
     const camSource = program.getSourceFile(CAMERA_FILE);
+    assert.ok(camSource);
     /** @type {Array<{ name: string, line: number }>} */
     const camMethods = [];
-    ts.forEachChild(camSource, function findCam(node) {
+    ts.forEachChild(camSource, function findCam(/** @type {import('typescript').Node} */ node) {
       if (ts.isClassDeclaration(node) && node.name && node.name.text === 'Camera') {
         for (const member of node.members) {
           if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
@@ -370,8 +386,9 @@ describe('Camera Coupling Guard', () => {
 
     for (const file of [...allSrcFiles, ...lockedTestFiles]) {
       const sf = program.getSourceFile(file);
+      if (!sf) continue;
       const isCameraFile = file === CAMERA_FILE;
-      ts.forEachChild(sf, function walk(node) {
+      ts.forEachChild(sf, function walk(/** @type {import('typescript').Node} */ node) {
         if (ts.isPropertyAccessExpression(node) && methodSet.has(node.name.text)) {
           if (isCameraFile) {
             const expr = node.expression;

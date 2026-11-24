@@ -36,11 +36,12 @@ const {SESSION_STATES, FRIGATE_EVENT_STATES, DECODER_STATES} = require('./states
  *   liveQueueLength: number, downloadQueueLength: number, droppedFrames: number, restarts: number,
  *   lightOn: boolean, battery: number|null, charging: boolean, lowBattery: boolean,
  *   wifi: number|null, rssi: number|null, idleRssiChangeCount: number, temp: number|null,
- *   hwPowerMode: *, hwClipLength: *, hwEndEarly: *, hwQuality: *, rtspEnabled: boolean, lastSeen: string|null,
+ *   hwPowerMode: unknown, hwClipLength: unknown, hwEndEarly: unknown, hwQuality: unknown,
+ *   rtspEnabled: boolean, lastSeen: string|null,
  *   active: boolean, activeMode: string|null, lastMotionAt: number, lastVideoAt: number,
  *   wakingViewers: number, viewers: number, triggersActive: boolean, motionClearedAt: number, stoppingP2p: boolean,
- *   eventState: string, eventUntil: number, lastCreatedEventId: *,
- *   downloadPlayedFrames: number, downloadDecodedFrames: number, backfillContinuation: boolean, wakeInitiator: *
+ *   eventState: string, eventUntil: number, lastCreatedEventId: unknown,
+ *   downloadPlayedFrames: number, downloadDecodedFrames: number, backfillContinuation: boolean, wakeInitiator: unknown
  * }} DebugHudSnapshot
  */
 
@@ -88,7 +89,7 @@ const {SESSION_STATES, FRIGATE_EVENT_STATES, DECODER_STATES} = require('./states
  *   motionClearedAt: number,
  *   droppedFrames: number,
  *   restarts: number,
- *   wakeInitiator: *,
+ *   wakeInitiator: unknown,
  *   wakingViewers: number,
  *   viewers: number,
  *   triggersActive: boolean,
@@ -105,10 +106,10 @@ const {SESSION_STATES, FRIGATE_EVENT_STATES, DECODER_STATES} = require('./states
  *   idleRssiChangeCount: number,
  *   temp: number|null,
  *   lastSeen: string|null,
- *   hwPowerMode: *,
- *   hwClipLength: *,
- *   hwEndEarly: *,
- *   hwQuality: *,
+ *   hwPowerMode: unknown,
+ *   hwClipLength: unknown,
+ *   hwEndEarly: unknown,
+ *   hwQuality: unknown,
  *   rtspEnabled: boolean,
  *   backfillState: string,
  *   backfillAttempts: number,
@@ -121,7 +122,7 @@ const {SESSION_STATES, FRIGATE_EVENT_STATES, DECODER_STATES} = require('./states
  *   hasPendingBackfill: boolean,
  *   eventState: string,
  *   eventUntil: number,
- *   lastCreatedEventId: *
+ *   lastCreatedEventId: unknown
  * }} DebugHudState
  */
 
@@ -217,7 +218,7 @@ const HUD_DEFAULT_INITIATOR = 'none';
 /**
  * Pads or truncates a value to an exact fixed character width so diagnostic HUD columns never shift.
  *
- * @param {*} val - Value to format.
+ * @param {unknown} val - Value to format.
  * @param {number} width - Fixed character width.
  * @param {boolean} [alignRight=false] - Whether to right-align within width.
  * @returns {string}
@@ -442,7 +443,7 @@ function formatTemperature(temp) {
 /**
  * Returns true when a snapshot hardware value is neither null nor undefined.
  *
- * @param {*} value - Candidate hardware reading.
+ * @param {unknown} value - Candidate hardware reading.
  * @returns {boolean}
  */
 function isKnownHwValue(value) {
@@ -452,7 +453,7 @@ function isKnownHwValue(value) {
 /**
  * Formats the single-character quality slot (`0`..`9`, `U` for Ultra `10+`, or `-` when unknown).
  *
- * @param {*} hwQuality - Reported Eufy `videoStreamingQuality` value.
+ * @param {unknown} hwQuality - Reported Eufy `videoStreamingQuality` value.
  * @returns {string}
  */
 function formatHudQuality(hwQuality) {
@@ -468,7 +469,7 @@ function formatHudQuality(hwQuality) {
  * Resolves effective clip-length and early-end tokens for the HUD `HW:` column so preset modes
  * (`M0` -> `020s/EE:Y`, `M1` -> `060s/EE:Y`, `M3+` -> `---s/EE:-`) never display leftover `M2` values.
  *
- * @param {{ hwPowerMode: *, hwClipLength: *, hwEndEarly: * }} hw - Hardware settings slice.
+ * @param {{ hwPowerMode: unknown, hwClipLength: unknown, hwEndEarly: unknown }} hw - Hardware settings slice.
  * @returns {{ clipLength: string, endEarly: string }}
  */
 function resolveHudClipAndEndEarly(hw) {
@@ -481,7 +482,9 @@ function resolveHudClipAndEndEarly(hw) {
   if (isKnownHwValue(hw.hwPowerMode) && Number(hw.hwPowerMode) > POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
     return {clipLength: HUD_UNKNOWN_CLIP_SECS, endEarly: HUD_UNKNOWN_CHAR};
   }
-  const clipLength = isKnownHwValue(hw.hwClipLength) ? formatHudDuration(hw.hwClipLength) : HUD_UNKNOWN_CLIP_SECS;
+  const clipLength = isKnownHwValue(hw.hwClipLength)
+    ? formatHudDuration(Number(hw.hwClipLength))
+    : HUD_UNKNOWN_CLIP_SECS;
   const endEarly = !isKnownHwValue(hw.hwEndEarly) ? HUD_UNKNOWN_CHAR : hw.hwEndEarly ? HUD_FLAG_YES : HUD_FLAG_NO;
   return {clipLength, endEarly};
 }
@@ -489,7 +492,13 @@ function resolveHudClipAndEndEarly(hw) {
 /**
  * Formats the hardware recording settings summary (power mode, clip length, end-early, quality, RTSP flag).
  *
- * @param {{ hwPowerMode: *, hwClipLength: *, hwEndEarly: *, hwQuality: *, rtspEnabled: boolean }} hw - Hardware slice.
+ * @param {{
+ *   hwPowerMode: unknown,
+ *   hwClipLength: unknown,
+ *   hwEndEarly: unknown,
+ *   hwQuality: unknown,
+ *   rtspEnabled: boolean,
+ * }} hw - Hardware slice.
  * @returns {string}
  */
 function formatHardwareSummary(hw) {
@@ -693,7 +702,7 @@ class HudRowBuilder {
   /**
    * Appends a left-aligned cell spanning `span` columns.
    *
-   * @param {*} text - Cell text content.
+   * @param {unknown} text - Cell text content.
    * @param {number} [span=1] - Column span (`1..N`).
    * @returns {HudRowBuilder}
    */
@@ -706,8 +715,8 @@ class HudRowBuilder {
   /**
    * Appends a cell with a left-aligned prefix and a right-aligned suffix across `span` columns.
    *
-   * @param {*} leftText - Left-aligned label/value text.
-   * @param {*} rightText - Right-aligned suffix text.
+   * @param {unknown} leftText - Left-aligned label/value text.
+   * @param {unknown} rightText - Right-aligned suffix text.
    * @param {number} [span=1] - Column span (`1..N`).
    * @returns {HudRowBuilder}
    */
@@ -809,8 +818,9 @@ function buildHudRow2(state) {
  * @returns {string}
  */
 function buildHudRow3(state, now) {
-  const hasFiniteHold = state.holdUntilMs !== null;
-  const holdRemSecs = hasFiniteHold ? Math.max(0, Math.round((state.holdUntilMs - now) / MS_PER_SECOND)) : 0;
+  const holdUntilMs = state.holdUntilMs;
+  const hasFiniteHold = holdUntilMs !== null;
+  const holdRemSecs = hasFiniteHold ? Math.max(0, Math.round((holdUntilMs - now) / MS_PER_SECOND)) : 0;
   const holdRemStr = hasFiniteHold ? formatHudDuration(holdRemSecs) : HUD_EMPTY_DURATION_4;
   const idleAgeStr =
     !state.active && state.lastMotionAt > 0
@@ -969,7 +979,7 @@ class DebugHudBuilder {
     this._droppedFrames = 0;
     /** @type {number} */
     this._restarts = 0;
-    /** @type {*} */
+    /** @type {unknown} */
     this._wakeInitiator = HUD_DEFAULT_INITIATOR;
 
     /** @type {number} */
@@ -1007,13 +1017,13 @@ class DebugHudBuilder {
     /** @type {string|null} */
     this._lastSeen = null;
 
-    /** @type {*} */
+    /** @type {unknown} */
     this._hwPowerMode = null;
-    /** @type {*} */
+    /** @type {unknown} */
     this._hwClipLength = null;
-    /** @type {*} */
+    /** @type {unknown} */
     this._hwEndEarly = null;
-    /** @type {*} */
+    /** @type {unknown} */
     this._hwQuality = null;
     /** @type {boolean} */
     this._rtspEnabled = false;
@@ -1041,7 +1051,7 @@ class DebugHudBuilder {
     this._eventState = FRIGATE_EVENT_STATES.IDLE;
     /** @type {number} */
     this._eventUntil = 0;
-    /** @type {*} */
+    /** @type {unknown} */
     this._lastCreatedEventId = '';
   }
 
@@ -1120,7 +1130,7 @@ class DebugHudBuilder {
    *   motionClearedAt?: number,
    *   droppedFrames?: number,
    *   restarts?: number,
-   *   wakeInitiator?: *
+   *   wakeInitiator?: unknown
    * }} [opts={}] - StreamSession slice options.
    * @returns {DebugHudBuilder}
    */
@@ -1209,10 +1219,10 @@ class DebugHudBuilder {
    * Applies synced Eufy Power Manager, clip recording, streaming quality, and RTSP capability settings.
    *
    * @param {{
-   *   powerMode?: *,
-   *   clipLength?: *,
-   *   endEarly?: *,
-   *   quality?: *,
+   *   powerMode?: unknown,
+   *   clipLength?: unknown,
+   *   endEarly?: unknown,
+   *   quality?: unknown,
    *   rtspEnabled?: boolean
    * }} [opts={}] - Hardware recording settings slice options.
    * @returns {DebugHudBuilder}
@@ -1262,7 +1272,7 @@ class DebugHudBuilder {
    * @param {{
    *   state?: string,
    *   until?: number,
-   *   lastCreatedId?: *
+   *   lastCreatedId?: unknown
    * }} [opts={}] - FrigateEventFiling slice options.
    * @returns {DebugHudBuilder}
    */

@@ -209,11 +209,52 @@ function resolveStatusVisual(titleText, economyMode, serviceDisrupted = false) {
 }
 
 /**
+ * @typedef {{
+ *   telCfg?: { enabled?: boolean, [key: string]: boolean|undefined },
+ *   lowBatThreshold?: number,
+ *   criticalBatThreshold?: number,
+ *   battery?: number|null,
+ *   charging?: boolean,
+ *   powerLabel?: string,
+ *   economyMode?: boolean,
+ *   serviceDisrupted?: boolean,
+ *   wifi?: number|null,
+ *   rssi?: number|null,
+ *   temp?: number|null,
+ *   lastSeen?: string,
+ * }} TelemetryStatusInput
+ */
+
+/**
+ * @typedef {Readonly<{
+ *   telCfg: { enabled?: boolean, [key: string]: boolean|undefined },
+ *   charging: boolean,
+ *   economyMode: boolean,
+ *   serviceDisrupted: boolean,
+ *   powerLabel: string,
+ *   seenVal: string,
+ *   statusKind: 'live'|'backfill'|'waking'|'waiting'|'low'|'disconnected'|'asleep',
+ *   statusRgb: readonly number[],
+ *   hasBat: boolean,
+ *   batPct: number,
+ *   batRgb: readonly number[],
+ *   hasWifi: boolean,
+ *   wifiBars: number,
+ *   hasRssi: boolean,
+ *   rssiNum: number|null,
+ *   wifiRgb: readonly number[],
+ *   hasTemp: boolean,
+ *   tempNum: number|null,
+ *   tempRgb: readonly number[],
+ * }>} EvaluatedTelemetryVisualState
+ */
+
+/**
  * Resolves the battery percentage and RGB color (sky-blue when charging,
  * calm white when unplugged and healthy, yellow at/below lowBatThreshold,
  * purple at/below criticalBatThreshold, grey when unavailable).
  *
- * @param {*} batRaw - Raw battery value.
+ * @param {unknown} batRaw - Raw battery value.
  * @param {boolean} charging - Whether the camera is actively charging.
  * @param {{ lowBatThreshold?: number, criticalBatThreshold?: number }} [thresholds={}] - Battery thresholds.
  * @returns {Readonly<{ hasBat: boolean, batPct: number, batRgb: readonly number[] }>}
@@ -251,8 +292,8 @@ function resolveBatteryVisual(batRaw, charging, thresholds = {}) {
  * Resolves the Wi-Fi bar count, RSSI integer, and semantic signal RGB color
  * (calm white for 2..4 bars, amber yellow for weak <= 1 bar, grey when unavailable).
  *
- * @param {*} wifiRaw - Raw wifiSignalLevel (0..4).
- * @param {*} rssiRaw - Raw wifiRssi in dBm.
+ * @param {unknown} wifiRaw - Raw wifiSignalLevel (0..4).
+ * @param {unknown} rssiRaw - Raw wifiRssi in dBm.
  * @returns {Readonly<{
  *   hasWifi: boolean,
  *   wifiBars: number,
@@ -279,7 +320,7 @@ function resolveWifiVisual(wifiRaw, rssiRaw) {
   const rawBars = hasWifi
     ? clampNum(Math.round(Number(wifiRaw)), WIFI_SIGNAL_LEVELS.NONE, WIFI_SIGNAL_LEVELS.FULL, WIFI_SIGNAL_LEVELS.NONE)
     : WIFI_SIGNAL_LEVELS.NONE;
-  const effectiveLevel = hasRssi ? rssiToWifiSignalLevel(rssiNum) : rawBars;
+  const effectiveLevel = rssiNum !== null ? rssiToWifiSignalLevel(rssiNum) : rawBars;
   const wifiBars = effectiveLevel;
   const wifiRgb = effectiveLevel <= WIFI_SIGNAL_LEVELS.WEAK ? COLOR_YELLOW : COLOR_WHITE;
 
@@ -290,14 +331,14 @@ function resolveWifiVisual(wifiRaw, rssiRaw) {
  * Resolves the battery temperature integer and RGB color
  * (calm white for normal 6..35C, sky-blue <= 5C, amber 36..44C, purple >= 45C, grey when unavailable).
  *
- * @param {*} tempRaw - Raw temperature in Celsius.
+ * @param {unknown} tempRaw - Raw temperature in Celsius.
  * @returns {Readonly<{ hasTemp: boolean, tempNum: number|null, tempRgb: readonly number[] }>}
  */
 function resolveTempVisual(tempRaw) {
   const hasTemp = tempRaw != null && !Number.isNaN(Number(tempRaw));
   const tempNum = hasTemp ? Math.round(Number(tempRaw)) : null;
 
-  if (!hasTemp) {
+  if (tempNum === null) {
     return Object.freeze({hasTemp: false, tempNum: null, tempRgb: COLOR_GREY});
   }
   if (tempNum <= TEMP_COLD_MAX_C) {
@@ -317,8 +358,8 @@ function resolveTempVisual(tempRaw) {
  * battery, Wi-Fi/RSSI, and temperature.
  *
  * @param {string} titleText - Card heading ('Asleep', 'Waking Up...', 'Waiting', 'Live', etc.).
- * @param {Record<string, *>|null} status - Camera telemetry state object.
- * @returns {Readonly<Record<string, *>>} Evaluated values and RGB colors for status, battery, wifi, temp, and lastSeen.
+ * @param {TelemetryStatusInput|null} status - Camera telemetry state object.
+ * @returns {EvaluatedTelemetryVisualState} Evaluated values and RGB colors for status and sensors.
  */
 function evaluateTelemetryState(titleText, status) {
   const telCfg = status && status.telCfg ? status.telCfg : {enabled: false};

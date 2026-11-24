@@ -22,12 +22,14 @@ const THRESHOLDS = {lowBatThreshold: 20, criticalBatThreshold: 5};
  * Picks the listed keys of the evaluated state so each resolver is checked through evaluateTelemetryState.
  *
  * @param {string} title - Card title.
- * @param {Record<string, *>} status - Telemetry status input.
+ * @param {Record<string, unknown>} status - Telemetry status input.
  * @param {string[]} keys - Output keys to keep.
- * @returns {Record<string, *>}
+ * @returns {Record<string, unknown>}
  */
 function evaluate(title, status, keys) {
-  const state = visuals.evaluateTelemetryState(title, {telCfg: {enabled: true}, ...status});
+  const state = /** @type {Record<string, unknown>} */ (
+    visuals.evaluateTelemetryState(title, {telCfg: {enabled: true}, ...status})
+  );
   return Object.fromEntries(keys.map((key) => [key, state[key]]));
 }
 
@@ -35,10 +37,17 @@ const STATUS_KEYS = ['statusKind', 'statusRgb'];
 const BATTERY_KEYS = ['hasBat', 'batPct', 'batRgb'];
 const WIFI_KEYS = ['hasWifi', 'wifiBars', 'hasRssi', 'rssiNum', 'wifiRgb'];
 
+/** @param {string} title @param {boolean} economyMode @param {boolean} [serviceDisrupted=false] */
 const resolveStatusVisual = (title, economyMode, serviceDisrupted = false) =>
   evaluate(title, {economyMode, serviceDisrupted}, STATUS_KEYS);
+/**
+ * @param {number|null} battery
+ * @param {boolean} charging
+ * @param {{lowBatThreshold: number, criticalBatThreshold: number}} thresholds
+ */
 const resolveBatteryVisual = (battery, charging, thresholds) =>
   evaluate('Asleep', {battery, charging, ...thresholds}, BATTERY_KEYS);
+/** @param {number|null} wifi @param {number|null} rssi */
 const resolveWifiVisual = (wifi, rssi) => evaluate('Asleep', {wifi, rssi}, WIFI_KEYS);
 
 describe('parseChargingState', () => {

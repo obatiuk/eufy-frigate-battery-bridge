@@ -16,7 +16,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── .github/workflows/release.yml           # GitHub Actions CI checks, :dev image on main/master, :v* + :latest on tags
 ├── .agents/skills/                         # Project skill bridge-change-workflow (procedures)
 ├── docs/                                   # Topic docs, ACCEPTANCE.md, REGRESSION.md, TODO.md, acceptance/, regression/, images/
-├── scripts/                                # check-docs.js, check-commit-msg.js, eslint.config.js, eslint-suppressions.json, tsconfig.json
+├── scripts/                                # check-docs.js, check-commit-msg.js, eslint.config.js, eslint-suppressions.json, tsconfig.json, js-yaml.d.ts
 ├── deploy/
 │   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 test/build -> alpine:3.23 runtime (/app/)
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
@@ -178,6 +178,12 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   `callStartLivestreamGuarded`; and detection channels, ignored-option warnings, viewer blocks, DB keys, and HTTP
   routes execute over frozen tables (`DETECTION_CHANNEL_SPECS`, `IGNORED_*_OPTION_RULES`, `VIEWER_BLOCKER_GUARDS`,
   `RECORD_KEY_SPECS`, `HTTP_ROUTE_SPECS`).
+- **Pure Wire-Boundary Narrowers & Strict Static Typing (`scripts/tsconfig.json`):** Untrusted `unknown` YAML, HTTP
+  JSON, and WebSocket payloads narrow once at I/O boundaries via pure type guards and discriminated result parsers
+  (`isConfigRootMapping`, `isCameraConfigEntry`, `parseTelemetryProperties`, `parseWakeParams`,
+  `parseInboundWsMessage`, `parseFrigateEventsResponse`, `parseFrigateCameraMasks`, `parseGo2rtcStreamTable`), enabling
+  `tsc` with `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`, `scripts/`, and unlocked
+  `test/**/*.js` (`test/acceptance/*.test.js` stays excluded as locked specification suites).
 
 ### Tested Hardware Stack
 

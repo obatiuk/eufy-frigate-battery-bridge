@@ -17,6 +17,7 @@ require('../../helpers/test-env');
 const {flushAsync} = require('../../helpers/async');
 
 const {
+  INBOUND_WS_MESSAGE_KINDS,
   PROPERTY_SYNC_KINDS,
   EufyWsSession,
   eufySession,
@@ -26,6 +27,7 @@ const {
   isWsReady,
   isWsSettledForEvents,
   canRunStartupProbeNow,
+  parseInboundWsMessage,
   formatRpcError,
   computeWsReconnectDelayMs,
   call,
@@ -65,7 +67,7 @@ class FakeWebSocket extends EventEmitter {
     super();
     this.url = url;
     this.readyState = 1;
-    /** @type {Array<Record<string, *>>} */
+    /** @type {Array<Record<string, unknown>>} */
     this.sent = [];
     FakeWebSocket.lastInstance = this;
   }
@@ -92,7 +94,7 @@ class FakeWebSocket extends EventEmitter {
 }
 /** @type {FakeWebSocket|null} */
 FakeWebSocket.lastInstance = null;
-/** @type {((sock: FakeWebSocket, msg: Record<string, *>) => void)|null} */
+/** @type {((sock: FakeWebSocket, msg: Record<string, unknown>) => void)|null} */
 FakeWebSocket.onSend = null;
 
 describe('src/services/eufy split modules', () => {
@@ -189,6 +191,7 @@ describe('src/services/eufy split modules', () => {
 
     configureEufyClientHooks({cams: [], bySerial: new Map(), WebSocket: FakeWebSocket, isShuttingDown: () => false});
     connectWs();
+    assert.ok(FakeWebSocket.lastInstance);
     FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
@@ -215,6 +218,7 @@ describe('src/services/eufy split modules', () => {
 
   it('logs a soft warning on outdated eufy-security-ws version handshake while continuing listening', async () => {
     // Verify ws-transport warns when serverVersion < 1.9.9 or maxSchemaVersion < 18 without blocking startup.
+    /** @type {string[]} */
     const warnings = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warnings.push(args.join(' '));
@@ -237,6 +241,7 @@ describe('src/services/eufy split modules', () => {
     try {
       configureEufyClientHooks({cams: [], bySerial: new Map(), WebSocket: FakeWebSocket, isShuttingDown: () => false});
       connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
       FakeWebSocket.lastInstance.emit(
         'message',
         JSON.stringify({type: 'version', serverVersion: '1.9.8', maxSchemaVersion: 17})
@@ -260,6 +265,7 @@ describe('src/services/eufy split modules', () => {
     assert.equal(eufyClient.stopWsClient, stopWsClient);
     assert.equal(eufyClient.stopTelemetryPoller, stopTelemetryPoller);
 
+    /** @type {string[]} */
     const errors = [];
     const origError = log.error;
     log.error = (_scope, ...args) => errors.push(args.join(' '));
@@ -286,6 +292,7 @@ describe('src/services/eufy split modules', () => {
     try {
       configureEufyClientHooks({cams: [], bySerial: new Map(), WebSocket: FakeWebSocket, isShuttingDown: () => false});
       connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
       FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));
@@ -363,14 +370,16 @@ describe('src/services/eufy split modules', () => {
       onDeviceOnlineResume: () => {},
     });
     connectWs();
-    FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+    const syncSock = FakeWebSocket.lastInstance;
+    assert.ok(syncSock);
+    syncSock.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
 
-    FakeWebSocket.lastInstance.sent.length = 0;
+    syncSock.sent.length = 0;
     await Promise.all([fetchAllCameraTelemetry(false), fetchAllCameraTelemetry(false), fetchAllCameraTelemetry(false)]);
-    assert.equal(FakeWebSocket.lastInstance.sent.filter((m) => m.command === 'device.get_properties').length, 1);
+    assert.equal(syncSock.sent.filter((m) => m.command === 'device.get_properties').length, 1);
   });
 
   it(
@@ -378,13 +387,14 @@ describe('src/services/eufy split modules', () => {
     async (t) => {
       // Verify call() catches synchronous ws.send throws and set_api_schema failure skips start_listening.
       t.mock.timers.enable({apis: ['setTimeout']});
+      /** @type {string[]} */
       const errors = [];
       const origError = log.error;
       log.error = (_scope, ...args) => errors.push(args.join(' '));
 
       let socketsCreated = 0;
       class SchemaFailWs extends FakeWebSocket {
-        constructor(url) {
+        constructor(/** @type {string} */ url) {
           super(url);
           socketsCreated += 1;
         }
@@ -485,8 +495,9 @@ describe('src/services/eufy split modules', () => {
 
     // Station sync flag reset increments propertySyncEpoch and invalidates the in-flight check.
     cam.resetStationSyncFlags();
-    if (releaseFirst) {
-      releaseFirst();
+    const releaseFn = /** @type {(() => void)|null} */ (releaseFirst);
+    if (releaseFn) {
+      releaseFn();
     }
     assert.equal(await p1, true);
     assert.deepEqual(validityLog, [true, false]);
@@ -545,7 +556,7 @@ describe('src/services/eufy split modules', () => {
       assert.equal(Object.isFrozen(PROPERTY_SYNC_KINDS), true);
 
       t.mock.timers.enable({apis: ['setInterval', 'setTimeout']});
-      /** @type {Array<Record<string, *>>} */
+      /** @type {Array<Record<string, unknown>>} */
       const isolatedEvents = [];
       const isoCam = new Camera({serial: 'SN0000000811', name: 'iso_eufy_cam', station_serial: 'SN0000000810'});
       const isoStations = new StationRegistry();
@@ -558,7 +569,7 @@ describe('src/services/eufy split modules', () => {
           super();
           this.url = url;
           this.readyState = 1;
-          /** @type {Array<Record<string, *>>} */
+          /** @type {Array<Record<string, unknown>>} */
           this.sent = [];
           IsolatedWs.last = this;
         }
@@ -599,8 +610,9 @@ describe('src/services/eufy split modules', () => {
       assert.equal(isWsReady(), false);
       assert.deepEqual(eufySession.getCams(), []);
       session.connect();
-      assert.ok(IsolatedWs.last);
-      IsolatedWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      const isoSock = /** @type {IsolatedWs|null} */ (IsolatedWs.last);
+      assert.ok(isoSock);
+      isoSock.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
       await flushAsync(6);
 
       assert.equal(session.isReady(), true);
@@ -611,7 +623,7 @@ describe('src/services/eufy split modules', () => {
       const rpcRes = await session.call({command: 'driver.is_connected'});
       assert.equal(rpcRes.success, true);
 
-      IsolatedWs.last.emit('message', JSON.stringify({type: 'event', event: {source: 'device', event: 'rings'}}));
+      isoSock.emit('message', JSON.stringify({type: 'event', event: {source: 'device', event: 'rings'}}));
       assert.equal(isolatedEvents.length, 1);
 
       // Property-sync chains, in-flight maps, poll-refresh cooldown, coalesced fetches, and poller live on session.
@@ -734,4 +746,99 @@ describe('src/services/eufy split modules', () => {
       assert.deepEqual(cycles, [], 'Circular require() dependencies detected: ' + cycles.join('; '));
     }
   );
+
+  it('parses inbound WebSocket frames via parseInboundWsMessage into frozen discriminated kinds', async () => {
+    // Verify R-08e narrows raw WebSocket frames once at the wire boundary into frozen version/result/event/invalid
+    // objects and guards socket message handling against null or non-object JSON payloads.
+    assert.equal(typeof parseInboundWsMessage, 'function');
+    assert.equal(eufyClient.parseInboundWsMessage, parseInboundWsMessage);
+    assert.deepEqual(INBOUND_WS_MESSAGE_KINDS, {
+      VERSION: 'version',
+      RESULT: 'result',
+      EVENT: 'event',
+      INVALID: 'invalid',
+    });
+    assert.equal(Object.isFrozen(INBOUND_WS_MESSAGE_KINDS), true);
+
+    const verMsg = parseInboundWsMessage(
+      Buffer.from(JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}), 'utf8')
+    );
+    assert.equal(Object.isFrozen(verMsg), true);
+    assert.equal(verMsg.kind, 'version');
+    if (verMsg.kind === 'version') {
+      assert.equal(verMsg.serverVersion, '1.9.9');
+      assert.equal(verMsg.maxSchemaVersion, 21);
+      assert.equal(verMsg.message.type, 'version');
+    }
+
+    const resMsg = parseInboundWsMessage(
+      JSON.stringify({type: 'result', messageId: 'b7', success: true, result: {connected: true}})
+    );
+    assert.equal(Object.isFrozen(resMsg), true);
+    assert.equal(resMsg.kind, 'result');
+    if (resMsg.kind === 'result') {
+      assert.equal(resMsg.messageId, 'b7');
+      assert.equal(resMsg.response.success, true);
+    }
+
+    const evMsg = parseInboundWsMessage(
+      JSON.stringify({type: 'event', event: {source: 'device', event: 'person detected', serialNumber: 'SN0000000812'}})
+    );
+    assert.equal(Object.isFrozen(evMsg), true);
+    assert.equal(evMsg.kind, 'event');
+    if (evMsg.kind === 'event') {
+      assert.equal(evMsg.event.event, 'person detected');
+    }
+
+    const emptyEvMsg = parseInboundWsMessage(JSON.stringify({type: 'event', event: null}));
+    assert.equal(emptyEvMsg.kind, 'event');
+    if (emptyEvMsg.kind === 'event') {
+      assert.deepEqual(emptyEvMsg.event, {});
+    }
+
+    const badJson = parseInboundWsMessage('{truncated');
+    assert.equal(Object.isFrozen(badJson), true);
+    assert.equal(badJson.kind, 'invalid');
+    if (badJson.kind === 'invalid') {
+      assert.equal(badJson.malformedJson, true);
+      assert.equal(badJson.error.length > 0, true);
+    }
+
+    for (const nonObjRaw of ['null', '[]', '42', '"hello"']) {
+      const nonObj = parseInboundWsMessage(nonObjRaw);
+      assert.equal(nonObj.kind, 'invalid');
+      if (nonObj.kind === 'invalid') {
+        assert.equal(nonObj.malformedJson, true);
+      }
+    }
+
+    const missingId = parseInboundWsMessage(JSON.stringify({type: 'result', success: true}));
+    assert.equal(missingId.kind, 'invalid');
+    if (missingId.kind === 'invalid') {
+      assert.equal(missingId.malformedJson, false);
+    }
+
+    const unknownType = parseInboundWsMessage(JSON.stringify({type: 'custom_notice'}));
+    assert.equal(unknownType.kind, 'invalid');
+    if (unknownType.kind === 'invalid') {
+      assert.equal(unknownType.malformedJson, false);
+    }
+
+    /** @type {string[]} */
+    const warnings = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+    try {
+      configureEufyClientHooks({cams: [], bySerial: new Map(), WebSocket: FakeWebSocket, isShuttingDown: () => false});
+      connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
+      FakeWebSocket.lastInstance.emit('message', 'null');
+      FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'custom_notice'}));
+      await flushAsync(2);
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0].includes('ignoring malformed eufy-security-ws message'), true);
+    } finally {
+      log.warn = origWarn;
+    }
+  });
 });

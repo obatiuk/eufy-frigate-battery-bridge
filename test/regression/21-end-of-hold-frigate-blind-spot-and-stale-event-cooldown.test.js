@@ -198,7 +198,7 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
       garageCam.setLastVideoAt(t0 + 6000);
       garageCam.queueEventBackfill(t0, 'person detected', '', 'person detected', 100, false);
 
-      /** @type {Record<string, Array<Record<string, *>>>} */
+      /** @type {Record<string, Array<Record<string, unknown>>>} */
       const activeEventsByCam = {
         storage_room: [],
         garage_cam: [
@@ -211,6 +211,7 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
           },
         ],
       };
+      /** @type {Array<{scope: string, msg: string}>} */
       const infoLogs = [];
       const origFetch = global.fetch;
       const origLogInfo = log.info;
@@ -222,36 +223,46 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
         mockWallNow += 25;
         const u = String(url);
         if (u.includes('/api/events?cameras=storage_room')) {
-          return {
-            ok: true,
-            async json() {
-              return activeEventsByCam.storage_room;
-            },
-          };
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return activeEventsByCam.storage_room;
+              },
+            })
+          );
         }
         if (u.includes('/api/events?cameras=garage_cam')) {
-          return {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return activeEventsByCam.garage_cam;
+              },
+            })
+          );
+        }
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
             ok: true,
             async json() {
-              return activeEventsByCam.garage_cam;
+              return [];
             },
-          };
-        }
-        return {
-          ok: true,
-          async json() {
-            return [];
-          },
-          async text() {
-            return '';
-          },
-        };
+            async text() {
+              return '';
+            },
+          })
+        );
       };
       log.info = (scope, msg) => {
-        infoLogs.push({scope: scope && scope.name ? scope.name : String(scope || ''), msg: String(msg)});
+        const scopeObj = /** @type {{name?: string}|string} */ (scope);
+        infoLogs.push({
+          scope: typeof scopeObj === 'object' && scopeObj && scopeObj.name ? scopeObj.name : String(scope || ''),
+          msg: String(msg),
+        });
       };
 
-      const isGarageHoldExtendedLog = (entry) =>
+      const isGarageHoldExtendedLog = (/** @type {{scope: string, msg: string}} */ entry) =>
         entry.scope === 'garage_cam' && entry.msg.includes('extended stream hold by +');
 
       try {
@@ -327,12 +338,14 @@ describe('Regression 21. End-of-Hold Frigate Blind Spot, Stale Event Cooldown & 
           'Once Frigate confirms idle at t0 + 90000, storageCam must stop cleanly via bridge-timer'
         );
       } finally {
-        if (storageCam.getFrigateEventTimer()) {
-          clearTimeout(storageCam.getFrigateEventTimer());
+        const storageTimer = storageCam.getFrigateEventTimer();
+        if (storageTimer) {
+          clearTimeout(storageTimer);
           storageCam.setFrigateEventTimer(null);
         }
-        if (garageCam.getFrigateEventTimer()) {
-          clearTimeout(garageCam.getFrigateEventTimer());
+        const garageTimer = garageCam.getFrigateEventTimer();
+        if (garageTimer) {
+          clearTimeout(garageTimer);
           garageCam.setFrigateEventTimer(null);
         }
         if (storageCam.isSessionActive()) {

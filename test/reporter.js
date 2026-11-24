@@ -18,7 +18,7 @@ const ALLOWED_SKIP_REASONS = Object.freeze(new Set(['typescript is not installed
 /**
  * Formats a node:test error or cause value safely without throwing on null-prototype IPC objects.
  *
- * @param {*} err - Candidate error payload from event.data.details.
+ * @param {unknown} err - Candidate error payload from event.data.details.
  * @returns {string}
  */
 function formatReporterError(err) {
@@ -28,8 +28,10 @@ function formatReporterError(err) {
   if (typeof err === 'string') {
     return err;
   }
-  const cause = typeof err === 'object' && 'cause' in err ? err.cause : null;
-  if (cause && typeof cause === 'object') {
+  const errRec = typeof err === 'object' ? /** @type {Record<string, unknown>} */ (err) : null;
+  const rawCause = errRec && 'cause' in errRec ? errRec.cause : null;
+  const cause = rawCause && typeof rawCause === 'object' ? /** @type {Record<string, unknown>} */ (rawCause) : null;
+  if (cause) {
     if (typeof cause.stack === 'string' && cause.stack) {
       return cause.stack;
     }
@@ -37,12 +39,12 @@ function formatReporterError(err) {
       return cause.message;
     }
   }
-  if (typeof err === 'object') {
-    if (typeof err.stack === 'string' && err.stack) {
-      return err.stack;
+  if (errRec) {
+    if (typeof errRec.stack === 'string' && errRec.stack) {
+      return errRec.stack;
     }
-    if (typeof err.message === 'string' && err.message) {
-      return err.message;
+    if (typeof errRec.message === 'string' && errRec.message) {
+      return errRec.message;
     }
   }
   return util.inspect(cause || err, {depth: 4});
@@ -52,7 +54,7 @@ function formatReporterError(err) {
  * Classifies a passing leaf test: a todo test or a skipped test is a violation (node:test counts both as passed and
  * exits 0), except the single documented skip when the type-level coupling check lacks `typescript`.
  *
- * @param {Record<string, *>} data - `test:pass` event data.
+ * @param {Record<string, unknown>} data - `test:pass` event data.
  * @returns {'pass'|'allowed-skip'|'skip'|'todo'}
  */
 function classifyPassedTest(data) {
@@ -62,7 +64,7 @@ function classifyPassedTest(data) {
   if (!data.skip) {
     return 'pass';
   }
-  return ALLOWED_SKIP_REASONS.has(data.skip) ? 'allowed-skip' : 'skip';
+  return typeof data.skip === 'string' && ALLOWED_SKIP_REASONS.has(data.skip) ? 'allowed-skip' : 'skip';
 }
 
 /**
@@ -70,7 +72,7 @@ function classifyPassedTest(data) {
  * test, or ran nothing fails: the failure is reported and `onFailure(1)` sets the process exit code, because
  * node:test itself exits 0 for those runs.
  *
- * @param {AsyncIterable<Record<string, *>>} source - Node test runner event stream.
+ * @param {AsyncIterable<Record<string, unknown>>} source - Node test runner event stream.
  * @param {(exitCode: number) => void} onFailure - Receives the exit code to set when the run must fail.
  * @yields {string}
  */
@@ -79,11 +81,16 @@ async function* report(source, onFailure) {
   let failed = 0;
   let allowedSkips = 0;
   let durationMs = 0;
+  /** @type {string[]} */
   const failures = [];
 
   for await (const event of source) {
-    const data = event && event.data ? event.data : {};
-    const details = data.details || null;
+    const data =
+      event && event.data && typeof event.data === 'object'
+        ? /** @type {Record<string, unknown>} */ (event.data)
+        : /** @type {Record<string, unknown>} */ ({});
+    const details =
+      data.details && typeof data.details === 'object' ? /** @type {Record<string, unknown>} */ (data.details) : null;
     const isSuite = Boolean(details && details.type === 'suite');
 
     if (event.type === 'test:pass' && !isSuite) {
@@ -94,17 +101,21 @@ async function* report(source, onFailure) {
         allowedSkips++;
       } else {
         failed++;
-        failures.push('FAIL: ' + (data.name || 'test') + '\n' + (kind === 'todo' ? 'todo' : 'skipped') + ' test');
+        const name = typeof data.name === 'string' && data.name ? data.name : 'test';
+        failures.push('FAIL: ' + name + '\n' + (kind === 'todo' ? 'todo' : 'skipped') + ' test');
       }
     } else if (event.type === 'test:fail') {
       const err = details ? details.error : null;
-      const isSuiteRollup = Boolean(isSuite && err && typeof err === 'object' && err.failureType === 'subtestsFailed');
+      const errObj = err && typeof err === 'object' ? /** @type {Record<string, unknown>} */ (err) : null;
+      const isSuiteRollup = Boolean(isSuite && errObj && errObj.failureType === 'subtestsFailed');
       if (!isSuiteRollup) {
         failed++;
-        failures.push('FAIL: ' + (data.name || data.file || 'suite') + '\n' + formatReporterError(err));
+        const label =
+          (typeof data.name === 'string' && data.name) || (typeof data.file === 'string' && data.file) || 'suite';
+        failures.push('FAIL: ' + label + '\n' + formatReporterError(err));
       }
     } else if (event.type === 'test:summary' && !data.file) {
-      durationMs = Math.round(data.duration_ms || 0);
+      durationMs = Math.round(typeof data.duration_ms === 'number' ? data.duration_ms : 0);
       if (data.success === false && failures.length === 0) {
         failed = Math.max(1, failed);
         failures.push('FAIL: test runner exited with failure');
@@ -131,7 +142,7 @@ async function* report(source, onFailure) {
 /**
  * Reporter entry point used by `node --test --test-reporter`.
  *
- * @param {AsyncIterable<Record<string, *>>} source - Node test runner event stream.
+ * @param {AsyncIterable<Record<string, unknown>>} source - Node test runner event stream.
  * @yields {string}
  */
 async function* conciseReporter(source) {

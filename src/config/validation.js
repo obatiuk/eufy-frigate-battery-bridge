@@ -46,13 +46,45 @@ const SUPPORTED_POWER_MODES = new Set(Object.values(POWER_MODES));
 const SUPPORTED_STREAMING_QUALITIES = new Set(Object.values(STREAMING_QUALITIES));
 
 /**
+ * Returns true when value is a non-null, non-array YAML mapping object.
+ *
+ * @param {unknown} value - Candidate parsed YAML root value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isConfigRootMapping(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
+ * Returns true when value is a non-null, non-array camera configuration mapping.
+ *
+ * @param {unknown} value - Candidate entry in `cameras[]`.
+ * @returns {value is Record<string, unknown>}
+ */
+function isCameraConfigEntry(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
+ * Returns true when a raw `cameras[]` element is a mapping with a valid camera identity.
+ *
+ * @param {unknown} cam - Candidate camera entry.
+ * @returns {boolean}
+ */
+function hasValidCameraIdentity(cam) {
+  return isCameraConfigEntry(cam) ? CameraConfig.hasValidIdentity(cam) : false;
+}
+
+/**
  * Finds unknown top-level and per-camera configuration keys in a single schema pass.
  *
- * @param {Record<string, *>} rawCfg - Candidate configuration object.
+ * @param {Record<string, unknown>} rawCfg - Candidate configuration object.
  * @returns {{ unknownTopKeys: string[], unknownCameraKeys: string[] }}
  */
 function inspectConfigSchemaKeys(rawCfg) {
+  /** @type {string[]} */
   const unknownTopKeys = [];
+  /** @type {string[]} */
   const unknownCameraKeys = [];
 
   for (const key of Object.keys(rawCfg)) {
@@ -63,7 +95,7 @@ function inspectConfigSchemaKeys(rawCfg) {
 
   if (Array.isArray(rawCfg.cameras)) {
     rawCfg.cameras.forEach((cam, idx) => {
-      if (!cam || typeof cam !== 'object') {
+      if (!isCameraConfigEntry(cam)) {
         return;
       }
       for (const camKey of Object.keys(cam)) {
@@ -121,7 +153,7 @@ function isValidDirectRtspUrl(directUrl) {
 /**
  * Validates per-camera rtsp_url protocol/host syntax and rejects incompatible camera modes.
  *
- * @param {*} cameras - Candidate rawCfg.cameras array.
+ * @param {unknown} cameras - Candidate rawCfg.cameras array.
  * @param {string[]} errors - Mutable validation error collector.
  */
 function validateCameraRtspUrls(cameras, errors) {
@@ -129,7 +161,7 @@ function validateCameraRtspUrls(cameras, errors) {
     return;
   }
   cameras.forEach((cam, idx) => {
-    if (!cam || typeof cam !== 'object' || cam.rtsp_url === undefined) {
+    if (!isCameraConfigEntry(cam) || cam.rtsp_url === undefined) {
       return;
     }
     const directUrl = typeof cam.rtsp_url === 'string' ? cam.rtsp_url.trim() : '';
@@ -144,7 +176,7 @@ function validateCameraRtspUrls(cameras, errors) {
         'cameras[' +
           idx +
           '] cannot combine "rtsp_url" with mode "' +
-          cam.mode +
+          String(cam.mode) +
           '" ("rtsp_url" is only supported with mode "rtsp" or "auto")'
       );
     }
@@ -154,7 +186,7 @@ function validateCameraRtspUrls(cameras, errors) {
 /**
  * Validates telemetry block shape (boolean or plain mapping of known boolean toggles).
  *
- * @param {*} rawTel - Candidate telemetry value.
+ * @param {unknown} rawTel - Candidate telemetry value.
  * @param {string} prefix - Scope prefix for error messages.
  * @param {string[]} errors - Mutable validation error collector.
  */
@@ -162,7 +194,7 @@ function validateTelemetryOption(rawTel, prefix, errors) {
   if (rawTel === undefined || typeof rawTel === 'boolean') {
     return;
   }
-  if (!rawTel || typeof rawTel !== 'object' || Array.isArray(rawTel)) {
+  if (!isConfigRootMapping(rawTel)) {
     errors.push(prefix + '"telemetry" must be a boolean or mapping');
     return;
   }
@@ -198,7 +230,7 @@ function isFiniteNumber(value) {
 /**
  * Validates optional `power_mode` and `streaming_quality` profile values on a top-level or camera node.
  *
- * @param {Record<string, *>} node - Top-level or per-camera configuration mapping.
+ * @param {Record<string, unknown>} node - Top-level or per-camera configuration mapping.
  * @param {string} prefix - Scope prefix ('' or 'cameras[i] ').
  * @param {string[]} errors - Mutable validation error collector.
  */
@@ -212,7 +244,11 @@ function validatePowerAndQualityOptions(node, prefix, errors) {
     const q = node.streaming_quality;
     const isNamedQuality = typeof q === 'string' && SUPPORTED_STREAMING_QUALITIES.has(q);
     const isCustomIntQuality =
-      prefix !== '' && Number.isInteger(q) && q >= MIN_STREAMING_QUALITY && q <= MAX_STREAMING_QUALITY;
+      prefix !== '' &&
+      typeof q === 'number' &&
+      Number.isInteger(q) &&
+      q >= MIN_STREAMING_QUALITY &&
+      q <= MAX_STREAMING_QUALITY;
     if (!isNamedQuality && !isCustomIntQuality) {
       errors.push(
         prefix +
@@ -226,7 +262,7 @@ function validatePowerAndQualityOptions(node, prefix, errors) {
 /**
  * Validates shared boolean, numeric, startup_snapshot, power_mode, streaming_quality, trigger_events, and telemetry.
  *
- * @param {Record<string, *>} node - Top-level or per-camera configuration mapping.
+ * @param {Record<string, unknown>} node - Top-level or per-camera configuration mapping.
  * @param {string} prefix - Scope prefix ('' or 'cameras[i] ').
  * @param {string[]} errors - Mutable validation error collector.
  */
@@ -266,17 +302,19 @@ function validateCommonOptionTypes(node, prefix, errors) {
 /**
  * Validates per-camera safe identifier syntax and uniqueness across names and hardware serials.
  *
- * @param {*} cameras - Candidate rawCfg.cameras array.
+ * @param {unknown} cameras - Candidate rawCfg.cameras array.
  * @param {string[]} errors - Mutable validation error collector.
  */
 function validateCameraIdentities(cameras, errors) {
   if (!Array.isArray(cameras)) {
     return;
   }
+  /** @type {Set<string>} */
   const seenNames = new Set();
+  /** @type {Set<string>} */
   const seenSerials = new Set();
   cameras.forEach((cam, idx) => {
-    if (!cam || typeof cam !== 'object' || Array.isArray(cam)) {
+    if (!isCameraConfigEntry(cam)) {
       return;
     }
     const {serial, name, explicitSerial} = CameraConfig.normalizeIdentity(cam);
@@ -317,20 +355,20 @@ function validateCameraIdentities(cameras, errors) {
  * Validates a parsed YAML camera configuration object in one pass and throws a combined error
  * listing all missing, invalid, duplicate, or unknown keys at once.
  *
- * @param {Record<string, *>} rawCfg - Parsed YAML configuration object.
+ * @param {unknown} rawCfg - Parsed YAML configuration object.
+ * @returns {asserts rawCfg is Record<string, unknown>}
  */
 function validateConfig(rawCfg) {
-  if (!rawCfg || typeof rawCfg !== 'object' || Array.isArray(rawCfg)) {
+  if (!isConfigRootMapping(rawCfg)) {
     throw new Error('config.yaml: configuration must be a YAML mapping');
   }
 
   const {unknownTopKeys, unknownCameraKeys} = inspectConfigSchemaKeys(rawCfg);
+  /** @type {string[]} */
   const errors = [];
 
   const hasValidCameras =
-    Array.isArray(rawCfg.cameras) &&
-    rawCfg.cameras.length > 0 &&
-    rawCfg.cameras.every((cam) => CameraConfig.hasValidIdentity(cam));
+    Array.isArray(rawCfg.cameras) && rawCfg.cameras.length > 0 && rawCfg.cameras.every(hasValidCameraIdentity);
 
   if (!hasValidCameras) {
     errors.push('"cameras" must list at least one {"serial"}');
@@ -342,8 +380,7 @@ function validateConfig(rawCfg) {
   }
   if (rawCfg.event_priorities !== undefined) {
     const ep = rawCfg.event_priorities;
-    const validEp =
-      Boolean(ep) && typeof ep === 'object' && !Array.isArray(ep) && Object.values(ep).every(isFiniteNumber);
+    const validEp = isConfigRootMapping(ep) && Object.values(ep).every(isFiniteNumber);
     if (!validEp) {
       errors.push('"event_priorities" must map event names to finite numbers');
     }
@@ -368,14 +405,13 @@ function validateConfig(rawCfg) {
  *
  * @param {string} filePath - Path to config.yaml.
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
- * @returns {Record<string, *>}
+ * @returns {Record<string, unknown>}
  */
 function loadConfigFile(filePath, env = process.env) {
   const parsedYaml = jsYaml.load(fs.readFileSync(filePath, 'utf8'));
   const expanded = expandConfigEnvVars(parsedYaml, env);
-  const validated = /** @type {Record<string, *>} */ (expanded);
-  validateConfig(validated);
-  return validated;
+  validateConfig(expanded);
+  return expanded;
 }
 
 /**
@@ -384,7 +420,7 @@ function loadConfigFile(filePath, env = process.env) {
  * in production, logs a structured [ERROR] line and exits(1) when the config file is missing or invalid.
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
- * @returns {Record<string, *>}
+ * @returns {Record<string, unknown>}
  */
 function loadConfig(env = process.env) {
   clearReadyMarkerFile(env);
@@ -400,6 +436,7 @@ function loadConfig(env = process.env) {
     }
     const isTestEnv = Boolean(readEnvString(env, 'NODE_TEST_CONTEXT') || readEnvString(env, 'NODE_ENV') === 'test');
     if (isTestEnv) {
+      /** @type {Record<string, unknown>} */
       const fallback = {
         cameras: [{serial: 'T8161T0000000000', mode: 'rtsp'}],
       };
@@ -415,6 +452,8 @@ function loadConfig(env = process.env) {
 }
 
 module.exports = {
+  isConfigRootMapping,
+  isCameraConfigEntry,
   validateConfig,
   loadConfigFile,
   loadConfig,

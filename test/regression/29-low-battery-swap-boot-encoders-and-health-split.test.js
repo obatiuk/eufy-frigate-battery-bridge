@@ -164,18 +164,21 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
 
       const testCams = [bootCam, offlineCam, alreadyRunningCam];
       const testBySerial = new Map(testCams.map((c) => [c.getSerial(), c]));
+      /** @type {string[]} */
       const resumed = [];
+      /** @type {FailListeningWs|null} */
       let wsInst = null;
 
       class FailListeningWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           if (cb) cb();
           const msgHandler = this.handlers.get('message');
@@ -205,10 +208,14 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           isShuttingDown: () => false,
           onDeviceOnlineResume: (cam) => resumed.push(cam.getName()),
           onWsClosedStop: () => {},
-          WebSocket: function MockFailListeningWs() {
-            wsInst = new FailListeningWs();
-            return wsInst;
-          },
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (
+              function MockFailListeningWs() {
+                wsInst = new FailListeningWs();
+                return wsInst;
+              }
+            )
+          ),
         });
 
         // 1. Eager boot helper starts non-offline Eufy encoder immediately with wsConnected=false
@@ -223,15 +230,21 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         resumed.length = 0;
         connectWs();
         configureEufyClientHooks({isShuttingDown: () => true});
-        await wsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const ws = /** @type {FailListeningWs|null} */ (wsInst);
+        assert.ok(ws);
+        const onMsg = ws.handlers.get('message');
+        assert.ok(onMsg);
+        await onMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         assert.equal(isWsReady(), false);
         assert.equal(bootCam.toStatusSummary().services.ws_connected, false);
         assert.deepEqual(resumed, ['eufy_boot_cam']);
       } finally {
         alreadyRunningCam.attachEncoder(null);
         configureEufyClientHooks({isShuttingDown: () => true});
-        if (wsInst && wsInst.handlers.get('close')) {
-          wsInst.handlers.get('close')();
+        const finalWs = /** @type {FailListeningWs|null} */ (wsInst);
+        const onClose = finalWs ? finalWs.handlers.get('close') : undefined;
+        if (onClose) {
+          onClose();
         }
         configureEufyClientHooks({
           isShuttingDown: () => false,
@@ -258,9 +271,12 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         auto_frigate_mask: true,
         card_position: 'bottom-left',
       });
+      /** @type {string[]} */
       const requestedUrls = [];
       const origFetch = global.fetch;
+      /** @type {string[]} */
       const warnings = [];
+      /** @type {string[]} */
       const infos = [];
       const origWarn = log.warn;
       const origInfo = log.info;
@@ -275,13 +291,15 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         // 1. Frigate /api/config returns 500 -> frigateConnected becomes false and warns once
         global.fetch = async (url) => {
           requestedUrls.push(String(url));
-          return {
-            ok: false,
-            status: 500,
-            async json() {
-              return {};
-            },
-          };
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 500,
+              async json() {
+                return {};
+              },
+            })
+          );
         };
         await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
         await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
@@ -297,13 +315,15 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         requestedUrls.length = 0;
         global.fetch = async (url) => {
           requestedUrls.push(String(url));
-          return {
-            ok: true,
-            status: 200,
-            async json() {
-              return {consumers: []};
-            },
-          };
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {consumers: []};
+              },
+            })
+          );
         };
         await pollViewers([maskCam], {
           isShuttingDown: () => false,
@@ -325,23 +345,26 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
 
         // 3. go2rtc outage marks go2rtcConnected=false and warns once; Frigate recovery logs info
         const maskPoly = maskCam.computeMaskPolygon();
-        global.fetch = async (url) => ({
-          ok: true,
-          status: 200,
-          async json() {
-            if (String(url).includes('/api/config')) {
-              return {
-                cameras: {
-                  health_sep_cam: {
-                    motion: {mask: {eufy_bridge_card: maskPoly}},
-                    objects: {mask: {eufy_bridge_card: maskPoly}},
-                  },
-                },
-              };
-            }
-            return {consumers: []};
-          },
-        });
+        global.fetch = async (url) =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                if (String(url).includes('/api/config')) {
+                  return {
+                    cameras: {
+                      health_sep_cam: {
+                        motion: {mask: {eufy_bridge_card: maskPoly}},
+                        objects: {mask: {eufy_bridge_card: maskPoly}},
+                      },
+                    },
+                  };
+                }
+                return {consumers: []};
+              },
+            })
+          );
         await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
         assert.equal(
           maskCam.isFrigateConnected(),
@@ -354,13 +377,16 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           'Frigate recovery must log recovery message'
         );
 
-        global.fetch = async () => ({
-          ok: false,
-          status: 503,
-          async json() {
-            return {};
-          },
-        });
+        global.fetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 503,
+              async json() {
+                return {};
+              },
+            })
+          );
         await pollViewers([maskCam], {
           isShuttingDown: () => false,
           fetchAllCameraTelemetry: () => {},
@@ -381,13 +407,16 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           'go2rtc outage must log one edge-triggered warning until recovered'
         );
 
-        global.fetch = async () => ({
-          ok: true,
-          status: 200,
-          async json() {
-            return {consumers: []};
-          },
-        });
+        global.fetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {consumers: []};
+              },
+            })
+          );
         await pollViewers([maskCam], {
           isShuttingDown: () => false,
           fetchAllCameraTelemetry: () => {},
@@ -403,13 +432,16 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
       } finally {
         log.warn = origWarn;
         log.info = origInfo;
-        global.fetch = async () => ({
-          ok: true,
-          status: 200,
-          async json() {
-            return {consumers: [], cameras: {}};
-          },
-        });
+        global.fetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {consumers: [], cameras: {}};
+              },
+            })
+          );
         await pollViewers([maskCam], {
           isShuttingDown: () => false,
           fetchAllCameraTelemetry: () => {},

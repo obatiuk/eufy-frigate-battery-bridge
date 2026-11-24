@@ -51,7 +51,7 @@ function arbitrateStationP2pSlot(stationKey, now) {
       preemptedByViewer: false,
       initiator: STOP_INITIATORS.TIMER,
     });
-    cur = null;
+    cur = undefined;
   }
 
   const wanting = stationCams.filter((c) => c.wantsWake(now));
@@ -69,7 +69,7 @@ function arbitrateStationP2pSlot(stationKey, now) {
       preemptedByViewer: !pick.isInMotion(now),
       initiator: 'bridge-arbitrator/live-over-download',
     });
-    cur = null;
+    cur = undefined;
   }
 
   if (cur) {

@@ -16,7 +16,11 @@ const {CARD_VARIANTS, digestCardFrames} = require('../helpers/card-frames');
 const THEMES = ['minimal', 'glance', 'pebbles', 'hud', 'none'];
 const POSITIONS = ['bottom-left', 'top-right', 'center'];
 
-/** SHA-1 of the concatenated frames, recorded from the pre-renderer-extraction implementation. */
+/**
+ * SHA-1 of the concatenated frames, recorded from the pre-renderer-extraction implementation.
+ *
+ * @type {Record<string, string>}
+ */
 const GOLDEN_DIGESTS = {
   'minimal/bottom-left/unknown': 'd6d95d505bcd3da8a6b38304e90532ea5b18a244',
   'minimal/bottom-left/healthy': 'd14e627a0b3916de14f7925390604060f28be3a2',
@@ -69,6 +73,7 @@ describe('Status card golden frames', () => {
   for (const theme of THEMES) {
     it('renders byte-identical frames for the "' + theme + '" theme', () => {
       // Verify: every position and telemetry scenario of the theme still renders the recorded pixels.
+      /** @type {Record<string, string>} */
       const actual = {};
       for (const position of POSITIONS) {
         for (const variant of Object.keys(CARD_VARIANTS)) {

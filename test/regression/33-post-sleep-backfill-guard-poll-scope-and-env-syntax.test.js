@@ -90,11 +90,15 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       });
       assert.equal(job.state, BACKFILL_STATES.RECORDING);
       assert.throws(
-        () => job.upgradeEvent(/** @type {*} */ ('person detected')),
+        () =>
+          job.upgradeEvent(
+            /** @type {Parameters<BackfillJob['upgradeEvent']>[0]} */ (/** @type {unknown} */ ('person detected'))
+          ),
         TypeError,
         'upgradeEvent must require a monomorphic options object'
       );
 
+      /** @type {string[]} */
       const refusedDebugLines = [];
       const prevLog = console.log;
       initLogger('debug');
@@ -251,6 +255,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       assert.equal(cam.shouldPollFrigateForHoldOrBackfill(t0 + 1000).shouldPoll, false);
 
       // 6. State transition logging for BackfillJob, FrigateEvent, and Decoder state machines
+      /** @type {string[]} */
       const loggedLines = [];
       const origConsoleLog = console.log;
       initLogger('debug');
@@ -267,7 +272,9 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
           cipherId: 0,
           clipMs: t0 + 1000,
         });
-        logCam.beginBackfillDownload(logCam.getBackfillClip(), false, t0 + 11000);
+        const matchedLogClip = logCam.getBackfillClip();
+        assert.ok(matchedLogClip);
+        logCam.beginBackfillDownload(matchedLogClip, false, t0 + 11000);
 
         logCam.tryUpgradeOrQueueFrigateEvent('person', 'Alice', t0);
         logCam.beginFrigateSnapshotWait();
@@ -345,6 +352,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
               {OK_SECRET: 'DO_NOT_LEAK_SECRET', BAR: 'bar'}
             ),
           (err) => {
+            assert.ok(err instanceof Error);
             assert.match(
               err.message,
               /config\.yaml:.*malformed environment variable placeholder.*cameras\[1\]\.rtsp_url/
@@ -356,9 +364,11 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       }
 
       // Escaped $${...} sequences remain literal without failing malformed checks
-      const escaped = expandConfigEnvVars({
-        cameras: [{name: 'esc_cam', title: 'Tag $${123} $${LITERAL_ONLY}', serial: 'T8161T0000000099'}],
-      });
+      const escaped = /** @type {{cameras: Array<{title: string}>}} */ (
+        expandConfigEnvVars({
+          cameras: [{name: 'esc_cam', title: 'Tag $${123} $${LITERAL_ONLY}', serial: 'T8161T0000000099'}],
+        })
+      );
       assert.equal(escaped.cameras[0].title, 'Tag ${123} ${LITERAL_ONLY}');
     }
   );
@@ -400,6 +410,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       const origFetch = global.fetch;
       let telemetryForceRefreshes = 0;
       let viewerMode = 'online_single';
+      /** @type {Record<string, unknown>} */
       const viewerStreamsByMode = {
         online_single: {
           driveway: {
@@ -422,12 +433,15 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
           doorbell: {consumers: [{id: 'offline-v1', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
         },
       };
-      global.fetch = async () => ({
-        ok: true,
-        async json() {
-          return viewerStreamsByMode[viewerMode] || {};
-        },
-      });
+      global.fetch = async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            async json() {
+              return viewerStreamsByMode[viewerMode] || {};
+            },
+          })
+        );
 
       try {
         for (const mode of ['online_single', 'direct_single', 'grid']) {

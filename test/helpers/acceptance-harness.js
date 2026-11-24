@@ -19,7 +19,11 @@ installDefaultFetchStub();
  * and device.set_property calls for acceptance verification.
  *
  * @param {import('../../src/domain/camera').Camera[]} cams - Camera domain instances under test.
- * @returns {Promise<{ sentCommands: string[], setPropCalls: string[], wsInstance: * }>}
+ * @returns {Promise<{
+ *   sentCommands: string[],
+ *   setPropCalls: string[],
+ *   wsInstance: { readyState: number, handlers: Map<string, Function>, send: (raw: string, cb?: Function) => void },
+ * }>}
  */
 async function setupAcceptanceHarness(cams) {
   /** @type {string[]} */
@@ -27,7 +31,7 @@ async function setupAcceptanceHarness(cams) {
   /** @type {string[]} */
   const setPropCalls = [];
   const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
-  /** @type {*} */
+  /** @type {AcceptanceWs|null} */
   let wsInstance = null;
 
   class AcceptanceWs {
@@ -76,19 +80,22 @@ async function setupAcceptanceHarness(cams) {
     isShuttingDown: () => false,
     onWsClosedStop: (cam) => stop(cam, 'bridge lost eufy-security-ws connection', false, 'error/ws-disconnect'),
     onDeviceOnlineResume: () => {},
-    WebSocket: /** @type {*} */ (
-      function MockAcceptanceWs() {
-        wsInstance = new AcceptanceWs();
-        return wsInstance;
-      }
+    WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+      /** @type {unknown} */ (
+        function MockAcceptanceWs() {
+          wsInstance = new AcceptanceWs();
+          return wsInstance;
+        }
+      )
     ),
   });
   connectWs();
-  await wsInstance.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+  const activeWs = /** @type {AcceptanceWs} */ (/** @type {unknown} */ (wsInstance));
+  await activeWs.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
   configureEufyClientHooks({isShuttingDown: () => true, wsReadyAt: Date.now() - 10000});
   sentCommands.length = 0;
   setPropCalls.length = 0;
-  return {sentCommands, setPropCalls, wsInstance};
+  return {sentCommands, setPropCalls, wsInstance: activeWs};
 }
 
 module.exports = {

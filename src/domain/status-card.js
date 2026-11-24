@@ -125,6 +125,8 @@ const EMPTY_SLOTS = Object.freeze([]);
 /**
  * Capabilities of each theme: whether it paints anything, whether it repaints every frame from live diagnostics
  * (so it also overlays live video at any position), and whether it can show temperature and last-seen slots.
+ *
+ * @type {Readonly<Record<string, Readonly<{ isVisible: boolean, isDynamic: boolean, hasExtendedTelemetry: boolean }>>>}
  */
 const CARD_THEME_TRAITS = Object.freeze({
   [CARD_THEMES.NONE]: Object.freeze({isVisible: false, isDynamic: false, hasExtendedTelemetry: false}),
@@ -469,7 +471,17 @@ function buildNoneCardLayout(position) {
   });
 }
 
-/** Layout builder per theme; unknown themes fall back to "minimal". */
+/**
+ * Layout builder per theme; unknown themes fall back to "minimal".
+ *
+ * @type {Readonly<Record<string, (position: string, flags: {
+ *   showBat: boolean,
+ *   showPowerSource: boolean,
+ *   showWifi: boolean,
+ *   showTemp: boolean,
+ *   showClock: boolean,
+ * }) => CardLayout>>}
+ */
 const CARD_LAYOUT_BUILDERS = Object.freeze({
   [CARD_THEMES.NONE]: buildNoneCardLayout,
   [CARD_THEMES.MINIMAL]: buildMinimalCardLayout,
@@ -639,11 +651,13 @@ function computePebblesCardWidths(flags = {}) {
  */
 class StatusCard {
   /**
-   * @param {Record<string, *>} rawCamCfg - Camera entry from resolveCameraConfig() or config.yaml.
+   * @param {import('../config/camera-config').CameraConfig|Record<string, unknown>} [rawCamCfg={}] - Camera entry from
+   *   resolveCameraConfig() or config.yaml.
    */
   constructor(rawCamCfg = {}) {
     const resolved = resolveCardConfig(rawCamCfg);
     const telemetryConfig = resolveTelemetryConfig(rawCamCfg);
+    const rec = /** @type {Record<string, unknown>} */ (rawCamCfg);
     this.config = resolved;
     this._telemetryConfig = telemetryConfig;
     this.theme = resolved.theme;
@@ -652,8 +666,8 @@ class StatusCard {
     /** @type {CardLayout} */
     this.layout = CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telemetryConfig).build();
 
-    this.autoFrigateMask = rawCamCfg.autoFrigateMask ?? GLOBAL_AUTO_FRIGATE_MASK;
-    this.showOnLive = rawCamCfg.cardShowOnLive ?? GLOBAL_CARD_SHOW_ON_LIVE;
+    this.autoFrigateMask = typeof rec.autoFrigateMask === 'boolean' ? rec.autoFrigateMask : GLOBAL_AUTO_FRIGATE_MASK;
+    this.showOnLive = typeof rec.cardShowOnLive === 'boolean' ? rec.cardShowOnLive : GLOBAL_CARD_SHOW_ON_LIVE;
     this.lastSyncedMaskPoly = '';
     this.suppressLiveCard = false;
 

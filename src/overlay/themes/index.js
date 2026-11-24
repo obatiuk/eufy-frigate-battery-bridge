@@ -19,7 +19,7 @@ const {PebblesCardRenderer} = require('./pebbles');
  * Current state a card is painted with.
  *
  * @typedef {Readonly<{
- *   visual: Record<string, *>,
+ *   visual: import("../../domain/telemetry-visuals").EvaluatedTelemetryVisualState,
  *   backdrop: boolean,
  *   hud: import("../../domain/camera/debug-hud").DebugHudModel|null
  * }>} CardStatus

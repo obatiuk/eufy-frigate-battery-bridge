@@ -44,15 +44,26 @@ describe('Regression 58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout &
         let ended = false;
         const emitter = new EventEmitter();
         const res = Object.assign(emitter, {
+          /**
+           * @param {string} k - Header name.
+           * @param {string | number | readonly string[]} v - Header value.
+           */
           setHeader(k, v) {
             headers[String(k).toLowerCase()] = String(v);
           },
+          /**
+           * @param {number} code - HTTP status code.
+           * @param {Record<string, unknown>} [hdrs] - Response headers.
+           */
           writeHead(code, hdrs = {}) {
             status = code;
             for (const [k, v] of Object.entries(hdrs)) {
               headers[String(k).toLowerCase()] = String(v);
             }
           },
+          /**
+           * @param {string | Buffer} [chunk] - Final response payload.
+           */
           end(chunk = '') {
             body += String(chunk || '');
             ended = true;
@@ -63,6 +74,17 @@ describe('Regression 58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout &
         return res;
       };
 
+      /**
+       * @param {EventEmitter} req - Mock request emitter.
+       * @param {EventEmitter} res - Mock response emitter.
+       * @returns {Promise<void>}
+       */
+      const invokeHandler = (req, res) => {
+        const typedReq = /** @type {http.IncomingMessage} */ (/** @type {unknown} */ (req));
+        const typedRes = /** @type {http.ServerResponse} */ (/** @type {unknown} */ (res));
+        return Promise.resolve(handler(typedReq, typedRes));
+      };
+
       // 1. Declared Content-Length > 16384 responds 413 + Connection: close immediately without end
       const reqHeaderBig = Object.assign(new EventEmitter(), {
         method: 'POST',
@@ -71,9 +93,7 @@ describe('Regression 58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout &
       });
       const resHeaderBig = makeMockRes();
       let headerDone = false;
-      const headerPromise = Promise.resolve(
-        handler(/** @type {*} */ (reqHeaderBig), /** @type {*} */ (resHeaderBig))
-      ).then(() => {
+      const headerPromise = invokeHandler(reqHeaderBig, resHeaderBig).then(() => {
         headerDone = true;
       });
       await flushAsync(2);
@@ -97,9 +117,7 @@ describe('Regression 58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout &
       });
       const resStreamBig = makeMockRes();
       let streamDone = false;
-      const streamPromise = Promise.resolve(
-        handler(/** @type {*} */ (reqStreamBig), /** @type {*} */ (resStreamBig))
-      ).then(() => {
+      const streamPromise = invokeHandler(reqStreamBig, resStreamBig).then(() => {
         streamDone = true;
       });
       reqStreamBig.emit('data', Buffer.alloc(16385, 0x78));
@@ -125,9 +143,7 @@ describe('Regression 58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout &
       });
       const resStalled = makeMockRes();
       let stalledDone = false;
-      const stalledPromise = Promise.resolve(
-        handler(/** @type {*} */ (reqStalled), /** @type {*} */ (resStalled))
-      ).then(() => {
+      const stalledPromise = invokeHandler(reqStalled, resStalled).then(() => {
         stalledDone = true;
       });
       reqStalled.emit('data', Buffer.from('{"reason":"slow'));
@@ -155,18 +171,27 @@ describe('Regression 58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout &
     let boundServer = null;
     let closeAllCalled = false;
 
-    t.mock.method(http, 'createServer', (listener) => {
+    /** @param {http.RequestListener | undefined} listener */
+    const mockCreateServer = (listener) => {
       const srv = origCreateServer(listener);
       boundServer = srv;
       const origListen = srv.listen.bind(srv);
       const origCloseAll = srv.closeAllConnections.bind(srv);
-      srv.listen = /** @type {*} */ ((_p, _h, cb) => origListen(0, '127.0.0.1', cb));
+      /**
+       * @param {unknown} _p - Ignored port argument.
+       * @param {unknown} _h - Ignored host argument.
+       * @param {(() => void) | undefined} cb - Listening callback.
+       * @returns {http.Server}
+       */
+      const listenLoopback = (_p, _h, cb) => origListen(0, '127.0.0.1', cb);
+      srv.listen = /** @type {typeof srv.listen} */ (listenLoopback);
       srv.closeAllConnections = () => {
         closeAllCalled = true;
         return origCloseAll();
       };
       return srv;
-    });
+    };
+    t.mock.method(http, 'createServer', mockCreateServer);
 
     startHttpServer([], {wakeCameraExternal: () => ({}), isShuttingDown: () => false});
     assert.ok(boundServer);

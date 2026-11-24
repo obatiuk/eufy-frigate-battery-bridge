@@ -25,45 +25,66 @@ afterEach(() => {
 });
 
 /**
+ * @typedef {EventEmitter & {
+ *   pid: number,
+ *   exitCode: number|null,
+ *   signalCode: string|null,
+ *   signals: Array<NodeJS.Signals|number|undefined>,
+ *   videoWrites: Uint8Array[],
+ *   audioWrites: Uint8Array[],
+ *   kill: (sig?: NodeJS.Signals|number) => boolean,
+ *   stdin: { writable: boolean, writableNeedDrain: boolean, write: (buf: Uint8Array) => boolean },
+ *   stdio: Array<{ writable: boolean, writableNeedDrain: boolean, write: (buf: Uint8Array) => boolean }|null>,
+ * }} FakeEncoderProcess
+ */
+
+/**
  * Creates a fake FFmpeg encoder ChildProcess with writable stdin and optional audio pipe (stdio[3]).
  *
- * @param {Record<string, *>} [overrides] - Optional property overrides.
- * @returns {EventEmitter & Record<string, *>}
+ * @param {Record<string, unknown>} [overrides] - Optional property overrides.
+ * @returns {FakeEncoderProcess}
  */
 function makeFakeEncoder(overrides = {}) {
-  const proc = /** @type {EventEmitter & Record<string, *>} */ (new EventEmitter());
-  proc.pid = 4242;
-  proc.exitCode = null;
-  proc.signalCode = null;
-  proc.signals = [];
-  proc.videoWrites = [];
-  proc.audioWrites = [];
-  proc.kill = (sig) => {
-    proc.signals.push(sig);
-    return true;
-  };
-  proc.stdin = {
+  /** @type {Array<NodeJS.Signals|number|undefined>} */
+  const signals = [];
+  /** @type {Uint8Array[]} */
+  const videoWrites = [];
+  /** @type {Uint8Array[]} */
+  const audioWrites = [];
+  const stdin = {
     writable: true,
     writableNeedDrain: false,
+    /** @param {Uint8Array} buf */
     write: (buf) => {
-      proc.videoWrites.push(buf);
+      videoWrites.push(buf);
       return true;
     },
   };
-  proc.stdio = [
-    proc.stdin,
-    null,
-    null,
-    {
-      writable: true,
-      writableNeedDrain: false,
-      write: (buf) => {
-        proc.audioWrites.push(buf);
-        return true;
-      },
+  const audioPipe = {
+    writable: true,
+    writableNeedDrain: false,
+    /** @param {Uint8Array} buf */
+    write: (buf) => {
+      audioWrites.push(buf);
+      return true;
     },
-  ];
-  return Object.assign(proc, overrides);
+  };
+  return Object.assign(new EventEmitter(), {
+    pid: 4242,
+    exitCode: null,
+    signalCode: null,
+    signals,
+    videoWrites,
+    audioWrites,
+    /** @param {NodeJS.Signals|number} [sig] */
+    kill: (sig) => {
+      signals.push(sig);
+      return true;
+    },
+    stdin,
+    stdio: [stdin, null, null, audioPipe],
+    ...overrides,
+  });
 }
 
 describe('FramePipeline hot-path buffers and frame state', () => {
@@ -96,7 +117,9 @@ describe('FramePipeline hot-path buffers and frame state', () => {
 
     const slot2 = fp.acquireNextLiveFrameSlot(rawB);
     assert.notEqual(slot1, slot2);
-    assert.equal(fp.getLiveFrameRing().length, 2);
+    const liveRing = fp.getLiveFrameRing();
+    assert.ok(liveRing);
+    assert.equal(liveRing.length, 2);
     fp.commitDecodedFrame(slot2, slot2, 1200);
     assert.equal(fp.getCurrentFrame(), slot2);
     assert.equal(fp.getLastFrame(), slot1, 'prevFrame becomes clean snapshot so liveFrame and lastFrame never alias');
@@ -139,8 +162,10 @@ describe('FramePipeline hot-path buffers and frame state', () => {
     assert.equal(fp.hasCurrentFrame(), true);
     assert.equal(fp.hasFreshSessionFrame(), true);
     assert.equal(fp.preserveCurrentAsLastFrame(), true);
-    assert.notEqual(fp.getLastFrame(), live, 'preserved snapshot is an independent Buffer copy');
-    assert.equal(fp.getLastFrame()[0], 44);
+    const preservedLast = fp.getLastFrame();
+    assert.ok(preservedLast);
+    assert.notEqual(preservedLast, live, 'preserved snapshot is an independent Buffer copy');
+    assert.equal(preservedLast[0], 44);
 
     fp.resetActiveFrames();
     assert.equal(fp.getCurrentFrame(), null);
@@ -292,7 +317,9 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
       true
     );
     assert.equal(consumed, 1);
-    enc.stdio[3].writableNeedDrain = true;
+    const audioOut = enc.stdio[3];
+    assert.ok(audioOut);
+    audioOut.writableNeedDrain = true;
     assert.equal(
       fp.writeAudioTick(() => {
         consumed++;

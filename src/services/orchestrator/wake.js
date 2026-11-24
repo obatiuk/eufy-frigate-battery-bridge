@@ -306,7 +306,7 @@ function trigger(cam, opts) {
   const isLegacyString = typeof opts === 'string';
   const reason = isLegacyString ? opts : opts.reason;
   const ms = isLegacyString ? Number(arguments[2]) : opts.ms;
-  const kind = isLegacyString ? String(arguments[3] || WAKE_KINDS.VIEW) : opts.kind;
+  const kind = isLegacyString ? /** @type {'motion'|'view'} */ (String(arguments[3] || WAKE_KINDS.VIEW)) : opts.kind;
   const initiator = (isLegacyString ? String(arguments[4] || '') : opts.initiator) || '';
   const evPriority =
     (isLegacyString ? (typeof arguments[5] === 'number' ? arguments[5] : undefined) : opts.evPriority) ??
@@ -409,7 +409,7 @@ async function startRtspStream(cam, now = Date.now()) {
  * @param {Camera} cam - Target Camera instance.
  * @param {SessionAttempt} attempt - Captured P2P session attempt token.
  * @param {boolean} [isRetry=false] - True when restarting after an `already_running` response.
- * @returns {Promise<{ preempted: boolean, response: Record<string, *> }>}
+ * @returns {Promise<{ preempted: boolean, response: import('../eufy/ws-transport').RpcResponse }>}
  */
 async function callStartLivestreamGuarded(cam, attempt, isRetry = false) {
   const serial = cam.getSerial();
@@ -526,7 +526,7 @@ async function startLivestream(targetCam) {
  *
  * @param {Camera} cam - Stopped Camera instance.
  * @param {{
- *   inFlightStart: Promise<*>|null,
+ *   inFlightStart: Promise<unknown>|null,
  *   closedMode: string,
  *   hadDownloadFinished: boolean,
  *   hadUnexpectedRtsp: boolean,
@@ -601,7 +601,7 @@ function normalizeStopOptions(opts, legacyInitiator) {
  * Selects the structured logger level function for a SLEEP log line from its initiator tag.
  *
  * @param {string} initiator - Stop initiator tag.
- * @returns {(scope: *, ...args: *[]) => void}
+ * @returns {(scope: Camera|string, ...args: unknown[]) => void}
  */
 function resolveStopLogFn(initiator) {
   if (initiator.startsWith('error/')) {
@@ -666,8 +666,9 @@ function stop(cam, why, opts = {}) {
   if (!isShuttingDown() && closedMode !== STREAM_MODES.DOWNLOAD && !cam.isDeviceOffline() && cam.usesEufyWs()) {
     void Promise.resolve(call({command: 'device.get_properties', serialNumber: serial}))
       .then((res) => {
-        if (res && res.success && res.result && res.result.properties) {
-          applyDeviceProperties(cam, res.result.properties, false);
+        const props = res && res.success && res.result ? res.result.properties : null;
+        if (props && typeof props === 'object' && !Array.isArray(props)) {
+          applyDeviceProperties(cam, /** @type {Record<string, unknown>} */ (props), false);
         }
       })
       .catch((err) => {

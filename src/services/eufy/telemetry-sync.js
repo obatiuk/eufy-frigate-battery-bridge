@@ -142,12 +142,22 @@ function isSettledPropertyWrite(res) {
 }
 
 /**
+ * Returns true when value is a non-null, non-array plain object.
+ *
+ * @param {unknown} value - Candidate record value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainPropBag(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
  * Sends a serialized `device.set_property` RPC command for `cam`, distinguishing confirmed writes
  * (`ok: true`) from permanent device rejections (`permanentRejection: true`) vs transient RPC failures.
  *
  * @param {Camera} cam - Camera state object.
  * @param {string} name - Eufy property name.
- * @param {*} value - Target property value.
+ * @param {unknown} value - Target property value.
  * @returns {Promise<Readonly<{ok: boolean, permanentRejection: boolean}>>}
  */
 function setCameraPropertyDetailed(cam, name, value) {
@@ -175,7 +185,7 @@ function setCameraPropertyDetailed(cam, name, value) {
       }
       if (name === 'rtspStream' && value === true && !cam.getRtspUrl()) {
         const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
-        if (propsRes.success && propsRes.result && propsRes.result.properties) {
+        if (propsRes.success && propsRes.result && isPlainPropBag(propsRes.result.properties)) {
           const p = propsRes.result.properties;
           syncCameraRtspProperties(cam, {
             stationSn: unwrapProperty(p.stationSerialNumber),
@@ -198,7 +208,7 @@ function setCameraPropertyDetailed(cam, name, value) {
  *
  * @param {Camera} cam - Camera state object.
  * @param {string} name - Eufy property name.
- * @param {*} value - Target property value.
+ * @param {unknown} value - Target property value.
  * @returns {Promise<boolean>} True only when device.set_property resolves with success === true.
  */
 function setCameraProperty(cam, name, value) {
@@ -295,7 +305,7 @@ async function runEpochGuardedSync(inFlightMap, cam, taskFn) {
  * `qualityChecked` once confirmed or permanently rejected in the same sync epoch.
  *
  * @param {Camera} cam - Camera state object.
- * @param {Record<string, *>} props - Properties dictionary from device.get_properties.
+ * @param {Record<string, unknown>} props - Properties dictionary from device.get_properties.
  * @param {() => boolean} isCurrentEpoch - Active in-flight token and sync-epoch predicate.
  * @returns {Promise<void>}
  */
@@ -330,7 +340,7 @@ async function applyResolvedStreamingQuality(cam, props, isCurrentEpoch) {
  * `device.get_properties_metadata` `states` map once before syncing via `device.set_property`.
  *
  * @param {Camera} cam - Camera state object.
- * @param {Record<string, *>} props - Properties dictionary from device.get_properties.
+ * @param {Record<string, unknown>} props - Properties dictionary from device.get_properties.
  */
 function checkStreamingQuality(cam, props) {
   const serial = cam.getSerial();
@@ -373,7 +383,10 @@ function checkStreamingQuality(cam, props) {
       return;
     }
     if (metaRes.success) {
-      const states = metaRes.result?.properties?.videoStreamingQuality?.states ?? null;
+      const metaProps = metaRes.result && isPlainPropBag(metaRes.result.properties) ? metaRes.result.properties : null;
+      const qualMeta =
+        metaProps && isPlainPropBag(metaProps.videoStreamingQuality) ? metaProps.videoStreamingQuality : null;
+      const states = qualMeta && isPlainPropBag(qualMeta.states) ? qualMeta.states : null;
       cam.setQualityMetadataStates(states);
     } else if (PERMANENT_SET_PROPERTY_ERROR_CODES.has(String(metaRes.errorCode || ''))) {
       cam.setQualityMetadataStates(null);
@@ -390,7 +403,7 @@ function checkStreamingQuality(cam, props) {
  * properties for `"custom"`) via `eufy-security-ws` on full property sync.
  *
  * @param {Camera} cam - Camera state object.
- * @param {Record<string, *>} props - Properties dictionary from device.get_properties.
+ * @param {Record<string, unknown>} props - Properties dictionary from device.get_properties.
  */
 function checkHardwareRecordingSettings(cam, props) {
   if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.RECORDING, cam.getSerial())) {
@@ -467,7 +480,7 @@ function enqueueRtspStreamPropertySync(cam, targetEnabled) {
  * Applies RTSP URL discovery and automatic rtspStream property enabling/disabling from device properties.
  *
  * @param {Camera} cam - Camera state object.
- * @param {{stationSn: *, rtspUrlProp: *, rtspStreamProp: *}} rtspProps - Unwrapped RTSP property values.
+ * @param {{stationSn: unknown, rtspUrlProp: unknown, rtspStreamProp: unknown}} rtspProps - Unwrapped RTSP values.
  */
 function syncCameraRtspProperties(cam, rtspProps) {
   const {stationSn, rtspUrlProp, rtspStreamProp} = rtspProps;
@@ -514,7 +527,7 @@ function resolveApplyDeviceOptions(cam, options) {
  * Applies device telemetry properties from eufy-security-ws to a camera's Telemetry domain model.
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} props - Properties dictionary from device.get_properties, start_listening, or event.
+ * @param {Record<string, unknown>} props - Properties dictionary from device.get_properties, start_listening, or event.
  * @param {boolean|{allowCardRebuild?: boolean, fullSync?: boolean}} [options] - Card-rebuild flag or sync options.
  */
 function applyDeviceProperties(cam, props, options) {
@@ -657,7 +670,7 @@ async function runTelemetryFetchPass(forceRefresh) {
       return;
     }
     const res = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
-    if (res.success && res.result && res.result.properties) {
+    if (res.success && res.result && isPlainPropBag(res.result.properties)) {
       applyDeviceProperties(cam, res.result.properties);
     } else if (!res.success) {
       log.warn(cam, 'device.get_properties failed: ' + formatRpcError(res));
@@ -702,7 +715,7 @@ function startTelemetryPoller() {
  * Extracts a recognized person's name from an Eufy event payload (such as 'identity person detected'
  * on HomeBase 3) when forward_face_names is enabled.
  *
- * @param {Record<string, *>} e - Event object from eufy-security-ws.
+ * @param {Record<string, unknown>|null|undefined} e - Event object from eufy-security-ws.
  * @param {boolean} [forwardEnabled=FORWARD_FACE_NAMES] - Whether face name forwarding is enabled.
  * @returns {string} Recognized person name, or empty string if unknown/disabled.
  */

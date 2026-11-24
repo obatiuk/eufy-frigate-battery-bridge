@@ -20,7 +20,7 @@ const {
   hasDirectRtspUrl,
 } = require('../../src/config/camera-config');
 const {resolveBuildInfo, resolveServiceEndpoints, expandConfigEnvVars} = require('../../src/config/env');
-const {validateConfig} = require('../../src/config/validation');
+const {isConfigRootMapping, isCameraConfigEntry, validateConfig} = require('../../src/config/validation');
 const {getEventPriority, resolveCameraMode} = require('../../src/config/resolvers');
 const {BridgeConfigBuilder, CameraConfigBuilder, resolveCameraConfig} = require('../../src/config/builder');
 const {log} = require('../../src/logger');
@@ -45,15 +45,17 @@ describe('src/config split modules', () => {
     assert.equal(hasDirectRtspUrl({rtsp_url: 'rtsp://127.0.0.1:8554/cam'}), true);
     assert.equal(hasDirectRtspUrl({serial: 'SN0000000401'}), false);
 
+    /** @type {Record<string, unknown>} */
     const rawEufy = {serial: 'SN0000000401'};
     const id = CameraConfig.normalizeIdentity(rawEufy);
     assert.deepEqual(id, {serial: 'SN0000000401', name: 'SN0000000401', explicitSerial: 'SN0000000401'});
     assert.equal(rawEufy.name, undefined, 'normalizeIdentity must not mutate rawCam.name in place');
 
+    /** @type {Record<string, unknown>} */
     const rawDirect = {name: 'nursery', rtsp_url: 'rtsp://127.0.0.1:8554/nursery'};
     const directId = CameraConfig.normalizeIdentity(rawDirect);
     assert.deepEqual(directId, {serial: 'nursery', name: 'nursery', explicitSerial: ''});
-    assert.equal(rawDirect.serial, undefined, 'normalizeIdentity must not mutate rawCam.serial in place');
+    assert.equal(rawDirect.serial, undefined, 'normalizeIdentity must not mutate rawDirect.serial in place');
     assert.equal(Object.getOwnPropertySymbols(rawDirect).length, 0, 'normalizeIdentity must not attach symbols');
 
     const cfgObj = new CameraConfig({serial: 'SN0000000401', unexpectedDynamicProp: 42});
@@ -308,6 +310,7 @@ describe('src/config split modules', () => {
     assert.equal(directShorthand.getCapabilities().usesEufyWs, false);
     assert.equal(directShorthand.getCapabilities().supportsRtspPull, true);
 
+    /** @type {string[]} */
     const warns = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warns.push(args.join(' '));
@@ -411,5 +414,33 @@ describe('src/config split modules', () => {
     const resolvedDirect = resolveCameraConfig(directRaw);
     assert.equal(resolvedDirect.getCapabilities().usesEufyWs, false);
     assert.equal(resolvedDirect.cardConfig.theme, 'minimal');
+  });
+
+  it('narrows unknown YAML root and camera entries via isConfigRootMapping and isCameraConfigEntry', () => {
+    // Verify R-08e narrows unknown YAML values with pure root/camera predicates before schema key inspection.
+    assert.equal(typeof isConfigRootMapping, 'function');
+    assert.equal(typeof isCameraConfigEntry, 'function');
+    assert.equal(configRoot.isConfigRootMapping, isConfigRootMapping);
+    assert.equal(configRoot.isCameraConfigEntry, isCameraConfigEntry);
+
+    assert.equal(isConfigRootMapping({cameras: []}), true);
+    assert.equal(isCameraConfigEntry({serial: 'SN0000000499'}), true);
+    for (const nonMapping of [null, undefined, [], ['serial'], 'str', 42, true]) {
+      assert.equal(isConfigRootMapping(nonMapping), false);
+      assert.equal(isCameraConfigEntry(nonMapping), false);
+    }
+
+    for (const invalidRoot of [null, undefined, [], 'scalar']) {
+      assert.throws(() => validateConfig(invalidRoot), /configuration must be a YAML mapping/);
+    }
+    assert.throws(
+      () => validateConfig({cameras: [['not_a_mapping']]}),
+      (err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        assert.equal(message.includes('"cameras" must list at least one'), true);
+        assert.equal(message.includes('unknown camera key'), false);
+        return true;
+      }
+    );
   });
 });

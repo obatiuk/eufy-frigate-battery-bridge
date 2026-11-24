@@ -20,16 +20,18 @@ const {initOrchestrator} = require('../../src/services/stream-orchestrator');
 function installDefaultFetchStub() {
   global.fetch = /** @type {typeof fetch} */ (
     async () =>
-      /** @type {*} */ ({
-        ok: true,
-        status: 200,
-        async json() {
-          return {event_id: 'mock-ev', consumers: []};
-        },
-        async text() {
-          return '';
-        },
-      })
+      /** @type {Response} */ (
+        /** @type {unknown} */ ({
+          ok: true,
+          status: 200,
+          async json() {
+            return {event_id: 'mock-ev', consumers: []};
+          },
+          async text() {
+            return '';
+          },
+        })
+      )
   );
 }
 
@@ -44,7 +46,11 @@ function installDefaultFetchStub() {
  *   bySerial: Map<string, Camera>,
  *   sentCommands: string[],
  *   resumedCams: string[],
- *   wsInstance: *,
+ *   wsInstance: {
+ *     readyState: number,
+ *     handlers: Map<string, Function>,
+ *     send: (raw: string, cb?: Function) => void
+ *   }|null,
  *   armStopNotRunningOnce: () => void
  * }>}
  */
@@ -131,7 +137,7 @@ async function createOfflineRecoveryHarness() {
     }
   }
 
-  /** @type {*} */
+  /** @type {RecoveryWs|null} */
   let wsInstance = null;
   initOrchestrator(cams, bySerial, () => false);
   configureEufyClientHooks({
@@ -139,16 +145,22 @@ async function createOfflineRecoveryHarness() {
     bySerial,
     isShuttingDown: () => false,
     onDeviceOnlineResume: (cam) => resumedCams.push(cam.getName()),
-    WebSocket: /** @type {*} */ (
-      function MockRecoveryWs() {
-        wsInstance = new RecoveryWs();
-        return wsInstance;
-      }
+    WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+      /** @type {unknown} */ (
+        function MockRecoveryWs() {
+          wsInstance = new RecoveryWs();
+          return wsInstance;
+        }
+      )
     ),
   });
   connectWs();
   configureEufyClientHooks({isShuttingDown: () => true});
-  await wsInstance.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+  const activeWs = /** @type {RecoveryWs} */ (/** @type {unknown} */ (wsInstance));
+  const msgHandler = activeWs.handlers.get('message');
+  if (msgHandler) {
+    await msgHandler(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+  }
 
   offlineDoorbell.applyTelemetryProperties({state: 3, battery: 1, chargingStatus: 2, wifiRssi: -100}, false);
   offlineDoorbell.pauseEncoderForOffline();

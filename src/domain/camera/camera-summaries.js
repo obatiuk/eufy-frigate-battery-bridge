@@ -92,9 +92,94 @@ const NULL_EUFY_HARDWARE_SLICE = buildNullKeySlice(EUFY_HARDWARE_KEYS);
 const EMPTY_FROZEN_SLICE = Object.freeze({});
 
 /**
+ * @typedef {{
+ *   name: string,
+ *   serial: string,
+ *   explicitSerial?: string,
+ *   displayTitle: string,
+ *   stationSerial: string,
+ *   capabilities?: import('../../config/camera-config').CameraCapabilities,
+ *   directRtsp?: boolean,
+ *   alwaysBackfill?: boolean,
+ *   backfillDownloads?: boolean,
+ *   mode: string,
+ *   priority: number,
+ *   useRtsp: boolean,
+ *   rtspCapable: boolean,
+ *   maskedRtspUrl: string,
+ *   baseHoldMs: number,
+ *   configuredEventSecs: number,
+ *   endEarly: boolean,
+ *   timers: import('../../config/camera-config').CameraTimersConfig,
+ *   startupSnapshot: unknown,
+ *   preserveAspect: boolean,
+ *   card: import('../status-card').StatusCard,
+ *   telemetry: import('../telemetry').Telemetry,
+ *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
+ * }} CameraConfigSummaryContext
+ */
+/**
+ * @typedef {{
+ *   name: string,
+ *   serial: string,
+ *   explicitSerial?: string,
+ *   displayTitle: string,
+ *   stationSerial: string,
+ *   capabilities?: import('../../config/camera-config').CameraCapabilities,
+ *   directRtsp?: boolean,
+ *   alwaysBackfill?: boolean,
+ *   backfillDownloads?: boolean,
+ *   mode: string,
+ *   useRtsp: boolean,
+ *   rtspCapable: boolean,
+ *   maskedRtspUrl: string,
+ *   sessionState: string,
+ *   eventState: string,
+ *   streamingLive: boolean,
+ *   waitingForSlotOrBackfill: boolean,
+ *   activeTriggers: boolean,
+ *   card: import('../status-card').StatusCard,
+ *   telemetry: import('../telemetry').Telemetry,
+ *   session: import('./stream-session').StreamSession,
+ *   sessionLifecycle: import('./session-lifecycle').SessionLifecycle,
+ *   frames: import('./frame-pipeline').FramePipeline,
+ *   viewerSet: import('./viewer-set').ViewerSet,
+ *   eventFiling: import('./frigate-event-filing').FrigateEventFiling,
+ *   backfill: import('./backfill-state').BackfillState,
+ *   hardwareTriggers: import('./hardware-trigger-ledger').HardwareTriggerLedger,
+ *   offline: import('./offline-state').OfflineState,
+ * }} CameraStatusSummaryContext
+ */
+/**
+ * @typedef {{
+ *   mode: string,
+ *   directRtsp: boolean,
+ *   streamingLive: boolean,
+ *   waitingForSlotOrBackfill: boolean,
+ *   activeTriggers: boolean,
+ *   rtspEnabledFlag: boolean,
+ *   sessionLifecycle: import('./session-lifecycle').SessionLifecycle,
+ *   session: import('./stream-session').StreamSession,
+ *   frames: import('./frame-pipeline').FramePipeline,
+ *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
+ *   viewerSet: import('./viewer-set').ViewerSet,
+ *   telemetry: import('../telemetry').Telemetry,
+ *   backfill: import('./backfill-state').BackfillState,
+ *   eventFiling: import('./frigate-event-filing').FrigateEventFiling,
+ * }} CameraDebugHudContext
+ */
+
+/**
  * Resolves a frozen CameraCapabilities stamp from a summary context (reusing `ctx.capabilities` when present).
  *
- * @param {Record<string, *>} ctx - Summary builder context.
+ * @param {{
+ *   capabilities?: import('../../config/camera-config').CameraCapabilities,
+ *   directRtsp?: boolean,
+ *   serial?: string,
+ *   useRtsp?: boolean,
+ *   alwaysBackfill?: boolean,
+ *   backfillDownloads?: boolean,
+ * }} ctx - Summary builder context.
  * @returns {import('../../config/camera-config').CameraCapabilities}
  */
 function resolveSummaryCapabilities(ctx) {
@@ -167,27 +252,27 @@ function resolveRuntimeStatus(flags) {
  */
 class CameraConfigSummaryBuilder {
   /**
-   * @param {Record<string, *>} ctx - Camera identity, capabilities, and sub-model context.
+   * @param {CameraConfigSummaryContext} ctx - Camera identity, capabilities, and sub-model context.
    */
   constructor(ctx) {
-    /** @type {Record<string, *>} */
+    /** @type {CameraConfigSummaryContext} */
     this._ctx = ctx;
     /** @type {import('../../config/camera-config').CameraCapabilities} */
     this._caps = resolveSummaryCapabilities(ctx);
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._identitySlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._timersSlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._hardwareSlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._cardSlice = null;
   }
 
   /**
    * Populates camera identity, mode, priority, and RTSP routing fields in schema order.
    *
-   * @param {Record<string, *>} [ctx=this._ctx] - Camera identity and routing context.
+   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera identity and routing context.
    * @returns {CameraConfigSummaryBuilder}
    */
   withIdentityAndRouting(ctx = this._ctx) {
@@ -209,7 +294,7 @@ class CameraConfigSummaryBuilder {
   /**
    * Populates Eufy backfill, session timer, and low-battery fields, or nulls them when `!usesEufyWs`.
    *
-   * @param {Record<string, *>} [ctx=this._ctx] - Camera timer and telemetry context.
+   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera timer and telemetry context.
    * @returns {CameraConfigSummaryBuilder}
    */
   withEufyTimersAndBattery(ctx = this._ctx) {
@@ -239,7 +324,7 @@ class CameraConfigSummaryBuilder {
   /**
    * Populates Eufy Power Manager, streaming quality, and spotlight fields, or nulls them when `!usesEufyWs`.
    *
-   * @param {Record<string, *>} [ctx=this._ctx] - Camera telemetry and radio-guard context.
+   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera telemetry and radio-guard context.
    * @returns {CameraConfigSummaryBuilder}
    */
   withEufyHardware(ctx = this._ctx) {
@@ -262,7 +347,7 @@ class CameraConfigSummaryBuilder {
   /**
    * Populates status card, sleep screen, aspect-ratio, and telemetry fields in schema order.
    *
-   * @param {Record<string, *>} [ctx=this._ctx] - Camera card and telemetry context.
+   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera card and telemetry context.
    * @returns {CameraConfigSummaryBuilder}
    */
   withCardAndTelemetry(ctx = this._ctx) {
@@ -284,7 +369,7 @@ class CameraConfigSummaryBuilder {
   /**
    * Finalizes and freezes the sanitized camera configuration summary object in canonical 36-key order.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<Record<string, unknown>>}
    */
   build() {
     if (!this._identitySlice) this.withIdentityAndRouting(this._ctx);
@@ -303,8 +388,8 @@ class CameraConfigSummaryBuilder {
 /**
  * Builds an immutable sanitized summary of one camera's effective configuration for GET /api/config.
  *
- * @param {Record<string, *>} ctx - Camera identity, mode/timer settings, and composed card/telemetry models.
- * @returns {Readonly<Record<string, *>>}
+ * @param {CameraConfigSummaryContext} ctx - Camera identity, mode/timer settings, and composed card/telemetry models.
+ * @returns {Readonly<Record<string, unknown>>}
  */
 function buildCameraConfigSummary(ctx) {
   return new CameraConfigSummaryBuilder(ctx)
@@ -320,7 +405,13 @@ function buildCameraConfigSummary(ctx) {
  *
  * @param {boolean} usesEufyWs - Whether camera connects via eufy-security-ws.
  * @param {import('../telemetry').Telemetry} telemetry - Telemetry sub-model.
- * @returns {Readonly<Record<string, boolean|null>>}
+ * @returns {Readonly<{
+ *   ws_connected: boolean|null,
+ *   station_connected: boolean|null,
+ *   endpoint_reachable: boolean|null,
+ *   frigate_connected: boolean,
+ *   go2rtc_connected: boolean,
+ * }>}
  */
 function buildServicesSummary(usesEufyWs, telemetry) {
   return Object.freeze({
@@ -335,9 +426,14 @@ function buildServicesSummary(usesEufyWs, telemetry) {
 /**
  * Builds the Eufy hardware trigger status sub-object for GET /api/status.
  *
- * @param {Record<string, *>} ctx - Status context.
+ * @param {CameraStatusSummaryContext} ctx - Status context.
  * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {Readonly<Record<string, *>>}
+ * @returns {Readonly<{
+ *   active: boolean,
+ *   active_events: readonly string[],
+ *   last_event: string|null,
+ *   last_event_ago_secs: number|null,
+ * }>}
  */
 function buildTriggersSummary(ctx, now) {
   const lastMotionAt = ctx.session.getLastMotionAt();
@@ -348,6 +444,43 @@ function buildTriggersSummary(ctx, now) {
     last_event_ago_secs: lastMotionAt > 0 ? Math.max(0, Math.round((now - lastMotionAt) / MS_PER_SECOND)) : null,
   });
 }
+
+/**
+ * @typedef {Readonly<{
+ *   name: string,
+ *   serial: string|null,
+ *   title: string,
+ *   station_serial: string|null,
+ *   mode: string,
+ *   rtsp_direct: boolean,
+ *   rtsp_capable: boolean,
+ *   rtsp_url: string|null,
+ *   status: string,
+ *   session_state: string,
+ *   state_duration_secs: number,
+ *   active: boolean,
+ *   passive_probe: boolean,
+ *   reachable: boolean,
+ *   disrupted: boolean,
+ *   offline: boolean,
+ *   offline_reason: string|null,
+ *   last_seen: string|null,
+ *   services: ReturnType<typeof buildServicesSummary>,
+ *   encoder: ReturnType<import('./frame-pipeline').FramePipeline['toEncoderStatusSummary']>,
+ *   session: ReturnType<import('./stream-session').StreamSession['toStatusSummary']>,
+ *   viewers: Readonly<{ connected: number, waking: number, actively_viewing: boolean }>,
+ *   frigate_event: Readonly<{
+ *     state: string,
+ *     label: string|null,
+ *     remaining_secs: number|null,
+ *     last_event_id: string|null,
+ *     mask_synced: boolean|null,
+ *   }>,
+ *   backfill: ReturnType<import('./backfill-state').BackfillState['toStatusSummary']>|null,
+ *   triggers: ReturnType<typeof buildTriggersSummary>|null,
+ *   telemetry: ReturnType<import('../telemetry').Telemetry['toStatusSummary']>,
+ * }>} CameraStatusSummary
+ */
 
 /**
  * Staged capability-gated builder producing the 26-key runtime camera slice in GET /api/status.
@@ -362,20 +495,20 @@ class CameraStatusBuilder {
     this._now = now;
     /** @type {import('../../config/camera-config').CameraCapabilities} */
     this._caps = capabilities;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._identitySlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._lifecycleSlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._subsystemsSlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._eufyRuntimeSlice = null;
   }
 
   /**
    * Populates camera identity, mode, and RTSP routing status fields in schema order.
    *
-   * @param {Record<string, *>} ctx - Camera identity and routing context.
+   * @param {CameraStatusSummaryContext} ctx - Camera identity and routing context.
    * @returns {CameraStatusBuilder}
    */
   withIdentity(ctx) {
@@ -396,7 +529,7 @@ class CameraStatusBuilder {
   /**
    * Populates high-level runtime status, session FSM state, and device reachability/offline fields.
    *
-   * @param {Record<string, *>} ctx - Camera lifecycle and health context.
+   * @param {CameraStatusSummaryContext} ctx - Camera lifecycle and health context.
    * @returns {CameraStatusBuilder}
    */
   withLifecycleAndHealth(ctx) {
@@ -437,7 +570,7 @@ class CameraStatusBuilder {
   /**
    * Populates upstream service health, encoder, active session, viewer set, and Frigate event slices.
    *
-   * @param {Record<string, *>} ctx - Composed camera sub-models context.
+   * @param {CameraStatusSummaryContext} ctx - Composed camera sub-models context.
    * @param {string} [globalHwaccel=ACTIVE_HWACCEL] - Global hardware acceleration mode.
    * @returns {CameraStatusBuilder}
    */
@@ -476,7 +609,7 @@ class CameraStatusBuilder {
   /**
    * Populates Eufy-only backfill, hardware trigger, and sensor telemetry slices (or nulls them on direct RTSP).
    *
-   * @param {Record<string, *>} ctx - Composed backfill, trigger, and telemetry sub-models.
+   * @param {CameraStatusSummaryContext} ctx - Composed backfill, trigger, and telemetry sub-models.
    * @returns {CameraStatusBuilder}
    */
   withEufyRuntime(ctx) {
@@ -493,24 +626,26 @@ class CameraStatusBuilder {
   /**
    * Finalizes and freezes the runtime camera status summary object in canonical 26-key order.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {CameraStatusSummary}
    */
   build() {
-    return Object.freeze({
-      ...(this._identitySlice || EMPTY_FROZEN_SLICE),
-      ...(this._lifecycleSlice || EMPTY_FROZEN_SLICE),
-      ...(this._subsystemsSlice || EMPTY_FROZEN_SLICE),
-      ...(this._eufyRuntimeSlice || EMPTY_FROZEN_SLICE),
-    });
+    return /** @type {CameraStatusSummary} */ (
+      Object.freeze({
+        ...(this._identitySlice || EMPTY_FROZEN_SLICE),
+        ...(this._lifecycleSlice || EMPTY_FROZEN_SLICE),
+        ...(this._subsystemsSlice || EMPTY_FROZEN_SLICE),
+        ...(this._eufyRuntimeSlice || EMPTY_FROZEN_SLICE),
+      })
+    );
   }
 }
 
 /**
  * Builds the deeply frozen runtime status summary for GET /api/status without mutating FSM state.
  *
- * @param {Record<string, *>} ctx - Camera identity, runtime flags, and composed sub-models.
+ * @param {CameraStatusSummaryContext} ctx - Camera identity, runtime flags, and composed sub-models.
  * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {Readonly<Record<string, *>>}
+ * @returns {CameraStatusSummary}
  */
 function buildCameraStatusSummary(ctx, now) {
   return new CameraStatusBuilder(now, resolveSummaryCapabilities(ctx))
@@ -524,7 +659,7 @@ function buildCameraStatusSummary(ctx, now) {
 /**
  * Builds the immutable diagnostic HUD model (`{ rail, rows }`) across composed sub-models.
  *
- * @param {Record<string, *>} ctx - Camera identity, runtime flags, and composed sub-models.
+ * @param {CameraDebugHudContext} ctx - Camera identity, runtime flags, and composed sub-models.
  * @param {number} now - Current epoch timestamp in milliseconds.
  * @param {{ frameMarker?: string|null, statusTitle?: string|null }} [opts={}] - Optional left-rail overrides.
  * @returns {import('./debug-hud').DebugHudModel}
@@ -570,7 +705,7 @@ function buildCameraDebugHud(ctx, now, opts = {}) {
  *   cardConfig: { theme: string, position: string, sleepScreen: string },
  *   cardLayout: import('../status-card').CardLayout,
  *   lastFrame: Uint8Array|null,
- *   status: Record<string, *>,
+ *   status: import('../telemetry-visuals').TelemetryStatusInput,
  *   buildHud: (titleText: string) => import('./debug-hud').DebugHudModel,
  *   asleepBuf: Uint8Array,
  *   wakingBuf: Uint8Array|null,
@@ -657,8 +792,8 @@ function resolveApiWakeMode(activeMode, rtspCapable) {
 /**
  * Builds the debug-log transition callbacks wired into SessionLifecycle, StreamSession, and FrigateEventFiling.
  *
- * @param {{ debug: (scope: *, msg: string) => void }} logger - Bridge logger instance.
- * @param {*} camScope - Camera log scope passed to SessionLifecycle logs.
+ * @param {{ debug: (scope: import('../../logger').LogScopeInput, msg: string) => void }} logger - Bridge logger.
+ * @param {import('../../logger').LogScopeInput} camScope - Camera log scope passed to SessionLifecycle logs.
  * @param {string} name - Camera stream name for decoder and Frigate event scopes.
  * @returns {Readonly<{
  *   sessionCallbacks: {
@@ -674,7 +809,8 @@ function resolveApiWakeMode(activeMode, rtspCapable) {
  * }>}
  */
 function createFsmTransitionLoggers(logger, camScope, name) {
-  const fmt = (prefix, step, reason) => prefix + ': ' + step + (reason ? ' (' + reason + ')' : '');
+  const fmt = (/** @type {string} */ prefix, /** @type {string} */ step, /** @type {string} */ reason) =>
+    prefix + ': ' + step + (reason ? ' (' + reason + ')' : '');
   return Object.freeze({
     sessionCallbacks: {
       onTransition: (prev, next, reason) => logger.debug(camScope, fmt('session state', prev + ' -> ' + next, reason)),
@@ -732,7 +868,7 @@ function formatBackfillQueryAttemptLog(stationSn, queryState) {
 /**
  * Resolves the clamped hold duration in seconds for an external `/api/wake` request.
  *
- * @param {*} rawDuration - Optional explicit duration (seconds) from request body/query.
+ * @param {unknown} rawDuration - Optional explicit duration (seconds) from request body/query.
  * @param {{ maxMs: number, baseHoldMs: number, minSecs?: number }} bounds - Duration bounds.
  * @returns {number}
  */
@@ -800,10 +936,10 @@ function resolveFrameMarker(state) {
 /**
  * Builds `/api/status` camera summary by sampling pure Camera queries into `coordinator.toStatusSummary`.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
- * @param {Record<string, *>} coordinator - Camera runtime coordinator.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
+ * @param {import('./camera-coordinator').CameraCoordinator} coordinator - Camera runtime coordinator.
  * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {Readonly<Record<string, *>>}
+ * @returns {CameraStatusSummary}
  */
 function buildStatusSummaryFromCamera(cam, coordinator, now) {
   return coordinator.toStatusSummary(now, {
@@ -818,8 +954,8 @@ function buildStatusSummaryFromCamera(cam, coordinator, now) {
 /**
  * Builds the `card_theme: "hud"` model by sampling pure Camera queries into `coordinator.buildDebugHud`.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
- * @param {Record<string, *>} coordinator - Camera runtime coordinator.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
+ * @param {import('./camera-coordinator').CameraCoordinator} coordinator - Camera runtime coordinator.
  * @param {{ now: number, opts: { frameMarker?: string|null, statusTitle?: string|null } }} ctx - HUD timestamp/options.
  * @returns {import('./debug-hud').DebugHudModel}
  */
@@ -834,8 +970,8 @@ function buildDebugHudFromCamera(cam, coordinator, ctx) {
 /**
  * Resolves the structured preemption initiator tag between `selfCam` and `curCam` at `now`.
  *
- * @param {Record<string, *>} selfCam - Preempting candidate camera.
- * @param {Record<string, *>} curCam - Currently active camera.
+ * @param {import('../camera').Camera} selfCam - Preempting candidate camera.
+ * @param {import('../camera').Camera} curCam - Currently active camera.
  * @param {number} now - Current epoch timestamp in milliseconds.
  * @returns {string}
  */

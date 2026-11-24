@@ -115,7 +115,7 @@ class BackfillState {
     this.decodedFrames = 0;
     this.playedFrames = 0;
     this.continuation = false;
-    /** @type {Record<string, *>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this.lastSessionEventInfo = null;
   }
 
@@ -324,7 +324,16 @@ class BackfillState {
    *
    * @param {boolean} playing - Whether backfill playback is currently active.
    * @param {string} idleState - Fallback state label when no job is active or pending.
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<{
+   *   state: string,
+   *   pending: boolean,
+   *   playing: boolean,
+   *   label: string|null,
+   *   query_attempts: number,
+   *   queued_clips: number,
+   *   played_frames: number,
+   *   decoded_frames: number,
+   * }>}
    */
   toStatusSummary(playing, idleState) {
     const bfJob = this.pending || this.active;
@@ -614,7 +623,7 @@ class BackfillState {
    *   reason: string,
    * }} clip - Matched clip descriptor.
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @returns {Readonly<Record<string, *>>} Active frozen clip descriptor with incremented downloadAttempts.
+   * @returns {Readonly<MatchedBackfillClip & { downloadAttempts: number }>} Active frozen clip descriptor.
    */
   prepareDownload(clip, now) {
     if (
@@ -629,7 +638,8 @@ class BackfillState {
       this.active.beginDownloadFromQueue();
     }
     const nextAttempt = (Number(clip.downloadAttempts) || 0) + 1;
-    this.activeClip = Object.freeze({...clip, downloadAttempts: nextAttempt});
+    const preparedClip = Object.freeze({...clip, downloadAttempts: nextAttempt});
+    this.activeClip = preparedClip;
     this.clipQueue = this.clipQueue.filter((item) => item.storagePath !== clip.storagePath);
     this.clip = this.clipQueue[0] || null;
     this.recordDownloadedPath(clip.storagePath);
@@ -643,7 +653,7 @@ class BackfillState {
     this.finished = false;
     this.finishedAt = 0;
     this.frames = [];
-    return this.activeClip;
+    return preparedClip;
   }
 
   /**
@@ -926,12 +936,17 @@ class BackfillState {
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {string} eventName - Eufy event property that reported state: false.
-   * @param {{ initiallyCleared: boolean, activeEvents: string[] }} ledgerState - Current trigger ledger snapshot.
+   * @param {{ initiallyCleared: boolean, activeEvents: string[] }|ReadonlyArray<string>} ledgerState - Ledger snapshot.
    * @returns {boolean} True when all active trigger properties have cleared.
    */
   markTriggersCleared(now, eventName, ledgerState) {
-    const activeEvents = Array.isArray(ledgerState) ? ledgerState : ledgerState.activeEvents;
-    let allCleared = Array.isArray(ledgerState) ? ledgerState.length === 0 : Boolean(ledgerState.initiallyCleared);
+    const isArrayLedger = Array.isArray(ledgerState);
+    const activeEvents = isArrayLedger
+      ? [...ledgerState]
+      : /** @type {{ initiallyCleared: boolean, activeEvents: string[] }} */ (ledgerState).activeEvents;
+    let allCleared = isArrayLedger
+      ? ledgerState.length === 0
+      : Boolean(/** @type {{ initiallyCleared: boolean, activeEvents: string[] }} */ (ledgerState).initiallyCleared);
     if (this.active && this.active !== this.pending) {
       allCleared = this.active.markRecordingCleared(now, eventName);
     }
@@ -1016,7 +1031,7 @@ class BackfillState {
    * @param {BackfillJob} sourceJob - Updated backfill job providing event metadata.
    */
   _syncQueuedClipMeta(sourceJob) {
-    const mergeMeta = (clip) =>
+    const mergeMeta = (/** @type {MatchedBackfillClip} */ clip) =>
       Object.freeze({
         ...clip,
         event: sourceJob.getEvent(),
@@ -1060,7 +1075,7 @@ class BackfillState {
   /**
    * Re-queues a BackfillJob when an active event-driven live session is preempted mid-event.
    *
-   * @param {Record<string, *>} fallbackMeta - Fallback event descriptor when lastSessionEventInfo is null.
+   * @param {Record<string, unknown>} fallbackMeta - Fallback event descriptor when lastSessionEventInfo is null.
    */
   requeuePreemptedEvent(fallbackMeta) {
     if (!this.pending && this.backfillDownloads) {
@@ -1077,11 +1092,17 @@ class BackfillState {
    * @returns {{ hadJob: boolean, upgraded: boolean }}
    */
   _upgradeExistingForApiWake(upgradeJobInPlace, meta, now) {
-    const jobs = [
-      this.active,
-      this.pending && !this.pending.isExpired(now) && this.pending !== this.active ? this.pending : null,
-      this.queued && !this.queued.isExpired(now) ? this.queued : null,
-    ].filter(Boolean);
+    /** @type {BackfillJob[]} */
+    const jobs = [];
+    if (this.active) {
+      jobs.push(this.active);
+    }
+    if (this.pending && !this.pending.isExpired(now) && this.pending !== this.active) {
+      jobs.push(this.pending);
+    }
+    if (this.queued && !this.queued.isExpired(now)) {
+      jobs.push(this.queued);
+    }
     if (jobs.length === 0) {
       return {hadJob: false, upgraded: false};
     }

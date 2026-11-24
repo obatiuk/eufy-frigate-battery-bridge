@@ -239,7 +239,7 @@ function resolveLogScope(scope) {
 /**
  * Masks embedded URL userinfo credentials (including passwords containing '@') in text.
  *
- * @param {string|null|undefined} text - Input text that may contain URLs with userinfo credentials.
+ * @param {unknown} text - Input text that may contain URLs with userinfo credentials.
  * @returns {string} Text with embedded credentials replaced by '***'.
  */
 function maskSecrets(text) {
@@ -252,7 +252,7 @@ function maskSecrets(text) {
 /**
  * Formats a single error node (including AggregateError sub-errors and empty-message SystemErrors).
  *
- * @param {*} node - Error instance, plain error-like object, or primitive.
+ * @param {unknown} node - Error instance, plain error-like object, or primitive.
  * @returns {string}
  */
 function formatSingleErrorNode(node) {
@@ -262,11 +262,13 @@ function formatSingleErrorNode(node) {
   if (typeof node !== 'object') {
     return String(node).trim();
   }
-  const rawMsg = typeof node.message === 'string' ? node.message.trim() : '';
-  const rawCode = typeof node.code === 'string' || typeof node.code === 'number' ? String(node.code).trim() : '';
+  const errObj = /** @type {Record<string, unknown>} */ (node);
+  const rawMsg = typeof errObj.message === 'string' ? errObj.message.trim() : '';
+  const rawCode = typeof errObj.code === 'string' || typeof errObj.code === 'number' ? String(errObj.code).trim() : '';
+  /** @type {string[]} */
   const subParts = [];
-  if (Array.isArray(node.errors)) {
-    for (const sub of node.errors) {
+  if (Array.isArray(errObj.errors)) {
+    for (const sub of errObj.errors) {
       const subText = formatSingleErrorNode(sub);
       if (subText && !subParts.includes(subText)) {
         subParts.push(subText);
@@ -300,7 +302,7 @@ function formatSingleErrorNode(node) {
  * sub-errors (such as Node.js fetch TypeError("fetch failed", {cause}) and dual-stack socket
  * AggregateErrors) while redacting any embedded URL credentials.
  *
- * @param {*} err - Thrown Error, AggregateError, reason object, or primitive.
+ * @param {unknown} err - Thrown Error, AggregateError, reason object, or primitive.
  * @param {boolean} [includeStack=false] - Whether to include err.stack when available.
  * @returns {string}
  */
@@ -308,8 +310,11 @@ function formatErrorMessage(err, includeStack = false) {
   if (err === null || err === undefined) {
     return 'unknown error';
   }
+  /** @type {Set<object>} */
   const seen = new Set();
+  /** @type {string[]} */
   const parts = [];
+  /** @type {unknown} */
   let cursor = err;
   for (let depth = 0; depth <= MAX_ERROR_CAUSE_DEPTH && cursor !== null && cursor !== undefined; depth++) {
     if (typeof cursor === 'object') {
@@ -322,11 +327,12 @@ function formatErrorMessage(err, includeStack = false) {
     if (text && !parts.some((existing) => existing.includes(text))) {
       parts.push(text);
     }
-    cursor = typeof cursor === 'object' ? cursor.cause : undefined;
+    cursor = typeof cursor === 'object' ? /** @type {Record<string, unknown>} */ (cursor).cause : undefined;
   }
 
-  if (includeStack && typeof err === 'object' && typeof err.stack === 'string' && err.stack.trim()) {
-    const stackText = err.stack.trim();
+  const rootObj = typeof err === 'object' ? /** @type {Record<string, unknown>} */ (err) : null;
+  if (includeStack && rootObj && typeof rootObj.stack === 'string' && rootObj.stack.trim()) {
+    const stackText = rootObj.stack.trim();
     const extraCauses = parts.filter((part) => !stackText.includes(part));
     const combinedStack = extraCauses.length > 0 ? stackText + ' (cause: ' + extraCauses.join(' -> ') + ')' : stackText;
     return maskSecrets(combinedStack);
@@ -371,6 +377,7 @@ function extractFfmpegStderrLines(rawStderr) {
 
   const primaryLines = unpluralized.filter((line) => !FFMPEG_SECONDARY_IO_WRAPPER_REGEX.test(line));
   const selected = primaryLines.length > 0 ? primaryLines : unpluralized;
+  /** @type {string[]} */
   const unique = [];
   for (const line of selected) {
     if (!unique.includes(line)) {
@@ -383,7 +390,7 @@ function extractFfmpegStderrLines(rawStderr) {
 /**
  * Redacts embedded credentials and escapes raw CR/LF newlines to prevent log injection.
  *
- * @param {*} value - Raw log segment value.
+ * @param {unknown} value - Raw log segment value.
  * @returns {string} Sanitized single-line segment.
  */
 function sanitizeLogSegment(value) {
@@ -397,7 +404,7 @@ function sanitizeLogSegment(value) {
  *
  * @param {'debug'|'info'|'warn'|'error'} level - Log severity level.
  * @param {LogScopeInput} scope - Camera scope or name.
- * @param {Array<*>} args - Message segments.
+ * @param {ReadonlyArray<unknown>} args - Message segments.
  * @param {Date} [now=new Date()] - Timestamp to format.
  * @returns {string}
  */
@@ -417,7 +424,7 @@ function formatLogLine(level, scope, args, now = new Date()) {
  *
  * @param {'debug'|'info'|'warn'|'error'} level - Log severity level.
  * @param {LogScopeInput} scope - Camera scope, explicit scope object, or 'bridge'.
- * @param {...*} args - Message segments.
+ * @param {...unknown} args - Message segments.
  */
 function writeLog(level, scope, ...args) {
   const normLevel = normalizeLevelName(level);
@@ -428,6 +435,11 @@ function writeLog(level, scope, ...args) {
   console.log(formatLogLine(normLevel, scope, args));
 }
 
+/**
+ * @typedef {(scope: LogScopeInput, ...args: unknown[]) => void} LogWriterFn
+ */
+
+/** @type {{ debug: LogWriterFn, info: LogWriterFn, warn: LogWriterFn, error: LogWriterFn }} */
 const log = {
   debug: (scope, ...args) => writeLog('debug', scope, ...args),
   info: (scope, ...args) => writeLog('info', scope, ...args),

@@ -23,6 +23,7 @@ const COOLDOWN_MS = 5000;
  * @returns {{ lifecycle: SessionLifecycle, changes: string[] }}
  */
 function createRecordingLifecycle(createdAt = 1000) {
+  /** @type {string[]} */
   const changes = [];
   const lifecycle = new SessionLifecycle(
     COOLDOWN_MS,
@@ -47,7 +48,9 @@ describe('SessionLifecycle (src/domain/camera/session-lifecycle.js)', () => {
   it('only follows permitted transitions and reports each real change or refusal', () => {
     // Verify: idle cannot jump straight to live streaming, refused transitions invoke onRefused, same-state transitions
     // change nothing, and an accepted change records prevState, changedAt, and invokes onTransition.
+    /** @type {string[]} */
     const changes = [];
+    /** @type {string[]} */
     const refused = [];
     const lifecycle = new SessionLifecycle(COOLDOWN_MS, {
       onTransition: (prev, next, reason) => {

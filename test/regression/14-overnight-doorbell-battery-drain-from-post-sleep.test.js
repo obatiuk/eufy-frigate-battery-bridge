@@ -33,12 +33,15 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
       lowBatDoorbell.applyTelemetryProperties({state: 1, battery: 3, wifiRssi: -24, temperature: 30}, false);
       let lowBatViewerForceRefreshes = 0;
       const origFetch = global.fetch;
-      global.fetch = async () => ({
-        ok: true,
-        async json() {
-          return {doorbell: {consumers: [{id: 'mse-probe-1', user_agent: 'Mozilla/5.0', format_name: 'mse'}]}};
-        },
-      });
+      global.fetch = async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            async json() {
+              return {doorbell: {consumers: [{id: 'mse-probe-1', user_agent: 'Mozilla/5.0', format_name: 'mse'}]}};
+            },
+          })
+        );
       try {
         await pollViewers([lowBatDoorbell], {
           isShuttingDown: () => false,
@@ -77,6 +80,7 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
         mode: 'backfill',
         station_serial: 'T8030P9900000000',
       });
+      /** @type {string[]} */
       const sentCommands = [];
       const testCams = [bfRtspCam, bfP2pCam];
       const testBySerial = new Map(testCams.map((c) => [c.getSerial(), c]));
@@ -84,12 +88,13 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
       class GuardWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           sentCommands.push(msg.command);
           if (cb) cb();
@@ -101,20 +106,29 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
           }
         }
       }
+      /** @type {GuardWs|null} */
       let wsInst = null;
       initOrchestrator(testCams, testBySerial, () => false);
       configureEufyClientHooks({
         cams: testCams,
         bySerial: testBySerial,
         isShuttingDown: () => false,
-        WebSocket: function MockGuardWs() {
-          wsInst = new GuardWs();
-          return wsInst;
-        },
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function MockGuardWs() {
+              wsInst = new GuardWs();
+              return wsInst;
+            }
+          )
+        ),
       });
       connectWs();
       configureEufyClientHooks({isShuttingDown: () => true});
-      await wsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      const ws = /** @type {GuardWs|null} */ (wsInst);
+      assert.ok(ws);
+      const onMsg = ws.handlers.get('message');
+      assert.ok(onMsg);
+      await onMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
 
       const origDateNow = Date.now;
       let fakeNow = 5000000;

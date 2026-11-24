@@ -27,6 +27,7 @@ const {AudioQueue} = require('../../../src/domain/camera/audio-queue');
 const {ViewerSet} = require('../../../src/domain/camera/viewer-set');
 const {CameraCoordinator} = require('../../../src/domain/camera/camera-coordinator');
 
+/** @param {Record<string, unknown>} [rawCfg={}] */
 function createCoordinatorHarness(rawCfg = {}) {
   const resolvedCfg = resolveCameraConfig({
     serial: 'T8161T0000000099',
@@ -56,6 +57,7 @@ function createCoordinatorHarness(rawCfg = {}) {
   const frames = new FramePipeline({initialSnapshot: null, useHwaccel: false});
   const audioQueue = new AudioQueue(3200);
   const viewerSet = new ViewerSet();
+  /** @type {CameraCoordinator|null} */
   let coordinator = null;
   const session = new StreamSession({
     directRtsp: Boolean(resolvedCfg.rtsp_url),
@@ -63,7 +65,7 @@ function createCoordinatorHarness(rawCfg = {}) {
     shouldLetEufyDecideEnd: () => (coordinator ? coordinator.shouldLetEufyDecideEnd() : true),
   });
   let renderCount = 0;
-  coordinator = new CameraCoordinator({
+  const builtCoordinator = new CameraCoordinator({
     resolvedCfg,
     explicitUseRtsp: Boolean(rawCfg.use_rtsp === true),
     doorbell: resolvedCfg.serial.startsWith('T8214'),
@@ -86,8 +88,9 @@ function createCoordinatorHarness(rawCfg = {}) {
       renderCount += 1;
     },
   });
+  coordinator = builtCoordinator;
   return {
-    coordinator,
+    coordinator: builtCoordinator,
     session,
     sessionLifecycle,
     backfill,
@@ -151,6 +154,7 @@ describe('CameraCoordinator', () => {
 
   it('dispatches WakeRequests and orders wanting entries with motion ahead of viewers', () => {
     // Verify: static dispatchWakeRequest routes motion/view kinds and compareWanting ranks motion and priority first.
+    /** @type {Array<[string, string, number, string, number]>} */
     const calls = [];
     const motionOut = CameraCoordinator.dispatchWakeRequest(
       WakeRequest.motion('person', 20000).withInitiator('eufy-event').withPriority(200).build(),
@@ -164,8 +168,12 @@ describe('CameraCoordinator', () => {
     );
     assert.equal(motionOut.accepted, true);
     assert.deepEqual(calls, [['motion', 'person', 20000, 'eufy-event', 200]]);
-    const emptyHandlers = {onMotion: () => ({}), onView: () => ({})};
-    assert.equal(CameraCoordinator.dispatchWakeRequest(/** @type {*} */ (null), emptyHandlers).accepted, false);
+    const emptyHandlers = {
+      onMotion: () => ({shouldLog: false, isDebug: false, message: ''}),
+      onView: () => ({shouldLog: false, isDebug: false, message: ''}),
+    };
+    const nullWake = /** @type {ReturnType<WakeRequest['build']>} */ (/** @type {unknown} */ (null));
+    assert.equal(CameraCoordinator.dispatchWakeRequest(nullWake, emptyHandlers).accepted, false);
 
     const a = createCoordinatorHarness({name: 'cam_a'});
     const b = createCoordinatorHarness({name: 'cam_b'});

@@ -36,7 +36,7 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
       // "motion" when an /api/wake reason override was present and evUntil elapsed before download finished.
       t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 2000000});
 
-      const advanceFakeClock = async (totalMs, stepMs = 200) => {
+      const advanceFakeClock = async (/** @type {number} */ totalMs, stepMs = 200) => {
         for (let elapsed = 0; elapsed < totalMs; elapsed += stepMs) {
           t.mock.timers.tick(Math.min(stepMs, totalMs - elapsed));
           await Promise.resolve();
@@ -55,12 +55,13 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
       class InstantMockWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           if (cb) cb();
           const h = this.handlers.get('message');
@@ -71,33 +72,39 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
         }
       }
 
+      /** @type {InstantMockWs|null} */
       let wsInst = null;
       const testCams = [cam];
       const testBySn = new Map([[cam.getSerial(), cam]]);
+      /** @type {Array<{url: string, body: Record<string, unknown>}>} */
       const createdEvents = [];
       const origFetch = global.fetch;
       global.fetch = async (url, opts = {}) => {
         const u = String(url);
         if (u.includes('/api/events/')) {
-          createdEvents.push({url: u, body: JSON.parse(opts.body)});
-          return {
+          createdEvents.push({url: u, body: JSON.parse(String(opts.body || '{}'))});
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {event_id: 'ev-dl-ext-' + createdEvents.length};
+              },
+            })
+          );
+        }
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
             ok: true,
             status: 200,
             async json() {
-              return {event_id: 'ev-dl-ext-' + createdEvents.length};
+              return [];
             },
-          };
-        }
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return [];
-          },
-          async text() {
-            return '';
-          },
-        };
+            async text() {
+              return '';
+            },
+          })
+        );
       };
 
       try {
@@ -106,13 +113,21 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
           cams: testCams,
           bySerial: testBySn,
           isShuttingDown: () => false,
-          WebSocket: function MockWs() {
-            wsInst = new InstantMockWs();
-            return wsInst;
-          },
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (
+              function MockWs() {
+                wsInst = new InstantMockWs();
+                return wsInst;
+              }
+            )
+          ),
         });
         connectWs();
-        await wsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const ws = /** @type {InstantMockWs|null} */ (wsInst);
+        assert.ok(ws);
+        const onMsg = ws.handlers.get('message');
+        assert.ok(onMsg);
+        await onMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         configureEufyClientHooks({isShuttingDown: () => false, wsReadyAt: Date.now() - 10000});
 
         // 1. Eufy "person detected" (Alice) upgraded with /api/wake reason="driveway sensor"
@@ -218,8 +233,9 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
         );
       } finally {
         global.fetch = origFetch;
-        if (cam.getFrigateEventTimer()) {
-          clearTimeout(cam.getFrigateEventTimer());
+        const timer = cam.getFrigateEventTimer();
+        if (timer) {
+          clearTimeout(timer);
           cam.setFrigateEventTimer(null);
         }
         cam.clearPendingBackfill();

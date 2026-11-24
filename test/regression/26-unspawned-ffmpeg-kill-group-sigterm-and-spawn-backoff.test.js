@@ -19,10 +19,11 @@ const {configureEncoderHooks, startEncoder} = require('../../src/media/encoder')
 /**
  * Runs the concise test reporter over synthetic events and returns captured output and exit codes.
  *
- * @param {Record<string, *>[]} events - Events to replay.
+ * @param {Array<Record<string, unknown>>} events - Events to replay.
  * @returns {Promise<{output: string, exitCodes: number[]}>}
  */
 async function runReporter(events) {
+  /** @type {number[]} */
   const exitCodes = [];
   async function* source() {
     yield* events;
@@ -44,49 +45,60 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
       // hasEncoderProcess/hasDecoderProcess/isWakingRtspOnStation
       const {EventEmitter} = require('node:events');
       const createMockFfmpegProcess = () => {
-        const proc = new EventEmitter();
-        const stdin = new EventEmitter();
-        stdin.writable = true;
-        stdin.writableNeedDrain = false;
-        stdin.write = () => true;
-        stdin.end = () => {};
-        const stdout = new EventEmitter();
-        stdout.pause = () => {};
-        stdout.resume = () => {};
+        const stdin = Object.assign(new EventEmitter(), {
+          writable: true,
+          writableNeedDrain: false,
+          write: () => true,
+          end: () => {},
+        });
+        const stdout = Object.assign(new EventEmitter(), {
+          pause: () => {},
+          resume: () => {},
+        });
         const stderr = new EventEmitter();
-        const audioPipe = new EventEmitter();
-        audioPipe.writable = true;
-        audioPipe.writableNeedDrain = false;
-        audioPipe.write = () => true;
-        audioPipe.end = () => {};
-        proc.stdin = stdin;
-        proc.stdout = stdout;
-        proc.stderr = stderr;
-        proc.stdio = [stdin, stdout, stderr, audioPipe, new EventEmitter()];
-        proc.kill = () => {};
-        return proc;
+        const audioPipe = Object.assign(new EventEmitter(), {
+          writable: true,
+          writableNeedDrain: false,
+          write: () => true,
+          end: () => {},
+        });
+        return Object.assign(new EventEmitter(), {
+          stdin,
+          stdout,
+          stderr,
+          stdio: [stdin, stdout, stderr, audioPipe, new EventEmitter()],
+          kill: () => true,
+        });
       };
 
       const origSetTimeout = global.setTimeout;
       const origDateNow = Date.now;
       let fakeNow = 100000;
+      /** @type {number[]} */
       const scheduledDelays = [];
+      /** @type {Array<{fn: (...args: unknown[]) => void, ms: number, rest: unknown[], unref: () => unknown}>} */
       const scheduledTimers = [];
       Date.now = () => fakeNow;
       global.setTimeout = /** @type {typeof setTimeout} */ (
-        (fn, ms, ...rest) => {
-          scheduledDelays.push(Number(ms) || 0);
-          const handle = {
-            fn,
-            ms: Number(ms) || 0,
-            rest,
-            unref() {
-              return this;
-            },
-          };
-          scheduledTimers.push(handle);
-          return /** @type {*} */ (handle);
-        }
+        /** @type {unknown} */ (
+          (
+            /** @type {(...args: unknown[]) => void} */ fn,
+            /** @type {number|undefined} */ ms,
+            /** @type {unknown[]} */ ...rest
+          ) => {
+            scheduledDelays.push(Number(ms) || 0);
+            const handle = {
+              fn,
+              ms: Number(ms) || 0,
+              rest,
+              unref() {
+                return this;
+              },
+            };
+            scheduledTimers.push(handle);
+            return /** @type {NodeJS.Timeout} */ (/** @type {unknown} */ (handle));
+          }
+        )
       );
 
       const encCam = new Camera({serial: 'T8161T0000000041', name: 'enc_enoent_cam'});
@@ -99,16 +111,21 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
       rtspCam.updateDiscoveredRtspConfig('T8030P0000000040', 'rtsp://127.0.0.1:1/live0');
       const p2pCam = new Camera({serial: 'T8161T0000000043', name: 'p2p_enoent_cam', mode: 'p2p'});
 
+      /** @type {Array<ReturnType<typeof createMockFfmpegProcess>>} */
       const spawnedProcs = [];
       let throwSyncSpawn = false;
-      const mockSpawn = () => {
-        if (throwSyncSpawn) {
-          throw Object.assign(new Error('spawn ffmpeg EAGAIN'), {code: 'EAGAIN'});
-        }
-        const proc = createMockFfmpegProcess();
-        spawnedProcs.push(proc);
-        return proc;
-      };
+      const mockSpawn = /** @type {typeof import('node:child_process').spawn} */ (
+        /** @type {unknown} */ (
+          () => {
+            if (throwSyncSpawn) {
+              throw Object.assign(new Error('spawn ffmpeg EAGAIN'), {code: 'EAGAIN'});
+            }
+            const proc = createMockFfmpegProcess();
+            spawnedProcs.push(proc);
+            return proc;
+          }
+        )
+      );
 
       try {
         assert.equal(typeof configureDecoderHooks, 'function');
@@ -190,12 +207,14 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         // 4. Stopping a decoder or encoder before ENOENT nextTick (pid === undefined / 0) must
         // NEVER invoke proc.kill(), which in libuv calls kill(0, SIGTERM) and terminates the
         // entire process group (including parent node --test!)
+        /** @type {string[]} */
         const unspawnedSignals = [];
         rtspCam.attachDecoder({
           pid: undefined,
           stdin: {end() {}},
           kill(sig) {
             unspawnedSignals.push('dec:' + sig);
+            return true;
           },
         });
         stopDecoder(rtspCam);

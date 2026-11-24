@@ -110,11 +110,35 @@ function resolveLiveEndIdleReason(hadVideo, preemptedByViewer) {
 }
 
 /**
+ * @typedef {{
+ *   resolvedCfg: import('../../config/camera-config').ResolvedCameraConfig,
+ *   explicitUseRtsp?: boolean,
+ *   doorbell?: boolean,
+ *   initialSnapshot?: Uint8Array|null,
+ *   card: import('../status-card').StatusCard,
+ *   telemetry: import('../telemetry').Telemetry,
+ *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
+ *   backfill: import('./backfill-state').BackfillState,
+ *   hardwareTriggers: import('./hardware-trigger-ledger').HardwareTriggerLedger,
+ *   sessionLifecycle: import('./session-lifecycle').SessionLifecycle,
+ *   session: import('./stream-session').StreamSession,
+ *   frigateActivity: import('./frigate-activity').FrigateActivityTracker,
+ *   wake: import('./wake-scheduler').WakeScheduler,
+ *   eventFiling: import('./frigate-event-filing').FrigateEventFiling,
+ *   offline: import('./offline-state').OfflineState,
+ *   frames: import('./frame-pipeline').FramePipeline,
+ *   audioQueue: import('./audio-queue').AudioQueue,
+ *   viewerSet: import('./viewer-set').ViewerSet,
+ *   onRenderCards: () => void,
+ * }} CameraCoordinatorSpec
+ */
+
+/**
  * Coordinates cross-sub-model state transitions and pure CQS queries for a single Camera aggregate.
  */
 class CameraCoordinator {
   /**
-   * @param {Record<string, *>} spec - Resolved camera config and composed sub-models.
+   * @param {CameraCoordinatorSpec} spec - Resolved camera config and composed sub-models.
    */
   constructor(spec) {
     const {resolvedCfg} = spec;
@@ -147,7 +171,11 @@ class CameraCoordinator {
     this.propertySyncEpoch = 0;
     this.unexpectedRtspActive = false;
     this.needsStartupSnapshot = this.capabilities.usesEufyWs
-      ? shouldProbeStartupSnapshot(spec.card.getSleepScreen(), resolvedCfg.startupSnapshot, spec.initialSnapshot)
+      ? shouldProbeStartupSnapshot(
+          spec.card.getSleepScreen(),
+          resolvedCfg.startupSnapshot,
+          spec.initialSnapshot ?? null
+        )
       : false;
     this.isStartupProbe = false;
     this.eventPriority = 0;
@@ -413,7 +441,7 @@ class CameraCoordinator {
     );
   }
 
-  /** @returns {Readonly<Record<string, *>>} */
+  /** @returns {Readonly<Record<string, unknown>>} */
   toConfigSummary() {
     return buildCameraConfigSummary({
       name: this.name,
@@ -448,7 +476,7 @@ class CameraCoordinator {
    *   waitingForSlotOrBackfill: boolean,
    *   activeTriggers: boolean,
    * }} flags - Pre-evaluated pure camera state flags.
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {import('./camera-summaries').CameraStatusSummary}
    */
   toStatusSummary(now, flags) {
     return buildCameraStatusSummary(
@@ -526,7 +554,7 @@ class CameraCoordinator {
   }
 
   /**
-   * @param {Record<string, *>} props - Raw properties dictionary from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Raw properties dictionary from eufy-security-ws.
    * @param {boolean} allowCardRebuild - Whether to force a sleeping card rebuild.
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @returns {Readonly<{
@@ -582,9 +610,9 @@ class CameraCoordinator {
   }
 
   /**
-   * @param {*} stationSn - Unwrapped stationSerialNumber property.
-   * @param {*} rtspUrlProp - Unwrapped rtspStreamUrl property.
-   * @param {*} [rtspStreamProp] - Unwrapped rtspStream boolean property.
+   * @param {unknown} stationSn - Unwrapped stationSerialNumber property.
+   * @param {unknown} rtspUrlProp - Unwrapped rtspStreamUrl property.
+   * @param {unknown} [rtspStreamProp] - Unwrapped rtspStream boolean property.
    * @returns {boolean} True if a new rtspUrl was discovered.
    */
   updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp = undefined) {
@@ -615,7 +643,7 @@ class CameraCoordinator {
   /**
    * Pure query returning true when the camera needs `rtspStream=true` enabled on HomeBase.
    *
-   * @param {*} rtspStreamProp - Unwrapped rtspStream property value.
+   * @param {unknown} rtspStreamProp - Unwrapped rtspStream property value.
    * @returns {boolean}
    */
   shouldEnableRtspProperty(rtspStreamProp) {
@@ -628,7 +656,7 @@ class CameraCoordinator {
   /**
    * Pure query returning true when the camera needs `rtspStream=false` disabled on HomeBase.
    *
-   * @param {*} rtspStreamProp - Unwrapped rtspStream property value.
+   * @param {unknown} rtspStreamProp - Unwrapped rtspStream property value.
    * @returns {boolean}
    */
   shouldDisableRtspProperty(rtspStreamProp) {
@@ -896,7 +924,15 @@ class CameraCoordinator {
    *   ) => void,
    *   clearOfflineViewersFn: () => void,
    * }} ctx - Termination options and callbacks.
-   * @returns {Record<string, *>}
+   * @returns {{
+   *   inFlightStart: Promise<unknown>|null,
+   *   closedMode: string,
+   *   hadDownloadFinished: boolean,
+   *   hadUnexpectedRtsp: boolean,
+   *   wokeWithoutDeviceReply: boolean,
+   *   shouldPersistSnapshot: boolean,
+   *   sleepMsg: string,
+   * }}
    */
   terminateSession(now, why, ctx) {
     const {preemptedByViewer, initiator, endFn, clearOfflineViewersFn} = ctx;
@@ -1439,7 +1475,7 @@ class CameraCoordinator {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number|Record<string, *>} [opts={}] - P2P health options or legacy quietSince timestamp.
+   * @param {number|Record<string, unknown>} [opts={}] - P2P health options or legacy quietSince timestamp.
    * @returns {{ action: 'none'|'retry'|'timeout'|'expired', logMsg: string }}
    */
   evaluateP2pHealth(now, opts = {}) {
@@ -1569,11 +1605,11 @@ class CameraCoordinator {
   }
 
   /**
-   * @param {Record<string, *>} clip - Matched HomeBase clip descriptor.
+   * @param {import('./backfill-state').MatchedBackfillClip} clip - Matched HomeBase clip descriptor.
    * @param {number} now - Current epoch timestamp in milliseconds.
    */
   beginBackfillDownload(clip, now) {
-    this.backfill.prepareDownload(/** @type {*} */ (clip), now);
+    this.backfill.prepareDownload(clip, now);
     this.eventActive = false;
     this.session.setWakeMeta('backfill: ' + clip.reason, 'bridge-backfill');
     this.eventFiling.resetWindow();
@@ -1582,10 +1618,13 @@ class CameraCoordinator {
 
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @returns {Readonly<{ clip: Record<string, *>, sessionId: number, wakeLog: string }>}
+   * @returns {Readonly<{ clip: import('./backfill-state').MatchedBackfillClip, sessionId: number, wakeLog: string }>}
    */
   startNextBackfillDownload(now = Date.now()) {
-    const clip = /** @type {Record<string, *>} */ (this.backfill.getNextClip());
+    const clip = this.backfill.getNextClip();
+    if (!clip) {
+      throw new Error('no backfill clip queued for download');
+    }
     this.beginBackfillDownload(clip, now);
     const sessionId = this.session.getId();
     const wakeLog =
@@ -1759,6 +1798,9 @@ class CameraCoordinator {
       return false;
     }
     const deferred = this.wake.takeDeferred();
+    if (!deferred) {
+      return false;
+    }
     if (deferred.createEvent) {
       this.session.setMotionClearedAt(0);
     }
@@ -1769,15 +1811,31 @@ class CameraCoordinator {
   /**
    * Constructs all composed domain sub-models and their CameraCoordinator for a Camera instance.
    *
-   * @param {Record<string, *>} resolvedCfg - Normalized frozen CameraConfig.
+   * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Normalized frozen CameraConfig.
    * @param {{ frame: Uint8Array|null, lastSeen: string }} cachedSnapshot - Initial disk snapshot.
    * @param {{
-   *   camScope: *,
+   *   camScope: import('../../logger').LogScopeInput,
    *   explicitUseRtsp: boolean,
    *   doorbell: boolean,
    *   onRenderCards: () => void,
    * }} opts - Owning Camera scope, RTSP flag, and card-render callback.
-   * @returns {Record<string, *>}
+   * @returns {{
+   *   card: StatusCard,
+   *   telemetry: Telemetry,
+   *   radioGuard: IdleRadioGuard,
+   *   backfill: BackfillState,
+   *   hardwareTriggers: HardwareTriggerLedger,
+   *   sessionLifecycle: SessionLifecycle,
+   *   session: StreamSession,
+   *   frigateActivity: FrigateActivityTracker,
+   *   wake: WakeScheduler,
+   *   eventFiling: FrigateEventFiling,
+   *   offline: OfflineState,
+   *   frames: FramePipeline,
+   *   audioQueue: AudioQueue,
+   *   viewerSet: ViewerSet,
+   *   coordinator: CameraCoordinator,
+   * }}
    */
   static createCameraModels(resolvedCfg, cachedSnapshot, opts) {
     const caps = resolvedCfg.getCapabilities();
@@ -1868,7 +1926,7 @@ class CameraCoordinator {
 
   /**
    * @param {Uint8Array} baseCanvas - Source decoded video frame or prepared sleeping background.
-   * @returns {Readonly<{ out: Uint8Array, st: Record<string, *> }>}
+   * @returns {Readonly<{ out: Uint8Array, st: import('../telemetry-visuals').EvaluatedTelemetryVisualState }>}
    */
   prepareLiveCardOverlay(baseCanvas) {
     const isBackfill = this.session.isBackfillPlayback() || this.backfill.hasContinuation();
@@ -1922,7 +1980,7 @@ class CameraCoordinator {
   }
 
   /**
-   * @param {Array<Record<string, *>>} events - Frigate events array from /api/events.
+   * @param {ReadonlyArray<Record<string, unknown>>} events - Frigate events array from /api/events.
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {number} recentTailMs - Recent completion tail window in milliseconds.
    * @returns {boolean}
@@ -1999,7 +2057,7 @@ class CameraCoordinator {
   }
 
   /**
-   * @param {*} rawDuration - Optional explicit duration (seconds) from request body/query.
+   * @param {unknown} rawDuration - Optional explicit duration (seconds) from request body/query.
    * @param {number} [minSecs] - Minimum allowed wake duration in seconds.
    * @returns {number}
    */
@@ -2011,7 +2069,7 @@ class CameraCoordinator {
     });
   }
 
-  /** @returns {*} */
+  /** @returns {import('./stream-session').DecoderProcessLike|null} */
   detachDecoder() {
     const dec = this.session.detachDecoder();
     this.frames.resetActiveFrames();
@@ -2143,8 +2201,8 @@ class CameraCoordinator {
   /**
    * @param {ReturnType<WakeRequest['build']>} req - Frozen WakeRequest object.
    * @param {{
-   *   onMotion: (r: ReturnType<WakeRequest['build']>) => Record<string, *>,
-   *   onView: (r: ReturnType<WakeRequest['build']>) => Record<string, *>,
+   *   onMotion: (r: ReturnType<WakeRequest['build']>) => { shouldLog: boolean, isDebug: boolean, message: string },
+   *   onView: (r: ReturnType<WakeRequest['build']>) => { shouldLog: boolean, isDebug: boolean, message: string },
    * }} handlers - Motion and view dispatchers.
    * @returns {Readonly<{ accepted: boolean, shouldLog: boolean, isDebug: boolean, message: string }>}
    */

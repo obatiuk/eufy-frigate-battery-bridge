@@ -59,7 +59,7 @@ const {
   resolveConfigFilePath,
   resolveReadyMarkerPath,
 } = require('./env');
-const {validateConfig, loadConfigFile, loadConfig} = require('./validation');
+const {isConfigRootMapping, isCameraConfigEntry, validateConfig, loadConfigFile, loadConfig} = require('./validation');
 const {
   bindActiveConfigDefaults,
   getEventPriority,
@@ -215,6 +215,8 @@ module.exports = {
   TRIGGERS,
   CACHE_DIR,
   getEventPriority,
+  isConfigRootMapping,
+  isCameraConfigEntry,
   validateConfig,
   stripRtspUrlFragment,
   expandConfigEnvVars,

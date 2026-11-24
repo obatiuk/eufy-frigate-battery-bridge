@@ -64,12 +64,59 @@ const {
 } = require('./resolvers');
 
 /**
+ * @typedef {{
+ *   eufy_security_ws_url: string,
+ *   frigate_url: string,
+ *   go2rtc_url: string,
+ *   rtsp_publish_url: string,
+ *   ha_webhook_url: string,
+ *   http_port: number,
+ *   width: number,
+ *   height: number,
+ *   live_fps: number,
+ *   idle_fps: number,
+ *   audio: boolean,
+ *   preserve_aspect_ratio: boolean,
+ *   hwaccel_device: string,
+ *   activeHwaccel: string,
+ *   maxMs: number,
+ *   viewMaxMs: number,
+ *   lingerMs: number,
+ *   cooldownMs: number,
+ *   snapDelayMs: number,
+ *   view_has_priority: boolean,
+ *   use_rtsp: boolean,
+ *   backfill_enabled: boolean,
+ *   backfillDelayMs: number,
+ *   instant_event_snapshot: boolean,
+ *   earlySleepMs: number,
+ *   low_battery_threshold: number,
+ *   critical_battery_threshold: number,
+ *   lowBatHoldMs: number,
+ *   low_battery_wake_on_view: boolean,
+ *   track_stuck_spotlight: boolean,
+ *   power_mode: unknown,
+ *   streaming_quality: unknown,
+ *   telemetryPollMs: number,
+ *   startup_snapshot: unknown,
+ *   ring_label: string,
+ *   forward_face_names: boolean,
+ *   auto_frigate_mask: boolean,
+ *   card_show_on_live: boolean,
+ *   triggers: Set<string>,
+ *   event_priorities: Readonly<Record<string, unknown>>|null,
+ *   cache_dir: string,
+ *   cameras: ReadonlyArray<import('./camera-config').ResolvedCameraConfig>,
+ * } & Record<string, unknown>} BridgeConfig
+ */
+
+/**
  * Builds the clamped priority and boolean scalar properties passed into `new CameraConfig(...)`.
  *
- * @param {Record<string, *>} normalizedCam - Identity-normalized camera entry.
- * @param {Record<string, *>} baseCfg - Global bridge configuration defaults.
+ * @param {Record<string, unknown>} normalizedCam - Identity-normalized camera entry.
+ * @param {Record<string, unknown>} baseCfg - Global bridge configuration defaults.
  * @param {import('./camera-config').CameraCapabilities} capabilities - Stamped camera capabilities.
- * @returns {Record<string, *>}
+ * @returns {Record<string, unknown>}
  */
 function buildCameraScalarProps(normalizedCam, baseCfg, capabilities) {
   return {
@@ -92,20 +139,20 @@ function buildCameraScalarProps(normalizedCam, baseCfg, capabilities) {
  */
 class CameraConfigBuilder {
   /**
-   * @param {Record<string, *>} [rawCam={}] - Raw or pre-built camera configuration object.
-   * @param {Record<string, *>} [bridgeDefaults] - Optional global bridge configuration defaults.
+   * @param {CameraConfig|Record<string, unknown>} [rawCam={}] - Raw or pre-built camera configuration object.
+   * @param {Record<string, unknown>} [bridgeDefaults] - Optional global bridge configuration defaults.
    */
   constructor(rawCam = {}, bridgeDefaults = undefined) {
     const isAlreadyResolved = CameraConfig.isResolved(rawCam);
-    const safeRaw = rawCam && typeof rawCam === 'object' ? rawCam : {};
+    const safeRaw = rawCam && typeof rawCam === 'object' ? /** @type {Record<string, unknown>} */ (rawCam) : {};
     const defaults = getActiveConfigDefaults();
-    /** @type {Readonly<CameraConfig & Record<string, *>>|null} */
-    this._resolved = isAlreadyResolved ? /** @type {Readonly<CameraConfig & Record<string, *>>} */ (rawCam) : null;
-    /** @type {Record<string, *>} */
+    /** @type {import('./camera-config').ResolvedCameraConfig|null} */
+    this._resolved = isAlreadyResolved ? rawCam : null;
+    /** @type {Record<string, unknown>} */
     this._raw = isAlreadyResolved ? {} : {...safeRaw};
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     this._baseCfg = bridgeDefaults && typeof bridgeDefaults === 'object' ? bridgeDefaults : defaults.rawCfg;
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     this._normalizedCam = {};
     /** @type {string} */
     this._scope = 'bridge';
@@ -142,8 +189,8 @@ class CameraConfigBuilder {
   /**
    * Creates a staged per-camera configuration builder from a raw camera entry and global bridge defaults.
    *
-   * @param {Record<string, *>} [rawCam={}] - Raw or pre-built camera configuration object.
-   * @param {Record<string, *>} [bridgeDefaults] - Optional global bridge configuration defaults.
+   * @param {CameraConfig|Record<string, unknown>} [rawCam={}] - Raw or pre-built camera configuration object.
+   * @param {Record<string, unknown>} [bridgeDefaults] - Optional global bridge configuration defaults.
    * @returns {CameraConfigBuilder}
    */
   static fromRaw(rawCam = {}, bridgeDefaults = undefined) {
@@ -266,7 +313,8 @@ class CameraConfigBuilder {
     if (!this._hasTimers) {
       this.withTimers();
     }
-    this._hwRecordingConfig = resolveHardwareRecordingConfig(this._normalizedCam, this._timers, this._baseCfg);
+    const timers = /** @type {ReturnType<typeof resolveCameraTimers>} */ (this._timers);
+    this._hwRecordingConfig = resolveHardwareRecordingConfig(this._normalizedCam, timers, this._baseCfg);
     this._hasHwRecording = true;
     return this;
   }
@@ -300,7 +348,7 @@ class CameraConfigBuilder {
   /**
    * Finalizes all camera stages, stamps immutable `CameraCapabilities`, and freezes the `CameraConfig` value object.
    *
-   * @returns {Readonly<CameraConfig & Record<string, *>>}
+   * @returns {import('./camera-config').ResolvedCameraConfig}
    */
   build() {
     if (this._resolved) {
@@ -319,25 +367,27 @@ class CameraConfigBuilder {
     );
     const capabilities = resolveCameraCapabilities({
       rtspDirect: timers.rtspDirect,
-      serial: this._normalizedCam.serial,
+      serial: String(this._normalizedCam.serial || ''),
       useRtsp: timers.useRtsp,
       alwaysBackfill: timers.alwaysBackfill,
       backfillDownloads: timers.backfillDownloads,
       powerWorkingMode: hwRecordingConfig.powerWorkingMode,
     });
-    return Object.freeze(
-      new CameraConfig({
-        ...this._normalizedCam,
-        ...buildCameraScalarProps(this._normalizedCam, this._baseCfg, capabilities),
-        timers,
-        triggers: this._triggers,
-        hasExplicitTriggers: this._hasExplicitTriggers,
-        rawTriggers: this._rawTriggers,
-        cardConfig: this._cardConfig,
-        telemetryConfig: this._telemetryConfig,
-        hwRecordingConfig,
-        capabilities,
-      })
+    return /** @type {import('./camera-config').ResolvedCameraConfig} */ (
+      Object.freeze(
+        new CameraConfig({
+          ...this._normalizedCam,
+          ...buildCameraScalarProps(this._normalizedCam, this._baseCfg, capabilities),
+          timers,
+          triggers: this._triggers,
+          hasExplicitTriggers: this._hasExplicitTriggers,
+          rawTriggers: this._rawTriggers,
+          cardConfig: this._cardConfig,
+          telemetryConfig: this._telemetryConfig,
+          hwRecordingConfig,
+          capabilities,
+        })
+      )
     );
   }
 }
@@ -346,13 +396,13 @@ class CameraConfigBuilder {
  * Builds and freezes a normalized per-camera `CameraConfig` value object once by delegating
  * to `CameraConfigBuilder`. Returns pre-built frozen `CameraConfig` instances unchanged.
  *
- * @param {Record<string, *>} [camConfig={}] - Raw or pre-built camera configuration object.
- * @param {Record<string, *>} [baseCfg] - Global configuration object.
- * @returns {Readonly<CameraConfig & Record<string, *>>}
+ * @param {CameraConfig|Record<string, unknown>} [camConfig={}] - Raw or pre-built camera configuration object.
+ * @param {Record<string, unknown>} [baseCfg] - Global configuration object.
+ * @returns {import('./camera-config').ResolvedCameraConfig}
  */
 function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
   if (CameraConfig.isResolved(camConfig)) {
-    return /** @type {Readonly<CameraConfig & Record<string, *>>} */ (camConfig);
+    return camConfig;
   }
   return CameraConfigBuilder.fromRaw(camConfig, baseCfg)
     .withIdentity()
@@ -371,22 +421,22 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
  */
 class BridgeConfigBuilder {
   /**
-   * @param {Record<string, *>} rawCfg - Raw parsed YAML configuration object.
+   * @param {Record<string, unknown>} rawCfg - Raw parsed YAML configuration object.
    * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
    */
   constructor(rawCfg, env = process.env) {
     const cloned = {
       ...rawCfg,
       cameras: Array.isArray(rawCfg.cameras)
-        ? rawCfg.cameras.map((c) => (c && typeof c === 'object' ? {...c} : c))
+        ? rawCfg.cameras.map((/** @type {unknown} */ c) => (c && typeof c === 'object' ? {...c} : c))
         : [],
     };
     validateConfig(cloned);
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     this._raw = cloned;
     /** @type {Record<string, string|undefined>} */
     this._env = env;
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     this._built = {...cloned};
     this._hasEndpoints = false;
     this._hasVideoAndAudio = false;
@@ -406,7 +456,7 @@ class BridgeConfigBuilder {
     const allDirect =
       Array.isArray(this._raw.cameras) &&
       this._raw.cameras.length > 0 &&
-      this._raw.cameras.every((cam) => hasDirectRtspUrl(cam));
+      this._raw.cameras.every((/** @type {Record<string, unknown>} */ cam) => hasDirectRtspUrl(cam));
 
     this._built.eufy_security_ws_url = allDirect ? '' : endpoints.eufy_security_ws_url;
     this._built.frigate_url = endpoints.frigate_url;
@@ -505,11 +555,13 @@ class BridgeConfigBuilder {
    */
   withEventsAndOverlays() {
     const runtimeEnv = resolveRuntimeEnv(this._env);
-    this._built.ring_label = this._raw.ring_label || 'person';
+    this._built.ring_label = this._raw.ring_label ? String(this._raw.ring_label) : 'person';
     this._built.forward_face_names = this._raw.forward_face_names !== false;
     this._built.auto_frigate_mask = this._raw.auto_frigate_mask !== false;
     this._built.card_show_on_live = this._raw.card_show_on_live !== false;
-    this._built.triggers = buildTriggerSet(this._raw.trigger_events);
+    this._built.triggers = buildTriggerSet(
+      Array.isArray(this._raw.trigger_events) ? this._raw.trigger_events : undefined
+    );
     this._built.event_priorities =
       this._raw.event_priorities && typeof this._raw.event_priorities === 'object'
         ? Object.freeze({...this._raw.event_priorities})
@@ -531,7 +583,10 @@ class BridgeConfigBuilder {
     if (!this._hasEventsAndOverlays) {
       this.withEventsAndOverlays();
     }
-    this._built.cameras = Object.freeze(this._raw.cameras.map((cam) => resolveCameraConfig(cam, this._built)));
+    const rawCams = Array.isArray(this._raw.cameras) ? this._raw.cameras : [];
+    this._built.cameras = Object.freeze(
+      rawCams.map((/** @type {Record<string, unknown>} */ cam) => resolveCameraConfig(cam, this._built))
+    );
     this._hasCameras = true;
     return this;
   }
@@ -539,7 +594,7 @@ class BridgeConfigBuilder {
   /**
    * Finalizes all builder stages and returns a deeply frozen immutable configuration instance.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<BridgeConfig>}
    */
   build() {
     if (!this._hasEndpoints) this.withEndpoints();
@@ -549,7 +604,7 @@ class BridgeConfigBuilder {
     if (!this._hasCameras) this.withCameras();
     const runtimeEnv = resolveRuntimeEnv(this._env);
     warnIgnoredTopLevelOptions(this._raw, runtimeEnv.hwaccelMode, this._env);
-    return Object.freeze({...this._built});
+    return /** @type {Readonly<BridgeConfig>} */ (Object.freeze({...this._built}));
   }
 }
 

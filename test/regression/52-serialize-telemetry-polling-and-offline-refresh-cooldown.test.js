@@ -34,7 +34,7 @@ class TelemetryFakeWs extends EventEmitter {
     super();
     this.url = url;
     this.readyState = 1;
-    /** @type {Array<Record<string, *>>} */
+    /** @type {Array<Record<string, unknown>>} */
     this.sent = [];
     TelemetryFakeWs.lastInstance = this;
   }
@@ -61,14 +61,14 @@ class TelemetryFakeWs extends EventEmitter {
 }
 /** @type {TelemetryFakeWs|null} */
 TelemetryFakeWs.lastInstance = null;
-/** @type {((sock: TelemetryFakeWs, msg: Record<string, *>) => void)|null} */
+/** @type {((sock: TelemetryFakeWs, msg: Record<string, unknown>) => void)|null} */
 TelemetryFakeWs.onSend = null;
 
 /**
  * Completes the initial version + start_listening handshake on TelemetryFakeWs.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {(sock: TelemetryFakeWs, msg: Record<string, *>) => void} rpcHandler - Per-command handler after handshake.
+ * @param {(sock: TelemetryFakeWs, msg: Record<string, unknown>) => void} rpcHandler - Post-handshake RPC handler.
  * @returns {Promise<TelemetryFakeWs>}
  */
 async function setupTelemetryWs(cams, rpcHandler) {
@@ -258,6 +258,7 @@ describe('Regression 52: Serialized Telemetry Polling & 5-Minute Unforced Offlin
       offlineCam.pauseEncoderForOffline();
       assert.equal(offlineCam.isDeviceOffline(), true);
 
+      /** @param {boolean} force */
       const runPoll = async (force) => {
         const p = fetchAllCameraTelemetry(force);
         await flushAsync(3);

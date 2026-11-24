@@ -112,8 +112,14 @@ describe('Structured Alloy/Loki Logger & Root-Cause Error Diagnostics (src/logge
         'legacy duck-typed state key must not add a state tag: ' + JSON.stringify(legacy)
       );
     }
-    assert.equal(formatLogLine('info', {cameraName: 'porch'}, ['hello'], fixedDate), stamp + '[bridge] hello');
-    assert.equal(formatLogLine('info', {getName: () => 'porch'}, ['hello'], fixedDate), stamp + '[bridge] hello');
+    const wrongNameScope = /** @type {import('../src/logger').LogScopeInput} */ (
+      /** @type {unknown} */ ({cameraName: 'porch'})
+    );
+    const wrongGetterScope = /** @type {import('../src/logger').LogScopeInput} */ (
+      /** @type {unknown} */ ({getName: () => 'porch'})
+    );
+    assert.equal(formatLogLine('info', wrongNameScope, ['hello'], fixedDate), stamp + '[bridge] hello');
+    assert.equal(formatLogLine('info', wrongGetterScope, ['hello'], fixedDate), stamp + '[bridge] hello');
   });
 
   it('formats and parses filesystem-safe timestamps and formats human-friendly relative ages', () => {

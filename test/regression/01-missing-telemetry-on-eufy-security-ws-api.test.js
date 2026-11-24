@@ -28,18 +28,21 @@ describe('Regression 1. Missing Telemetry on `eufy-security-ws` API Schema 13-21
       const cam = new Camera({serial: 'T8161T0000010001', name: 'schema21_cam', mode: 'rtsp'});
       const cams = [cam];
       const bySerial = new Map([[cam.getSerial(), cam]]);
+      /** @type {string[]} */
       const sentCommands = [];
+      /** @type {Schema21Ws|null} */
       let wsInstance = null;
 
       class Schema21Ws {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           sentCommands.push(msg.command);
           if (cb) cb();
@@ -75,22 +78,32 @@ describe('Regression 1. Missing Telemetry on `eufy-security-ws` API Schema 13-21
         cams,
         bySerial,
         isShuttingDown: () => false,
-        WebSocket: function MockSchema21Ws() {
-          wsInstance = new Schema21Ws();
-          return wsInstance;
-        },
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function MockSchema21Ws() {
+              wsInstance = new Schema21Ws();
+              return wsInstance;
+            }
+          )
+        ),
       });
       connectWs();
       configureEufyClientHooks({isShuttingDown: () => true});
-      await wsInstance.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      const ws = /** @type {Schema21Ws|null} */ (wsInstance);
+      assert.ok(ws);
+      const onMessage = ws.handlers.get('message');
+      assert.ok(onMessage);
+      await onMessage(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
       await flushAsync();
 
       assert.equal(sentCommands.includes('device.get_properties'), true);
       const summary = cam.toStatusSummary();
+      assert.ok(summary.telemetry);
       assert.equal(summary.telemetry.battery_pct, 87);
       assert.equal(summary.telemetry.rssi_dbm, -64);
-      if (wsInstance.handlers.get('close')) {
-        wsInstance.handlers.get('close')();
+      const onClose = ws.handlers.get('close');
+      if (onClose) {
+        onClose();
       }
     }
   );

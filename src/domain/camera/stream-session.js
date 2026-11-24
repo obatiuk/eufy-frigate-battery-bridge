@@ -62,6 +62,36 @@ const STEADY_RTSP_FRAME = Object.freeze({isFirstVideo: false, isRewakeResume: fa
 const STEADY_P2P_PACKET = Object.freeze({isFirstVideo: false, elapsedSec: '0.0'});
 
 /**
+ * @typedef {{
+ *   writable?: boolean,
+ *   writableNeedDrain?: boolean,
+ *   write?: (chunk: Uint8Array) => unknown,
+ *   end?: () => unknown,
+ * } & object} DecoderWritablePipeLike
+ */
+/**
+ * @typedef {{
+ *   pid?: number,
+ *   exitCode?: number|null,
+ *   signalCode?: string|null,
+ *   stdin?: DecoderWritablePipeLike|null,
+ *   stdout?: {
+ *     readableEnded?: boolean,
+ *     closed?: boolean,
+ *     readableLength?: number,
+ *     pause?: () => unknown,
+ *     resume?: () => unknown,
+ *     once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ *     on?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ *   }|null,
+ *   stdio?: ReadonlyArray<
+ *     DecoderWritablePipeLike|import('node:stream').Readable|import('node:events').EventEmitter|null|undefined
+ *   >,
+ *   kill?: (signal?: NodeJS.Signals|number) => unknown,
+ * } & object} DecoderProcessLike
+ */
+
+/**
  * Immutable session-cancellation token captured before an async wake or RPC sequence so post-await
  * steps check `attempt.isCurrent()` without threading `(cam, mySession, stationSn)` triples.
  */
@@ -143,7 +173,7 @@ class StreamSession {
     /** @type {string} */
     this.mode = '';
     this.starting = false;
-    /** @type {Promise<*>|null} */
+    /** @type {Promise<unknown>|null} */
     this.startPromise = null;
     this.p2pReady = false;
     this.rtspRewaking = false;
@@ -173,7 +203,7 @@ class StreamSession {
 
     /** @type {string} */
     this.decoderState = DECODER_STATES.DETACHED;
-    /** @type {*} */
+    /** @type {DecoderProcessLike|null} */
     this.dec = null;
     this.decSpawnedAt = 0;
     this.videoWidth = 0;
@@ -429,8 +459,8 @@ class StreamSession {
   /**
    * Stores and returns the in-flight start_livestream Promise.
    *
-   * @param {Promise<*>} promise - In-flight start promise.
-   * @returns {Promise<*>}
+   * @param {Promise<unknown>} promise - In-flight start promise.
+   * @returns {Promise<unknown>}
    */
   setStartPromise(promise) {
     this.startPromise = promise;
@@ -1381,7 +1411,7 @@ class StreamSession {
   /**
    * Returns true if proc is the currently attached decoder process.
    *
-   * @param {*} proc - Candidate FFmpeg decoder process.
+   * @param {unknown} proc - Candidate FFmpeg decoder process.
    * @returns {boolean}
    */
   isDecoderProcess(proc) {
@@ -1391,7 +1421,7 @@ class StreamSession {
   /**
    * Returns true if dec is the active decoder for sessionId (and optional mode).
    *
-   * @param {*} dec - Spawned FFmpeg decoder process.
+   * @param {unknown} dec - Spawned FFmpeg decoder process.
    * @param {number} sessionId - Expected session identifier.
    * @param {string} [mode=''] - Optional expected stream mode.
    * @returns {boolean}
@@ -1471,7 +1501,7 @@ class StreamSession {
   /**
    * Attaches a spawned FFmpeg decoder process, transitions to HANDSHAKING, and drains queued packets.
    *
-   * @param {*} dec - Spawned FFmpeg ChildProcess.
+   * @param {DecoderProcessLike|null} dec - Spawned FFmpeg ChildProcess.
    * @param {number} [spawnedAt=0] - Spawn timestamp in milliseconds.
    * @param {boolean} [audioEnabled=AUDIO] - Whether audio pipe draining is enabled.
    */
@@ -1485,7 +1515,7 @@ class StreamSession {
   /**
    * Clears any RTSP retry timer, resets decoder pipes and format state, transitions to DETACHED, and returns dec.
    *
-   * @returns {*} Detached FFmpeg ChildProcess or null.
+   * @returns {DecoderProcessLike|null} Detached FFmpeg ChildProcess or null.
    */
   detachDecoder() {
     this.clearRtspRetryTimer();
@@ -1503,7 +1533,7 @@ class StreamSession {
   /**
    * Clears dec (and optionally decSpawnedAt) when it matches the exiting decoder process.
    *
-   * @param {*} dec - Exiting FFmpeg decoder process.
+   * @param {unknown} dec - Exiting FFmpeg decoder process.
    * @param {boolean} [clearSpawnedAt=false] - Whether to reset decSpawnedAt = 0.
    * @returns {boolean} True if matched and cleared.
    */
@@ -1521,16 +1551,17 @@ class StreamSession {
   /**
    * Returns true if an exiting backfill decoder still has unread stdout frames that must finish draining first.
    *
-   * @param {*} dec - Exiting FFmpeg decoder process.
+   * @param {unknown} dec - Exiting FFmpeg decoder process.
    * @returns {boolean}
    */
   shouldDeferDecoderDetachOnExit(dec) {
+    const proc = dec && typeof dec === 'object' ? /** @type {DecoderProcessLike} */ (dec) : null;
     const canListenStdoutClose = Boolean(
-      dec &&
-      dec.stdout &&
-      !dec.stdout.readableEnded &&
-      !dec.stdout.closed &&
-      (typeof dec.stdout.once === 'function' || typeof dec.stdout.on === 'function')
+      proc &&
+      proc.stdout &&
+      !proc.stdout.readableEnded &&
+      !proc.stdout.closed &&
+      (typeof proc.stdout.once === 'function' || typeof proc.stdout.on === 'function')
     );
     return Boolean(this.dec === dec && this.isBackfillPlayback() && canListenStdoutClose);
   }
@@ -1585,7 +1616,7 @@ class StreamSession {
    */
   enqueueOrWriteVideoPacket(packetBuf, audioEnabled = AUDIO) {
     const stdin = this.dec ? this.dec.stdin : null;
-    if (!stdin || !stdin.writable) {
+    if (!stdin || !stdin.writable || typeof stdin.write !== 'function') {
       return false;
     }
     if (this.decoderStdoutPaused || this.pendingVideoPackets.length > 0 || stdin.writableNeedDrain) {
@@ -1620,11 +1651,12 @@ class StreamSession {
       this._pushBoundedPacket(this.pendingAudioPackets, packetBuf, maxAudioPkts);
       return true;
     }
-    const audioStream =
+    const rawAudio =
       this.dec && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
         ? this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
         : null;
-    if (!audioStream || !audioStream.writable) {
+    const audioStream = rawAudio && 'writable' in rawAudio ? rawAudio : null;
+    if (!audioStream || !audioStream.writable || typeof audioStream.write !== 'function') {
       return false;
     }
     if (this.pendingAudioPackets.length > 0 || audioStream.writableNeedDrain) {
@@ -1650,21 +1682,35 @@ class StreamSession {
     }
     const stdin = this.dec.stdin;
     if (!this.decoderStdoutPaused || fromPipeDrain) {
-      while (this.pendingVideoPackets.length > 0 && stdin && stdin.writable && !stdin.writableNeedDrain) {
-        stdin.write(this.pendingVideoPackets.shift());
+      while (
+        this.pendingVideoPackets.length > 0 &&
+        stdin &&
+        stdin.writable &&
+        !stdin.writableNeedDrain &&
+        typeof stdin.write === 'function'
+      ) {
+        const nextVideo = this.pendingVideoPackets.shift();
+        if (nextVideo) {
+          stdin.write(nextVideo);
+        }
       }
     }
-    const audioStream =
+    const rawAudio =
       audioEnabled && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
         ? this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
         : null;
+    const audioStream = rawAudio && 'writable' in rawAudio ? rawAudio : null;
     while (
       this.pendingAudioPackets.length > 0 &&
       audioStream &&
       audioStream.writable &&
-      !audioStream.writableNeedDrain
+      !audioStream.writableNeedDrain &&
+      typeof audioStream.write === 'function'
     ) {
-      audioStream.write(this.pendingAudioPackets.shift());
+      const nextAudio = this.pendingAudioPackets.shift();
+      if (nextAudio) {
+        audioStream.write(nextAudio);
+      }
     }
     if (this.decoderInputEnded) {
       this._closeEndedDecoderPipes(stdin, audioStream);
@@ -1674,13 +1720,13 @@ class StreamSession {
   /**
    * Closes drained FFmpeg decoder input pipes after EOF has been signaled.
    *
-   * @param {*} stdin - Decoder video stdin pipe.
-   * @param {*} audioStream - Decoder audio pipe (stdio[3]).
+   * @param {DecoderWritablePipeLike|null|undefined} stdin - Decoder video stdin pipe.
+   * @param {DecoderWritablePipeLike|null|undefined} audioStream - Decoder audio pipe (stdio[3]).
    */
   _closeEndedDecoderPipes(stdin, audioStream) {
     if (this.pendingAudioPackets.length === 0) {
       try {
-        if (audioStream && audioStream.writable) {
+        if (audioStream && audioStream.writable && typeof audioStream.end === 'function') {
           audioStream.end();
         }
       } catch (err) {
@@ -1692,7 +1738,7 @@ class StreamSession {
         this.transitionDecoderTo(DECODER_STATES.FLUSHING_EOF, 'input pipe ended');
       }
       try {
-        if (stdin && stdin.writable) {
+        if (stdin && stdin.writable && typeof stdin.end === 'function') {
           stdin.end();
         }
       } catch (err) {
@@ -1807,7 +1853,7 @@ class StreamSession {
   /**
    * Returns the in-flight start_livestream Promise (or null if none).
    *
-   * @returns {Promise<*>|null}
+   * @returns {Promise<unknown>|null}
    */
   getStartPromise() {
     return this.startPromise;
@@ -2217,7 +2263,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isDecoderPipeDrained() {
-    const hasUnreadStdout = Boolean(this.dec && this.dec.stdout && this.dec.stdout.readableLength > 0);
+    const hasUnreadStdout = Boolean(this.dec && this.dec.stdout && (this.dec.stdout.readableLength || 0) > 0);
     return this.pendingVideoPackets.length === 0 && !this.decoderStdoutPaused && !hasUnreadStdout;
   }
 
@@ -2273,14 +2319,32 @@ class StreamSession {
    *   queuedLiveFrames: number,
    *   queuedDownloadFrames: number,
    * }} opts - Mode flags and frame queue counts.
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<{
+   *   id: number,
+   *   active_mode: string|null,
+   *   initiator: string|null,
+   *   reason: string|null,
+   *   got_video: boolean,
+   *   video_codec: string|null,
+   *   resolution: string|null,
+   *   uptime_secs: number|null,
+   *   hold_remaining_secs: number|null,
+   *   last_video_ago_secs: number|null,
+   *   decoder_running: boolean,
+   *   decoder_state: string,
+   *   restarts: number,
+   *   dropped_frames: number,
+   *   queued_live_frames: number,
+   *   queued_download_frames: number,
+   * }>}
    */
   toStatusSummary(now, opts) {
     const wantUntilMs = this.wantUntil();
     const hasFiniteHold =
       this.active && !opts.isRtspDirect && !opts.isBackfillPlayback && wantUntilMs > 0 && Number.isFinite(wantUntilMs);
     const hasDimensions = this.active && this.videoWidth > 0 && this.videoHeight > 0;
-    const roundTenths = (val) => Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
+    const roundTenths = (/** @type {number} */ val) =>
+      Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
     return Object.freeze({
       id: this.id,
       active_mode: this.active ? this.mode || null : null,

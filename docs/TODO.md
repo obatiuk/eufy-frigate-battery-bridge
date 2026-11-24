@@ -2,41 +2,51 @@
 
 ## Open
 
-Work order inside each section is suggested priority (standard backlog first, then `(post-v0.0.2)` and `(low)`). Follow
-strict TDD (`Red -> Green -> make check`) for every code item and never weaken a locked `AT-*` test. Cite functions and
-classes, not line numbers (they drift); find them with `grep`.
+Work order inside each section is suggested priority. Follow strict TDD (`Red -> Green -> make check`) for every code
+item and never weaken a locked `AT-*` test. Cite functions and classes, not line numbers (they drift); find them with
+`grep`.
 
-- [A. Reliability and runtime bugs](#a-reliability-and-runtime-bugs) - experimental stuck-spotlight detection
-- [B. Configuration and validation](#b-configuration-and-validation) - dedicated clamp bounds, unified `cfg` usage, and
-  strict full-repo type-checking
-- [C. Security, logging, and error handling](#c-security-logging-and-error-handling) - HTTP API authentication,
-  method/header checks, and exposure documentation
+- [A. Domain architecture and acceptance suite](#a-domain-architecture-and-acceptance-suite) - `AT-01..AT-19` boundary
+  modernization, encapsulated sub-model getters, and `Camera` / `CameraCoordinator` consolidation
+- [B. Security and HTTP API](#b-security-and-http-api) - optional Bearer token auth, `POST` `Content-Type` check, and
+  port exposure docs
+- [C. Configuration](#c-configuration) - dedicated default and clamp constants in `BridgeConfigBuilder`
 
-### A. Reliability and runtime bugs
+### A. Domain architecture and acceptance suite
 
-- [ ] Refine experimental stuck-spotlight detection (`track_stuck_spotlight`) (low)
-  - `canTurnOffStuckIdleLight()` and `IdleRadioGuard.hasStuckLightPastGrace()` (disabled by default) rely on a fixed
-    `130s` grace and cached `light` events. Handle missed `light=false` updates, manual toggles, and active schedules
-    before enabling by default.
+- [ ] Eliminate `Camera` pass-through boilerplate, legacy `WakeAdapters` overloads, and `CameraCoordinator` duplication
+  - After pushing/tagging the current baseline, execute in three independent TDD slices (with explicit approval before
+    editing locked `test/acceptance/AT-NN.test.js` suites while keeping `1:1` literal assertion parity with
+    `docs/acceptance/AT-NN.md`):
+  - **1. Modernize `AT-01..AT-19` boundaries & enable full `strict: true`:** Replace 4-to-8 positional calls and
+    white-box state mutators in `test/acceptance/AT-01..AT-19.test.js` with current options objects and public entry
+    points, delete the `19` legacy positional normalizers in `WakeAdapters` (`src/domain/camera/wake-scheduler.js`) and
+    `shouldWriteEncoderFrame` (`src/media/encoder.js`), prune the `55` `AT-*`-only wrappers from `Camera`, and remove
+    `"exclude": ["../test/acceptance/*.test.js"]` from `scripts/tsconfig.json`.
+  - **2. Expose encapsulated sub-model getters over 1-line `Camera` wrappers:** Expose typed sub-model getters on
+    `Camera` (`getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getSession()`, `getBackfill()`) while
+    keeping sub-model fields locked by `ENCAPSULATED_DOMAIN_MODELS` in `test/camera-coupling.test.js`, route
+    single-subsystem callers (`encoder.js`, `decoder.js`, `telemetry-sync.js`, `frigate-client.js`, `frigate-masks.js`,
+    `card-renderer.js`, `backfill-queue.js`) directly to those models, and delete `150-200` single-caller pass-throughs.
+  - **3. Consolidate `CameraCoordinator` back into `Camera`:** Once `src/domain/camera.js` sits well below `max-lines`,
+    fold `CameraCoordinator`'s mirrored sub-model references, scalar config copies, and bidirectional `cam <->
+coordinator` delegation (`src/domain/camera/camera-coordinator.js`) back into `Camera`.
 
-### B. Configuration and validation
+### B. Security and HTTP API
 
-- [ ] Enable `strict: true` and include `test/**/*.js` in `scripts/tsconfig.json`
-  - `scripts/tsconfig.json` checks `src/**/*.js` and `scripts/**/*.js` with `"strict": false`, and JSDoc `*`
-    annotations remain at dynamic JSON/YAML/RPC boundaries. Replace remaining `*` annotations with `unknown` plus
-    narrowing predicates, add `../test/**/*.js` to `include`, and turn on `"strict": true` in `make deadcode`.
-- [ ] Use dedicated clamp constants in `BridgeConfigBuilder` and unify `cfg` usage (low)
-  - `BridgeConfigBuilder.withTimersAndArbitration()` (`builder.js`) reuses unrelated clamp constants; exported
-    resolvers default `baseCfg` to `rawLoadedCfg` instead of `cfg`; and runtime modules mix `cfg.*` with derived
-    constants. Give each option dedicated bounds and use frozen `cfg` consistently.
+- [ ] Add optional `BRIDGE_HTTP_TOKEN` authentication and `POST` `Content-Type` validation
+  - `http-server.js` listens on `0.0.0.0` inside the container without authentication (while
+    `deploy/docker-compose.example.yml` binds `127.0.0.1:8080:8080` on the host), and `POST /api/wake` accepts non-JSON
+    `Content-Type` headers when a request body is present.
+  - Add optional `BRIDGE_HTTP_TOKEN` Bearer auth covering `/api/*` (keeping `/healthz` and `/health` unauthenticated for
+    container liveness probes), require `Content-Type: application/json` when `POST /api/wake` carries a body, and
+    document `BRIDGE_HTTP_TOKEN` and host loopback binding in `README.md`.
 
-### C. Security, logging, and error handling
+### C. Configuration
 
-- [ ] Harden the unauthenticated HTTP API and document its exposure
-  - `http-server.js` listens on `0.0.0.0` without auth. `GET /api/wake/...` has side effects (any page in a LAN
-    browser can trigger it with an `<img src>`, and repeated wakes drain batteries), `POST` accepts any content type,
-    there is no `Host` / `Origin` check against DNS rebinding, and `GET /api/config` exposes camera serials to
-    containers on the same network. The example Compose file already publishes the port on `127.0.0.1` only.
-  - Add optional `BRIDGE_HTTP_TOKEN` Bearer auth, make `GET /api/wake` opt-in (or `POST`-only), require
-    `Content-Type: application/json` for `POST`, reject unexpected `Host` values, and document the exposure and
-    recommended network setup in `README.md`.
+- [ ] Give global timer options dedicated default and max constants in `BridgeConfigBuilder` (low)
+  - `BridgeConfigBuilder.withTimersAndArbitration()` (`src/config/builder.js`) borrows unrelated constants that happen
+    to share values today (for example `DEFAULT_VIEW_MAX_SECS` and `MAX_HOLD_SECS` for `telemetry_poll_secs`,
+    `MAX_EVENT_SECS` for `view_cooldown_secs`, `MAX_RECORDING_CLIP_SECS` for `backfill_delay_secs`, and
+    `MAX_RETRIGGER_INTERVAL_SECS` for `snapshot_capture_delay_secs`), so changing one option's default or bound would
+    silently alter another.

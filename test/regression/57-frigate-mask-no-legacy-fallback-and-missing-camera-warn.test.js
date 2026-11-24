@@ -23,6 +23,19 @@ const {
 
 installDefaultFetchStub();
 
+/**
+ * Formats a logger scope argument into its camera or scope name for test assertions.
+ *
+ * @param {unknown} scope - Scope passed to log.warn.
+ * @returns {string}
+ */
+function formatWarnScope(scope) {
+  if (scope && typeof scope === 'object' && 'getName' in scope && typeof scope.getName === 'function') {
+    return String(scope.getName());
+  }
+  return String(scope);
+}
+
 describe('Regression 57: Make Frigate Mask Sync Safer & Warn Once per Missing Camera', () => {
   afterEach(() => {
     resetFrigateMaskSyncState();
@@ -49,31 +62,35 @@ describe('Regression 57: Make Frigate Mask Sync Safer & Warn Once per Missing Ca
       const origWarn = log.warn;
       const origFetch = global.fetch;
       log.warn = (scope, ...args) => {
-        warnings.push((typeof scope === 'object' && scope ? scope.getName() : String(scope)) + ': ' + args.join(' '));
+        warnings.push(formatWarnScope(scope) + ': ' + args.join(' '));
       };
 
       try {
-        global.fetch = /** @type {*} */ (
-          async (url) => {
-            calledUrls.push(String(url));
-            if (String(url).includes('?cameras.')) {
-              return {
+        /** @param {string | URL | Request} url */
+        const mockMaskFetch = async (url) => {
+          calledUrls.push(String(url));
+          if (String(url).includes('?cameras.')) {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
                 ok: true,
                 status: 200,
                 async text() {
                   return '';
                 },
-              };
-            }
-            return {
+              })
+            );
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
               ok: false,
               status: 422,
               async text() {
                 return '{"detail":"schema validation rejected mask"}';
               },
-            };
-          }
-        );
+            })
+          );
+        };
+        global.fetch = /** @type {typeof fetch} */ (mockMaskFetch);
 
         const res = await syncSingleFrigateMaskSection(
           cam,
@@ -116,15 +133,16 @@ describe('Regression 57: Make Frigate Mask Sync Safer & Warn Once per Missing Ca
       const origWarn = log.warn;
       const origFetch = global.fetch;
       log.warn = (scope, ...args) => {
-        warnings.push((typeof scope === 'object' && scope ? scope.getName() : String(scope)) + ': ' + args.join(' '));
+        warnings.push(formatWarnScope(scope) + ': ' + args.join(' '));
       };
 
       let includeCamera = false;
       try {
-        global.fetch = /** @type {*} */ (
-          async (url) => {
-            if (String(url).endsWith('/api/config')) {
-              return {
+        /** @param {string | URL | Request} url */
+        const mockMissingFetch = async (url) => {
+          if (String(url).endsWith('/api/config')) {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
                 ok: true,
                 status: 200,
                 async json() {
@@ -132,17 +150,20 @@ describe('Regression 57: Make Frigate Mask Sync Safer & Warn Once per Missing Ca
                     ? {cameras: {unmapped_bridge_cam: {motion: {mask: {}}, objects: {mask: {}}}}}
                     : {cameras: {different_frigate_cam: {motion: {mask: {}}, objects: {mask: {}}}}};
                 },
-              };
-            }
-            return {
+              })
+            );
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
               ok: true,
               status: 200,
               async text() {
                 return '';
               },
-            };
-          }
-        );
+            })
+          );
+        };
+        global.fetch = /** @type {typeof fetch} */ (mockMissingFetch);
 
         // 1. Missing camera warns once across repeated 60s mask sync passes
         await syncFrigateMotionMasks([cam], {

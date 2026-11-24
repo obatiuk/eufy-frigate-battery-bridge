@@ -33,33 +33,44 @@ describe('Regression 8. Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` 
         card_position: 'bottom-left',
       });
       const poly = maskCam.computeMaskPolygon();
+      /**
+       * @type {Array<{
+       *   config_data: {
+       *     cameras: {mask_indep_cam: {objects: {mask: Record<string, unknown>}, motion?: unknown}}
+       *   }
+       * }>}
+       */
       const putBodies = [];
       const origFetch = global.fetch;
       global.fetch = async (_url, opts = {}) => {
         if (opts.method === 'PUT') {
           putBodies.push(JSON.parse(String(opts.body)));
-          return {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return '';
+              },
+            })
+          );
+        }
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
             ok: true,
             status: 200,
-            async text() {
-              return '';
-            },
-          };
-        }
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return {
-              cameras: {
-                mask_indep_cam: {
-                  motion: {mask: {eufy_bridge_card: {coordinates: poly}}},
-                  objects: {},
+            async json() {
+              return {
+                cameras: {
+                  mask_indep_cam: {
+                    motion: {mask: {eufy_bridge_card: {coordinates: poly}}},
+                    objects: {},
+                  },
                 },
-              },
-            };
-          },
-        };
+              };
+            },
+          })
+        );
       };
       try {
         await syncFrigateMotionMasks([maskCam]);

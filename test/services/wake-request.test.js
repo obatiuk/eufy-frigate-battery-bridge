@@ -31,9 +31,9 @@ const BASE_URL = 'http://127.0.0.1:8080';
 /**
  * Parses wake params from a JSON body object and a query string.
  *
- * @param {Record<string, *>} body - Parsed JSON body.
+ * @param {Record<string, unknown>} body - Parsed JSON body.
  * @param {string} [query=''] - Query string without the question mark.
- * @returns {*}
+ * @returns {ReturnType<typeof parseWakeParams>}
  */
 function parse(body, query = '') {
   return parseWakeParams(body, new URL(BASE_URL + '/api/wake/all' + (query ? '?' + query : '')));
@@ -44,11 +44,11 @@ function parse(body, query = '') {
  *
  * @param {Array<string|Buffer>} chunks - Body chunks.
  * @param {boolean} [fail=false] - Emit an error instead of end.
- * @returns {Promise<*>}
+ * @returns {Promise<Awaited<ReturnType<typeof readJsonBody>>>}
  */
 function readBody(chunks, fail = false) {
   const req = new EventEmitter();
-  const pending = readJsonBody(req);
+  const pending = readJsonBody(/** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)));
   for (const chunk of chunks) {
     req.emit('data', chunk);
   }
@@ -60,10 +60,13 @@ function readBody(chunks, fail = false) {
  * Builds a fake camera that matches one slug.
  *
  * @param {string} name - Camera name and slug.
- * @returns {{name: string, matchesTargetToken: Function}}
+ * @returns {Camera}
  */
 function fakeCam(name) {
-  return {name, matchesTargetToken: (lower, slug) => slug === name};
+  /** @param {string} _lower @param {string} slug @returns {boolean} */
+  const matchesTargetToken = (_lower, slug) => slug === name;
+  const stub = {name, matchesTargetToken};
+  return /** @type {Camera} */ (/** @type {unknown} */ (stub));
 }
 
 describe('parseWakeParams', () => {
@@ -94,13 +97,21 @@ describe('parseWakeParams', () => {
     // Verify: rejects a create_event that is not a boolean or a true/false string.
     assert.deepEqual(parse({create_event: 'maybe'}), {ok: false, error: 'create_event must be a boolean'});
     assert.deepEqual(parse({create_event: 1}), {ok: false, error: 'create_event must be a boolean'});
-    assert.equal(parse({create_event: ' False '}).params.createEvent, false);
+    const parsedFalse = parse({create_event: ' False '});
+    assert.equal(parsedFalse.ok, true);
+    if (parsedFalse.ok) {
+      assert.equal(parsedFalse.params.createEvent, false);
+    }
   });
 
   it('rejects a reason that is not a string and falls back to the default for a blank one', () => {
     // Verify: rejects a reason that is not a string and falls back to the default for a blank one.
     assert.deepEqual(parse({reason: 5}), {ok: false, error: 'reason must be a string'});
-    assert.equal(parse({reason: '   '}).params.reason, 'external api wake');
+    const parsedBlank = parse({reason: '   '});
+    assert.equal(parsedBlank.ok, true);
+    if (parsedBlank.ok) {
+      assert.equal(parsedBlank.params.reason, 'external api wake');
+    }
   });
 });
 
@@ -145,22 +156,34 @@ describe('readJsonBody', () => {
   it('rejects invalid JSON and non-object JSON with 400', async () => {
     // Verify: rejects invalid JSON and non-object JSON with 400.
     const invalid = await readBody(['{nope']);
-    assert.equal(invalid.statusCode, 400);
-    assert.equal(invalid.errorCode, 'INVALID_REQUEST');
-    assert.equal(invalid.error, 'Invalid JSON request body');
+    assert.equal(invalid.ok, false);
+    if (!invalid.ok) {
+      assert.equal(invalid.statusCode, 400);
+      assert.equal(invalid.errorCode, 'INVALID_REQUEST');
+      assert.equal(invalid.error, 'Invalid JSON request body');
+    }
     const array = await readBody(['[1]']);
-    assert.equal(array.statusCode, 400);
-    assert.equal(array.error, 'JSON request body must be an object');
+    assert.equal(array.ok, false);
+    if (!array.ok) {
+      assert.equal(array.statusCode, 400);
+      assert.equal(array.error, 'JSON request body must be an object');
+    }
   });
 
   it('rejects a body over 16384 bytes with 413 and reports a read error with 400', async () => {
     // Verify: rejects a body over 16384 bytes with 413 and reports a read error with 400.
     const tooLarge = await readBody([Buffer.alloc(16385, 0x61)]);
-    assert.equal(tooLarge.statusCode, 413);
-    assert.equal(tooLarge.errorCode, 'PAYLOAD_TOO_LARGE');
+    assert.equal(tooLarge.ok, false);
+    if (!tooLarge.ok) {
+      assert.equal(tooLarge.statusCode, 413);
+      assert.equal(tooLarge.errorCode, 'PAYLOAD_TOO_LARGE');
+    }
     const failed = await readBody([], true);
-    assert.equal(failed.statusCode, 400);
-    assert.equal(failed.error, 'Failed to read request body');
+    assert.equal(failed.ok, false);
+    if (!failed.ok) {
+      assert.equal(failed.statusCode, 400);
+      assert.equal(failed.error, 'Failed to read request body');
+    }
   });
 
   it(
@@ -171,7 +194,9 @@ describe('readJsonBody', () => {
 
       const headerOversizedReq = Object.assign(new EventEmitter(), {headers: {'content-length': '20000'}});
       let headerSettled = false;
-      const headerPending = readJsonBody(/** @type {*} */ (headerOversizedReq)).then((res) => {
+      const headerPending = readJsonBody(
+        /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (headerOversizedReq))
+      ).then((res) => {
         headerSettled = true;
         return res;
       });
@@ -182,12 +207,16 @@ describe('readJsonBody', () => {
       assert.equal(headerSettled, true, 'Must resolve 413 upfront from Content-Length without waiting for end');
       const byHeader = await headerPending;
       assert.equal(byHeader.ok, false);
-      assert.equal(byHeader.statusCode, 413);
-      assert.equal(byHeader.errorCode, 'PAYLOAD_TOO_LARGE');
+      if (!byHeader.ok) {
+        assert.equal(byHeader.statusCode, 413);
+        assert.equal(byHeader.errorCode, 'PAYLOAD_TOO_LARGE');
+      }
 
       const streamOversizedReq = new EventEmitter();
       let streamSettled = false;
-      const streamPending = readJsonBody(/** @type {*} */ (streamOversizedReq)).then((res) => {
+      const streamPending = readJsonBody(
+        /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (streamOversizedReq))
+      ).then((res) => {
         streamSettled = true;
         return res;
       });
@@ -198,12 +227,16 @@ describe('readJsonBody', () => {
       }
       assert.equal(streamSettled, true, 'Must resolve 413 on oversized chunk without waiting for end');
       const byChunk = await streamPending;
-      assert.equal(byChunk.statusCode, 413);
-      assert.equal(byChunk.errorCode, 'PAYLOAD_TOO_LARGE');
+      if (!byChunk.ok) {
+        assert.equal(byChunk.statusCode, 413);
+        assert.equal(byChunk.errorCode, 'PAYLOAD_TOO_LARGE');
+      }
 
       const stalledReq = new EventEmitter();
       let timeoutSettled = false;
-      const stalledPending = readJsonBody(/** @type {*} */ (stalledReq)).then((res) => {
+      const stalledPending = readJsonBody(
+        /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (stalledReq))
+      ).then((res) => {
         timeoutSettled = true;
         return res;
       });
@@ -219,8 +252,10 @@ describe('readJsonBody', () => {
       assert.equal(timeoutSettled, true, 'Must resolve 408 after 5000ms body read timeout');
       const timedOut = await stalledPending;
       assert.equal(timedOut.ok, false);
-      assert.equal(timedOut.statusCode, 408);
-      assert.equal(timedOut.errorCode, 'REQUEST_TIMEOUT');
+      if (!timedOut.ok) {
+        assert.equal(timedOut.statusCode, 408);
+        assert.equal(timedOut.errorCode, 'REQUEST_TIMEOUT');
+      }
     }
   );
 });
@@ -261,18 +296,16 @@ describe('dispatchWakeTargets and result classification', () => {
 describe('http-server.js re-exports', () => {
   it('keeps exporting the target helpers that existing imports use, unchanged', () => {
     // Verify: locked tests import these names from http-server.js, so it must re-export the moved functions.
+    const wakeExports = /** @type {Record<string, unknown>} */ (wakeRequestModule);
+    const httpExports = /** @type {Record<string, unknown>} */ (httpServer);
     for (const name of [
       'normalizeLookupKey',
       'resolveTargetSelection',
       'resolveTargetCameras',
       'canServeWakeRequest',
     ]) {
-      assert.equal(typeof wakeRequestModule[name], 'function', name + ' must be exported by wake-request.js');
-      assert.equal(
-        httpServer[name],
-        wakeRequestModule[name],
-        name + ' must be re-exported unchanged by http-server.js'
-      );
+      assert.equal(typeof wakeExports[name], 'function', name + ' must be exported by wake-request.js');
+      assert.equal(httpExports[name], wakeExports[name], name + ' must be re-exported unchanged by http-server.js');
     }
   });
 });

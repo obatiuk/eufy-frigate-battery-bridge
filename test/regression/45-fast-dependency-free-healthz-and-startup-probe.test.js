@@ -220,7 +220,7 @@ describe('Regression 45. Fast Dependency-Free `/healthz` Liveness Response & Imm
       // Regression: /healthz must reply immediately with fixed-length {"ok":true} (Connection: close)
       // even before cameras finish initializing and must omit ws_connected regardless of WS state
       const {PassThrough} = require('node:stream');
-      /** @type {Camera[]} */
+      /** @type {import('../../src/domain/camera').Camera[]} */
       const bootstrapCams = [];
       let shuttingDown = false;
       const handler = createHttpRequestHandler(bootstrapCams, {
@@ -228,17 +228,18 @@ describe('Regression 45. Fast Dependency-Free `/healthz` Liveness Response & Imm
         isShuttingDown: () => shuttingDown,
       });
 
-      const sendProbe = async (method, url) => {
+      const sendProbe = async (/** @type {string} */ method, /** @type {string} */ url) => {
         const req = Object.assign(new PassThrough(), {method, url});
+        /** @type {Record<string, string>} */
         const headers = {};
         let status = 0;
         let body = '';
         const done = new Promise((resolve) => {
           const res = {
-            setHeader(k, v) {
+            setHeader(/** @type {string} */ k, /** @type {unknown} */ v) {
               headers[String(k).toLowerCase()] = String(v);
             },
-            writeHead(code, hdrs = {}) {
+            writeHead(/** @type {number} */ code, /** @type {Record<string, unknown>} */ hdrs = {}) {
               status = code;
               for (const [k, v] of Object.entries(hdrs)) {
                 headers[String(k).toLowerCase()] = String(v);
@@ -246,10 +247,13 @@ describe('Regression 45. Fast Dependency-Free `/healthz` Liveness Response & Imm
             },
             end(chunk = '') {
               body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
-              resolve();
+              resolve(undefined);
             },
           };
-          void handler(req, res);
+          void handler(
+            /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+            /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+          );
         });
         req.end();
         await done;

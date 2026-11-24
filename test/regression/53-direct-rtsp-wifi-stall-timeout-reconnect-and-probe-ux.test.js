@@ -55,17 +55,27 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
         mode: 'rtsp',
         rtsp_url: 'rtsp://viewer:secret@192.0.2.52:554/live0',
       });
+      /** @type {string[][]} */
       const spawnedArgs = [];
+      /**
+       * @param {string} _bin - Executable name.
+       * @param {readonly string[]} args - CLI arguments.
+       * @returns {import('node:child_process').ChildProcess}
+       */
+      const fakeSpawn = (_bin, args) => {
+        spawnedArgs.push([...args]);
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const proc = Object.assign(new EventEmitter(), {
+          stdout,
+          stderr,
+          stdio: [null, stdout, stderr, null, new PassThrough()],
+          kill: () => true,
+        });
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      };
       configureDecoderHooks({
-        spawn: (_bin, args) => {
-          spawnedArgs.push([...args]);
-          const proc = new EventEmitter();
-          proc.stdout = new PassThrough();
-          proc.stderr = new PassThrough();
-          proc.stdio = [null, proc.stdout, proc.stderr, null, new PassThrough()];
-          proc.kill = () => true;
-          return proc;
-        },
+        spawn: /** @type {typeof import('node:child_process').spawn} */ (fakeSpawn),
       });
 
       try {
@@ -156,7 +166,9 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
         const spawnsBeforeViewer = spawnedArgs.length;
         assert.equal(probeViewCam.isPassiveRtspDirectProbe(), true);
 
+        /** @type {string[]} */
         const capturedLogs = [];
+        /** @type {string[]} */
         const triggeredNames = [];
         const origFetch = global.fetch;
         const origWrite = process.stdout.write;
@@ -166,17 +178,21 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
           return true;
         };
         try {
-          global.fetch = async () => ({
-            ok: true,
-            status: 200,
-            async json() {
-              return {
-                crib_camera: {
-                  consumers: [{id: 'viewer-probe-1', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+          const mockProbeFetch = async () =>
+            /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return {
+                    crib_camera: {
+                      consumers: [{id: 'viewer-probe-1', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+                    },
+                  };
                 },
-              };
-            },
-          });
+              })
+            );
+          global.fetch = /** @type {typeof fetch} */ (mockProbeFetch);
           await pollViewers([probeViewCam], {
             isShuttingDown: () => false,
             fetchAllCameraTelemetry: async () => {},
@@ -219,18 +235,23 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
           title: 'Storage Camera',
           mode: 'rtsp',
         });
+        /** @type {string[]} */
         const postedUrls = [];
         const origFetchSig = global.fetch;
-        global.fetch = async (url) => {
+        /** @param {string | URL | Request} url */
+        const mockSigFetch = async (url) => {
           postedUrls.push(String(url));
-          return {
-            ok: true,
-            status: 200,
-            async json() {
-              return {success: true, event_id: 'evt-sigusr2-53'};
-            },
-          };
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {success: true, event_id: 'evt-sigusr2-53'};
+              },
+            })
+          );
         };
+        global.fetch = /** @type {typeof fetch} */ (mockSigFetch);
         try {
           assert.doesNotThrow(() => handleSigUsr2SyntheticEventTest([]));
           assert.doesNotThrow(() => handleSigUsr2SyntheticEventTest([kidsCam]));

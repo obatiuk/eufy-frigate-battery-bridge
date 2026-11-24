@@ -67,6 +67,28 @@ const WAKE_PATH_PREFIX = '/api/wake/';
 const CONFIG_PATH = '/api/config';
 const STATUS_PATH = '/api/status';
 
+/**
+ * @typedef {{
+ *   urlObj: URL,
+ *   cams: Camera[],
+ *   wakeCameraExternal: (
+ *     cam: Camera,
+ *     req: { durationMs: number, reason: string, createEvent: boolean, delayMs?: number }
+ *   ) => Record<string, unknown>,
+ *   isShuttingDown?: () => boolean,
+ * }} HttpRouteContext
+ */
+/**
+ * @typedef {{
+ *   wakeCameraExternal: (
+ *     cam: Camera,
+ *     req: { durationMs: number, reason: string, createEvent: boolean, delayMs?: number }
+ *   ) => Record<string, unknown>,
+ *   isShuttingDown?: () => boolean,
+ * }} HttpServerHooks
+ */
+
+/** @type {http.Server|null} */
 let httpServer = null;
 
 /**
@@ -120,7 +142,7 @@ function isWakePathname(pathname) {
  *
  * @param {http.IncomingMessage} req - Incoming HTTP request.
  * @param {http.ServerResponse} res - Outgoing HTTP response.
- * @param {Function|undefined} isShuttingDown - Callback returning true while the bridge is shutting down.
+ * @param {(() => boolean)|undefined} isShuttingDown - Callback returning true while the bridge is shutting down.
  */
 function writeHealthResponse(req, res, isShuttingDown) {
   const shuttingDown = Boolean(isShuttingDown && isShuttingDown());
@@ -159,6 +181,18 @@ function enforceRouteMethod(req, res, route) {
   return false;
 }
 
+/**
+ * @typedef {Readonly<{
+ *   id: string,
+ *   match: (pathname: string) => boolean,
+ *   methods: ReadonlySet<string>,
+ *   allowHeader: string,
+ *   methodHint: string,
+ *   handle: (req: http.IncomingMessage, res: http.ServerResponse, ctx: HttpRouteContext) => Promise<void>|void
+ * }>} HttpRouteSpec
+ */
+
+/** @type {HttpRouteSpec} */
 const HEALTH_ROUTE_SPEC = Object.freeze({
   id: 'health',
   match: isHealthPathname,
@@ -174,24 +208,21 @@ const HEALTH_ROUTE_SPEC = Object.freeze({
  * Frozen declarative route table governing path matching, allowed HTTP methods, `Allow` headers,
  * and route handlers across all endpoints.
  *
- * @type {ReadonlyArray<Readonly<{
- *   id: string,
- *   match: (pathname: string) => boolean,
- *   methods: ReadonlySet<string>,
- *   allowHeader: string,
- *   methodHint: string,
- *   handle: (req: http.IncomingMessage, res: http.ServerResponse, ctx: Record<string, *>) => Promise<void>|void
- * }>>}
+ * @type {ReadonlyArray<HttpRouteSpec>}
  */
 const HTTP_ROUTE_SPECS = Object.freeze([
   HEALTH_ROUTE_SPEC,
   Object.freeze({
     id: 'config',
-    match: (pathname) => pathname === CONFIG_PATH,
+    match: (/** @type {string} */ pathname) => pathname === CONFIG_PATH,
     methods: READONLY_METHODS,
     allowHeader: ALLOWED_READONLY_METHODS_HEADER,
     methodHint: 'GET or HEAD /api/config',
-    handle: (req, res, ctx) => {
+    handle: (
+      /** @type {http.IncomingMessage} */ req,
+      /** @type {http.ServerResponse} */ res,
+      /** @type {HttpRouteContext} */ ctx
+    ) => {
       if (req.method === HTTP_METHODS.HEAD) {
         sendJsonHead(res, HTTP_STATUS_OK);
       } else {
@@ -201,11 +232,15 @@ const HTTP_ROUTE_SPECS = Object.freeze([
   }),
   Object.freeze({
     id: 'status',
-    match: (pathname) => pathname === STATUS_PATH,
+    match: (/** @type {string} */ pathname) => pathname === STATUS_PATH,
     methods: READONLY_METHODS,
     allowHeader: ALLOWED_READONLY_METHODS_HEADER,
     methodHint: 'GET or HEAD /api/status',
-    handle: (req, res, ctx) => {
+    handle: (
+      /** @type {http.IncomingMessage} */ req,
+      /** @type {http.ServerResponse} */ res,
+      /** @type {HttpRouteContext} */ ctx
+    ) => {
       const shuttingDown = Boolean(ctx.isShuttingDown && ctx.isShuttingDown());
       const statusCode = shuttingDown ? HTTP_STATUS_SERVICE_UNAVAILABLE : HTTP_STATUS_OK;
       if (req.method === HTTP_METHODS.HEAD) {
@@ -221,7 +256,11 @@ const HTTP_ROUTE_SPECS = Object.freeze([
     methods: WAKE_METHODS,
     allowHeader: ALLOWED_WAKE_METHODS_HEADER,
     methodHint: 'POST or GET /api/wake/:cameras',
-    handle: (req, res, ctx) => handleWakeHttpRequest(req, res, ctx),
+    handle: (
+      /** @type {http.IncomingMessage} */ req,
+      /** @type {http.ServerResponse} */ res,
+      /** @type {HttpRouteContext} */ ctx
+    ) => handleWakeHttpRequest(req, res, ctx),
   }),
 ]);
 
@@ -229,11 +268,16 @@ const HTTP_ROUTE_SPECS = Object.freeze([
  * Creates the HTTP request listener handling /healthz, /api/config, /api/status, and /api/wake/:cameras.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {Record<string, Function>} hooks - Callbacks into stream-orchestrator and shutdown state.
+ * @param {HttpServerHooks} hooks - Callbacks into stream-orchestrator and shutdown state.
  * @returns {(req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>|void}
  */
 function createHttpRequestHandler(cams, hooks) {
   const {wakeCameraExternal, isShuttingDown} = hooks;
+  /**
+   * @param {http.IncomingMessage} req - Incoming HTTP request.
+   * @param {http.ServerResponse} res - Outgoing HTTP response.
+   * @returns {Promise<void>}
+   */
   const handleAsyncRequest = async (req, res) => {
     try {
       let urlObj;
@@ -285,7 +329,7 @@ function createHttpRequestHandler(cams, hooks) {
  * Starts the HTTP server for /api/wake/:cameras, /api/config, /api/status, and /healthz if HTTP_PORT > 0.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {Record<string, Function>} hooks - Callbacks into stream-orchestrator.
+ * @param {HttpServerHooks} hooks - Callbacks into stream-orchestrator.
  */
 function startHttpServer(cams, hooks) {
   if (!HTTP_PORT || HTTP_PORT <= 0 || httpServer) {

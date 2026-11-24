@@ -25,6 +25,7 @@ afterEach(() => {
  * @returns {{ filing: FrigateEventFiling, changes: string[] }}
  */
 function createRecordingFiling() {
+  /** @type {string[]} */
   const changes = [];
   const filing = new FrigateEventFiling((prev, next, reason) => {
     changes.push(prev + '->' + next + (reason ? ' (' + reason + ')' : ''));
@@ -52,7 +53,9 @@ describe('FrigateEventFiling (src/domain/camera/frigate-event-filing.js)', () =>
   it('only follows permitted lifecycle transitions and reports real changes and refusals', () => {
     // Verify: idle may only move to queued, refused transitions invoke onRefused, and onTransition fires once per
     // real change with the reason.
+    /** @type {string[]} */
     const changes = [];
+    /** @type {string[]} */
     const refused = [];
     const filing = new FrigateEventFiling(
       (prev, next, reason) => {

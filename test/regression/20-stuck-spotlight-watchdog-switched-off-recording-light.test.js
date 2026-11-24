@@ -82,7 +82,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     // 3. Backfill download/query filters, station resolution, and comparators
     p2pCam.endSession(t0 + 16000, false, false, 'p2p');
     p2pCam.queueEventBackfill(t0, 'person detected', 'Alice', 'person detected (Alice)', 200, false);
-    assert.equal(p2pCam.getBackfillPriority(), p2pCam.toConfigSummary().priority + 200);
+    assert.equal(p2pCam.getBackfillPriority(), Number(p2pCam.toConfigSummary().priority) + 200);
     assert.equal(Camera.compareBackfillPriority(rtspCam, p2pCam) > 0, true);
     assert.equal(Camera.compareRtspFirst(rtspCam, p2pCam) < 0, true);
     assert.equal(p2pCam.resolveHomeBaseStationSerial(allCams), 'T8030P0000000000');
@@ -298,7 +298,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
       station_serial: 'T8030P0000000000',
     });
     defaultUntrackedCam.updateDiscoveredRtspConfig('T8030P0000000000', 'rtsp://192.168.1.50/live4');
-    assert.equal(defaultUntrackedCam.hasStuckSpotlightTracking(), false);
+    assert.equal(defaultUntrackedCam.toConfigSummary().track_stuck_spotlight, false);
     defaultUntrackedCam.applyTelemetryProperties({light: true, battery: 80, wifiRssi: -72}, false, t0);
     defaultUntrackedCam.setSleptAt(t0 + 1000);
     assert.equal(defaultUntrackedCam.shouldTurnOffStuckIdleLight(t0 + 200000), false);
@@ -316,7 +316,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
       track_stuck_spotlight: true,
       station_serial: 'T8030P0000000000',
     });
-    assert.equal(freshStartupCam.hasStuckSpotlightTracking(), true);
+    assert.equal(freshStartupCam.toConfigSummary().track_stuck_spotlight, true);
     for (let i = 0; i < 5; i++) {
       assert.equal(
         freshStartupCam.recordIdleRssiChange(t0 + i * 2000),
@@ -327,7 +327,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
 
     // If spotlight turns on and gets stuck while idle, recordIdleRssiChange and shouldTurnOffStuckIdleLight detect it
     freshStartupCam.applyTelemetryProperties({light: true, battery: 80, wifiRssi: -72}, false);
-    assert.equal(freshStartupCam.toStatusSummary().telemetry.light_on, true);
+    assert.equal(freshStartupCam.toStatusSummary().telemetry?.light_on, true);
     assert.equal(freshStartupCam.recordIdleRssiChange(t0 + 20000), false);
     assert.equal(freshStartupCam.recordIdleRssiChange(t0 + 22000), false);
     assert.equal(freshStartupCam.recordIdleRssiChange(t0 + 24000), false);
@@ -342,7 +342,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
       'Grace must outlast a hardware clip'
     );
     assert.equal(freshStartupCam.shouldTurnOffStuckIdleLight(Date.now() + 200000), true);
-    assert.equal(freshStartupCam.toStatusSummary().telemetry.light_on, false);
+    assert.equal(freshStartupCam.toStatusSummary().telemetry?.light_on, false);
 
     // Regression: recordIdleRssiChange must not treat a freshly lit spotlight (<=130s) or pending BackfillJob as stuck
     const freshLightRtspCam = new Camera({
@@ -431,7 +431,9 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
       cipherId: 0,
       clipMs: t0 + 10000,
     });
-    p2pCam.beginBackfillDownload(p2pCam.getBackfillClip(), false, t0);
+    const matchedSplitClip = p2pCam.getBackfillClip();
+    assert.ok(matchedSplitClip);
+    p2pCam.beginBackfillDownload(matchedSplitClip, false, t0);
     p2pCam.recordDecodedFrame(Buffer.alloc(1382400, 0x44), Buffer.alloc(1382400, 0x44), t0 + 500);
     p2pCam.setLastVideoAt(t0 + 5000);
     p2pCam.markDownloadFinished(t0 + 5000);
@@ -448,7 +450,7 @@ describe('Regression 20. Stuck Spotlight Watchdog Switched Off a Light That a Re
     const tNewTrigger = t0 + 5200;
     p2pCam.queueEventBackfill(tNewTrigger, 'person detected', '', 'person detected', 200, true);
     p2pCam.recordMotionCleared(tNewTrigger + 9000, 5000, 10000, 'person detected');
-    assert.equal(p2pCam.getPendingBackfillJob().recordingActive, false);
+    assert.equal(p2pCam.getPendingBackfillJob()?.recordingActive, false);
     assert.equal(p2pCam.isBackfillRecordingCleared(), true);
     assert.equal(
       p2pCam.canQueryBackfillNow([p2pCam], tNewTrigger + 13500, 8000, 12000, 5000),

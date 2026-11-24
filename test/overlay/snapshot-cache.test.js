@@ -110,17 +110,29 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     fs.writeFileSync(olderFile, Buffer.from('older-jpeg'));
     fs.writeFileSync(newerFile, Buffer.from('newer-jpeg'));
 
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
     let spawnSyncCalls = 0;
     t.mock.method(childProcess, 'spawnSync', () => {
       spawnSyncCalls += 1;
       throw new Error('spawnSync must not be used for snapshot cache FFmpeg calls');
     });
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
-      const proc = createFakeFfmpegProcess();
-      spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+    t.mock.method(
+      childProcess,
+      'spawn',
+      (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+        const proc = createFakeFfmpegProcess();
+        spawned.push({cmd, args, opts, proc});
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      }
+    );
     try {
       const pending = loadCachedFrame(camCfg);
       assert.ok(pending instanceof Promise, 'loadCachedFrame must be asynchronous');
@@ -129,7 +141,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
       assert.equal(spawned[0].cmd, 'ffmpeg');
       assert.ok(spawned[0].args.includes(newerFile), 'newest timestamped snapshot must be decoded first');
       assert.equal(spawned[0].opts.killSignal, 'SIGKILL');
-      assert.ok(spawned[0].opts.timeout > 0, 'a hung FFmpeg decode must be killed after a timeout');
+      assert.ok(Number(spawned[0].opts.timeout) > 0, 'a hung FFmpeg decode must be killed after a timeout');
 
       let loopTicked = false;
       setImmediate(() => {
@@ -141,6 +153,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
       spawned[0].proc.stdout.emit('data', Buffer.alloc(FRAME - 10, 0x44));
       finishFakeFfmpegProcess(spawned[0].proc, {status: 0, stdout: Buffer.alloc(10, 0x44)});
       const loaded = await pending;
+      assert.ok(loaded.frame);
       assert.equal(loaded.frame.length, FRAME);
       assert.equal(loaded.lastSeen, '18:16');
       assert.equal(loaded.fileName, 'snap_async_cam_T8161T0000009992_snapshot_2026-11-19_18-16-04.jpg');
@@ -158,10 +171,15 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
 
       const constructedCam = new Camera(camCfg, loaded);
       const missingCam = new Camera({serial: 'T8161T0000009999', name: 'empty_cam'}, {frame: null, lastSeen: ''});
+      /** @type {string[]} */
       const infoLines = [];
       const origInfo = log.info;
       log.info = (scope, ...args) => {
-        const resolved = scope && typeof scope.getLogScope === 'function' ? scope.getLogScope() : {name: String(scope)};
+        const scopeObj = /** @type {{getLogScope?: () => {name: string, state?: string}}|string} */ (scope);
+        const resolved =
+          typeof scopeObj === 'object' && scopeObj && typeof scopeObj.getLogScope === 'function'
+            ? scopeObj.getLogScope()
+            : {name: String(scope)};
         infoLines.push('[' + resolved.name + '] [' + (resolved.state || '').toUpperCase() + '] ' + args.join(' '));
       };
       try {
@@ -192,23 +210,37 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     const finalFile = getCacheFilePath(cam);
     assert.notEqual(finalFile, prevFile);
 
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
     t.mock.method(childProcess, 'spawnSync', () => {
       throw new Error('spawnSync must not be used for snapshot cache FFmpeg calls');
     });
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
-      const proc = createFakeFfmpegProcess();
-      spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+    t.mock.method(
+      childProcess,
+      'spawn',
+      (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+        const proc = createFakeFfmpegProcess();
+        spawned.push({cmd, args, opts, proc});
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      }
+    );
     try {
       const saving = saveCachedFrame(cam);
       assert.ok(saving instanceof Promise, 'saveCachedFrame must be asynchronous');
-      cam.getLastFrameBuffer().fill(0x77);
+      const lastSnapBuf = cam.getLastFrameBuffer();
+      assert.ok(lastSnapBuf);
+      lastSnapBuf.fill(0x77);
       await waitUntil(() => spawned.length > 0);
       assert.equal(spawned.length, 1);
       assert.equal(spawned[0].opts.killSignal, 'SIGKILL');
-      assert.ok(spawned[0].opts.timeout > 0, 'a hung FFmpeg encode must be killed after a timeout');
+      assert.ok(Number(spawned[0].opts.timeout) > 0, 'a hung FFmpeg encode must be killed after a timeout');
 
       const tempFile = spawned[0].args[spawned[0].args.length - 1];
       assert.notEqual(tempFile, finalFile, 'FFmpeg must write to a temp file, never straight to the snapshot');
@@ -242,12 +274,24 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), t1, '10:00');
     const file1 = getCacheFilePath(cam, t1);
     const file2 = getCacheFilePath(cam, t2);
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
-      const proc = createFakeFfmpegProcess();
-      spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+    t.mock.method(
+      childProcess,
+      'spawn',
+      (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+        const proc = createFakeFfmpegProcess();
+        spawned.push({cmd, args, opts, proc});
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      }
+    );
     try {
       const first = saveCachedFrame(cam);
       cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x44), Buffer.alloc(FRAME, 0x44), t2, '10:00');
@@ -274,12 +318,24 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     const cam = new Camera({serial: 'T8161T0000009996', name: 'snap_drain_cam'});
     cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x55), Buffer.alloc(FRAME, 0x55), 25000, '10:05');
     const finalFile = getCacheFilePath(cam);
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
-      const proc = createFakeFfmpegProcess();
-      spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+    t.mock.method(
+      childProcess,
+      'spawn',
+      (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+        const proc = createFakeFfmpegProcess();
+        spawned.push({cmd, args, opts, proc});
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      }
+    );
     try {
       void saveCachedFrame(cam);
       await waitUntil(() => spawned.length > 0);

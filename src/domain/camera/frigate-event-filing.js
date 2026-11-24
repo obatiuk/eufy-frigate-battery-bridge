@@ -285,7 +285,7 @@ class FrigateEventFiling {
   /**
    * Records the Frigate event ID created by the last successful filing.
    *
-   * @param {*} eventId - Created Frigate event ID.
+   * @param {unknown} eventId - Created Frigate event ID.
    */
   recordCreatedId(eventId) {
     this.lastCreatedId = String(eventId || '');
@@ -395,7 +395,13 @@ class FrigateEventFiling {
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {boolean|null} maskSynced - Synced Frigate mask status (or null when auto_frigate_mask is off).
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<{
+   *   state: string,
+   *   label: string|null,
+   *   remaining_secs: number|null,
+   *   last_event_id: string|null,
+   *   mask_synced: boolean|null,
+   * }>}
    */
   toStatusSummary(now, maskSynced) {
     const hasRemaining = this.until > now && Number.isFinite(this.until);
@@ -413,11 +419,11 @@ class FrigateEventFiling {
    *
    * @param {string} cameraName - Internal camera stream name.
    * @param {string} displayTitle - Human-readable camera display title.
-   * @param {Record<string, *>} [extra={}] - Additional webhook fields (event_id, review_id, no_video).
-   * @returns {Record<string, *>}
+   * @param {Record<string, unknown>} [extra={}] - Additional webhook fields (event_id, review_id, no_video).
+   * @returns {Record<string, unknown>}
    */
   toHaWebhookPayload(cameraName, displayTitle, extra = {}) {
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     const payload = {
       camera: cameraName,
       title: displayTitle,

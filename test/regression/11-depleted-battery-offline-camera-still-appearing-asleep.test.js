@@ -153,9 +153,10 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
       );
 
       // 5. Encoder pause/resume lifecycle for Frigate "device offline" display
+      /** @type {Array<string|number|undefined>} */
       const signals = [];
       doorbell.attachEncoder({
-        kill(sig) {
+        kill(/** @type {string|number|undefined} */ sig) {
           signals.push(sig);
         },
       });

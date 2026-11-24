@@ -63,27 +63,30 @@ async function readHttpErrorSnippet(res) {
 /**
  * Tracks upstream service connectivity with edge-triggered outage (WARN -> DEBUG) and recovery (INFO)
  * callbacks plus automatic camera service-health flag propagation.
+ *
+ * @template [TOutageDetail=unknown]
+ * @template [TRecoveryDetail=unknown]
  */
 class UpstreamHealthTracker {
   /**
    * @param {{
    *   flagKey?: 'wsConnected'|'frigateConnected'|'go2rtcConnected'|'',
-   *   onFirstOutage?: (detail: *) => void,
-   *   onRepeatOutage?: (detail: *) => void,
-   *   onRecovered?: (cams: Camera[], detail: *) => void,
-   *   onInitialHealthy?: (cams: Camera[], detail: *) => void,
+   *   onFirstOutage?: (detail: TOutageDetail) => void,
+   *   onRepeatOutage?: (detail: TOutageDetail) => void,
+   *   onRecovered?: (cams: Camera[], detail: TRecoveryDetail) => void,
+   *   onInitialHealthy?: (cams: Camera[], detail: TRecoveryDetail) => void,
    * }} [opts={}] - Service health flag key and edge-transition callbacks.
    */
   constructor(opts = {}) {
     /** @type {'wsConnected'|'frigateConnected'|'go2rtcConnected'|''} */
     this._flagKey = opts.flagKey || '';
-    /** @type {((detail: *) => void)|null} */
+    /** @type {((detail: TOutageDetail) => void)|null} */
     this._onFirstOutage = typeof opts.onFirstOutage === 'function' ? opts.onFirstOutage : null;
-    /** @type {((detail: *) => void)|null} */
+    /** @type {((detail: TOutageDetail) => void)|null} */
     this._onRepeatOutage = typeof opts.onRepeatOutage === 'function' ? opts.onRepeatOutage : null;
-    /** @type {((cams: Camera[], detail: *) => void)|null} */
+    /** @type {((cams: Camera[], detail: TRecoveryDetail) => void)|null} */
     this._onRecovered = typeof opts.onRecovered === 'function' ? opts.onRecovered : null;
-    /** @type {((cams: Camera[], detail: *) => void)|null} */
+    /** @type {((cams: Camera[], detail: TRecoveryDetail) => void)|null} */
     this._onInitialHealthy = typeof opts.onInitialHealthy === 'function' ? opts.onInitialHealthy : null;
     /** @type {boolean} */
     this._isDown = false;
@@ -122,7 +125,7 @@ class UpstreamHealthTracker {
    * on the leading edge or `onRepeatOutage` on subsequent polls during the same outage.
    *
    * @param {Camera[]} [cams=[]] - Cameras to update with `{[flagKey]: false}`.
-   * @param {*} [detail=undefined] - Diagnostic context passed to outage callbacks.
+   * @param {TOutageDetail} [detail] - Diagnostic context passed to outage callbacks.
    * @returns {boolean} True when this call was the first warned outage in the episode.
    */
   markDown(cams = [], detail = undefined) {
@@ -134,10 +137,10 @@ class UpstreamHealthTracker {
     }
     if (isFirstWarn) {
       if (this._onFirstOutage) {
-        this._onFirstOutage(detail);
+        this._onFirstOutage(/** @type {TOutageDetail} */ (detail));
       }
     } else if (this._onRepeatOutage) {
-      this._onRepeatOutage(detail);
+      this._onRepeatOutage(/** @type {TOutageDetail} */ (detail));
     }
     return isFirstWarn;
   }
@@ -147,7 +150,7 @@ class UpstreamHealthTracker {
    * when recovering from a prior outage (or `onInitialHealthy` when healthy without a prior outage).
    *
    * @param {Camera[]} [cams=[]] - Cameras to update with `{[flagKey]: true}`.
-   * @param {*} [detail=undefined] - Diagnostic context passed to recovery callbacks.
+   * @param {TRecoveryDetail} [detail] - Diagnostic context passed to recovery callbacks.
    * @returns {boolean} True if the service just recovered from a down state.
    */
   markHealthy(cams = [], detail = undefined) {
@@ -159,10 +162,10 @@ class UpstreamHealthTracker {
     }
     if (wasDown) {
       if (this._onRecovered) {
-        this._onRecovered(cams, detail);
+        this._onRecovered(cams, /** @type {TRecoveryDetail} */ (detail));
       }
     } else if (this._onInitialHealthy) {
-      this._onInitialHealthy(cams, detail);
+      this._onInitialHealthy(cams, /** @type {TRecoveryDetail} */ (detail));
     }
     return wasDown;
   }

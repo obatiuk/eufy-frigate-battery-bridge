@@ -315,7 +315,13 @@ function logStartupBanner(cams) {
  * Logs each camera's restored snapshot filename, local capture timestamp, and relative age at INFO level.
  *
  * @param {Camera[]} cams - Active camera collection.
- * @param {ReadonlyArray<{ fileName?: string, takenAtMs?: number }|null|undefined>} snapshots - Loaded snapshots.
+ * @param {ReadonlyArray<{
+ *   frame?: Uint8Array|null,
+ *   lastSeen?: string,
+ *   fileName?: string,
+ *   filePath?: string,
+ *   takenAtMs?: number,
+ * }|null|undefined>} snapshots - Loaded snapshots.
  * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
  */
 function logStartupSnapshots(cams, snapshots, now = Date.now()) {

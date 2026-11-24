@@ -25,6 +25,8 @@ const {
   POWER_MODES,
   STREAMING_QUALITIES,
   BridgeConfigBuilder,
+  isConfigRootMapping,
+  isCameraConfigEntry,
   validateConfig,
   resolveConfigFilePath,
   resolveServiceEndpoints,
@@ -33,6 +35,7 @@ const {
 describe('Source & Example File Integrity', () => {
   it('compiles all JavaScript modules in src/ without syntax errors', () => {
     // Verify: compiles all JavaScript modules in src/ without syntax errors.
+    /** @param {string} dir */
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
         const full = path.join(dir, entry.name);
@@ -61,6 +64,7 @@ describe('Source & Example File Integrity', () => {
     const outsideTmpLiteralRe = new RegExp('[\'"]' + outsideTmpPrefix + '(?:[\'"/])');
     const osTmpCallRe = new RegExp('\\btmp' + 'dir\\s*\\(');
     const testDir = path.join(REPO_ROOT, 'test');
+    /** @param {string} dir @returns {string[]} */
     const collectTestFiles = (dir) =>
       fs.readdirSync(dir, {withFileTypes: true}).flatMap((entry) => {
         const full = path.join(dir, entry.name);
@@ -112,6 +116,8 @@ describe('Source & Example File Integrity', () => {
       const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
       assert.equal(schema.$id, schemaUrl);
       assert.equal(schema.type, 'object');
+      assert.equal(isConfigRootMapping(schema), true);
+      assert.equal(isCameraConfigEntry({serial: 'SN0000000001'}), true);
       assert.equal(schema.additionalProperties, false);
       assert.deepEqual(schema.required, ['cameras']);
       for (const envOnlyKey of [
@@ -159,7 +165,7 @@ describe('Source & Example File Integrity', () => {
 
       const minText = fs.readFileSync(minPath, 'utf8');
       assert.ok(minText.includes('# yaml-language-server: $schema=' + schemaUrl));
-      const minimal = /** @type {Record<string, *>} */ (jsYaml.load(minText));
+      const minimal = /** @type {Record<string, unknown>} */ (jsYaml.load(minText));
       for (const k of Object.keys(minimal)) {
         assert.ok(k in schema.properties, 'Schema missing top-level property: ' + k);
       }
@@ -167,7 +173,9 @@ describe('Source & Example File Integrity', () => {
 
       const fullText = fs.readFileSync(fullPath, 'utf8');
       assert.ok(fullText.includes('# yaml-language-server: $schema=' + schemaUrl));
-      const full = /** @type {Record<string, *>} */ (jsYaml.load(fullText));
+      const full = /** @type {Record<string, unknown> & { cameras: Array<Record<string, unknown>> }} */ (
+        jsYaml.load(fullText)
+      );
       for (const k of Object.keys(full)) {
         assert.ok(k in schema.properties, 'Schema missing top-level property: ' + k);
       }
@@ -307,12 +315,18 @@ describe('Source & Example File Integrity', () => {
     const exemptKeys = new Set([
       'trigger_events', // array in the schema, resolved to a Set of triggers
     ]);
+    /** @param {Record<string, unknown>} prop */
     const effectiveDefault = (prop) =>
       prop.default !== undefined
         ? prop.default
-        : prop.$ref
-          ? schema.definitions[prop.$ref.split('/').pop()].default
+        : typeof prop.$ref === 'string'
+          ? schema.definitions[String(prop.$ref.split('/').pop())].default
           : undefined;
+    /**
+     * @param {string} scopeLabel
+     * @param {Record<string, Record<string, unknown>>} properties
+     * @param {Record<string, unknown>} resolvedMap
+     */
     const assertDefaultParity = (scopeLabel, properties, resolvedMap) => {
       for (const [key, prop] of Object.entries(properties)) {
         const schemaDefault = effectiveDefault(prop);
@@ -342,21 +356,26 @@ describe('Source & Example File Integrity', () => {
       // Verify deploy/config.schema.json bounds, enums, even-pixel rules, and key sets match src/config.js
       // and full YAML example
       const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.schema.json'), 'utf8'));
-      const full = /** @type {Record<string, *>} */ (
+      const full = /** @type {Record<string, unknown> & { cameras: Array<Record<string, unknown>> }} */ (
         jsYaml.load(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.example.full.yaml'), 'utf8'))
       );
       const MS = 1000;
-      const deref = (prop) => (prop.$ref ? schema.definitions[prop.$ref.split('/').pop()] : prop);
+      /** @param {Record<string, unknown>} prop @returns {Record<string, unknown>} */
+      const deref = (prop) =>
+        typeof prop.$ref === 'string' ? schema.definitions[String(prop.$ref.split('/').pop())] : prop;
+      /** @param {Record<string, unknown>} overrides */
       const buildTop = (overrides) =>
         new BridgeConfigBuilder({
           cameras: [{serial: 'T8161T0000000000'}],
           ...overrides,
         }).build();
+      /** @param {Record<string, unknown>} camOverrides */
       const buildCam = (camOverrides) =>
         new BridgeConfigBuilder({
           cameras: [{serial: 'T8161T0000000000', ...camOverrides}],
         }).build().cameras[0];
 
+      /** @type {Record<string, (v: number) => number|null>} */
       const topResolvers = {
         width: (v) => buildTop({width: v}).width,
         height: (v) => buildTop({height: v}).height,
@@ -379,6 +398,7 @@ describe('Source & Example File Integrity', () => {
         low_battery_hold_secs: (v) => buildTop({hold_secs: 3600, low_battery_hold_secs: v}).lowBatHoldMs / MS,
         telemetry_poll_secs: (v) => buildTop({telemetry_poll_secs: v}).telemetryPollMs / MS,
       };
+      /** @type {Record<string, (v: number) => number|null>} */
       const camResolvers = {
         priority: (v) => buildCam({priority: v}).priority,
         hold_secs: (v) => buildCam({hold_secs: v, stream_max_secs: 86400, low_battery_hold_secs: 5}).timers.holdMs / MS,
@@ -400,10 +420,15 @@ describe('Source & Example File Integrity', () => {
             .recordingRetriggerInterval,
       };
 
+      /**
+       * @param {string} scopeLabel
+       * @param {Record<string, Record<string, unknown>>} properties
+       * @param {Record<string, (v: number) => number|null>} resolvers
+       */
       const assertBoundParity = (scopeLabel, properties, resolvers) => {
         for (const [key, rawProp] of Object.entries(properties)) {
           const prop = deref(rawProp);
-          if (prop.minimum === undefined && prop.maximum === undefined) {
+          if (typeof prop.minimum !== 'number' || typeof prop.maximum !== 'number') {
             continue;
           }
           assert.ok(key in resolvers, scopeLabel + ' numeric property "' + key + '" missing bound parity resolver');
@@ -431,7 +456,10 @@ describe('Source & Example File Integrity', () => {
 
       // Enum parity with src/config.js
       assert.deepEqual(deref(schema.properties.card_theme).enum, Object.values(CARD_THEMES));
-      assert.deepEqual(new Set(deref(schema.properties.card_position).enum), new Set(Object.values(CARD_POSITIONS)));
+      assert.deepEqual(
+        new Set(/** @type {string[]} */ (deref(schema.properties.card_position).enum)),
+        new Set(Object.values(CARD_POSITIONS))
+      );
       assert.deepEqual(deref(schema.properties.sleep_screen).enum, Object.values(SLEEP_SCREENS));
       assert.deepEqual(new Set(schema.definitions.camera.properties.mode.enum), new Set(Object.values(CAMERA_MODES)));
       assert.deepEqual(deref(schema.properties.power_mode).enum, Object.values(POWER_MODES));
@@ -529,15 +557,16 @@ describe('Quick Start Step 1 & Configuration Validation (validateConfig & resolv
           cameras: [{serial: 'T8161T0000000000', unknown_cam: true}],
         }),
       (err) => {
-        assert.match(err.message, /unknown key "\$schema"/);
-        assert.match(err.message, /unknown key "eufy_ws"/);
-        assert.match(err.message, /unknown key "frigate_url"/);
-        assert.match(err.message, /unknown key "rtsp_output_url"/);
-        assert.match(err.message, /unknown key "hwaccel"/);
-        assert.match(err.message, /unknown key "log_level"/);
-        assert.match(err.message, /unknown key "backfill_only"/);
-        assert.match(err.message, /unknown key "unknown_top"/);
-        assert.match(err.message, /unknown camera key "cameras\[0\]\.unknown_cam"/);
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /unknown key "\$schema"/);
+        assert.match(msg, /unknown key "eufy_ws"/);
+        assert.match(msg, /unknown key "frigate_url"/);
+        assert.match(msg, /unknown key "rtsp_output_url"/);
+        assert.match(msg, /unknown key "hwaccel"/);
+        assert.match(msg, /unknown key "log_level"/);
+        assert.match(msg, /unknown key "backfill_only"/);
+        assert.match(msg, /unknown key "unknown_top"/);
+        assert.match(msg, /unknown camera key "cameras\[0\]\.unknown_cam"/);
         return true;
       }
     );

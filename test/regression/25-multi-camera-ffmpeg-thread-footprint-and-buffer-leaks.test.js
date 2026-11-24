@@ -73,12 +73,14 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
       // drop-oldest policy and increments HUD DROP
       const liveCam = new Camera({serial: 'T8161T1111111111', name: 'patio', mode: 'p2p', card_theme: 'hud'});
       liveCam.beginSession('p2p', 20000, true);
+      /** @type {Uint8Array[]} */
       const drainedVideo = [];
+      /** @type {Uint8Array[]} */
       const drainedAudio = [];
       const liveStdin = {
         writable: true,
         writableNeedDrain: true,
-        write(buf) {
+        write(/** @type {Uint8Array} */ buf) {
           drainedVideo.push(buf);
           return true;
         },
@@ -87,7 +89,7 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
       const liveAudioPipe = {
         writable: true,
         writableNeedDrain: true,
-        write(buf) {
+        write(/** @type {Uint8Array} */ buf) {
           drainedAudio.push(buf);
           return true;
         },

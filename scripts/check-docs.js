@@ -38,7 +38,7 @@ const AT_TEST_TITLE_REGEX = /\bit\(\s*['"](AT-\d{2}):/g;
 const REGRESSION_ENTRY_START_REGEX = /^- \*\*\d+\*\* /;
 const REGRESSION_ENTRY_REGEX = /^- \*\*(\d+)\*\* \[(.+)\]\(([^)]+)\) - (.+?) - (AT-\d{2}(?:, AT-\d{2})*|-)$/;
 const REGRESSION_TEST_TITLE_REGEX = /\bit\(\s*['"]Regression (\d+(?:, \d+)*): /g;
-const UNTAGGED_REGRESSIONS = Object.freeze([]);
+const UNTAGGED_REGRESSIONS = /** @type {readonly number[]} */ (Object.freeze([]));
 const FORBIDDEN_ACCEPTANCE_IMPORTS = new Set(['cfg']);
 const AT_REF_FILES = [/^docs\//, /^\.agents\//];
 const PII_FILES = [/\.md$/, /^deploy\//];
@@ -88,6 +88,7 @@ function listFiles(dir, rootDir = ROOT) {
  */
 function widthLines(text) {
   let fenced = false;
+  /** @type {Array<{no: number, text: string}>} */
   const out = [];
   text.split('\n').forEach((line, index) => {
     if (line.trimStart().startsWith('```')) {
@@ -113,6 +114,7 @@ function checkAcceptanceIndex(allFiles, errs) {
   const atFiles = allFiles.filter((f) => /^docs\/acceptance\/AT-\d{2}\.md$/.test(f)).sort();
   const validIds = new Set(atFiles.map((f) => path.basename(f, '.md')));
   const accText = fs.readFileSync(path.join(ROOT, ACCEPTANCE_FILE), 'utf8');
+  /** @type {string[]} */
   const seenIds = [];
 
   for (const line of accText.split('\n')) {
@@ -498,6 +500,7 @@ function checkChangelogReleaseTag(exactTag, changelogText, errs) {
  */
 function parseChangelogSections(changelogText) {
   const lines = changelogText.replace(/\r\n/g, '\n').split('\n');
+  /** @type {number[]} */
   const indices = [];
   for (let i = 0; i < lines.length; i++) {
     if (/^##\s+/.test(lines[i])) {
@@ -668,8 +671,14 @@ function checkComposeHasNoHealthcheck(file, text, errs) {
  * Runs all repository documentation, acceptance, regression, and release parity checks.
  */
 function runDocsCheck() {
+  /** @type {string[]} */
   const errors = [];
   const files = listFiles(ROOT);
+  /**
+   * @param {string} file - Relative file path.
+   * @param {ReadonlyArray<RegExp>} patterns - Candidate regexes.
+   * @returns {boolean}
+   */
   const matches = (file, patterns) => patterns.some((p) => p.test(file));
   const validAtIds = checkAcceptanceIndex(files, errors);
   const acceptanceSources = files

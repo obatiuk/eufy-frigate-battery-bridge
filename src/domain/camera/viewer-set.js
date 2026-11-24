@@ -43,7 +43,7 @@ class ViewerSet {
    * Sets whether a consumer may wake or hold the camera.
    *
    * @param {string|number} id - go2rtc consumer ID.
-   * @param {*} asked - Truthy to allow the consumer to wake or hold the camera.
+   * @param {unknown} asked - Truthy to allow the consumer to wake or hold the camera.
    */
   setWaking(id, asked) {
     this.ids.set(id, Boolean(asked));

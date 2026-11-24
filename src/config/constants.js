@@ -353,6 +353,7 @@ const ALLOWED_TELEMETRY_KEYS = new Set([
   'last_seen',
 ]);
 
+/** @type {Readonly<Record<string, readonly string[]>>} */
 const TRIGGER_EVENT_ALIASES = Object.freeze({
   motion: ['motion detected', 'radar motion detected'],
   radar: ['radar motion detected'],
@@ -398,6 +399,10 @@ const KEYFRAME_BURST_MS = 1500;
 const SHORT_KEYFRAME_BURST_MS = 1200;
 const STDERR_TAIL_MAX_CHARS = 4096;
 const MAX_FFMPEG_BUFFER_MULTIPLIER = 2;
+/**
+ * @param {number} ms - Delay duration in milliseconds.
+ * @returns {Promise<void>}
+ */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const DEFAULT_EVENT_PRIORITY = 10;
@@ -513,7 +518,7 @@ const DEFAULT_RETRIGGER_INTERVAL_SECS = 5;
 /**
  * Clamps a numeric configuration value to [min, max], returning fallback if undefined or NaN.
  *
- * @param {*} val - Raw configuration value.
+ * @param {unknown} val - Raw configuration value.
  * @param {number} min - Minimum allowed value.
  * @param {...number} bounds - `[max, fallback]` upper bound and default value.
  * @returns {number}

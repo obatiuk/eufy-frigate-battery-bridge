@@ -28,15 +28,42 @@ const MASK_SYNC_INTERVAL_MS = 60000;
 const FRIGATE_BRIDGE_MASK_KEY = 'eufy_bridge_card';
 const FRIGATE_BRIDGE_MASK_FRIENDLY_NAME = 'Eufy Bridge Status Card';
 const MAX_WARNED_MISSING_CAMERAS = 128;
+const EMPTY_FRIGATE_MASK_SECTION = Object.freeze({hasBridgeMask: false, bridgeMask: null});
+const MISSING_FRIGATE_CAMERA_MASKS = Object.freeze({
+  found: false,
+  cameraConfig: null,
+  motion: EMPTY_FRIGATE_MASK_SECTION,
+  objects: EMPTY_FRIGATE_MASK_SECTION,
+});
+
+/**
+ * @typedef {Readonly<{
+ *   requires_restart: number,
+ *   update_topic: string,
+ *   config_data: {
+ *     cameras: Record<string, Record<string, { mask: Record<string, Record<string, unknown>|string> }>>
+ *   }
+ * }>} FrigateMaskEnvelope
+ */
+
+/**
+ * Returns true when value is a non-null, non-array plain object.
+ *
+ * @param {unknown} value - Candidate JSON value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainMaskObject(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
 
 let isSyncingMasks = false;
 let lastMaskCheckAt = Date.now();
 const encoderReconnectMaskTimer = new ManagedTimer();
 const frigateHealth = new UpstreamHealthTracker({
   flagKey: 'frigateConnected',
-  onFirstOutage: ({url, reason}) =>
+  onFirstOutage: (/** @type {{ url: string, reason: string }} */ {url, reason}) =>
     log.warn('bridge', 'Frigate API unreachable (' + url + ', ' + reason + '), retrying periodically'),
-  onRepeatOutage: ({reason}) =>
+  onRepeatOutage: (/** @type {{ url: string, reason: string }} */ {reason}) =>
     log.debug('bridge', 'could not fetch Frigate /api/config for auto_frigate_mask: ' + reason),
   onRecovered: () =>
     log.info('bridge', 'Frigate API recovered after restart/outage, re-verifying motion & object masks'),
@@ -72,8 +99,8 @@ function warnMissingFrigateCameraOnce(cam) {
  *
  * @param {string} cameraName - Camera name in Frigate config.
  * @param {'motion'|'objects'} section - Frigate config section ('motion' or 'objects').
- * @param {Record<string, *>|string} maskEntry - Named mask object or '' to delete the key.
- * @returns {Record<string, *>}
+ * @param {Record<string, unknown>|string} maskEntry - Named mask object or '' to delete the key.
+ * @returns {FrigateMaskEnvelope}
  */
 function buildFrigateMaskEnvelope(cameraName, section, maskEntry) {
   return Object.freeze({
@@ -100,7 +127,7 @@ function buildFrigateMaskEnvelope(cameraName, section, maskEntry) {
  * @param {'motion'|'objects'} section - Frigate config section ('motion' or 'objects').
  * @param {{ enabled: boolean, coordinates: string }} spec - Mask payload options:
  *   enabled (whether the mask is enabled) and coordinates (normalized polygon string).
- * @returns {Record<string, unknown>}
+ * @returns {FrigateMaskEnvelope}
  */
 function buildFrigateMaskPayload(cameraName, section, spec) {
   return buildFrigateMaskEnvelope(cameraName, section, {
@@ -116,7 +143,7 @@ function buildFrigateMaskPayload(cameraName, section, spec) {
  *
  * @param {string} cameraName - Camera name in Frigate config.
  * @param {'motion'|'objects'} section - Frigate config section ('motion' or 'objects').
- * @returns {Record<string, *>}
+ * @returns {FrigateMaskEnvelope}
  */
 function buildFrigateMaskDeletePayload(cameraName, section) {
   return buildFrigateMaskEnvelope(cameraName, section, '');
@@ -125,17 +152,76 @@ function buildFrigateMaskDeletePayload(cameraName, section) {
 /**
  * Checks whether an existing Frigate named mask entry matches the expected polygon and is enabled.
  *
- * @param {Record<string, *>|null|undefined} maskEntry - Frigate eufy_bridge_card object.
+ * @param {unknown} maskEntry - Frigate eufy_bridge_card object.
  * @param {string} expectedPoly - Expected normalized polygon string.
  * @returns {boolean}
  */
 function isFrigateMaskIntact(maskEntry, expectedPoly) {
-  return Boolean(maskEntry && typeof maskEntry === 'object' && maskEntry.enabled !== false)
+  return isPlainMaskObject(maskEntry) && maskEntry.enabled !== false
     ? maskEntry.coordinates === expectedPoly ||
         (Array.isArray(maskEntry.coordinates) &&
           maskEntry.coordinates.length === 1 &&
           maskEntry.coordinates[0] === expectedPoly)
     : false;
+}
+
+/**
+ * Extracts narrowed bridge mask presence and entry for a single Frigate camera section ('motion' or 'objects').
+ *
+ * @param {unknown} camCfg - Candidate camera entry from Frigate `/api/config`.
+ * @param {'motion'|'objects'} section - Frigate mask section name.
+ * @returns {Readonly<{ hasBridgeMask: boolean, bridgeMask: Record<string, unknown>|null }>}
+ */
+function parseFrigateMaskSection(camCfg, section) {
+  if (!isPlainMaskObject(camCfg)) {
+    return EMPTY_FRIGATE_MASK_SECTION;
+  }
+  const sectionObj = camCfg[section];
+  if (!isPlainMaskObject(sectionObj) || !isPlainMaskObject(sectionObj.mask)) {
+    return EMPTY_FRIGATE_MASK_SECTION;
+  }
+  const maskDict = sectionObj.mask;
+  const rawEntry = Object.hasOwn(maskDict, FRIGATE_BRIDGE_MASK_KEY) ? maskDict[FRIGATE_BRIDGE_MASK_KEY] : undefined;
+  if (!rawEntry) {
+    return EMPTY_FRIGATE_MASK_SECTION;
+  }
+  return Object.freeze({
+    hasBridgeMask: true,
+    bridgeMask: isPlainMaskObject(rawEntry) ? rawEntry : null,
+  });
+}
+
+/**
+ * Parses and narrows a Frigate `/api/config` JSON payload for one camera's `motion` and `objects` masks.
+ *
+ * @param {unknown} json - Parsed JSON body from `GET /api/config`.
+ * @param {string} camName - Configured camera name.
+ * @returns {Readonly<{
+ *   found: false,
+ *   cameraConfig: null,
+ *   motion: Readonly<{ hasBridgeMask: false, bridgeMask: null }>,
+ *   objects: Readonly<{ hasBridgeMask: false, bridgeMask: null }>,
+ * }> | Readonly<{
+ *   found: true,
+ *   cameraConfig: Record<string, unknown>,
+ *   motion: Readonly<{ hasBridgeMask: boolean, bridgeMask: Record<string, unknown>|null }>,
+ *   objects: Readonly<{ hasBridgeMask: boolean, bridgeMask: Record<string, unknown>|null }>,
+ * }>}
+ */
+function parseFrigateCameraMasks(json, camName) {
+  if (!isPlainMaskObject(json) || !isPlainMaskObject(json.cameras) || !Object.hasOwn(json.cameras, camName)) {
+    return MISSING_FRIGATE_CAMERA_MASKS;
+  }
+  const camCfg = json.cameras[camName];
+  if (!isPlainMaskObject(camCfg)) {
+    return MISSING_FRIGATE_CAMERA_MASKS;
+  }
+  return Object.freeze({
+    found: true,
+    cameraConfig: camCfg,
+    motion: parseFrigateMaskSection(camCfg, 'motion'),
+    objects: parseFrigateMaskSection(camCfg, 'objects'),
+  });
 }
 
 /**
@@ -172,7 +258,7 @@ async function deleteFrigateMaskSection(cam, section, frigateUrl = cfg.frigate_u
  * PUT /api/config/set (requires_restart: 0).
  *
  * @param {Camera} cam - Camera state object.
- * @param {Record<string, *>|null|undefined} camCfg - Camera configuration object from Frigate /api/config.
+ * @param {unknown} camCfg - Camera configuration object from Frigate /api/config.
  * @param {{ section: 'motion'|'objects', poly: string, frigateUrl?: string }} spec - Sync options:
  *   section ('motion' or 'objects'), poly (normalized polygon string, or '' to delete the bridge-created mask),
  *   and optional frigateUrl (Frigate base URL, default cfg.frigate_url).
@@ -181,19 +267,13 @@ async function deleteFrigateMaskSection(cam, section, frigateUrl = cfg.frigate_u
 async function syncSingleFrigateMaskSection(cam, camCfg, spec) {
   const {section, poly, frigateUrl = cfg.frigate_url} = spec;
   const camName = cam.getName();
-  const sectionObj = camCfg && camCfg[section] ? camCfg[section] : null;
-  const existingMasks = sectionObj ? sectionObj.mask : undefined;
-  const isNamedDict = existingMasks !== null && typeof existingMasks === 'object' && !Array.isArray(existingMasks);
-  const hasBridgeMask =
-    isNamedDict &&
-    Object.prototype.hasOwnProperty.call(existingMasks, FRIGATE_BRIDGE_MASK_KEY) &&
-    Boolean(existingMasks[FRIGATE_BRIDGE_MASK_KEY]);
+  const sectionMasks = parseFrigateMaskSection(camCfg, section);
 
   if (!poly) {
-    return hasBridgeMask ? deleteFrigateMaskSection(cam, section, frigateUrl) : 'none';
+    return sectionMasks.hasBridgeMask ? deleteFrigateMaskSection(cam, section, frigateUrl) : 'none';
   }
 
-  if (isNamedDict && isFrigateMaskIntact(existingMasks[FRIGATE_BRIDGE_MASK_KEY], poly)) {
+  if (isFrigateMaskIntact(sectionMasks.bridgeMask, poly)) {
     return 'verified';
   }
   if (cam.isMaskSectionAlreadySynced(section, poly)) {
@@ -236,7 +316,7 @@ async function syncSingleFrigateMaskSection(cam, camCfg, spec) {
  * Synchronizes both motion and object masks for one camera against fetched Frigate config.
  *
  * @param {Camera} cam - Camera instance.
- * @param {Record<string, *>|null} frigateCfg - Parsed Frigate /api/config payload.
+ * @param {unknown} frigateCfg - Parsed Frigate /api/config payload.
  * @param {string} frigateUrl - Frigate base URL.
  * @returns {Promise<boolean>} True if at least one mask section was newly applied.
  */
@@ -246,25 +326,31 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
   }
   const poly = cam.computeMaskPolygon();
   const camName = cam.getName();
-  const camCfg = frigateCfg && frigateCfg.cameras ? frigateCfg.cameras[camName] : null;
-  if (!camCfg) {
+  const parsedMasks = parseFrigateCameraMasks(frigateCfg, camName);
+  if (!parsedMasks.found) {
     warnMissingFrigateCameraOnce(cam);
     return false;
   }
   missingCameraLogGate.clearKey(camName);
 
-  const motMask = camCfg.motion && camCfg.motion.mask ? camCfg.motion.mask[FRIGATE_BRIDGE_MASK_KEY] : null;
-  const objMask = camCfg.objects && camCfg.objects.mask ? camCfg.objects.mask[FRIGATE_BRIDGE_MASK_KEY] : null;
   const masksIntact =
-    isFrigateMaskIntact(motMask, poly) &&
-    (isFrigateMaskIntact(objMask, poly) || cam.isMaskSectionAlreadySynced('objects', poly));
+    isFrigateMaskIntact(parsedMasks.motion.bridgeMask, poly) &&
+    (isFrigateMaskIntact(parsedMasks.objects.bridgeMask, poly) || cam.isMaskSectionAlreadySynced('objects', poly));
 
   if (cam.isMaskSynced(poly, masksIntact)) {
     return false;
   }
 
-  const motionStatus = await syncSingleFrigateMaskSection(cam, camCfg, {section: 'motion', poly, frigateUrl});
-  const objectStatus = await syncSingleFrigateMaskSection(cam, camCfg, {section: 'objects', poly, frigateUrl});
+  const motionStatus = await syncSingleFrigateMaskSection(cam, parsedMasks.cameraConfig, {
+    section: 'motion',
+    poly,
+    frigateUrl,
+  });
+  const objectStatus = await syncSingleFrigateMaskSection(cam, parsedMasks.cameraConfig, {
+    section: 'objects',
+    poly,
+    frigateUrl,
+  });
 
   if (!poly) {
     if (motionStatus !== 'failed' && objectStatus !== 'failed') {
@@ -405,6 +491,7 @@ module.exports = {
   buildFrigateMaskPayload,
   buildFrigateMaskDeletePayload,
   isFrigateMaskIntact,
+  parseFrigateCameraMasks,
   syncSingleFrigateMaskSection,
   syncFrigateMotionMasks,
   handleEncoderReconnectMaskSync,

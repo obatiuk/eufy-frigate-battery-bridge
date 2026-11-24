@@ -327,46 +327,50 @@ class WakeScheduler {
 /**
  * Normalizes endSession options across `{hadVideo, preemptedByViewer, closedMode}` and AT-* positional args.
  *
- * @param {*} optsOrHadVideo - Options object or legacy hadVideo boolean.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrHadVideo - Options object or legacy hadVideo boolean.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @param {string} fallbackMode - Default stream mode when closedMode is omitted.
  * @returns {{ hadVideo: boolean|undefined, preemptedByViewer: boolean, closedMode: string }}
  */
 function normalizeEndSessionOpts(optsOrHadVideo, rawArgs, fallbackMode) {
   if (optsOrHadVideo !== null && typeof optsOrHadVideo === 'object') {
+    const o = /** @type {{ hadVideo?: boolean, preemptedByViewer?: boolean, closedMode?: string }} */ (optsOrHadVideo);
     return {
-      hadVideo: optsOrHadVideo.hadVideo,
-      preemptedByViewer: Boolean(optsOrHadVideo.preemptedByViewer),
-      closedMode: optsOrHadVideo.closedMode || fallbackMode,
+      hadVideo: o.hadVideo,
+      preemptedByViewer: Boolean(o.preemptedByViewer),
+      closedMode: o.closedMode || fallbackMode,
     };
   }
   return {
-    hadVideo: optsOrHadVideo,
+    hadVideo: typeof optsOrHadVideo === 'boolean' ? optsOrHadVideo : undefined,
     preemptedByViewer: Boolean(rawArgs[2]),
-    closedMode: rawArgs[3] || fallbackMode,
+    closedMode: typeof rawArgs[3] === 'string' && rawArgs[3] ? rawArgs[3] : fallbackMode,
   };
 }
 
 /**
  * Normalizes terminateSession options across `{preemptedByViewer, initiator}` and AT-* positional args.
  *
- * @param {*} optsOrPreempted - Options object or legacy preemptedByViewer boolean.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrPreempted - Options object or legacy preemptedByViewer boolean.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ preemptedByViewer: boolean, initiator: string }}
  */
 function normalizeTerminateOpts(optsOrPreempted, rawArgs) {
   if (typeof optsOrPreempted === 'boolean') {
     return {preemptedByViewer: optsOrPreempted, initiator: String(rawArgs[3] || 'bridge')};
   }
-  const safe = optsOrPreempted || {};
+  const safe =
+    optsOrPreempted && typeof optsOrPreempted === 'object'
+      ? /** @type {{ preemptedByViewer?: boolean, initiator?: string }} */ (optsOrPreempted)
+      : {};
   return {preemptedByViewer: Boolean(safe.preemptedByViewer), initiator: safe.initiator || 'bridge'};
 }
 
 /**
  * Normalizes applyMotionTrigger options across monomorphic spec objects and AT-* positional args.
  *
- * @param {*} specOrReason - Motion trigger spec object or legacy reason string.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} specOrReason - Motion trigger spec object or legacy reason string.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{
  *   reason: string,
  *   ms: number,
@@ -382,35 +386,51 @@ function normalizeMotionTriggerSpec(specOrReason, rawArgs) {
     return {
       reason: specOrReason,
       ms: Number(rawArgs[2]) || 0,
-      initiator: rawArgs[3],
-      evPriority: rawArgs[4],
-      midStreamGraceMs: rawArgs[5],
-      minExtendMs: rawArgs[6],
-      debounceMs: rawArgs[7],
+      initiator: typeof rawArgs[3] === 'string' ? rawArgs[3] : undefined,
+      evPriority: typeof rawArgs[4] === 'number' ? rawArgs[4] : undefined,
+      midStreamGraceMs: typeof rawArgs[5] === 'number' ? rawArgs[5] : undefined,
+      minExtendMs: typeof rawArgs[6] === 'number' ? rawArgs[6] : undefined,
+      debounceMs: typeof rawArgs[7] === 'number' ? rawArgs[7] : undefined,
     };
   }
-  return specOrReason || {reason: '', ms: 0};
+  return specOrReason && typeof specOrReason === 'object'
+    ? /** @type {{
+        reason: string,
+        ms: number,
+        initiator?: string,
+        evPriority?: number,
+        midStreamGraceMs?: number,
+        minExtendMs?: number,
+        debounceMs?: number,
+      }} */ (specOrReason)
+    : {reason: '', ms: 0};
 }
 
 /**
  * Normalizes recordMotionCleared options across `{settleMs, minVideoMs, eventName}` and AT-* positional args.
  *
- * @param {*} optsOrSettleMs - Options object or legacy settleMs number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrSettleMs - Options object or legacy settleMs number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ settleMs?: number, minVideoMs?: number, eventName?: string }}
  */
 function normalizeMotionClearedOpts(optsOrSettleMs, rawArgs) {
   if (typeof optsOrSettleMs === 'number') {
-    return {settleMs: optsOrSettleMs, minVideoMs: rawArgs[2], eventName: rawArgs[3]};
+    return {
+      settleMs: optsOrSettleMs,
+      minVideoMs: typeof rawArgs[2] === 'number' ? rawArgs[2] : undefined,
+      eventName: typeof rawArgs[3] === 'string' ? rawArgs[3] : undefined,
+    };
   }
-  return optsOrSettleMs || {};
+  return optsOrSettleMs && typeof optsOrSettleMs === 'object'
+    ? /** @type {{ settleMs?: number, minVideoMs?: number, eventName?: string }} */ (optsOrSettleMs)
+    : {};
 }
 
 /**
  * Normalizes queueEventBackfill options across monomorphic spec objects and AT-* positional args.
  *
- * @param {*} specOrEventName - Event backfill spec or legacy eventName string.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} specOrEventName - Event backfill spec or legacy eventName string.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{
  *   eventName: string,
  *   personName: string,
@@ -429,7 +449,10 @@ function normalizeQueueEventSpec(specOrEventName, rawArgs) {
       recordingActive: rawArgs[5] === undefined ? true : Boolean(rawArgs[5]),
     };
   }
-  const safe = specOrEventName || {};
+  const safe =
+    specOrEventName && typeof specOrEventName === 'object'
+      ? /** @type {Record<string, unknown>} */ (specOrEventName)
+      : {};
   return {
     eventName: String(safe.eventName || ''),
     personName: String(safe.personName || ''),
@@ -442,8 +465,8 @@ function normalizeQueueEventSpec(specOrEventName, rawArgs) {
 /**
  * Normalizes canQueryBackfillNow options across `{minEventAgeMs, queryCooldownMs, delayMs}` and AT-* positional args.
  *
- * @param {*} optsOrMinAge - Options object or legacy minEventAgeMs number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrMinAge - Options object or legacy minEventAgeMs number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ minEventAgeMs: number, queryCooldownMs: number, delayMs: number }}
  */
 function normalizeCanQueryOpts(optsOrMinAge, rawArgs) {
@@ -454,37 +477,44 @@ function normalizeCanQueryOpts(optsOrMinAge, rawArgs) {
       delayMs: Number(rawArgs[4]),
     };
   }
-  return optsOrMinAge;
+  return /** @type {{ minEventAgeMs: number, queryCooldownMs: number, delayMs: number }} */ (optsOrMinAge);
 }
 
 /**
  * Normalizes isDownloadComplete options across `{idleCompleteMs, postPlaybackHoldMs, minPlaybackMs}` and AT-* args.
  *
- * @param {*} optsOrIdleMs - Options object or legacy idleCompleteMs number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrIdleMs - Options object or legacy idleCompleteMs number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ idleCompleteMs?: number, postPlaybackHoldMs?: number, minPlaybackMs?: number }}
  */
 function normalizeDownloadCompleteOpts(optsOrIdleMs, rawArgs) {
   if (typeof optsOrIdleMs === 'number') {
-    return {idleCompleteMs: optsOrIdleMs, postPlaybackHoldMs: rawArgs[2], minPlaybackMs: rawArgs[3]};
+    return {
+      idleCompleteMs: optsOrIdleMs,
+      postPlaybackHoldMs: typeof rawArgs[2] === 'number' ? rawArgs[2] : undefined,
+      minPlaybackMs: typeof rawArgs[3] === 'number' ? rawArgs[3] : undefined,
+    };
   }
-  return optsOrIdleMs || {};
+  return optsOrIdleMs && typeof optsOrIdleMs === 'object'
+    ? /** @type {{ idleCompleteMs?: number, postPlaybackHoldMs?: number, minPlaybackMs?: number }} */ (optsOrIdleMs)
+    : {};
 }
 
 /**
  * Normalizes recordDecodedFrame options across `{now, lastSeenHm, cancelBackfillMs}` and AT-* positional args.
  *
- * @param {*} nowOrOpts - Options object or epoch timestamp in milliseconds.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} nowOrOpts - Options object or epoch timestamp in milliseconds.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @param {number} defaultCancelMs - Default backfill cancellation cutoff in milliseconds.
  * @returns {{ now: number, lastSeenHm: string, cancelBackfillMs: number }}
  */
 function normalizeRecordFrameOpts(nowOrOpts, rawArgs, defaultCancelMs) {
   if (nowOrOpts !== null && typeof nowOrOpts === 'object') {
+    const o = /** @type {{ now?: number, lastSeenHm?: string, cancelBackfillMs?: number }} */ (nowOrOpts);
     return {
-      now: nowOrOpts.now ?? Date.now(),
-      lastSeenHm: String(nowOrOpts.lastSeenHm || ''),
-      cancelBackfillMs: nowOrOpts.cancelBackfillMs ?? defaultCancelMs,
+      now: o.now ?? Date.now(),
+      lastSeenHm: String(o.lastSeenHm || ''),
+      cancelBackfillMs: o.cancelBackfillMs ?? defaultCancelMs,
     };
   }
   return {
@@ -497,10 +527,22 @@ function normalizeRecordFrameOpts(nowOrOpts, rawArgs, defaultCancelMs) {
 /**
  * Normalizes shouldWriteEncoderFrame options across `(now, opts)` and legacy AT-18 8-arg positional calls.
  *
- * @param {*} nowOrIsLive - Epoch timestamp `now` or legacy `isLive` boolean.
- * @param {*} optsOrStateChanged - Options object or legacy `stateChanged` boolean.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
- * @returns {{ now: number, opts: Record<string, *> }}
+ * @param {unknown} nowOrIsLive - Epoch timestamp `now` or legacy `isLive` boolean.
+ * @param {unknown} optsOrStateChanged - Options object or legacy `stateChanged` boolean.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
+ * @returns {{
+ *   now: number,
+ *   opts: {
+ *     isLive: boolean,
+ *     isBackfill?: boolean,
+ *     stateChanged: boolean,
+ *     inBurst: boolean,
+ *     liveFps?: number,
+ *     idleFps?: number,
+ *     downloadPaceLeadMs?: number,
+ *     liveHeartbeatWriteMs?: number,
+ *   },
+ * }}
  */
 function normalizeShouldWriteOpts(nowOrIsLive, optsOrStateChanged, rawArgs) {
   if (typeof nowOrIsLive === 'boolean') {
@@ -512,24 +554,37 @@ function normalizeShouldWriteOpts(nowOrIsLive, optsOrStateChanged, rawArgs) {
         inBurst: Boolean(rawArgs[2]),
         liveFps: Number(rawArgs[4]),
         idleFps: Number(rawArgs[5]),
-        downloadPaceLeadMs: rawArgs[6],
-        liveHeartbeatWriteMs: rawArgs[7],
+        downloadPaceLeadMs: typeof rawArgs[6] === 'number' ? rawArgs[6] : undefined,
+        liveHeartbeatWriteMs: typeof rawArgs[7] === 'number' ? rawArgs[7] : undefined,
       },
     };
   }
-  return {now: Number(nowOrIsLive), opts: optsOrStateChanged || {}};
+  const safeOpts =
+    optsOrStateChanged && typeof optsOrStateChanged === 'object'
+      ? /** @type {{
+          isLive: boolean,
+          isBackfill?: boolean,
+          stateChanged: boolean,
+          inBurst: boolean,
+          liveFps?: number,
+          idleFps?: number,
+          downloadPaceLeadMs?: number,
+          liveHeartbeatWriteMs?: number,
+        }} */ (optsOrStateChanged)
+      : {isLive: false, stateChanged: false, inBurst: false};
+  return {now: Number(nowOrIsLive), opts: safeOpts};
 }
 
 /**
  * Normalizes applyViewTrigger options across `{reason, ms, ...}` and legacy positional args.
  *
- * @param {*} specOrReason - Viewer trigger spec or legacy `reason` string.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} specOrReason - Viewer trigger spec or legacy `reason` string.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{
  *   reason: string,
  *   ms: number,
  *   initiator?: string,
- *   allCams?: *,
+ *   allCams?: import('../camera').Camera[],
  *   midStreamGraceMs?: number,
  *   minExtendMs?: number,
  *   debounceMs?: number,
@@ -540,62 +595,76 @@ function normalizeViewTriggerSpec(specOrReason, rawArgs) {
     return {
       reason: specOrReason,
       ms: Number(rawArgs[2]) || 0,
-      initiator: rawArgs[3],
-      allCams: rawArgs[4],
-      midStreamGraceMs: rawArgs[5],
-      minExtendMs: rawArgs[6],
-      debounceMs: rawArgs[7],
+      initiator: typeof rawArgs[3] === 'string' ? rawArgs[3] : undefined,
+      allCams: Array.isArray(rawArgs[4]) ? rawArgs[4] : undefined,
+      midStreamGraceMs: typeof rawArgs[5] === 'number' ? rawArgs[5] : undefined,
+      minExtendMs: typeof rawArgs[6] === 'number' ? rawArgs[6] : undefined,
+      debounceMs: typeof rawArgs[7] === 'number' ? rawArgs[7] : undefined,
     };
   }
-  return specOrReason || {reason: '', ms: 0};
+  return specOrReason && typeof specOrReason === 'object'
+    ? /** @type {{
+        reason: string,
+        ms: number,
+        initiator?: string,
+        allCams?: import('../camera').Camera[],
+        midStreamGraceMs?: number,
+        minExtendMs?: number,
+        debounceMs?: number,
+      }} */ (specOrReason)
+    : {reason: '', ms: 0};
 }
 
 /**
  * Normalizes evaluateRtspHealth options across options objects and AT-* positional args.
  *
- * @param {*} optsOrQuietSince - Options object or legacy `quietSince` timestamp.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
- * @returns {Record<string, *>}
+ * @param {unknown} optsOrQuietSince - Options object or legacy `quietSince` timestamp.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
+ * @returns {Record<string, number|undefined>}
  */
 function normalizeRtspHealthOpts(optsOrQuietSince, rawArgs) {
   if (typeof optsOrQuietSince === 'number') {
     return {
       quietSince: optsOrQuietSince,
-      handshakeMinMs: rawArgs[2],
-      decStallMs: rawArgs[3],
-      retryMs: rawArgs[4],
-      maxRetries: rawArgs[5],
-      timeoutMs: rawArgs[6],
-      midStallMs: rawArgs[7],
+      handshakeMinMs: typeof rawArgs[2] === 'number' ? rawArgs[2] : undefined,
+      decStallMs: typeof rawArgs[3] === 'number' ? rawArgs[3] : undefined,
+      retryMs: typeof rawArgs[4] === 'number' ? rawArgs[4] : undefined,
+      maxRetries: typeof rawArgs[5] === 'number' ? rawArgs[5] : undefined,
+      timeoutMs: typeof rawArgs[6] === 'number' ? rawArgs[6] : undefined,
+      midStallMs: typeof rawArgs[7] === 'number' ? rawArgs[7] : undefined,
     };
   }
-  return optsOrQuietSince || {};
+  return optsOrQuietSince && typeof optsOrQuietSince === 'object'
+    ? /** @type {Record<string, number|undefined>} */ (optsOrQuietSince)
+    : {};
 }
 
 /**
  * Normalizes evaluateP2pHealth options across options objects and AT-* positional args.
  *
- * @param {*} optsOrQuietSince - Options object or legacy `quietSince` timestamp.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
- * @returns {Record<string, *>}
+ * @param {unknown} optsOrQuietSince - Options object or legacy `quietSince` timestamp.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
+ * @returns {Record<string, number|undefined>}
  */
 function normalizeP2pHealthOpts(optsOrQuietSince, rawArgs) {
   if (typeof optsOrQuietSince === 'number') {
     return {
       quietSince: optsOrQuietSince,
-      initialRetryMs: rawArgs[2],
-      subsequentRetryMs: rawArgs[3],
-      maxRetries: rawArgs[4],
+      initialRetryMs: typeof rawArgs[2] === 'number' ? rawArgs[2] : undefined,
+      subsequentRetryMs: typeof rawArgs[3] === 'number' ? rawArgs[3] : undefined,
+      maxRetries: typeof rawArgs[4] === 'number' ? rawArgs[4] : undefined,
     };
   }
-  return optsOrQuietSince || {};
+  return optsOrQuietSince && typeof optsOrQuietSince === 'object'
+    ? /** @type {Record<string, number|undefined>} */ (optsOrQuietSince)
+    : {};
 }
 
 /**
  * Normalizes snapshot readiness options across `{requiredDelayMs, freshFrameMs, recentFallbackMs}` and positional args.
  *
- * @param {*} optsOrDelayMs - Options object or legacy `requiredDelayMs` number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrDelayMs - Options object or legacy `requiredDelayMs` number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ requiredDelayMs: number, freshFrameMs: number, recentFallbackMs: number }}
  */
 function normalizeSnapshotReadyOpts(optsOrDelayMs, rawArgs) {
@@ -606,91 +675,111 @@ function normalizeSnapshotReadyOpts(optsOrDelayMs, rawArgs) {
       recentFallbackMs: Number(rawArgs[3]),
     };
   }
-  return optsOrDelayMs;
+  return /** @type {{ requiredDelayMs: number, freshFrameMs: number, recentFallbackMs: number }} */ (optsOrDelayMs);
 }
 
 /**
  * Normalizes station backfill blocking options across `{delayMs, urgentTest}` and positional args.
  *
- * @param {*} optsOrDelayMs - Options object or legacy `delayMs` number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrDelayMs - Options object or legacy `delayMs` number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ delayMs: number, urgentTest: boolean }}
  */
 function normalizeBlockingBackfillOpts(optsOrDelayMs, rawArgs) {
   if (typeof optsOrDelayMs === 'number') {
     return {delayMs: optsOrDelayMs, urgentTest: Boolean(rawArgs[3])};
   }
-  return {delayMs: optsOrDelayMs.delayMs, urgentTest: Boolean(optsOrDelayMs.urgentTest)};
+  const o = /** @type {{ delayMs: number, urgentTest?: boolean }} */ (optsOrDelayMs);
+  return {delayMs: o.delayMs, urgentTest: Boolean(o.urgentTest)};
 }
 
 /**
  * Normalizes canStartBackfillDownloadNow options across `{delayMs, retryCooldownMs}` and positional args.
  *
- * @param {*} optsOrDelayMs - Options object or legacy `delayMs` number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrDelayMs - Options object or legacy `delayMs` number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ delayMs: number, retryCooldownMs: number|undefined }}
  */
 function normalizeCanStartDownloadOpts(optsOrDelayMs, rawArgs) {
   if (typeof optsOrDelayMs === 'number') {
-    return {delayMs: optsOrDelayMs, retryCooldownMs: rawArgs[3]};
+    return {delayMs: optsOrDelayMs, retryCooldownMs: typeof rawArgs[3] === 'number' ? rawArgs[3] : undefined};
   }
-  return {delayMs: optsOrDelayMs.delayMs, retryCooldownMs: optsOrDelayMs.retryCooldownMs};
+  const o = /** @type {{ delayMs: number, retryCooldownMs?: number }} */ (optsOrDelayMs);
+  return {delayMs: o.delayMs, retryCooldownMs: o.retryCooldownMs};
 }
 
 /**
  * Normalizes shouldPollFrigateForHoldOrBackfill options across `{checkWindowMs, ...}` and AT-12 positional args.
  *
- * @param {*} optsOrWindowMs - Options object or legacy `checkWindowMs` number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrWindowMs - Options object or legacy `checkWindowMs` number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ checkWindowMs?: number, safetyMarginMs?: number, pollCooldownMs?: number }}
  */
 function normalizePollFrigateOpts(optsOrWindowMs, rawArgs) {
   if (typeof optsOrWindowMs === 'number') {
-    return {checkWindowMs: optsOrWindowMs, safetyMarginMs: rawArgs[2], pollCooldownMs: rawArgs[3]};
+    return {
+      checkWindowMs: optsOrWindowMs,
+      safetyMarginMs: typeof rawArgs[2] === 'number' ? rawArgs[2] : undefined,
+      pollCooldownMs: typeof rawArgs[3] === 'number' ? rawArgs[3] : undefined,
+    };
   }
-  return optsOrWindowMs || {};
+  return optsOrWindowMs && typeof optsOrWindowMs === 'object'
+    ? /** @type {{ checkWindowMs?: number, safetyMarginMs?: number, pollCooldownMs?: number }} */ (optsOrWindowMs)
+    : {};
 }
 
 /**
  * Normalizes bufferLiveFrame options across `{lastSeenHm, maxBurstFrames}` and positional args.
  *
- * @param {*} optsOrLastSeen - Options object or legacy `lastSeenHm` string.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrLastSeen - Options object or legacy `lastSeenHm` string.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ lastSeenHm?: string, maxBurstFrames?: number }}
  */
 function normalizeLiveFrameOpts(optsOrLastSeen, rawArgs) {
   if (typeof optsOrLastSeen === 'string') {
-    return {lastSeenHm: optsOrLastSeen, maxBurstFrames: rawArgs[3]};
+    return {
+      lastSeenHm: optsOrLastSeen,
+      maxBurstFrames: typeof rawArgs[3] === 'number' ? rawArgs[3] : undefined,
+    };
   }
-  return optsOrLastSeen || {};
+  return optsOrLastSeen && typeof optsOrLastSeen === 'object'
+    ? /** @type {{ lastSeenHm?: string, maxBurstFrames?: number }} */ (optsOrLastSeen)
+    : {};
 }
 
 /**
  * Normalizes isDuplicateTriggerEvent options across `{personName, now}` and positional args.
  *
- * @param {*} optsOrPerson - Options object or legacy `personName` string.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrPerson - Options object or legacy `personName` string.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @returns {{ personName: string, now: number }}
  */
 function normalizeDuplicateTriggerOpts(optsOrPerson, rawArgs) {
   const isStr = typeof optsOrPerson === 'string';
-  const personName = isStr ? optsOrPerson : String((optsOrPerson && optsOrPerson.personName) || '');
-  const now = (isStr ? rawArgs[3] : optsOrPerson && optsOrPerson.now) ?? Date.now();
+  const o =
+    !isStr && optsOrPerson && typeof optsOrPerson === 'object'
+      ? /** @type {{ personName?: string, now?: number }} */ (optsOrPerson)
+      : null;
+  const personName = isStr ? optsOrPerson : String((o && o.personName) || '');
+  const rawNow = isStr ? rawArgs[3] : o && o.now;
+  const now = typeof rawNow === 'number' ? rawNow : Date.now();
   return {personName, now};
 }
 
 /**
  * Normalizes canPreempt options across `{stallPreemptMs, preemptEnabled}` and AT-* positional args.
  *
- * @param {*} optsOrStallMs - Options object or legacy `stallPreemptMs` number.
- * @param {IArguments|ArrayLike<*>} rawArgs - Raw call arguments.
+ * @param {unknown} optsOrStallMs - Options object or legacy `stallPreemptMs` number.
+ * @param {IArguments|ArrayLike<unknown>} rawArgs - Raw call arguments.
  * @param {boolean} defaultPreempt - Default `PREEMPT_EVENT_STREAMS` flag.
  * @returns {{ stallPreemptMs: number, preemptEnabled: boolean }}
  */
 function normalizePreemptOpts(optsOrStallMs, rawArgs, defaultPreempt) {
   const isNum = typeof optsOrStallMs === 'number';
-  const stallPreemptMs = isNum ? optsOrStallMs : optsOrStallMs.stallPreemptMs;
-  const preemptEnabled = Boolean((isNum ? rawArgs[3] : optsOrStallMs.preemptEnabled) ?? defaultPreempt);
+  const o = !isNum ? /** @type {{ stallPreemptMs: number, preemptEnabled?: boolean }} */ (optsOrStallMs) : null;
+  const stallPreemptMs = isNum ? optsOrStallMs : Number(o && o.stallPreemptMs);
+  const rawPreempt = isNum ? rawArgs[3] : o && o.preemptEnabled;
+  const preemptEnabled = Boolean(rawPreempt ?? defaultPreempt);
   return {stallPreemptMs, preemptEnabled};
 }
 
@@ -713,9 +802,9 @@ function buildDeferredApiWakeRequest(opts) {
 /**
  * Dispatches an immutable WakeRequest onto a Camera aggregate's motion or viewer trigger handler.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
  * @param {ReturnType<WakeRequest['build']>} req - Frozen WakeRequest object.
- * @param {{ now: number, allCams: Array<Record<string, *>> }} ctx - Evaluation timestamp and camera list.
+ * @param {{ now: number, allCams: import('../camera').Camera[] }} ctx - Evaluation timestamp and camera list.
  * @returns {Readonly<{ accepted: boolean, shouldLog: boolean, isDebug: boolean, message: string }>}
  */
 function dispatchCameraWakeRequest(cam, req, ctx) {
@@ -742,7 +831,7 @@ function dispatchCameraWakeRequest(cam, req, ctx) {
 /**
  * Routes a hardware trigger arriving while HomeBase backfill playback holds the P2P channel.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
  * @param {{ backfillDownloads: boolean, reason: string, evPriority: number, now: number }} spec - Trigger routing spec.
  * @returns {'backfill'|'deferred'}
  */
@@ -762,16 +851,16 @@ function routeHardwareTriggerDuringBackfill(cam, spec) {
 /**
  * Returns true when an active viewer-only P2P stream should yield the station slot to a newly opened sibling camera.
  *
- * @param {Record<string, *>} selfCam - Currently active camera.
- * @param {Record<string, *>|null|undefined} newestViewerCam - Newly opened camera.
+ * @param {import('../camera').Camera} selfCam - Currently active camera.
+ * @param {import('../camera').Camera|null|undefined} newestViewerCam - Newly opened camera.
  * @param {number} now - Current epoch timestamp in milliseconds.
  * @returns {boolean}
  */
 function shouldYieldToNewStationViewer(selfCam, newestViewerCam, now) {
-  const sameStation = Boolean(
-    newestViewerCam && selfCam !== newestViewerCam && selfCam.getStationKey() === newestViewerCam.getStationKey()
-  );
-  return sameStation && !selfCam.isInMotion(now) && !selfCam.isBackfillPlayback()
+  if (!newestViewerCam || selfCam === newestViewerCam || selfCam.getStationKey() !== newestViewerCam.getStationKey()) {
+    return false;
+  }
+  return !selfCam.isInMotion(now) && !selfCam.isBackfillPlayback()
     ? !newestViewerCam.isRtspCapable() && !selfCam.isRtspCapable()
     : false;
 }
@@ -779,10 +868,10 @@ function shouldYieldToNewStationViewer(selfCam, newestViewerCam, now) {
 /**
  * Terminates an active session on `cam` through its coordinator and offline-viewer callbacks.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
- * @param {Record<string, *>} coordinator - Camera runtime coordinator.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
+ * @param {import('./camera-coordinator').CameraCoordinator} coordinator - Camera runtime coordinator.
  * @param {{ now: number, why: string, preemptedByViewer: boolean, initiator: string }} spec - Termination spec.
- * @returns {Record<string, *>}
+ * @returns {ReturnType<import('./camera-coordinator').CameraCoordinator['terminateSession']>}
  */
 function terminateCameraSession(cam, coordinator, spec) {
   return coordinator.terminateSession(spec.now, spec.why, {
@@ -796,7 +885,7 @@ function terminateCameraSession(cam, coordinator, spec) {
 /**
  * Returns true when a battery motion-only session is eligible for early-sleep idle polling.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
  * @param {{ earlySleepMs: number, lastMotionAt: number, now: number, minEventVideoMs: number }} spec - Idle timing.
  * @returns {boolean}
  */
@@ -813,7 +902,7 @@ function canSleepCameraEarlyOnIdle(cam, spec) {
 /**
  * Updates direct-RTSP standby/reachability service health on `cam` and returns the frozen probe outcome.
  *
- * @param {Record<string, *>} cam - Target Camera instance.
+ * @param {import('../camera').Camera} cam - Target Camera instance.
  * @param {boolean} isReachableStandby - True when FFmpeg exited with a standby 404 Not Found.
  * @returns {Readonly<{ isReachableStandby: boolean, disruptionChanged: boolean }>}
  */

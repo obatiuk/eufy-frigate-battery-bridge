@@ -102,14 +102,19 @@ class Station {
   /**
    * Stores a teardown promise on this station and clears it once settled.
    *
-   * @param {Promise<*>} promise - In-flight teardown promise.
+   * @param {Promise<unknown>} promise - In-flight teardown promise.
    */
   trackTransition(promise) {
-    const tracked = promise.finally(() => {
-      if (this.transitionPromise === tracked) {
-        this.transitionPromise = null;
-      }
-    });
+    const tracked = promise
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .finally(() => {
+        if (this.transitionPromise === tracked) {
+          this.transitionPromise = null;
+        }
+      });
     this.transitionPromise = tracked;
   }
 
@@ -163,7 +168,7 @@ class Station {
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {(stepNow: number) => Promise<void>} runStepFn - Async single-step backfill callback.
-   * @param {(err: *) => void} onErrorFn - Error logger callback.
+   * @param {(err: unknown) => void} onErrorFn - Error logger callback.
    * @returns {Promise<void>}
    */
   scheduleBackfill(now, runStepFn, onErrorFn) {
@@ -332,7 +337,15 @@ class Station {
    *   isStationConnected: () => boolean,
    * }>} stationCams - Cameras attached to this station.
    * @param {boolean} wsConnected - Whether eufy-security-ws is connected.
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<{
+   *   serial: string,
+   *   connected: boolean,
+   *   recycling: boolean,
+   *   reconnecting: boolean,
+   *   p2p_busy: boolean,
+   *   active_p2p_camera: string|null,
+   *   cameras: readonly string[],
+   * }>}
    */
   toStatusSummary(stationCams, wsConnected) {
     const activeP2pCam = stationCams.find((c) => c.isOccupyingStationP2pChannel()) || null;
@@ -356,14 +369,14 @@ class StationRegistry {
   constructor() {
     /** @type {Map<string, Station>} */
     this._byKey = new Map();
-    /** @type {ReadonlyArray<*>|null} */
+    /** @type {ReadonlyArray<unknown>|null} */
     this._boundCams = null;
   }
 
   /**
    * Binds the active runtime camera list so discovered station serials only apply to that collection.
    *
-   * @param {ReadonlyArray<*>} cams - Active Camera instances.
+   * @param {ReadonlyArray<unknown>} cams - Active Camera instances.
    */
   bindCameras(cams) {
     this._boundCams = cams;
@@ -388,7 +401,7 @@ class StationRegistry {
   /**
    * Registers a discovered HomeBase or standalone station serial for P2P health tracking.
    *
-   * @param {*} stationSn - Candidate station serial number.
+   * @param {unknown} stationSn - Candidate station serial number.
    */
   registerKnown(stationSn) {
     if (stationSn && typeof stationSn === 'string') {
@@ -497,7 +510,7 @@ class StationRegistry {
    *   isStationConnected: () => boolean,
    * }>} cams - Configured Camera instances.
    * @param {boolean} wsConnected - Whether eufy-security-ws is connected.
-   * @returns {ReadonlyArray<Readonly<Record<string, *>>>}
+   * @returns {ReadonlyArray<ReturnType<Station['toStatusSummary']>>}
    */
   buildSummaries(cams, wsConnected) {
     /** @type {Set<string>} */

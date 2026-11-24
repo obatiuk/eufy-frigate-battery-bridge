@@ -37,12 +37,13 @@ describe('Regression 10. Backfill Slow-Motion Playback Under Backpressure & Low-
       );
       cam.recordDecodedFrame(frame, frame, 20500, '12:10');
 
+      /** @type {Uint8Array[]} */
       const written = [];
       const stdin = {
         writable: true,
         destroyed: false,
         writableNeedDrain: true,
-        write(buf) {
+        write(/** @type {Uint8Array} */ buf) {
           written.push(buf);
           return true;
         },

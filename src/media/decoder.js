@@ -52,7 +52,9 @@ const HEVC_NAL_SPS = 33;
 const H264_NAL_SPS = 7;
 const HEVC_CODEC_REGEX = /265|hevc/i;
 
+/** @type {((cam: Camera, why: string, opts?: { preemptedByViewer?: boolean, initiator?: string }) => void)|null} */
 let stopCameraCallback = null;
+/** @type {((cam: Camera, code: number|null, lastLine: string) => void)|null} */
 let rtspDropCallback = null;
 /** @type {typeof spawn} */
 let decoderSpawnFn = spawn;
@@ -178,7 +180,11 @@ function computeRtspDecoderRetryDelay(cam, sessionId, isSpawnError) {
 /**
  * Registers the callback used to stop a camera session once a 2-second startup snapshot probe completes.
  *
- * @param {(cam: Camera, why: string, opts?: { preemptedByViewer?: boolean, initiator?: string }) => void} fn - Handler.
+ * @param {((
+ *   cam: Camera,
+ *   why: string,
+ *   opts?: { preemptedByViewer?: boolean, initiator?: string }
+ * ) => void)|null} fn - Handler.
  */
 function setDecoderStopHandler(fn) {
   stopCameraCallback = fn;
@@ -187,7 +193,7 @@ function setDecoderStopHandler(fn) {
 /**
  * Registers the callback invoked immediately when an active RTSP stream drops mid-session.
  *
- * @param {(cam: Camera, code: number|null, lastLine: string) => void} fn - RTSP drop handler.
+ * @param {((cam: Camera, code: number|null, lastLine: string) => void)|null} fn - RTSP drop handler.
  */
 function setRtspDropHandler(fn) {
   rtspDropCallback = fn;
@@ -433,31 +439,34 @@ function attachDecoderStreams(cam, decoderProcess, streamOpts) {
   const {sessionId, onCompleteFrame} = streamOpts;
   const frameScratchBuffer = cam.acquireDecoderReadBuffer();
   let bufferedBytes = 0;
-  decoderProcess.stdout.on('data', (rawChunk) => {
-    if (!cam.isActiveDecoder(decoderProcess, sessionId)) {
-      bufferedBytes = 0;
-      return;
-    }
-    let readCursor = 0;
-    const chunkByteLen = rawChunk.length;
-    while (readCursor < chunkByteLen) {
-      const remainingFrameBytes = FRAME - bufferedBytes;
-      const availableChunkBytes = chunkByteLen - readCursor;
-      const copyByteCount = remainingFrameBytes < availableChunkBytes ? remainingFrameBytes : availableChunkBytes;
-      rawChunk.copy(frameScratchBuffer, bufferedBytes, readCursor, readCursor + copyByteCount);
-      bufferedBytes += copyByteCount;
-      readCursor += copyByteCount;
-      if (bufferedBytes >= FRAME) {
-        if (cam.isActiveDecoder(decoderProcess, sessionId)) {
-          onCompleteFrame(frameScratchBuffer, Date.now());
-        }
+  if (decoderProcess.stdout) {
+    decoderProcess.stdout.on('data', (/** @type {Buffer} */ rawChunk) => {
+      if (!cam.isActiveDecoder(decoderProcess, sessionId)) {
         bufferedBytes = 0;
+        return;
       }
-    }
-  });
+      let readCursor = 0;
+      const chunkByteLen = rawChunk.length;
+      while (readCursor < chunkByteLen) {
+        const remainingFrameBytes = FRAME - bufferedBytes;
+        const availableChunkBytes = chunkByteLen - readCursor;
+        const copyByteCount = remainingFrameBytes < availableChunkBytes ? remainingFrameBytes : availableChunkBytes;
+        rawChunk.copy(frameScratchBuffer, bufferedBytes, readCursor, readCursor + copyByteCount);
+        bufferedBytes += copyByteCount;
+        readCursor += copyByteCount;
+        if (bufferedBytes >= FRAME) {
+          if (cam.isActiveDecoder(decoderProcess, sessionId)) {
+            onCompleteFrame(frameScratchBuffer, Date.now());
+          }
+          bufferedBytes = 0;
+        }
+      }
+    });
+  }
 
-  if (AUDIO && decoderProcess.stdio[4]) {
-    decoderProcess.stdio[4].on('data', (audioChunk) => {
+  const audioStdout = AUDIO && decoderProcess.stdio ? decoderProcess.stdio[4] : null;
+  if (audioStdout && typeof audioStdout.on === 'function') {
+    audioStdout.on('data', (/** @type {Uint8Array} */ audioChunk) => {
       if (cam.isActiveDecoder(decoderProcess, sessionId)) {
         appendAudioPcmChunk(cam, audioChunk);
       }
@@ -474,7 +483,9 @@ function attachDecoderStreams(cam, decoderProcess, streamOpts) {
  * that are still buffered in a paused stdout stream when the child process exits on EOF.
  *
  * @param {Camera} cam - Camera state object.
- * @param {*} dec - Exiting FFmpeg decoder process.
+ * @param {{
+ *   stdout?: { once?: (ev: string, fn: () => void) => void, on?: (ev: string, fn: () => void) => void }|null
+ * } & object} dec - Exiting FFmpeg decoder process.
  * @param {{
  *   sessionId: number,
  *   code: number|null,
@@ -487,9 +498,9 @@ function handleP2pDecoderExit(cam, dec, exitMeta) {
     const detachWhenStdoutCloses = () => {
       cam.detachDecoderIfMatch(dec, false);
     };
-    if (typeof dec.stdout.once === 'function') {
+    if (dec.stdout && typeof dec.stdout.once === 'function') {
       dec.stdout.once('close', detachWhenStdoutCloses);
-    } else if (typeof dec.stdout.on === 'function') {
+    } else if (dec.stdout && typeof dec.stdout.on === 'function') {
       dec.stdout.on('close', detachWhenStdoutCloses);
     }
     if (cam.shouldResumePausedDecoderOnExit()) {
@@ -578,9 +589,10 @@ function startDecoder(cam, codec = cam.getVideoCodec()) {
     decoderProcess.stdin.on('error', ignorePipeWriteError);
     decoderProcess.stdin.on('drain', () => cam.drainPendingDecoderInput(AUDIO, true));
   }
-  if (AUDIO && decoderProcess.stdio && decoderProcess.stdio[3]) {
-    decoderProcess.stdio[3].on('error', ignorePipeWriteError);
-    decoderProcess.stdio[3].on('drain', () => cam.drainPendingDecoderInput(AUDIO, true));
+  const audioStdin = AUDIO && decoderProcess.stdio ? decoderProcess.stdio[3] : null;
+  if (audioStdin && typeof audioStdin.on === 'function') {
+    audioStdin.on('error', ignorePipeWriteError);
+    audioStdin.on('drain', () => cam.drainPendingDecoderInput(AUDIO, true));
   }
 
   const getLastStderrLine = attachDecoderStreams(cam, decoderProcess, {
@@ -722,7 +734,7 @@ function stopDecoder(targetCam) {
     return;
   }
   try {
-    if (activeDec.stdin) {
+    if (activeDec.stdin && activeDec.stdin.end) {
       activeDec.stdin.end();
     }
   } catch (err) {
@@ -732,7 +744,9 @@ function stopDecoder(targetCam) {
     return;
   }
   try {
-    activeDec.kill(PROCESS_SIGNALS.SIGTERM);
+    if (activeDec.kill) {
+      activeDec.kill(PROCESS_SIGNALS.SIGTERM);
+    }
   } catch (err) {
     // Ignore errors when sending SIGTERM.
   }
@@ -741,7 +755,9 @@ function stopDecoder(targetCam) {
       return;
     }
     try {
-      activeDec.kill(PROCESS_SIGNALS.SIGKILL);
+      if (activeDec.kill) {
+        activeDec.kill(PROCESS_SIGNALS.SIGKILL);
+      }
     } catch (err) {
       // Ignore errors if decoder already exited.
     }
@@ -751,7 +767,7 @@ function stopDecoder(targetCam) {
 /**
  * Converts a serialized Buffer payload from eufy-security-ws into a Node.js Buffer.
  *
- * @param {Record<string, *>} eventPayload - Event object containing buffer.
+ * @param {import('../services/eufy/ws-transport').EufyWsEventPayload|null|undefined} eventPayload - Event payload.
  * @returns {Uint8Array}
  */
 function extractPacketBytes(eventPayload) {
@@ -762,8 +778,10 @@ function extractPacketBytes(eventPayload) {
   if (Buffer.isBuffer(rawBuffer)) {
     return rawBuffer;
   }
-  const byteItems = Array.isArray(rawBuffer.data) ? rawBuffer.data : rawBuffer;
-  return Buffer.from(byteItems);
+  if (typeof rawBuffer === 'object' && 'data' in rawBuffer && Array.isArray(rawBuffer.data)) {
+    return Buffer.from(rawBuffer.data);
+  }
+  return Buffer.from(/** @type {ArrayLike<number>} */ (rawBuffer));
 }
 
 /**
@@ -821,7 +839,7 @@ function isKeyPacket(packetBuf, codecName) {
  * Handles an incoming raw video packet from eufy-security-ws.
  *
  * @param {Camera} targetCam - Camera state object.
- * @param {Record<string, *>} videoEvent - Livestream video data event.
+ * @param {import('../services/eufy/ws-transport').EufyWsEventPayload} videoEvent - Livestream video data event.
  */
 function onVideo(targetCam, videoEvent) {
   if (!targetCam.canIngestP2pPacket()) {
@@ -893,7 +911,7 @@ function onVideo(targetCam, videoEvent) {
  * Handles an incoming raw AAC audio packet from eufy-security-ws and forwards it to the active decoder.
  *
  * @param {Camera} targetCam - Camera state object.
- * @param {Record<string, *>} audioEvent - Livestream audio data event.
+ * @param {import('../services/eufy/ws-transport').EufyWsEventPayload} audioEvent - Livestream audio data event.
  */
 function onAudio(targetCam, audioEvent) {
   if (targetCam.canIngestP2pPacket() && AUDIO) {

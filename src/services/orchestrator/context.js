@@ -172,7 +172,7 @@ class OrchestratorContext {
 
   /**
    * @param {Camera} cam - Camera domain instance.
-   * @param {Promise<*>} p - Teardown transition promise.
+   * @param {Promise<unknown>} p - Teardown transition promise.
    */
   setStationTransition(cam, p) {
     this.stationRegistry.get(cam.getStationKey()).trackTransition(p);
@@ -216,16 +216,32 @@ class OrchestratorContext {
 
 const orchestratorContext = new OrchestratorContext();
 const resetOrchestratorContext = () => orchestratorContext.reset();
+/**
+ * @param {Camera[]} [cameraList] - Configured Camera instances.
+ * @param {Map<string, Camera>} [serialMap] - Map of serial -> Camera instance.
+ * @param {() => boolean} [shuttingDownGetter] - Shutdown predicate.
+ */
 const configureOrchestratorContext = (cameraList, serialMap, shuttingDownGetter) =>
   orchestratorContext.configure(cameraList, serialMap, shuttingDownGetter);
+/**
+ * @param {(now?: number) => void} fn - Arbitrator callback.
+ * @param {boolean} [asDefault=false] - Whether to record as baseline default.
+ */
 const registerArbitrator = (fn, asDefault = false) => orchestratorContext.registerArbitrator(fn, asDefault);
+/** @param {number} [now] */
 const invokeArbitrate = (now) => orchestratorContext.invokeArbitrate(now);
 const getCams = () => orchestratorContext.getCams();
+/** @param {string} serial @returns {Camera|undefined} */
 const findCameraBySerial = (serial) => orchestratorContext.findCameraBySerial(serial);
 const isShuttingDown = () => orchestratorContext.isShuttingDown();
 const getActiveStationTransitionCount = () => orchestratorContext.getActiveStationTransitionCount();
 const waitForStationTransitions = () => orchestratorContext.waitForStationTransitions();
+/** @param {Camera} cam @returns {Promise<void>} */
 const getStationTransition = (cam) => orchestratorContext.getStationTransition(cam);
+/**
+ * @param {Camera} cam - Camera domain instance.
+ * @param {Promise<unknown>} p - Teardown transition promise.
+ */
 const setStationTransition = (cam, p) => orchestratorContext.setStationTransition(cam, p);
 
 /**

@@ -27,8 +27,8 @@ const MOTION_DETECTION_PROP_MAP = Object.freeze([
 /**
  * Assigns every key in `pairs` onto `target` when its value is not `undefined`.
  *
- * @param {Record<string, *>} target - Mutable draft dictionary.
- * @param {ReadonlyArray<[string, *]>} pairs - `[targetKey, candidateValue]` pairs.
+ * @param {Record<string, unknown>} target - Mutable draft dictionary.
+ * @param {ReadonlyArray<[string, unknown]>} pairs - `[targetKey, candidateValue]` pairs.
  */
 function assignDefinedEntries(target, pairs) {
   for (const [key, value] of pairs) {
@@ -41,8 +41,8 @@ function assignDefinedEntries(target, pairs) {
 /**
  * Freezes a shallow clone of a nested array or plain object value when building an immutable fixture snapshot.
  *
- * @param {*} value - Raw property value.
- * @returns {*}
+ * @param {unknown} value - Raw property value.
+ * @returns {unknown}
  */
 function freezeFixtureValue(value) {
   if (Array.isArray(value)) {
@@ -59,10 +59,10 @@ function freezeFixtureValue(value) {
  */
 class CameraRawConfigBuilder {
   /**
-   * @param {Record<string, *>} [initial={}] - Initial raw camera fields.
+   * @param {Record<string, unknown>} [initial={}] - Initial raw camera fields.
    */
   constructor(initial = {}) {
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     this._raw = {...initial};
   }
 
@@ -74,7 +74,7 @@ class CameraRawConfigBuilder {
    * @returns {CameraRawConfigBuilder}
    */
   static eufy(serial = 'SN0000000001', name = '') {
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     const base = {serial};
     if (name) {
       base.name = name;
@@ -249,7 +249,7 @@ class CameraRawConfigBuilder {
   /**
    * Sets the camera `telemetry` visibility block (boolean or object).
    *
-   * @param {boolean|Record<string, *>} telemetry - Raw telemetry configuration.
+   * @param {boolean|Record<string, unknown>} telemetry - Raw telemetry configuration.
    * @returns {this}
    */
   withTelemetry(telemetry) {
@@ -260,7 +260,7 @@ class CameraRawConfigBuilder {
   /**
    * Merges arbitrary raw camera configuration keys (for ignored-option or schema-validation tests).
    *
-   * @param {Record<string, *>} [extra={}] - Additional raw keys to set.
+   * @param {Record<string, unknown>} [extra={}] - Additional raw keys to set.
    * @returns {this}
    */
   withOverrides(extra = {}) {
@@ -273,10 +273,10 @@ class CameraRawConfigBuilder {
   /**
    * Builds a deeply frozen plain raw camera configuration snapshot isolated from subsequent builder calls.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<Record<string, unknown>>}
    */
   build() {
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     const snapshot = {};
     for (const [key, value] of Object.entries(this._raw)) {
       snapshot[key] = freezeFixtureValue(value);
@@ -295,7 +295,7 @@ class EufyPropertyBagBuilder {
    */
   constructor(opts = {}) {
     this._wrapped = Boolean(opts.wrapped);
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     this._props = {};
   }
 
@@ -436,9 +436,10 @@ class EufyPropertyBagBuilder {
    * @returns {this}
    */
   withMotionDetection(opts = {}) {
+    const rec = /** @type {Record<string, boolean|undefined>} */ (opts);
     for (const [optKey, propName] of MOTION_DETECTION_PROP_MAP) {
-      if (opts[optKey] !== undefined) {
-        this._props[propName] = opts[optKey];
+      if (rec[optKey] !== undefined) {
+        this._props[propName] = rec[optKey];
       }
     }
     return this;
@@ -448,7 +449,7 @@ class EufyPropertyBagBuilder {
    * Sets an arbitrary raw property key on this bag.
    *
    * @param {string} name - Eufy property name.
-   * @param {*} value - Raw property value.
+   * @param {unknown} value - Raw property value.
    * @returns {this}
    */
   withProperty(name, value) {
@@ -459,10 +460,10 @@ class EufyPropertyBagBuilder {
   /**
    * Builds a deeply frozen property bag in scalar or `{value}`-wrapped format.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<Record<string, unknown>>}
    */
   build() {
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     const out = {};
     for (const [key, rawVal] of Object.entries(this._props)) {
       const frozenVal = freezeFixtureValue(rawVal);

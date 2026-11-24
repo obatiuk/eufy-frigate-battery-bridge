@@ -57,13 +57,16 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
       cam.setFrigateEventLabel('person');
       cam.setFrigateEventPerson('Alice');
 
+      /** @type {Array<{ url: unknown, body: unknown }>} */
       const postedBodies = [];
       const origFetch = global.fetch;
 
-      global.fetch = async (url, opts = {}) => {
-        postedBodies.push({url, body: JSON.parse(opts.body)});
-        return {ok: true, status: 200};
-      };
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url, opts = {}) => {
+          postedBodies.push({url, body: JSON.parse(String(opts.body || '{}'))});
+          return /** @type {Response} */ (/** @type {unknown} */ ({ok: true, status: 200}));
+        }
+      );
 
       try {
         // Verify notifyHA resolves to false when webhookUrl is empty and true when the POST succeeds.
@@ -136,8 +139,11 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         card_position: 'bottom-left',
       });
 
+      /** @type {string[]} */
       const warnings = [];
+      /** @type {string[]} */
       const infos = [];
+      /** @type {string[]} */
       const debugs = [];
       const origWarn = log.warn;
       const origInfo = log.info;
@@ -201,44 +207,52 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
 
         // 3. Unchanged mask verification logs at debug, not info
         const poly = maskCam.computeMaskPolygon();
-        global.fetch = async (url) => {
-          const u = String(url);
-          if (u.includes('/api/config')) {
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return {
-                  cameras: {
-                    quiet_mask_cam: {
-                      motion: {mask: {eufy_bridge_card: {enabled: true, coordinates: poly}}},
-                      objects: {mask: {eufy_bridge_card: {enabled: true, coordinates: poly}}},
-                    },
+        global.fetch = /** @type {typeof fetch} */ (
+          async (url) => {
+            const u = String(url);
+            if (u.includes('/api/config')) {
+              return /** @type {Response} */ (
+                /** @type {unknown} */ ({
+                  ok: true,
+                  status: 200,
+                  async json() {
+                    return {
+                      cameras: {
+                        quiet_mask_cam: {
+                          motion: {mask: {eufy_bridge_card: {enabled: true, coordinates: poly}}},
+                          objects: {mask: {eufy_bridge_card: {enabled: true, coordinates: poly}}},
+                        },
+                      },
+                    };
                   },
-                };
-              },
-            };
+                })
+              );
+            }
+            if (u.endsWith('/api/streams')) {
+              return /** @type {Response} */ (
+                /** @type {unknown} */ ({
+                  ok: true,
+                  status: 200,
+                  async json() {
+                    return {
+                      quiet_live_cam: {consumers: [{id: 'v-join', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
+                      quiet_cool_cam: {consumers: [{id: 'v-cool', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
+                    };
+                  },
+                })
+              );
+            }
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return {consumers: []};
+                },
+              })
+            );
           }
-          if (u.endsWith('/api/streams')) {
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return {
-                  quiet_live_cam: {consumers: [{id: 'v-join', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
-                  quiet_cool_cam: {consumers: [{id: 'v-cool', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
-                };
-              },
-            };
-          }
-          return {
-            ok: true,
-            status: 200,
-            async json() {
-              return {consumers: []};
-            },
-          };
-        };
+        );
 
         await syncFrigateMotionMasks([maskCam], true, false, 'http://frigate.local:5000');
         assert.equal(
@@ -321,23 +335,27 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
       );
       const cams = [babyCam];
       const bySerial = new Map([[babyCam.getSerial(), babyCam]]);
+      /** @type {string[]} */
       const wsSentCommands = [];
+      /** @type {string[]} */
       const startedEncoderCams = [];
       let initialTelemetryCalled = 0;
 
       class NoOpWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (...args: unknown[]) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(...args: unknown[]) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           wsSentCommands.push(msg.command);
           if (cb) cb();
         }
+        close() {}
       }
 
       try {
@@ -350,7 +368,9 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
           onInitialTelemetryLoaded: () => {
             initialTelemetryCalled++;
           },
-          WebSocket: NoOpWs,
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (NoOpWs)
+          ),
         });
 
         // 0. connectWs starts the persistent RTSP encoder for direct rtsp_url cameras immediately
@@ -422,7 +442,7 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         handleDecodedRtspFrame(babyCam, liveFrame, {now: fakeNow, sessionId: babyCam.getSessionId()});
         assert.equal(babyCam.getSessionState(fakeNow), 'streaming_live');
         assert.equal(babyCam.hasServiceDisruption(), false);
-        assert.equal(babyCam.getLastFrameBuffer()[0], 0x66);
+        assert.equal(babyCam.getLastFrameBuffer()?.[0], 0x66);
 
         // 5. Camera closes RTSP stream cleanly -> returns to sleep keeping Asleep card over new snapshot
         fakeNow += 15000;
@@ -476,6 +496,7 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
     class DropWs {
       constructor() {
         this.readyState = 1;
+        /** @type {Map<string, (...args: unknown[]) => unknown>} */
         this.handlers = new Map();
         queueMicrotask(() => {
           const msgHandler = this.handlers.get('message');
@@ -484,10 +505,10 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
           }
         });
       }
-      on(ev, fn) {
+      on(/** @type {string} */ ev, /** @type {(...args: unknown[]) => unknown} */ fn) {
         this.handlers.set(ev, fn);
       }
-      send(raw, cb) {
+      send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
         const msg = JSON.parse(raw);
         if (cb) cb();
         const msgHandler = this.handlers.get('message');
@@ -516,9 +537,12 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
           }
         });
       }
+      close() {}
     }
 
+    /** @type {DropWs|null} */
     let wsInst = null;
+    /** @type {Array<{ scope: string, msg: string }>} */
     const warnings = [];
     const origWarn = log.warn;
     log.warn = (scope, ...args) => {
@@ -533,10 +557,14 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
         isShuttingDown: () => false,
         onDeviceOnlineResume: () => {},
         onWsClosedStop: () => {},
-        WebSocket: function MockDropWs() {
-          wsInst = new DropWs();
-          return wsInst;
-        },
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function MockDropWs() {
+              wsInst = new DropWs();
+              return wsInst;
+            }
+          )
+        ),
       });
       connectWs();
       await flushAsync();
@@ -556,7 +584,11 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
 
       // Disconnect Eufy WS before the scheduled wake timer fires
       configureEufyClientHooks({isShuttingDown: () => true});
-      wsInst.handlers.get('close')();
+      const activeDropWs = /** @type {DropWs|null} */ (wsInst);
+      assert.ok(activeDropWs);
+      const dropCloseFn = activeDropWs.handlers.get('close');
+      assert.ok(dropCloseFn);
+      dropCloseFn();
       assert.equal(isWsReady(), false);
 
       mock.timers.tick(25);
@@ -585,8 +617,10 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
     } finally {
       log.warn = origWarn;
       configureEufyClientHooks({isShuttingDown: () => true});
-      if (wsInst && wsInst.handlers.get('close')) {
-        wsInst.handlers.get('close')();
+      const cleanupDropWs = /** @type {DropWs|null} */ (wsInst);
+      const cleanupClose = cleanupDropWs ? cleanupDropWs.handlers.get('close') : null;
+      if (cleanupClose) {
+        cleanupClose();
       }
       configureEufyClientHooks({
         isShuttingDown: () => false,
@@ -613,12 +647,13 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
     class FailingBackfillWs {
       constructor() {
         this.readyState = 1;
+        /** @type {Map<string, (...args: unknown[]) => unknown>} */
         this.handlers = new Map();
       }
-      on(ev, fn) {
+      on(/** @type {string} */ ev, /** @type {(...args: unknown[]) => unknown} */ fn) {
         this.handlers.set(ev, fn);
       }
-      send(raw, cb) {
+      send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
         const msg = JSON.parse(raw);
         if (cb) cb();
         const msgHandler = this.handlers.get('message');
@@ -651,27 +686,40 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
           );
         });
       }
+      close() {}
     }
 
+    /** @type {FailingBackfillWs|null} */
     let wsInstance = null;
     configureEufyClientHooks({
       cams: [bfCam],
       bySerial: new Map([[bfCam.getSerial(), bfCam]]),
       isShuttingDown: () => false,
-      WebSocket: function MockWs() {
-        wsInstance = new FailingBackfillWs();
-        return wsInstance;
-      },
+      WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        /** @type {unknown} */ (
+          function MockWs() {
+            wsInstance = new FailingBackfillWs();
+            return wsInstance;
+          }
+        )
+      ),
     });
     connectWs();
     configureEufyClientHooks({isShuttingDown: () => true});
-    await wsInstance.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+    const activeFailWs = /** @type {FailingBackfillWs|null} */ (wsInstance);
+    assert.ok(activeFailWs);
+    const failMsgHandler = activeFailWs.handlers.get('message');
+    assert.ok(failMsgHandler);
+    await failMsgHandler(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
     await new Promise((resolve) => setImmediate(resolve));
 
     initOrchestrator([bfCam], new Map([[bfCam.getSerial(), bfCam]]), () => false);
 
+    /** @type {string[]} */
     const warns = [];
+    /** @type {string[]} */
     const debugs = [];
+    /** @type {string[]} */
     const errors = [];
     const origWarn = log.warn;
     const origDebug = log.debug;

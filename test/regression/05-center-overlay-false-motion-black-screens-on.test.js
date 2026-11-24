@@ -36,9 +36,9 @@ describe('Regression 5. Center Overlay False Motion & Black Screens on Rapid Cam
 
       cornerCam.beginSession('rtsp', 10000, false);
       cornerCam.endSession(20000, true, false, 'rtsp');
-      assert.equal(cornerCam.isInViewerCooldown(21000, 5000), true);
+      assert.equal(cornerCam.isInViewerCooldown(21000), true);
       cornerCam.applyTelemetryProperties({battery: 75, wifiRssi: -62}, false, 24000);
-      assert.equal(cornerCam.isInViewerCooldown(26000, 5000), false);
+      assert.equal(cornerCam.isInViewerCooldown(26000), false);
 
       cornerCam.registerNewViewer('viewer-1', 30000);
       cornerCam.triggerKeyframeBurst(30000);

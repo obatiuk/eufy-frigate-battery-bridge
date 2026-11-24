@@ -57,11 +57,12 @@ describe('Regression 27. MSE Live Keyframe Burst, Live Frame Drain Drift & High-
 
       // Continuous 15.00 fps (66ms) RTSP decode after a 2-frame Wi-Fi jitter pair must drain due frames immediately
       // on frame arrival instead of accumulating a 12-frame (800ms) backlog behind setInterval(67ms).
+      /** @type {number[]} */
       const encodedFirstBytes = [];
       const mockStdin = {
         writable: true,
         writableNeedDrain: false,
-        write(buf) {
+        write(/** @type {Uint8Array} */ buf) {
           encodedFirstBytes.push(buf[0]);
           return true;
         },

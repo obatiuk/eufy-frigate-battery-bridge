@@ -58,23 +58,27 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
       const cams = [rtspBfCam, doorbellP2p];
       const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
 
+      /** @type {string[]} */
       const sentCommands = [];
+      /** @type {string[]} */
       const setPropCalls = [];
       let pollRefreshFails = false;
       let stationConnectedFlag = false;
       let populatedRtspUrl = '';
       let sawRtspToggleFalse = false;
+      /** @type {OutageRecoveryWs|null} */
       let wsInstance = null;
 
       class OutageRecoveryWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           sentCommands.push(msg.command);
           if (msg.command === 'device.set_property') {
@@ -199,13 +203,21 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
           isShuttingDown: () => false,
           onEvent,
           onDeviceOnlineResume: () => {},
-          WebSocket: function MockOutageWs() {
-            wsInstance = new OutageRecoveryWs();
-            return wsInstance;
-          },
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (
+              function MockOutageWs() {
+                wsInstance = new OutageRecoveryWs();
+                return wsInstance;
+              }
+            )
+          ),
         });
         connectWs();
-        await wsInstance.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const ws = /** @type {OutageRecoveryWs|null} */ (wsInstance);
+        assert.ok(ws);
+        const onOutageMsg = ws.handlers.get('message');
+        assert.ok(onOutageMsg);
+        await onOutageMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         configureEufyClientHooks({isShuttingDown: () => true, wsReadyAt: fakeNow - 10000});
         await flushAsync();
 
@@ -374,17 +386,19 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         });
         const restartCams = [restartCam];
         const restartBySerial = new Map([[restartCam.getSerial(), restartCam]]);
+        /** @type {string[]} */
         const resumedRestartCams = [];
         let failPollRefreshOnce = true;
         class RestartWs {
           constructor() {
             this.readyState = 1;
+            /** @type {Map<string, (arg?: unknown) => unknown>} */
             this.handlers = new Map();
           }
-          on(ev, fn) {
+          on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
             this.handlers.set(ev, fn);
           }
-          send(raw, cb) {
+          send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
             const msg = JSON.parse(raw);
             if (cb) cb();
             const msgHandler = this.handlers.get('message');
@@ -442,6 +456,7 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
             });
           }
         }
+        /** @type {RestartWs|null} */
         let restartWsInst = null;
         initOrchestrator(restartCams, restartBySerial, () => false);
         configureEufyClientHooks({
@@ -449,15 +464,23 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
           bySerial: restartBySerial,
           isShuttingDown: () => false,
           onDeviceOnlineResume: (cam) => resumedRestartCams.push(cam.getName()),
-          WebSocket: function MockRestartWs() {
-            restartWsInst = new RestartWs();
-            return restartWsInst;
-          },
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (
+              function MockRestartWs() {
+                restartWsInst = new RestartWs();
+                return restartWsInst;
+              }
+            )
+          ),
         });
         connectWs();
         configureEufyClientHooks({isShuttingDown: () => true});
         // Simulate WS closing before initial telemetry finishes when eufy-security-ws is restarting
-        restartWsInst.handlers.get('close')();
+        const rws1 = /** @type {RestartWs|null} */ (restartWsInst);
+        assert.ok(rws1);
+        const onRestartClose = rws1.handlers.get('close');
+        assert.ok(onRestartClose);
+        onRestartClose();
         assert.equal(
           resumedRestartCams.includes('restart_cam'),
           true,
@@ -467,7 +490,9 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         resumedRestartCams.length = 0;
 
         // Simulate eufy-security-ws coming back up with state=0 and unpopulated battery
-        await restartWsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const onRestartMsg = rws1.handlers.get('message');
+        assert.ok(onRestartMsg);
+        await onRestartMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         await flushAsync();
         assert.equal(
           restartCam.isDeviceOffline(),

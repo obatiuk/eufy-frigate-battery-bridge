@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Parse inbound WebSocket messages, Frigate event and camera-mask responses, stream consumer tables, and YAML
+  configuration mappings into validated shapes at external boundaries, and enable strict static type checking across
+  source, tooling, and unit and regression test suites
 - Centralize background timer handles, exponential retry backoffs, concurrent property-write guards, upstream health and
   warning deduplication, and wake cancellation tokens, and encapsulate WebSocket session and stream orchestrator state
   inside isolated context instances with single-call test resets

@@ -44,7 +44,7 @@ const {COORD_DEFAULTS, CameraCoordinator} = require('./camera/camera-coordinator
  */
 class Camera {
   /**
-   * @param {Record<string, *>} rawCamCfg - Camera entry from config.yaml cameras[].
+   * @param {CameraConfig|Record<string, unknown>} rawCamCfg - Camera entry from config.yaml cameras[].
    * @param {{ frame: Uint8Array|null, lastSeen: string }} [cachedSnapshot] - Initial cached frame from disk.
    * @param {((cam: Camera) => void)|null} [renderCardsFn] - Optional callback to pre-render initial status cards.
    */
@@ -253,7 +253,7 @@ class Camera {
   }
 
   /**
-   * @param {*} proc - Candidate FFmpeg decoder process.
+   * @param {unknown} proc - Candidate FFmpeg decoder process.
    * @returns {boolean}
    */
   isDecoderProcess(proc) {
@@ -285,7 +285,7 @@ class Camera {
     return this.card.supportsLiveCardOverlay();
   }
 
-  /** @returns {Readonly<Record<string, *>>} */
+  /** @returns {Readonly<Record<string, unknown>>} */
   toConfigSummary() {
     return this.coordinator.toConfigSummary();
   }
@@ -320,7 +320,7 @@ class Camera {
 
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {import('./camera/camera-summaries').CameraStatusSummary}
    */
   toStatusSummary(now = Date.now()) {
     return CameraSummaries.buildStatusSummaryFromCamera(this, this.coordinator, now);
@@ -337,7 +337,7 @@ class Camera {
   }
 
   /**
-   * @param {Record<string, *>} props - Raw properties dictionary from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Raw properties dictionary from eufy-security-ws.
    * @returns {Readonly<{ shouldUpdate: boolean, currentQuality: number, targetQuality: number|null }>}
    */
   evaluateQualityChange(props) {
@@ -349,21 +349,21 @@ class Camera {
     return this.telemetry.needsQualityMetadataLookup();
   }
 
-  /** @param {Record<string, *>|null|undefined} states - `states` object from `device.get_properties_metadata`. */
+  /** @param {Record<string, unknown>|null|undefined} states - `states` object from `device.get_properties_metadata`. */
   setQualityMetadataStates(states) {
     this.telemetry.setQualityMetadataStates(states);
   }
 
   /**
-   * @param {Record<string, *>} props - Raw properties dictionary from eufy-security-ws.
-   * @returns {ReadonlyArray<Readonly<{ name: string, currentValue: *, targetValue: * }>>}
+   * @param {Record<string, unknown>} props - Raw properties dictionary from eufy-security-ws.
+   * @returns {ReturnType<import('./telemetry').Telemetry['evaluateRecordingModeChanges']>}
    */
   evaluateRecordingModeChanges(props) {
     return this.telemetry.evaluateRecordingModeChanges(props);
   }
 
   /**
-   * @param {Record<string, *>} props - Raw properties dictionary from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Raw properties dictionary from eufy-security-ws.
    * @returns {boolean}
    */
   isRecordingModeAligned(props) {
@@ -371,8 +371,8 @@ class Camera {
   }
 
   /**
-   * @param {Record<string, *>} props - Raw properties dictionary from eufy-security-ws.
-   * @param {ReadonlyArray<{ name: string, currentValue: *, targetValue: * }>} updates - Pending property updates.
+   * @param {Record<string, unknown>} props - Raw properties dictionary from eufy-security-ws.
+   * @param {ReadonlyArray<{ name: string, currentValue: unknown, targetValue: unknown }>} updates - Pending updates.
    * @returns {Readonly<{ powerMode: string, existingSummary: string, targetSummary: string }>}
    */
   describeRecordingOverride(props, updates) {
@@ -410,7 +410,7 @@ class Camera {
 
   /**
    * @param {string} name - Confirmed Eufy property name.
-   * @param {*} value - Confirmed target value.
+   * @param {unknown} value - Confirmed target value.
    */
   applyConfirmedRecordingProperty(name, value) {
     this.telemetry.applyConfirmedRecordingProperty(name, value);
@@ -422,7 +422,7 @@ class Camera {
   }
 
   /**
-   * @param {Record<string, *>} props - Raw properties dictionary from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Raw properties dictionary from eufy-security-ws.
    * @param {boolean} [allowCardRebuild=false] - Whether to force a sleeping card rebuild.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {ReturnType<CameraCoordinator['applyTelemetryProperties']>}
@@ -561,7 +561,7 @@ class Camera {
    * @param {string} why - Reason the camera is going to sleep.
    * @param {boolean|{ preemptedByViewer?: boolean, initiator?: string }} [optsOrPreempted={}]
    *   - Termination options object or legacy `preemptedByViewer` boolean.
-   * @returns {Record<string, *>}
+   * @returns {ReturnType<typeof WakeAdapters.terminateCameraSession>}
    */
   terminateSession(now, why, optsOrPreempted = {}) {
     const {preemptedByViewer, initiator} = WakeAdapters.normalizeTerminateOpts(optsOrPreempted, arguments);
@@ -1064,7 +1064,7 @@ class Camera {
   }
 
   /**
-   * @param {*} dec - Spawned FFmpeg decoder process.
+   * @param {unknown} dec - Spawned FFmpeg decoder process.
    * @param {number} sessionId - Expected session identifier.
    * @param {string} [mode=''] - Optional expected activeMode.
    * @returns {boolean}
@@ -1271,11 +1271,6 @@ class Camera {
     this.radioGuard.setStoppingP2p(false);
   }
 
-  /** @returns {boolean} */
-  hasStuckSpotlightTracking() {
-    return this.radioGuard.hasStuckSpotlightTracking();
-  }
-
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {boolean}
@@ -1397,7 +1392,7 @@ class Camera {
   }
 
   /**
-   * @param {*} rtspStreamProp - Current rtspStream property value from eufy-security-ws.
+   * @param {unknown} rtspStreamProp - Current rtspStream property value from eufy-security-ws.
    * @returns {boolean}
    */
   shouldEnableRtspProperty(rtspStreamProp) {
@@ -1405,7 +1400,7 @@ class Camera {
   }
 
   /**
-   * @param {*} rtspStreamProp - Current rtspStream property value from eufy-security-ws.
+   * @param {unknown} rtspStreamProp - Current rtspStream property value from eufy-security-ws.
    * @returns {boolean}
    */
   shouldDisableRtspProperty(rtspStreamProp) {
@@ -1642,12 +1637,17 @@ class Camera {
    * @returns {Camera|undefined}
    */
   static selectQueryableBackfillCam(stationCams, allCams, timing) {
-    const cooled = (c) =>
+    const queryTiming = {
+      minEventAgeMs: timing.minEventAgeMs,
+      queryCooldownMs: timing.queryCooldownMs,
+      delayMs: timing.delayMs,
+    };
+    const cooled = (/** @type {Camera} */ c) =>
       c.backfill.hasUrgentTest() ||
       !timing.stationLastQueryAt ||
       timing.now - timing.stationLastQueryAt >= timing.queryCooldownMs;
     return stationCams
-      .filter((c) => cooled(c) && c.canQueryBackfillNow(allCams, timing.now, /** @type {*} */ (timing)))
+      .filter((c) => cooled(c) && c.canQueryBackfillNow(allCams, timing.now, queryTiming))
       .sort(Camera.compareBackfillPriority)[0];
   }
 
@@ -1664,7 +1664,7 @@ class Camera {
     return this.viewerSet.hasAny();
   }
 
-  /** @param {*} eventId - Created Frigate event ID. */
+  /** @param {unknown} eventId - Created Frigate event ID. */
   recordCreatedFrigateEvent(eventId) {
     this.eventFiling.recordCreatedId(eventId);
   }
@@ -1685,7 +1685,7 @@ class Camera {
   }
 
   /**
-   * @param {Array<Record<string, *>>} events - Frigate events array from /api/events.
+   * @param {ReadonlyArray<Record<string, unknown>>} events - Frigate events array from /api/events.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @param {number} [recentTailMs=DEFAULT_RECENT_FRIGATE_OBJECT_MS] - Recent completion tail window in ms.
    * @returns {boolean}
@@ -1695,7 +1695,7 @@ class Camera {
   }
 
   /**
-   * @param {*} rawDuration - Optional explicit duration (seconds) from request body/query.
+   * @param {unknown} rawDuration - Optional explicit duration (seconds) from request body/query.
    * @param {number} [minSecs] - Minimum allowed wake duration in seconds.
    * @returns {number}
    */
@@ -1808,7 +1808,7 @@ class Camera {
   }
 
   /**
-   * @param {Record<string, *>} clip - Matched HomeBase clip descriptor.
+   * @param {import('./camera/backfill-state').MatchedBackfillClip} clip - Matched HomeBase clip descriptor.
    * @param {boolean|number} isTestOrNow - Legacy `_isTest` boolean or `now` epoch ms.
    * @param {number} [maybeNow] - Current epoch timestamp in milliseconds.
    */
@@ -1885,8 +1885,8 @@ class Camera {
   }
 
   /**
-   * @param {Promise<*>} promise - In-flight start promise.
-   * @returns {Promise<*>}
+   * @param {Promise<unknown>} promise - In-flight start promise.
+   * @returns {Promise<unknown>}
    */
   setStartPromise(promise) {
     return this.session.setStartPromise(promise);
@@ -2005,7 +2005,7 @@ class Camera {
   }
 
   /**
-   * @param {*} viewerId - Consumer ID from go2rtc.
+   * @param {string|number} viewerId - Consumer ID from go2rtc.
    * @returns {boolean}
    */
   hasRegisteredViewer(viewerId) {
@@ -2013,7 +2013,7 @@ class Camera {
   }
 
   /**
-   * @param {*} viewerId - Consumer ID from go2rtc.
+   * @param {string|number} viewerId - Consumer ID from go2rtc.
    * @param {boolean} asked - Whether this viewer is allowed to wake/extend the camera.
    */
   setViewerWakingStatus(viewerId, asked) {
@@ -2033,13 +2033,13 @@ class Camera {
   /**
    * @param {number} delayMs - Dispatch coalesce delay in milliseconds.
    * @param {() => void} onDispatch - Dispatch callback.
-   * @returns {*}
+   * @returns {ReturnType<typeof setTimeout>|null}
    */
   scheduleFrigateEventDispatch(delayMs, onDispatch) {
     return this.eventFiling.scheduleDispatch(delayMs, onDispatch);
   }
 
-  /** @param {*} timer - Node.js Timeout handle. */
+  /** @param {ReturnType<typeof setTimeout>|null} timer - Node.js Timeout handle. */
   setFrigateEventTimer(timer) {
     this.eventFiling.setTimer(timer);
   }
@@ -2326,7 +2326,7 @@ class Camera {
   }
 
   /**
-   * @param {*} enc - Spawned FFmpeg encoder ChildProcess.
+   * @param {import('./camera/frame-pipeline').EncoderProcessLike|null} enc - Spawned FFmpeg encoder ChildProcess.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    */
   attachEncoder(enc, now = Date.now()) {
@@ -2335,7 +2335,7 @@ class Camera {
   }
 
   /**
-   * @param {*} proc - Candidate ChildProcess or test double.
+   * @param {unknown} proc - Candidate ChildProcess or test double.
    * @returns {boolean}
    */
   static canSignalProcess(proc) {
@@ -2396,19 +2396,12 @@ class Camera {
 
   /**
    * @param {number|boolean} nowOrIsLive - Current epoch timestamp in ms (or legacy `isLive` boolean).
-   * @param {Record<string, *>|boolean} [optsOrStateChanged={}] - Frame write options or legacy `stateChanged`.
+   * @param {Record<string, unknown>|boolean} [optsOrStateChanged] - Frame write options or legacy `stateChanged`.
    * @returns {boolean}
    */
-  shouldWriteEncoderFrame(nowOrIsLive, optsOrStateChanged = {}) {
-    if (typeof nowOrIsLive === 'number') {
-      return this.frames.shouldWriteEncoderFrame(
-        nowOrIsLive,
-        /** @type {*} */ (optsOrStateChanged),
-        this.isBackfillPlayback()
-      );
-    }
+  shouldWriteEncoderFrame(nowOrIsLive, optsOrStateChanged = undefined) {
     const {now, opts} = WakeAdapters.normalizeShouldWriteOpts(nowOrIsLive, optsOrStateChanged, arguments);
-    return this.frames.shouldWriteEncoderFrame(now, /** @type {*} */ (opts), this.isBackfillPlayback());
+    return this.frames.shouldWriteEncoderFrame(now, opts, this.isBackfillPlayback());
   }
 
   /**
@@ -2455,7 +2448,7 @@ class Camera {
   }
 
   /**
-   * @param {*} enc - Exiting FFmpeg encoder process.
+   * @param {unknown} enc - Exiting FFmpeg encoder process.
    * @returns {boolean}
    */
   detachEncoderIfMatch(enc) {
@@ -2468,7 +2461,7 @@ class Camera {
   }
 
   /**
-   * @param {*} dec - Exiting FFmpeg decoder process.
+   * @param {unknown} dec - Exiting FFmpeg decoder process.
    * @param {boolean} [clearSpawnedAt=false] - Whether to reset decSpawnedAt = 0.
    * @returns {boolean}
    */
@@ -2477,7 +2470,7 @@ class Camera {
   }
 
   /**
-   * @param {*} dec - Exiting FFmpeg decoder process.
+   * @param {unknown} dec - Exiting FFmpeg decoder process.
    * @returns {boolean}
    */
   shouldDeferDecoderDetachOnExit(dec) {
@@ -2552,7 +2545,7 @@ class Camera {
 
   /**
    * @param {Uint8Array} baseCanvas - Source decoded video frame or prepared sleeping background.
-   * @returns {Readonly<{ out: Uint8Array, st: Record<string, *> }>}
+   * @returns {Readonly<{ out: Uint8Array, st: import('./telemetry-visuals').EvaluatedTelemetryVisualState }>}
    */
   prepareLiveCardOverlay(baseCanvas) {
     return this.coordinator.prepareLiveCardOverlay(baseCanvas);
@@ -2592,22 +2585,22 @@ class Camera {
   }
 
   /**
-   * @param {*} dec - Spawned FFmpeg ChildProcess.
+   * @param {import('./camera/stream-session').DecoderProcessLike|null} dec - Spawned FFmpeg ChildProcess.
    * @param {number} [spawnedAt=0] - Spawn timestamp in milliseconds.
    */
   attachDecoder(dec, spawnedAt = 0) {
     this.session.attachDecoder(dec, spawnedAt);
   }
 
-  /** @returns {*} */
+  /** @returns {import('./camera/stream-session').DecoderProcessLike|null} */
   detachDecoder() {
     return this.coordinator.detachDecoder();
   }
 
   /**
-   * @param {*} stationSn - Unwrapped stationSerialNumber property.
-   * @param {*} rtspUrlProp - Unwrapped rtspStreamUrl property.
-   * @param {*} [rtspStreamProp] - Unwrapped rtspStream boolean property.
+   * @param {unknown} stationSn - Unwrapped stationSerialNumber property.
+   * @param {unknown} rtspUrlProp - Unwrapped rtspStreamUrl property.
+   * @param {unknown} [rtspStreamProp] - Unwrapped rtspStream boolean property.
    * @returns {boolean}
    */
   updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp = undefined) {
@@ -2717,8 +2710,8 @@ class Camera {
   }
 
   /**
-   * @param {Record<string, *>} [extra={}] - Additional fields (event_id, review_id, no_video).
-   * @returns {Record<string, *>}
+   * @param {Record<string, unknown>} [extra={}] - Additional fields (event_id, review_id, no_video).
+   * @returns {Record<string, unknown>}
    */
   toHaWebhookPayload(extra = {}) {
     return this.eventFiling.toHaWebhookPayload(this.name, this.getDisplayTitle(), extra);
@@ -2746,7 +2739,7 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {string|Record<string, *>} specOrReason - Motion trigger spec object or legacy `reason` string.
+   * @param {string|Record<string, unknown>} specOrReason - Motion trigger spec object or legacy `reason` string.
    * @returns {{ shouldLog: boolean, isDebug: boolean, message: string }}
    */
   applyMotionTrigger(now, specOrReason) {
@@ -2755,7 +2748,7 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {string|Record<string, *>} specOrReason - Viewer trigger spec object or legacy `reason` string.
+   * @param {string|Record<string, unknown>} specOrReason - Viewer trigger spec object or legacy `reason` string.
    * @returns {{ shouldLog: boolean, isDebug: boolean, message: string }}
    */
   applyViewTrigger(now, specOrReason) {
@@ -2799,7 +2792,7 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number|Record<string, *>} [optsOrQuietSince={}] - RTSP health options or legacy `quietSince`.
+   * @param {number|Record<string, unknown>} [optsOrQuietSince={}] - RTSP health options or legacy `quietSince`.
    * @returns {{ action: 'none'|'retry'|'timeout'|'dropped', killStalledDec: boolean, logMsg: string }}
    */
   evaluateRtspHealth(now, optsOrQuietSince = {}) {
@@ -2808,7 +2801,7 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number|Record<string, *>} [optsOrQuietSince={}] - P2P health options or legacy `quietSince`.
+   * @param {number|Record<string, unknown>} [optsOrQuietSince={}] - P2P health options or legacy `quietSince`.
    * @returns {{ action: 'none'|'retry'|'timeout'|'expired', logMsg: string }}
    */
   evaluateP2pHealth(now, optsOrQuietSince = {}) {
@@ -2857,7 +2850,7 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {string|Record<string, *>} specOrEventName - Event backfill spec or legacy `eventName` string.
+   * @param {string|Record<string, unknown>} specOrEventName - Event backfill spec or legacy `eventName` string.
    */
   queueEventBackfill(now, specOrEventName) {
     this.coordinator.queueEventBackfill(now, WakeAdapters.normalizeQueueEventSpec(specOrEventName, arguments));
@@ -3048,7 +3041,7 @@ class Camera {
     this.hardwareTriggers.clearAll();
   }
 
-  /** @returns {*} */
+  /** @returns {ReturnType<typeof setTimeout>|null} */
   getFrigateEventTimer() {
     return this.eventFiling.getTimer();
   }
@@ -3088,7 +3081,7 @@ class Camera {
     return this.backfill.getQueuedJob();
   }
 
-  /** @returns {Record<string, *>|null} */
+  /** @returns {import("./camera/backfill-state").MatchedBackfillClip|null} */
   getBackfillClip() {
     return this.backfill.getNextClip();
   }

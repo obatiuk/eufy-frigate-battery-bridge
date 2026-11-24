@@ -39,7 +39,7 @@ const ERROR_CODES = Object.freeze({
  *
  * @param {import('node:http').ServerResponse} res - Outgoing HTTP response.
  * @param {number} statusCode - HTTP status code.
- * @param {Record<string, *>} payload - JSON-serializable response payload.
+ * @param {Record<string, unknown>} payload - JSON-serializable response payload.
  */
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, CONTENT_TYPE_JSON);
@@ -51,7 +51,7 @@ function sendJson(res, statusCode, payload) {
  *
  * @param {import('node:http').ServerResponse} res - Outgoing HTTP response.
  * @param {number} statusCode - HTTP status code.
- * @param {Record<string, *>} payload - JSON-serializable response payload.
+ * @param {Record<string, unknown>} payload - JSON-serializable response payload.
  */
 function sendJsonClose(res, statusCode, payload) {
   res.writeHead(statusCode, CONTENT_TYPE_JSON_CLOSE);

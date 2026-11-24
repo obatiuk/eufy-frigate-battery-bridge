@@ -314,6 +314,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     // Verify: the finite-state enums and transition maps live in camera/states.js and camera.js re-exports the
     // canonical SESSION_STATES enum unchanged.
     const states = require('../../../src/domain/camera/states');
+    const stateExports = /** @type {Record<string, unknown>} */ (states);
     const cameraModule = require('../../../src/domain/camera');
     for (const name of [
       'SESSION_STATES',
@@ -322,7 +323,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       'FRIGATE_EVENT_STATES',
       'DECODER_STATES',
     ]) {
-      assert.ok(states[name], name + ' must be exported by camera/states.js');
+      assert.ok(stateExports[name], name + ' must be exported by camera/states.js');
     }
     assert.equal(cameraModule.SESSION_STATES, states.SESSION_STATES, 'SESSION_STATES must be re-exported unchanged');
     assert.ok(Object.isFrozen(states.FRIGATE_EVENT_STATES));
@@ -394,7 +395,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     });
 
     assert.equal(DEBUG_HUD_ROW_CHARS, 110);
-    assert.equal(typeof hudCam.getDebugHudSnapshot, 'undefined', '50-key Camera.getDebugHudSnapshot must be retired');
+    assert.equal('getDebugHudSnapshot' in hudCam, false, '50-key Camera.getDebugHudSnapshot must be retired');
     assert.deepEqual([...buildDebugHudLines(snapshot, now)], idleRows);
     assert.deepEqual([...hudCam.buildDebugHudLines(now)], idleRows);
 
@@ -424,7 +425,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     );
     assert.equal(m0Lines[1].length, idleRows[1].length);
     assert.equal(m0Lines[1].indexOf('| SEEN:'), idleRows[1].indexOf('| SEEN:'));
-    assert.deepEqual(hudCam.toStatusSummary(now).telemetry.hardware_settings, {
+    assert.deepEqual(hudCam.toStatusSummary(now).telemetry?.hardware_settings, {
       power_working_mode: 0,
       recording_clip_length: 20,
       recording_end_early: true,
@@ -444,7 +445,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       hudCam.buildDebugHudLines(now)[1].includes('HW:M1/060s/EE:Y/Q9/RTSP:N |'),
       'M1 must display effective 060s/EE:Y and Q9'
     );
-    assert.deepEqual(hudCam.toStatusSummary(now).telemetry.hardware_settings, {
+    assert.deepEqual(hudCam.toStatusSummary(now).telemetry?.hardware_settings, {
       power_working_mode: 1,
       recording_clip_length: 60,
       recording_end_early: true,
@@ -464,7 +465,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       hudCam.buildDebugHudLines(now)[1].includes('HW:M3/---s/EE:-/Q0/RTSP:N |'),
       'Schedule mode (M3) must not display leftover M2 clip length or end-early flags'
     );
-    assert.deepEqual(hudCam.toStatusSummary(now).telemetry.hardware_settings, {
+    assert.deepEqual(hudCam.toStatusSummary(now).telemetry?.hardware_settings, {
       power_working_mode: 3,
       recording_clip_length: null,
       recording_end_early: null,

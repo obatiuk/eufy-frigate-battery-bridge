@@ -30,10 +30,14 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
       const cam = new Camera({serial: 'T8161T9200000001', name: 'ws_reconnect_cam', mode: 'rtsp'});
       const testCams = [cam];
       const testBySerial = new Map([[cam.getSerial(), cam]]);
+      /** @type {ReconnectWs[]} */
       const sockets = [];
       let throwOnConstruct = false;
+      /** @type {string[]} */
       const warnings = [];
+      /** @type {string[]} */
       const infos = [];
+      /** @type {string[]} */
       const errors = [];
       const origWarn = log.warn;
       const origInfo = log.info;
@@ -48,14 +52,15 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
             throw new Error('ECONNREFUSED');
           }
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
           sockets.push(this);
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
         close() {}
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           if (cb) cb();
           const msgHandler = this.handlers.get('message');
@@ -85,12 +90,16 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
           isShuttingDown: () => false,
           onDeviceOnlineResume: () => {},
           onWsClosedStop: () => {},
-          WebSocket: ReconnectWs,
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (ReconnectWs)
+          ),
         });
 
         connectWs();
         sockets[0].handlers.get('open')?.();
-        await sockets[0].handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const onMsg0 = sockets[0].handlers.get('message');
+        assert.ok(onMsg0);
+        await onMsg0(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         assert.equal(isWsReady(), true);
         assert.equal(
           infos.some((m) => m.includes('eufy-security-ws connected')),
@@ -100,7 +109,7 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
 
         // Simulate outage disconnect -> keeps /healthz healthy (ok=true) and logs retry once per outage
         configureEufyClientHooks({isShuttingDown: () => true});
-        sockets[0].handlers.get('close')();
+        sockets[0].handlers.get('close')?.();
         assert.equal(isWsReady(), false);
         assert.deepEqual(buildHealthPayload(false), {ok: true});
         assert.equal(
@@ -123,7 +132,9 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
         throwOnConstruct = false;
         infos.length = 0;
         connectWs();
-        await sockets[1].handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const onMsg1 = sockets[1].handlers.get('message');
+        assert.ok(onMsg1);
+        await onMsg1(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         assert.equal(isWsReady(), true);
         assert.equal(
           infos.some((m) => m.includes('eufy-security-ws reconnected')),
@@ -131,7 +142,7 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
           'Reconnecting after WS close must log an explicit reconnected message'
         );
 
-        sockets[0].handlers.get('close')();
+        sockets[0].handlers.get('close')?.();
         assert.equal(isWsReady(), true, 'Close event from a superseded stale WebSocket must be ignored');
       } finally {
         log.warn = origWarn;
@@ -139,8 +150,9 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
         log.error = origError;
         configureEufyClientHooks({isShuttingDown: () => true});
         const latestSocket = sockets[sockets.length - 1];
-        if (latestSocket && latestSocket.handlers.get('close')) {
-          latestSocket.handlers.get('close')();
+        const onLatestClose = latestSocket ? latestSocket.handlers.get('close') : undefined;
+        if (onLatestClose) {
+          onLatestClose();
         }
         configureEufyClientHooks({
           isShuttingDown: () => false,

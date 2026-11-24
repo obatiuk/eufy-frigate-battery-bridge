@@ -18,8 +18,8 @@ const COUPLING_SKIP_REASON = 'typescript is not installed';
  * Builds a node:test `test:pass` event for a leaf test.
  *
  * @param {string} name - Test name.
- * @param {Record<string, *>} [extra] - Extra event data such as `skip` or `todo`.
- * @returns {Record<string, *>}
+ * @param {Record<string, unknown>} [extra] - Extra event data such as `skip` or `todo`.
+ * @returns {Record<string, unknown>}
  */
 function passEvent(name, extra = {}) {
   return {type: 'test:pass', data: {name, details: {type: 'test'}, ...extra}};
@@ -28,10 +28,11 @@ function passEvent(name, extra = {}) {
 /**
  * Runs the concise test reporter over synthetic events and returns captured output and exit codes.
  *
- * @param {Record<string, *>[]} events - Events to replay.
+ * @param {Record<string, unknown>[]} events - Events to replay.
  * @returns {Promise<{output: string, exitCodes: number[]}>}
  */
 async function runReporter(events) {
+  /** @type {number[]} */
   const exitCodes = [];
   async function* source() {
     yield* events;

@@ -36,7 +36,9 @@ describe('Regression 37. Backfill Decoded Frame-0 Completion Gate & Stalled Prob
         true
       );
 
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t0 + 10000);
+      const truncClip1 = cam.getBackfillClip();
+      assert.ok(truncClip1);
+      cam.beginBackfillDownload(truncClip1, false, t0 + 10000);
       cam.markP2pVideoPacketReceived(t0 + 10250);
       assert.equal(cam.hasGotVideo(), true);
       assert.equal(cam.hasDecodedFrame(), false);
@@ -70,7 +72,9 @@ describe('Regression 37. Backfill Decoded Frame-0 Completion Gate & Stalled Prob
       assert.equal(cam.isReadyForBackfillDownload(t0 + 34001), true);
 
       // Retry succeeds once Frame 0 decodes via recordDecodedFrame
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t0 + 34500);
+      const truncClipRetry = cam.getBackfillClip();
+      assert.ok(truncClipRetry);
+      cam.beginBackfillDownload(truncClipRetry, false, t0 + 34500);
       const frame0 = Buffer.alloc(FRAME, 0x66);
       cam.recordDecodedFrame(frame0, frame0, t0 + 34700, '12:05');
       assert.equal(cam.hasDecodedFrame(), true);

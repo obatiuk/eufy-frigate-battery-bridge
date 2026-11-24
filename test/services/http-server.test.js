@@ -52,9 +52,9 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/services/http-serv
     cam1.updateDiscoveredRtspConfig('T8030P0000000000', 'rtsp://admin:secret@192.168.1.50/live0');
     const cfgPayload = buildConfigPayload(cams);
     assert.equal(typeof cfgPayload.version, 'string');
-    assert.ok(cfgPayload.version.length > 0);
+    assert.ok(cfgPayload.version && cfgPayload.version.length > 0);
     assert.equal(typeof cfgPayload.commit, 'string');
-    assert.ok(cfgPayload.commit.length > 0);
+    assert.ok(cfgPayload.commit && cfgPayload.commit.length > 0);
     assert.equal(typeof cfgPayload.log_level, 'string');
     assert.equal(typeof cfgPayload.live_fps, 'number');
     assert.equal(typeof cfgPayload.idle_fps, 'number');
@@ -206,7 +206,7 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/services/http-serv
         ]
       );
       assert.equal(status.cameras[0].rtsp_url, 'rtsp://***@192.0.2.51/live0');
-      assert.equal(status.cameras[2].telemetry.battery_pct, 96);
+      assert.equal(status.cameras[2].telemetry?.battery_pct, 96);
       assert.equal(status.cameras[4].offline, true);
       assert.equal(status.cameras[4].offline_reason, 'offline (low battery)');
 
@@ -223,28 +223,32 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/services/http-serv
         isShuttingDown: () => shuttingDown,
       });
 
-      const invokeRaw = async (method, url) => {
+      const invokeRaw = async (/** @type {string} */ method, /** @type {string} */ url) => {
         const req = Object.assign(new PassThrough(), {method, url});
+        /** @type {Record<string, string>} */
         const resHeaders = {};
         let statusCode = 0;
         let rawBody = '';
         const done = new Promise((resolve) => {
           const res = {
-            setHeader(k, v) {
-              resHeaders[String(k).toLowerCase()] = v;
+            setHeader(/** @type {string} */ k, /** @type {unknown} */ v) {
+              resHeaders[String(k).toLowerCase()] = String(v);
             },
-            writeHead(code, hdrs = {}) {
+            writeHead(/** @type {number} */ code, /** @type {Record<string, unknown>} */ hdrs = {}) {
               statusCode = code;
               for (const [k, v] of Object.entries(hdrs)) {
-                resHeaders[String(k).toLowerCase()] = v;
+                resHeaders[String(k).toLowerCase()] = String(v);
               }
             },
-            end(chunk = '') {
+            end(/** @type {unknown} */ chunk = '') {
               rawBody += String(chunk || '');
-              resolve();
+              resolve(null);
             },
           };
-          void handler(req, res);
+          void handler(
+            /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+            /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+          );
         });
         req.end();
         await done;
@@ -297,9 +301,11 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
     // http-server.js re-exports the identical functions so existing imports keep working.
     const payloads = require('../../src/services/api-payloads');
     const server = require('../../src/services/http-server');
+    const payloadsMap = /** @type {Record<string, unknown>} */ (payloads);
+    const serverMap = /** @type {Record<string, unknown>} */ (server);
     for (const name of ['buildConfigPayload', 'buildStatusPayload']) {
-      assert.equal(typeof payloads[name], 'function', name + ' must be exported by api-payloads.js');
-      assert.equal(server[name], payloads[name], name + ' must be re-exported unchanged by http-server.js');
+      assert.equal(typeof payloadsMap[name], 'function', name + ' must be exported by api-payloads.js');
+      assert.equal(serverMap[name], payloadsMap[name], name + ' must be re-exported unchanged by http-server.js');
     }
     const emptyConfig = payloads.buildConfigPayload([]);
     assert.ok(Object.isFrozen(emptyConfig));
@@ -359,7 +365,7 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
       wakeCameraExternal: () => ({}),
       isShuttingDown: () => false,
     });
-    const invoke = async (method, url) => {
+    const invoke = async (/** @type {string} */ method, /** @type {string} */ url) => {
       const req = Object.assign(new PassThrough(), {method, url});
       /** @type {Record<string, string>} */
       const headers = {};
@@ -367,21 +373,24 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
       let body = '';
       const done = new Promise((resolve) => {
         const res = {
-          setHeader(k, v) {
+          setHeader(/** @type {string} */ k, /** @type {unknown} */ v) {
             headers[String(k).toLowerCase()] = String(v);
           },
-          writeHead(code, hdrs = {}) {
+          writeHead(/** @type {number} */ code, /** @type {Record<string, unknown>} */ hdrs = {}) {
             status = code;
             for (const [k, v] of Object.entries(hdrs)) {
               headers[String(k).toLowerCase()] = String(v);
             }
           },
-          end(chunk = '') {
+          end(/** @type {unknown} */ chunk = '') {
             body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
             resolve(null);
           },
         };
-        void handler(req, /** @type {*} */ (res));
+        void handler(
+          /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+          /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+        );
       });
       req.end();
       await done;

@@ -225,7 +225,9 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       );
       let inFlightSetProps = 0;
       let maxConcurrentSetProps = 0;
+      /** @type {string[]} */
       const setPropOrder = [];
+      assert.ok(wsInstance);
       const origSend = wsInstance.send.bind(wsInstance);
       wsInstance.send = (raw, cb) => {
         const msg = JSON.parse(raw);
@@ -236,9 +238,10 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
           if (cb) cb();
           setImmediate(() => {
             inFlightSetProps--;
-            wsInstance.handlers.get('message')(
-              JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}})
-            );
+            const onMsg = wsInstance.handlers.get('message');
+            if (onMsg) {
+              onMsg(JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}}));
+            }
           });
           return;
         }
@@ -294,9 +297,9 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       await flushAsync();
       mock.timers.tick(500);
       await flushAsync();
-      assert.deepEqual(
-        setPropOrder,
-        [],
+      assert.equal(
+        setPropOrder.length,
+        0,
         'Default track_stuck_spotlight=false must not send light=false during idle wifiRssi drain recovery'
       );
 
@@ -558,8 +561,9 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       } finally {
         paceCam2.clearApiWakeTimer();
         for (const c of [paceCam1, paceCam2]) {
-          if (c.getFrigateEventTimer()) {
-            clearTimeout(c.getFrigateEventTimer());
+          const timer = c.getFrigateEventTimer();
+          if (timer) {
+            clearTimeout(timer);
             c.setFrigateEventTimer(null);
           }
         }

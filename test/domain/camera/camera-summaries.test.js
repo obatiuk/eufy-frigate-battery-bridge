@@ -133,7 +133,7 @@ describe('camera-summaries pure projections', () => {
       'telemetry',
     ];
 
-    const makeSummaryCtx = (raw) => {
+    const makeSummaryCtx = (/** @type {Record<string, unknown>} */ raw) => {
       const cfg = resolveCameraConfig(raw);
       const card = new StatusCard(cfg);
       const telemetry = new Telemetry(cfg, '10:15', cfg.timers);
@@ -243,7 +243,7 @@ describe('camera-summaries pure projections', () => {
       'telemetry',
     ];
     const now = 100_000;
-    const makeStatusCtx = (raw) => {
+    const makeStatusCtx = (/** @type {Record<string, unknown>} */ raw) => {
       const cfg = resolveCameraConfig(raw);
       const card = new StatusCard(cfg);
       const telemetry = new Telemetry(cfg, '11:30', cfg.timers);

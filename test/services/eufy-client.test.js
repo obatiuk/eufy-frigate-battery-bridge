@@ -17,6 +17,7 @@ const {Camera} = require('../../src/domain/camera');
 const {
   EufyWsSession,
   resetEufyWsSession,
+  parseInboundWsMessage,
   extractRecognizedPerson,
   isTrackedPropertyEvent,
   call,
@@ -41,6 +42,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       // Verify: extracts recognized face names while filtering Unknown/Stranger placeholders and tracks telemetry
       // property events.
       assert.equal(new EufyWsSession().isReady(), false);
+      assert.equal(parseInboundWsMessage('null').kind, 'invalid');
       assert.equal(extractRecognizedPerson({person: 'Alice'}, true), 'Alice');
       assert.equal(extractRecognizedPerson({personName: '  Bob  '}, true), 'Bob');
       assert.equal(extractRecognizedPerson({person: 'Unknown'}, true), '');
@@ -107,8 +109,8 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       assert.equal(autoCam.getStationSerial(), 'T8030T0000000000');
       assert.equal(autoCam.getDisplayTitle(), 'Garage S350');
       assert.equal(autoCam.getBatteryPct(), 88);
-      assert.equal(autoSummary.telemetry.charging, true);
-      assert.equal(autoSummary.telemetry.power_source, 'solar');
+      assert.equal(autoSummary.telemetry?.charging, true);
+      assert.equal(autoSummary.telemetry?.power_source, 'solar');
       assert.equal(autoCam.hasQualityChecked(), false, 'Unconfirmed writes with closed WS must not latch quality flag');
       assert.equal(
         autoCam.evaluateRecordingModeChanges({
@@ -181,6 +183,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
         name: 'offline_no_snap',
         sleep_screen: 'snapshot',
       });
+      /** @type {string[]} */
       let resumedCams = [];
       configureEufyClientHooks({
         onDeviceOnlineResume: (cam) => resumedCams.push(cam.getName()),
@@ -245,16 +248,18 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       lowBatDoorbell.applyTelemetryProperties({battery: 9, wifiRssi: -26}, false);
       assert.equal(lowBatDoorbell.isLowBattery(), true);
 
+      /** @type {string[]} */
       const sentCommands = [];
       class FakeWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (...args: unknown[]) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(...args: unknown[]) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           sentCommands.push(msg.command);
           if (cb) cb();
@@ -283,17 +288,23 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
             });
           }
         }
+        close() {}
       }
 
+      /** @type {FakeWs|null} */
       let wsInstance = null;
       configureEufyClientHooks({
         cams: [lowBatDoorbell],
         bySerial: new Map([[lowBatDoorbell.getSerial(), lowBatDoorbell]]),
         isShuttingDown: () => true,
-        WebSocket: function MockWs() {
-          wsInstance = new FakeWs();
-          return wsInstance;
-        },
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function MockWs() {
+              wsInstance = new FakeWs();
+              return wsInstance;
+            }
+          )
+        ),
       });
 
       // Temporarily allow connectWs to run once
@@ -301,7 +312,11 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       connectWs();
       configureEufyClientHooks({isShuttingDown: () => true});
 
-      await wsInstance.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      const activeWs = /** @type {FakeWs|null} */ (wsInstance);
+      assert.ok(activeWs);
+      const onMessage = activeWs.handlers.get('message');
+      assert.ok(onMessage);
+      await onMessage(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
 
       sentCommands.length = 0;
       await fetchAllCameraTelemetry(false);

@@ -40,7 +40,7 @@ class Reg60Ws extends EventEmitter {
     super();
     this.url = url;
     this.readyState = 1;
-    /** @type {Array<Record<string, *>>} */
+    /** @type {Array<Record<string, unknown>>} */
     this.sent = [];
     Reg60Ws.lastInstance = this;
   }
@@ -67,14 +67,14 @@ class Reg60Ws extends EventEmitter {
 }
 /** @type {Reg60Ws|null} */
 Reg60Ws.lastInstance = null;
-/** @type {((sock: Reg60Ws, msg: Record<string, *>) => void)|null} */
+/** @type {((sock: Reg60Ws, msg: Record<string, unknown>) => void)|null} */
 Reg60Ws.onSend = null;
 
 /**
  * Completes handshake on Reg60Ws for cams.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {(sock: Reg60Ws, msg: Record<string, *>) => void} rpcHandler - Per-command handler after handshake.
+ * @param {(sock: Reg60Ws, msg: Record<string, unknown>) => void} rpcHandler - Per-command handler after handshake.
  * @returns {Promise<Reg60Ws>}
  */
 async function setupReg60Ws(cams, rpcHandler) {
@@ -230,6 +230,7 @@ describe(
         // 2. survCam: power_mode="surveillance" -> 60s hold + powerWorkingMode=1, "ultra" falls back to max 3 ("High")
         //    and emits WARN logs printing existing settings before overriding
         const {log} = require('../../src/logger');
+        /** @type {string[]} */
         const survWarns = [];
         const origWarn = log.warn;
         log.warn = (_scope, msg) => {
@@ -258,7 +259,7 @@ describe(
         assert.deepEqual(
           sock.sent
             .filter((m) => m.command === 'device.set_property' && m.serialNumber === survCam.getSerial())
-            .map((m) => m.name + '=' + m.value),
+            .map((m) => String(m.name) + '=' + String(m.value)),
           ['powerWorkingMode=1', 'videoStreamingQuality=3']
         );
         assert.equal(
@@ -287,7 +288,7 @@ describe(
           survCam.buildDebugHudLines(1_000_000)[1].includes('HW:M1/060s/EE:Y/Q3/RTSP:Y'),
           'HUD must immediately reflect confirmed set_property overrides without waiting for next 5m poll'
         );
-        assert.deepEqual(survCam.toStatusSummary(1_000_000).telemetry.hardware_settings, {
+        assert.deepEqual(survCam.toStatusSummary(1_000_000).telemetry?.hardware_settings, {
           power_working_mode: 1,
           recording_clip_length: 60,
           recording_end_early: true,
@@ -322,6 +323,7 @@ describe(
         //    are disabled in the Eufy app, and clear/re-warn dynamically when toggled
         assert.equal(isTrackedPropertyEvent('motionDetection'), true);
         assert.equal(isTrackedPropertyEvent('motionDetectionTypeVehicle'), true);
+        /** @type {string[]} */
         const detWarns = [];
         log.warn = (_scope, msg) => {
           detWarns.push(String(msg));

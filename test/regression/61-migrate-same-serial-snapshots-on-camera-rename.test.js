@@ -36,12 +36,27 @@ describe('Regression 61: Same-serial snapshot cache migration across camera rena
     fs.writeFileSync(preRenameFile, Buffer.from('doorbell-pre-rename-jpeg'));
     fs.writeFileSync(otherCamFile, Buffer.from('unrelated-camera-jpeg'));
 
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
+    /**
+     * @param {string} cmd - Spawned command.
+     * @param {string[]} args - Spawned CLI arguments.
+     * @param {Record<string, unknown>} opts - Spawn options.
+     * @returns {import('node:child_process').ChildProcess}
+     */
+    const mockSpawn = (cmd, args, opts) => {
       const proc = createFakeFfmpegProcess();
       spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+      return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+    };
+    t.mock.method(childProcess, 'spawn', mockSpawn);
 
     try {
       const doorbellCfg = {name: 'front_doorbell', serial: 'SN0000000061', mode: 'backfill'};
@@ -114,12 +129,27 @@ describe('Regression 61: Same-serial snapshot cache migration across camera rena
     fs.writeFileSync(orphanOld, Buffer.from('older-orphan-jpeg'));
     fs.writeFileSync(canonicalNew, Buffer.from('newer-canonical-jpeg'));
 
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
+    /**
+     * @param {string} cmd - Spawned command.
+     * @param {string[]} args - Spawned CLI arguments.
+     * @param {Record<string, unknown>} opts - Spawn options.
+     * @returns {import('node:child_process').ChildProcess}
+     */
+    const mockSpawn = (cmd, args, opts) => {
       const proc = createFakeFfmpegProcess();
       spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+      return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+    };
+    t.mock.method(childProcess, 'spawn', mockSpawn);
 
     try {
       const loading = loadCachedFrame({name: 'garage_camera', serial: 'SN0000000063'});

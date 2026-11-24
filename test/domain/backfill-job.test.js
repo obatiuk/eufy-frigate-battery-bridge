@@ -102,16 +102,18 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     // Database query returns newest first; Camera must sort queued event clips chronologically (oldest -> newest)
     assert.equal(doorbellCam.tryMatchBackfillCandidate(newerClip), true);
     assert.equal(doorbellCam.tryMatchBackfillCandidate(olderClip), true);
-    assert.equal(doorbellCam.getBackfillClip().storagePath, olderClip.storagePath);
+    const firstClip = doorbellCam.getBackfillClip();
+    assert.ok(firstClip);
+    assert.equal(firstClip.storagePath, olderClip.storagePath);
 
     // Starting download of Clip 1 shifts Clip 1 and keeps Clip 2 ready in backfillClipQueue
-    doorbellCam.beginBackfillDownload(doorbellCam.getBackfillClip(), false, t0 + 30000);
-    assert.equal(doorbellCam.getBackfillClip().storagePath, newerClip.storagePath);
-    assert.equal(doorbellCam.toStatusSummary(t0 + 30000).backfill.state, 'downloading');
+    doorbellCam.beginBackfillDownload(firstClip, false, t0 + 30000);
+    assert.equal(doorbellCam.getBackfillClip()?.storagePath, newerClip.storagePath);
+    assert.equal(doorbellCam.toStatusSummary(t0 + 30000).backfill?.state, 'downloading');
 
     doorbellCam.endSession(t0 + 40000);
     assert.equal(doorbellCam.isReadyForBackfillDownload(), true);
-    assert.equal(doorbellCam.getBackfillClip().storagePath, newerClip.storagePath);
+    assert.equal(doorbellCam.getBackfillClip()?.storagePath, newerClip.storagePath);
     assert.equal(doorbellCam.tryMatchBackfillCandidate(olderClip), false, 'Already downloaded path is skipped');
 
     // SIGUSR1 urgent test clears downloadedPaths and only matches the single newest clip
@@ -130,7 +132,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     };
     assert.equal(doorbellCam.tryMatchBackfillCandidate(sigClip1), true);
     assert.equal(doorbellCam.tryMatchBackfillCandidate(sigClip2), false);
-    assert.equal(doorbellCam.getBackfillClip().storagePath, sigClip1.storagePath);
+    assert.equal(doorbellCam.getBackfillClip()?.storagePath, sigClip1.storagePath);
   });
 
   it(
@@ -159,7 +161,9 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       const matchLog = doorbellCam.formatBackfillClipMatchLog(clip1);
       assert.ok(matchLog.includes('preRoll=-1.0s'));
       assert.ok(matchLog.includes('sensorSpan=22.0s'));
-      doorbellCam.beginBackfillDownload(doorbellCam.getBackfillClip(), false, t0 + 27000);
+      const matchedClip1 = doorbellCam.getBackfillClip();
+      assert.ok(matchedClip1);
+      doorbellCam.beginBackfillDownload(matchedClip1, false, t0 + 27000);
 
       // Burst-downloaded audio chunks are preserved up to maxDownloadBytes instead of being capped at 1s
       doorbellCam.appendAudioChunk(Buffer.alloc(32000, 1), 32000, 32000 * 120);
@@ -232,8 +236,9 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
 
       // Ending session promotes activeBackfillJob to a follow-up query because activity spanned 21s past clip1
       doorbellCam.endSession(tAfterFirstEvent + 3000);
-      assert.ok(doorbellCam.getPendingBackfillJob() instanceof BackfillJob);
-      assert.equal(doorbellCam.getPendingBackfillJob().followUpQueried, true);
+      const pendingFollowUp = doorbellCam.getPendingBackfillJob();
+      assert.ok(pendingFollowUp instanceof BackfillJob);
+      assert.equal(pendingFollowUp.followUpQueried, true);
 
       // A short 10s event whose clip filename starts 5s earlier (pre-roll) must not schedule a false follow-up query
       const shortJob = new BackfillJob({
@@ -265,6 +270,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
         renderCameraCards
       );
 
+      /** @type {Buffer[]} */
       const writtenFrames = [];
       doorbellCam.attachEncoder(
         {
@@ -366,8 +372,12 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
         'Frame 1 and Frame 2 are buffered behind Frame 0'
       );
       const statusAtFrame0 = doorbellCam.toStatusSummary(tFrame0);
-      assert.equal(statusAtFrame0.backfill.decoded_frames, 3, 'Tracks Frame 0 + Frame 1 + Frame 2 as 3 decoded frames');
-      assert.equal(statusAtFrame0.backfill.played_frames, 1, 'Tracks Frame 0 as 1 played frame');
+      assert.equal(
+        statusAtFrame0.backfill?.decoded_frames,
+        3,
+        'Tracks Frame 0 + Frame 1 + Frame 2 as 3 decoded frames'
+      );
+      assert.equal(statusAtFrame0.backfill?.played_frames, 1, 'Tracks Frame 0 as 1 played frame');
 
       // Phase 3: Next 15 fps tick (tFrame0 + 62ms) immediately advances to Frame 1 (B) without any frozen warmup hold
       const tTick1 = tFrame0 + 62;
@@ -375,7 +385,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       assert.equal(writtenFrames.length, 2);
       assert.equal(doorbellCam.hasEncoderSourceChanged(frame1), false);
       assert.equal(writtenFrames[1][0], 0x81, 'Next 15 fps tick immediately advances to Frame 1');
-      assert.equal(doorbellCam.toStatusSummary(tTick1).backfill.played_frames, 2);
+      assert.equal(doorbellCam.toStatusSummary(tTick1).backfill?.played_frames, 2);
       assert.equal(doorbellCam.getFrameMarker(), 'B');
 
       const transferLog = doorbellCam.formatBackfillTransferCompleteLog(1, 15);
@@ -389,7 +399,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       assert.equal(writtenFrames.length, 3);
       assert.equal(doorbellCam.hasEncoderSourceChanged(frame2), false);
       assert.equal(writtenFrames[2][0], 0x82, 'Subsequent 15 fps tick advances to Frame 2');
-      assert.equal(doorbellCam.toStatusSummary(tTick2).backfill.played_frames, 3);
+      assert.equal(doorbellCam.toStatusSummary(tTick2).backfill?.played_frames, 3);
 
       // Phase 4: Frigate event waits for pipeline transit (BACKFILL_SNAP_DELAY_MS) after firstFrameAt
       assert.equal(
@@ -566,7 +576,8 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       });
       assert.equal(utcIsoCand?.clipMs, tTrigger);
       assert.equal(utcEpochSecCand?.clipMs, tTrigger);
-      assert.equal(utcPathOnlyCand?.clipMs, tTrigger);
+      assert.ok(utcPathOnlyCand);
+      assert.equal(utcPathOnlyCand.clipMs, tTrigger);
       assert.equal(normalJob.matchesCandidate(utcPathOnlyCand, new Set()), true);
 
       process.env.TZ = 'America/New_York';
@@ -590,7 +601,9 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       });
       assert.equal(nyIsoCand?.clipMs, tTrigger);
       assert.equal(nyEpochSecCand?.clipMs, tTrigger);
-      assert.equal(nyPathOnlyCand?.clipMs, tTrigger);
+      assert.ok(nyPathOnlyCand);
+      assert.ok(nyMismatchedUtcPathCand);
+      assert.equal(nyPathOnlyCand.clipMs, tTrigger);
       assert.equal(normalJob.matchesCandidate(nyPathOnlyCand, new Set()), true);
       assert.equal(
         normalJob.matchesCandidate(nyMismatchedUtcPathCand, new Set()),

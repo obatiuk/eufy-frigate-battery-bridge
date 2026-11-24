@@ -127,9 +127,10 @@ describe("Regression 31. Credential Redaction With '@' Passwords, Newline Escapi
   it('Regression 31: redacts URL credentials in FFmpeg stderr tail summaries for decoder and encoder logs', () => {
     // Regression 31: redacts URL credentials in FFmpeg stderr tail summaries for decoder and encoder logs.
     const EventEmitter = require('node:events');
-    const mockProc = new EventEmitter();
-    mockProc.stderr = new EventEmitter();
-    const collector = FfmpegArgsBuilder.attachStderrTailCollector(mockProc);
+    const mockProc = Object.assign(new EventEmitter(), {stderr: new EventEmitter()});
+    const collector = FfmpegArgsBuilder.attachStderrTailCollector(
+      /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (mockProc))
+    );
     mockProc.stderr.emit('data', Buffer.from('Opening rtsp://admin:s3cr@t@192.168.1.50:554/live0\r\n'));
     mockProc.stderr.emit('data', Buffer.from('Connection refused from rtsp://u:pw@10.0.0.5:8554/cam'));
 

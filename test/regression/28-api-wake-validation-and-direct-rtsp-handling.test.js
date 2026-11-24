@@ -43,6 +43,7 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
       offlineCam.applyTelemetryProperties({state: 3, battery: 1, chargingStatus: 2}, false);
       const cams = [eufyCam, directCam, offlineCam];
 
+      /** @type {Array<{name: string, wakeReq: unknown}>} */
       const dispatchCalls = [];
       let shuttingDown = false;
       const handler = createHttpRequestHandler(cams, {
@@ -64,17 +65,25 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
         isShuttingDown: () => shuttingDown,
       });
 
-      const invokeHttp = async (method, url, body = null) => {
+      const invokeHttp = async (
+        /** @type {string} */ method,
+        /** @type {string} */ url,
+        /** @type {string|null} */ body = null
+      ) => {
         const req = Object.assign(new PassThrough(), {method, url});
+        /** @type {Record<string, string|number|readonly string[]>} */
         const resHeaders = {};
         let statusCode = 0;
         let rawBody = '';
         const done = new Promise((resolve) => {
           const res = {
-            setHeader(k, v) {
+            setHeader(/** @type {string} */ k, /** @type {string|number|readonly string[]} */ v) {
               resHeaders[String(k).toLowerCase()] = v;
             },
-            writeHead(code, hdrs = {}) {
+            writeHead(
+              /** @type {number} */ code,
+              /** @type {Record<string, string|number|readonly string[]>} */ hdrs = {}
+            ) {
               statusCode = code;
               for (const [k, v] of Object.entries(hdrs)) {
                 resHeaders[String(k).toLowerCase()] = v;
@@ -82,10 +91,13 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
             },
             end(chunk = '') {
               rawBody += String(chunk || '');
-              resolve();
+              resolve(undefined);
             },
           };
-          void handler(req, res);
+          void handler(
+            /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+            /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+          );
         });
         if (body !== null) {
           req.end(body);
@@ -163,37 +175,51 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
       assert.equal(wsDownRes.json.error_code, 'WS_DISCONNECTED');
 
       // Connect mock WS so remaining dispatch checks run
+      /** @type {Map<string, (arg?: unknown) => unknown>} */
       const wsHandlers = new Map();
+      /** @type {{readyState: number}|null} */
       let mockWs = null;
       configureEufyClientHooks({
         cams,
         bySerial: new Map(),
         isShuttingDown: () => false,
-        WebSocket: function ReadyMockWs() {
-          mockWs = this;
-          this.readyState = 1;
-          this.on = (ev, fn) => wsHandlers.set(ev, fn);
-          this.send = (raw, cb) => {
-            const msg = JSON.parse(raw);
-            if (cb) cb();
-            const onMsg = wsHandlers.get('message');
-            if (onMsg) {
-              queueMicrotask(() => {
-                onMsg(
-                  JSON.stringify({
-                    type: 'result',
-                    messageId: msg.messageId,
-                    success: true,
-                    result: msg.command === 'start_listening' ? {state: {devices: []}} : {},
-                  })
-                );
-              });
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function ReadyMockWs() {
+              const sock = {
+                readyState: 1,
+                on: (/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) => wsHandlers.set(ev, fn),
+                close: () => {
+                  sock.readyState = 3;
+                },
+                send: (/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) => {
+                  const msg = JSON.parse(raw);
+                  if (cb) cb();
+                  const onMsg = wsHandlers.get('message');
+                  if (onMsg) {
+                    queueMicrotask(() => {
+                      onMsg(
+                        JSON.stringify({
+                          type: 'result',
+                          messageId: msg.messageId,
+                          success: true,
+                          result: msg.command === 'start_listening' ? {state: {devices: []}} : {},
+                        })
+                      );
+                    });
+                  }
+                },
+              };
+              mockWs = sock;
+              return sock;
             }
-          };
-        },
+          )
+        ),
       });
       connectWs();
-      await wsHandlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      const onWsMsg = wsHandlers.get('message');
+      assert.ok(onWsMsg);
+      await onWsMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
 
       try {
         // 7. Mixed /api/wake/all succeeds (200) and marks direct rtsp_url as unsupported without calling orchestrator
@@ -204,7 +230,9 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
           dispatchCalls.map((c) => c.name),
           ['garage', 'doorbell']
         );
-        const unsupportedItem = allRes.json.results.find((r) => r.camera === 'baby_cam');
+        const unsupportedItem = allRes.json.results.find(
+          (/** @type {{camera?: string}} */ r) => r.camera === 'baby_cam'
+        );
         assert.equal(unsupportedItem.status, 'unsupported');
         assert.equal(unsupportedItem.mode, 'rtsp');
 
@@ -227,11 +255,13 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
         assert.equal(shutdownRes.json.error_code, 'BRIDGE_SHUTTING_DOWN');
       } finally {
         configureEufyClientHooks({isShuttingDown: () => true});
-        if (mockWs) {
-          mockWs.readyState = 3;
+        const activeMockWs = /** @type {{readyState: number}|null} */ (mockWs);
+        if (activeMockWs) {
+          activeMockWs.readyState = 3;
         }
-        if (wsHandlers.has('close')) {
-          wsHandlers.get('close')();
+        const onWsClose = wsHandlers.get('close');
+        if (onWsClose) {
+          onWsClose();
         }
       }
     }

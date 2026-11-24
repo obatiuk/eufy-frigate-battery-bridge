@@ -93,6 +93,7 @@ describe('OfflineState snapshot seed window', () => {
     // Verify: replaces a pending seed window and waits at least 1 ms.
     mock.timers.enable({apis: ['setTimeout']});
     const offline = new OfflineState();
+    /** @type {string[]} */
     const calls = [];
     offline.scheduleSeedStop(100, () => calls.push('first'));
     offline.scheduleSeedStop(0, () => calls.push('second'));

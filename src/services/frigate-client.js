@@ -29,12 +29,13 @@ const {
   buildFrigateMaskPayload,
   buildFrigateMaskDeletePayload,
   isFrigateMaskIntact,
+  parseFrigateCameraMasks,
   syncSingleFrigateMaskSection,
   syncFrigateMotionMasks,
   handleEncoderReconnectMaskSync,
   checkPeriodicMaskSync,
 } = require('./frigate-masks');
-const {isGo2rtcConnected, classifyViewerAction, pollViewers} = require('./go2rtc-viewers');
+const {isGo2rtcConnected, classifyViewerAction, parseGo2rtcStreamTable, pollViewers} = require('./go2rtc-viewers');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
@@ -55,6 +56,34 @@ const FRIGATE_CAMERA_STATES = Object.freeze({
   ACTIVE: 'active',
   UNKNOWN: 'unknown',
 });
+const INVALID_FRIGATE_EVENTS_RESPONSE = Object.freeze({ok: false, events: null});
+
+/**
+ * Returns true when value is a non-null, non-array plain object.
+ *
+ * @param {unknown} value - Candidate JSON value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainFrigateObject(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
+ * Parses and narrows a Frigate `/api/events` JSON response into a frozen discriminated outcome.
+ *
+ * @param {unknown} json - Parsed JSON body from `GET /api/events`.
+ * @returns {Readonly<{ ok: false, events: null }>
+ *   | Readonly<{ ok: true, events: ReadonlyArray<Record<string, unknown>> }>}
+ */
+function parseFrigateEventsResponse(json) {
+  if (!Array.isArray(json)) {
+    return INVALID_FRIGATE_EVENTS_RESPONSE;
+  }
+  return Object.freeze({
+    ok: true,
+    events: Object.freeze(json.filter(isPlainFrigateObject)),
+  });
+}
 
 /**
  * Resolves the Frigate event label ('person', 'car', 'dog', 'test', or 'motion') from a Eufy event string.
@@ -93,23 +122,25 @@ function computeRequiredSnapshotDelay(
 }
 
 /**
+ * Returns true when a Frigate review item lists eventId among its detection IDs.
+ *
+ * @param {unknown} item - Frigate /api/review entry.
+ * @param {string} eventId - Target Frigate event ID.
+ * @returns {item is Record<string, unknown>}
+ */
+function hasMatchingDetectionId(item, eventId) {
+  return isPlainFrigateObject(item) && isPlainFrigateObject(item.data) && Array.isArray(item.data.detections)
+    ? item.data.detections.includes(eventId)
+    : false;
+}
+
+/**
  * Queries Frigate's /api/review endpoint to find the review item ID containing a given detection eventId.
  *
  * @param {string} cameraName - Camera name.
  * @param {string} eventId - Frigate detection event ID.
  * @returns {Promise<string>} Review ID or empty string if not found.
  */
-/**
- * Returns true when a Frigate review item lists eventId among its detection IDs.
- *
- * @param {Record<string, *>|null|undefined} item - Frigate /api/review entry.
- * @param {string} eventId - Target Frigate event ID.
- * @returns {boolean}
- */
-function hasMatchingDetectionId(item, eventId) {
-  return Boolean(item && item.data && Array.isArray(item.data.detections) && item.data.detections.includes(eventId));
-}
-
 async function lookupFrigateReviewId(cameraName, eventId) {
   try {
     const reviewUrl = cfg.frigate_url + '/api/review?cameras=' + cameraName + '&limit=' + REVIEW_QUERY_LIMIT;
@@ -119,7 +150,11 @@ async function lookupFrigateReviewId(cameraName, eventId) {
       return '';
     }
     const found = rv.find((item) => hasMatchingDetectionId(item, eventId));
-    return found && found.id ? found.id : '';
+    return isPlainFrigateObject(found) && typeof found.id === 'string'
+      ? found.id
+      : isPlainFrigateObject(found) && found.id
+        ? String(found.id)
+        : '';
   } catch (err) {
     // Review ID lookup is optional enrichment for HA notifications; omit link on timeout/error.
     return '';
@@ -206,7 +241,7 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
       return null;
     }
     const resJson = await r.json();
-    const eventId = resJson && resJson.event_id ? String(resJson.event_id) : '';
+    const eventId = isPlainFrigateObject(resJson) && resJson.event_id ? String(resJson.event_id) : '';
     if (!eventId) {
       cam.rollbackFrigateEventFiling(waitId);
       log.error(cam, 'Frigate event "' + finalLabel + '" failed (missing event_id in response)');
@@ -319,12 +354,12 @@ async function isFrigateCameraIdle(cam, clockNow) {
     if (!r.ok) {
       return FRIGATE_CAMERA_STATES.UNKNOWN;
     }
-    const events = await r.json();
-    if (!Array.isArray(events)) {
+    const parsedEvents = parseFrigateEventsResponse(await r.json());
+    if (!parsedEvents.ok) {
       return FRIGATE_CAMERA_STATES.UNKNOWN;
     }
     const evalNow = clockNow === undefined ? Date.now() : clockNow;
-    return cam.evaluateFrigateEventsActivity(events, evalNow)
+    return cam.evaluateFrigateEventsActivity(parsedEvents.events, evalNow)
       ? FRIGATE_CAMERA_STATES.ACTIVE
       : FRIGATE_CAMERA_STATES.IDLE;
   } catch (err) {
@@ -341,6 +376,9 @@ module.exports = {
   buildFrigateMaskPayload,
   buildFrigateMaskDeletePayload,
   isFrigateMaskIntact,
+  parseFrigateCameraMasks,
+  parseFrigateEventsResponse,
+  parseGo2rtcStreamTable,
   resolveFrigateEventLabel,
   computeRequiredSnapshotDelay,
   classifyViewerAction,

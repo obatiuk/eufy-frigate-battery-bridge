@@ -72,16 +72,30 @@ describe('Regression 50. Graceful Shutdown Drain for Station Stops, Snapshot Sav
       cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x66), Buffer.alloc(FRAME, 0x66), t0 - 1_000, '13:00');
       const finalFile = getCacheFilePath(cam);
 
+      /**
+       * @type {Array<{
+       *   cmd: string,
+       *   args: string[],
+       *   opts: Record<string, unknown>,
+       *   proc: ReturnType<typeof createFakeFfmpegProcess>
+       * }>}
+       */
       const spawned = [];
-      t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
-        const proc = createFakeFfmpegProcess();
-        spawned.push({cmd, args, opts, proc});
-        return proc;
-      });
+      t.mock.method(
+        childProcess,
+        'spawn',
+        (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+          const proc = createFakeFfmpegProcess();
+          spawned.push({cmd, args, opts, proc});
+          return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+        }
+      );
+      /** @type {Array<string|number|null|undefined>} */
       const exitCodes = [];
       let wsClosedWhenSnapshotFinished = false;
-      t.mock.method(process, 'exit', (code) => {
+      t.mock.method(process, 'exit', (/** @type {string|number|null|undefined} */ code) => {
         exitCodes.push(code);
+        return /** @type {never} */ (undefined);
       });
 
       try {

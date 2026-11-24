@@ -44,6 +44,7 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
       // Regression: ws.send throwing synchronously inside call() rejected the returned Promise and leaked pending
       // RPC state, while handleVersionMessage ignored failed set_api_schema responses and called start_listening.
       t.mock.timers.enable({apis: ['setTimeout']});
+      /** @type {string[]} */
       const errors = [];
       const origError = log.error;
       log.error = (_scope, ...args) => errors.push(args.join(' '));
@@ -54,10 +55,14 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
         constructor() {
           super();
           this.readyState = 1;
-          /** @type {Array<Record<string, *>>} */
+          /** @type {Array<Record<string, unknown>>} */
           this.sent = [];
           sockets.push(this);
         }
+        /**
+         * @param {string} raw - Outbound JSON-RPC payload.
+         * @param {(err?: Error|null) => void} [cb] - Optional send callback.
+         */
         send(raw, cb) {
           const msg = JSON.parse(raw);
           this.sent.push(msg);
@@ -95,7 +100,7 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
         configureEufyClientHooks({
           cams: [cam],
           bySerial: new Map([[cam.getSerial(), cam]]),
-          WebSocket: /** @type {*} */ (MockWs),
+          WebSocket: MockWs,
           isShuttingDown: () => false,
           onDeviceOnlineResume: () => {},
         });
@@ -143,10 +148,13 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
       // Regression: floating .then() chains in refreshOfflineCameraOnApiWake and stop() lacked .catch() handlers.
       /** @type {unknown[]} */
       const unhandled = [];
+      /** @param {unknown} err */
       const onUnhandled = (err) => unhandled.push(err);
       process.on('unhandledRejection', onUnhandled);
 
+      /** @type {string[]} */
       const warnings = [];
+      /** @type {string[]} */
       const debugs = [];
       const origWarn = log.warn;
       const origDebug = log.debug;
@@ -154,12 +162,18 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
       log.debug = (_scope, ...args) => debugs.push(args.join(' '));
 
       let failPostStopResume = false;
+      /** @type {FloatingRpcWs[]} */
+      const floatingSockets = [];
       class FloatingRpcWs extends EventEmitter {
         constructor() {
           super();
           this.readyState = 1;
-          FloatingRpcWs.last = this;
+          floatingSockets.push(this);
         }
+        /**
+         * @param {string} raw - Outbound JSON-RPC payload.
+         * @param {(err?: Error|null) => void} [cb] - Optional send callback.
+         */
         send(raw, cb) {
           const msg = JSON.parse(raw);
           if (cb) cb(null);
@@ -201,8 +215,6 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
           this.readyState = 3;
         }
       }
-      /** @type {FloatingRpcWs|null} */
-      FloatingRpcWs.last = null;
 
       const offlineCam = new Camera({serial: 'T8161T0000000159', name: 'shed', mode: 'p2p'});
       const activeCam = new Camera({serial: 'T8161T0000000259', name: 'alley', mode: 'p2p'});
@@ -214,7 +226,7 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
         configureEufyClientHooks({
           cams,
           bySerial,
-          WebSocket: /** @type {*} */ (FloatingRpcWs),
+          WebSocket: FloatingRpcWs,
           isShuttingDown: () => false,
           onDeviceOnlineResume: () => {
             if (failPostStopResume) {
@@ -223,8 +235,8 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
           },
         });
         connectWs();
-        assert.ok(FloatingRpcWs.last);
-        FloatingRpcWs.last.emit(
+        assert.equal(floatingSockets.length, 1);
+        floatingSockets[0].emit(
           'message',
           JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21})
         );

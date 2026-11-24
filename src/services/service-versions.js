@@ -81,7 +81,7 @@ const eufyWsVersionLogGate = new EpisodeLogGate();
  * Parses a version string (e.g. '0.14.0-9034454', 'v1.9.14', or '1.9') into an immutable numeric tuple,
  * returning null when the input is empty or non-semver (such as 'dev').
  *
- * @param {*} rawVersion - Candidate version value.
+ * @param {unknown} rawVersion - Candidate version value.
  * @returns {Readonly<{ major: number, minor: number, patch: number, raw: string }>|null}
  */
 function parseSemver(rawVersion) {
@@ -442,7 +442,7 @@ async function verifyUpstreamServiceVersions(opts = {}) {
  * Safely parses `maxSchemaVersion` from an eufy-security-ws handshake frame without throwing on
  * Symbols/null-prototype objects or coercing empty strings, booleans, or arrays to schema 0.
  *
- * @param {*} rawSchema - Candidate maxSchemaVersion field.
+ * @param {unknown} rawSchema - Candidate maxSchemaVersion field.
  * @returns {number} Finite schema version or NaN when absent/non-numeric.
  */
 function parseSchemaVersion(rawSchema) {
@@ -464,7 +464,7 @@ function parseSchemaVersion(rawSchema) {
  * Soft-validates the initial 'version' handshake message from eufy-security-ws against the minimum supported
  * serverVersion (1.9.9) and maxSchemaVersion (18), logging one warning per distinct outdated version.
  *
- * @param {Record<string, *>|null|undefined} versionMsg - Parsed 'version' message from eufy-security-ws.
+ * @param {Record<string, unknown>|null|undefined} versionMsg - Parsed 'version' message from eufy-security-ws.
  * @returns {Readonly<{ ok: boolean, serverBelowMin: boolean, schemaBelowMin: boolean }>}
  */
 function validateEufyWsVersion(versionMsg) {

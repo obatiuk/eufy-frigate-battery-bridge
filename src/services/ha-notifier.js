@@ -21,7 +21,7 @@ const HA_ERROR_SNIPPET_MAX_CHARS = 1024;
  * the corresponding Frigate event has been created.
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} [extra={}] - Additional JSON fields to include in the webhook body.
+ * @param {Record<string, unknown>} [extra={}] - Additional JSON fields to include in the webhook body.
  * @param {string} [webhookUrl=cfg.ha_webhook_url] - Home Assistant webhook URL.
  * @returns {Promise<boolean>} Resolves to true when the webhook request succeeds.
  */

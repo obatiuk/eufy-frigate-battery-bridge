@@ -21,6 +21,47 @@ const {
 } = require('./upstream-health');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
+/**
+ * @typedef {Readonly<{
+ *   id: string|number,
+ *   user_agent: string,
+ *   format_name: string,
+ *   protocol: string,
+ *   remote_addr: string,
+ * }>} Go2rtcConsumer
+ */
+/**
+ * @typedef {Readonly<{
+ *   consumers: ReadonlyArray<Go2rtcConsumer>,
+ * }>} Go2rtcStreamInfo
+ */
+/**
+ * @typedef {{
+ *   rtspDirect?: boolean,
+ *   camActive?: boolean,
+ *   alreadyViewing?: boolean,
+ *   isDashboardGrid?: boolean,
+ *   blockedByOffline?: boolean,
+ *   offlineReason?: string|null,
+ *   blockedByBackfill?: boolean,
+ *   blockedByP2pMotion?: boolean,
+ *   activeMotionCamName?: string,
+ *   blockedByEco?: boolean,
+ *   batteryPct?: number|null,
+ *   inCooldown?: boolean,
+ * } & Record<string, unknown>} ViewerActionParams
+ */
+/**
+ * @typedef {{
+ *   isShuttingDown: () => boolean,
+ *   fetchAllCameraTelemetry: (forceRefresh?: boolean) => unknown,
+ *   stopCam: (cam: Camera, reason: string, opts?: { preemptedByViewer?: boolean, initiator?: string }) => unknown,
+ *   triggerCam: (
+ *     cam: Camera,
+ *     spec: { reason: string, ms: number, kind: 'motion'|'view', initiator?: string, evPriority?: number }
+ *   ) => unknown,
+ * }} PollViewersHooks
+ */
 
 const INTERNAL_RECORDER_USER_AGENT_REGEX = /FFmpeg Frigate|^go2rtc/i;
 const VIEWER_ACTION_JOINED_WHILE_LIVE = 'joined while live, does not extend it';
@@ -30,14 +71,16 @@ const DIRECT_RTSP_VIEWER_ACTIONS = Object.freeze({
   IDLE: 'connecting direct RTSP stream',
 });
 const NO_GO2RTC_POLL = Object.freeze({reachable: false, streams: null, error: ''});
-const NO_STREAM_INFO = Object.freeze({consumers: Object.freeze([])});
+/** @type {Go2rtcStreamInfo} */
+const NO_STREAM_INFO = Object.freeze({consumers: /** @type {readonly Go2rtcConsumer[]} */ (Object.freeze([]))});
+const INVALID_GO2RTC_STREAM_TABLE = Object.freeze({ok: false, streams: null, error: 'unexpected response'});
 
 let isPollingViewers = false;
 const go2rtcHealth = new UpstreamHealthTracker({
   flagKey: 'go2rtcConnected',
-  onFirstOutage: ({url, reasonSuffix}) =>
+  onFirstOutage: (/** @type {{ url: string, reasonSuffix: string }} */ {url, reasonSuffix}) =>
     log.warn('bridge', 'go2rtc API unreachable (' + url + reasonSuffix + '), keeping encoders running and retrying'),
-  onRepeatOutage: ({url, reasonSuffix}) =>
+  onRepeatOutage: (/** @type {{ url: string, reasonSuffix: string }} */ {url, reasonSuffix}) =>
     log.debug('bridge', 'go2rtc API still unreachable (' + url + reasonSuffix + ')'),
   onRecovered: (cams) => {
     log.info('bridge', 'go2rtc API recovered after restart/outage');
@@ -60,44 +103,47 @@ const DEFAULT_OFFLINE_FALLBACK = 'offline';
  *
  * @type {ReadonlyArray<Readonly<{
  *   id: string,
- *   matches: (params: Record<string, *>) => boolean,
- *   describe: (params: Record<string, *>) => string
+ *   matches: (params: ViewerActionParams) => boolean,
+ *   describe: (params: ViewerActionParams) => string
  * }>>}
  */
 const VIEWER_BLOCKER_GUARDS = Object.freeze([
   Object.freeze({
     id: 'dashboard_grid',
-    matches: (params) => Boolean(params.isDashboardGrid),
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.isDashboardGrid),
     describe: () => 'ignored, multi-camera dashboard grid view',
   }),
   Object.freeze({
     id: 'offline',
-    matches: (params) => Boolean(params.blockedByOffline),
-    describe: (params) => 'ignored, camera is offline (' + (params.offlineReason || DEFAULT_OFFLINE_FALLBACK) + ')',
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.blockedByOffline),
+    describe: (/** @type {ViewerActionParams} */ params) =>
+      'ignored, camera is offline (' + (params.offlineReason || DEFAULT_OFFLINE_FALLBACK) + ')',
   }),
   Object.freeze({
     id: 'joined_while_live',
-    matches: (params) => Boolean(params.camActive && !params.alreadyViewing),
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.camActive && !params.alreadyViewing),
     describe: () => VIEWER_ACTION_JOINED_WHILE_LIVE,
   }),
   Object.freeze({
     id: 'pending_backfill',
-    matches: (params) => Boolean(params.blockedByBackfill),
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.blockedByBackfill),
     describe: () => 'ignored, waiting for HomeBase clip backfill',
   }),
   Object.freeze({
     id: 'station_p2p_motion',
-    matches: (params) => Boolean(params.blockedByP2pMotion),
-    describe: (params) => 'ignored, ' + params.activeMotionCamName + ' is active with P2P motion/event',
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.blockedByP2pMotion),
+    describe: (/** @type {ViewerActionParams} */ params) =>
+      'ignored, ' + params.activeMotionCamName + ' is active with P2P motion/event',
   }),
   Object.freeze({
     id: 'low_battery_eco',
-    matches: (params) => Boolean(params.blockedByEco),
-    describe: (params) => 'ignored, camera is in low-battery economy mode (' + params.batteryPct + '%)',
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.blockedByEco),
+    describe: (/** @type {ViewerActionParams} */ params) =>
+      'ignored, camera is in low-battery economy mode (' + params.batteryPct + '%)',
   }),
   Object.freeze({
     id: 'viewer_cooldown',
-    matches: (params) => Boolean(params.inCooldown && !params.alreadyViewing),
+    matches: (/** @type {ViewerActionParams} */ params) => Boolean(params.inCooldown && !params.alreadyViewing),
     describe: () => VIEWER_ACTION_IN_COOLDOWN,
   }),
 ]);
@@ -106,8 +152,8 @@ const VIEWER_BLOCKER_GUARDS = Object.freeze([
  * Classifies how the bridge should handle a newly connected go2rtc viewer and returns
  * both the boolean wake decision ('asked') and human-readable log description ('actionDesc').
  *
- * @param {Record<string, *>} params - Viewer connection context.
- * @returns {{ asked: boolean, actionDesc: string }}
+ * @param {ViewerActionParams} params - Viewer connection context.
+ * @returns {Readonly<{ asked: boolean, actionDesc: string }>}
  */
 function classifyViewerAction(params) {
   if (params.rtspDirect) {
@@ -128,11 +174,80 @@ function classifyViewerAction(params) {
 }
 
 /**
+ * Returns true when value is a non-null, non-array plain object.
+ *
+ * @param {unknown} value - Candidate JSON value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainStreamObject(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
+ * Returns true when a go2rtc consumer represents a human viewer rather than an internal recorder.
+ *
+ * @param {Go2rtcConsumer} consumer - Normalized go2rtc stream consumer.
+ * @returns {boolean}
+ */
+function isHumanViewerConsumer(consumer) {
+  return !INTERNAL_RECORDER_USER_AGENT_REGEX.test(consumer.user_agent);
+}
+
+/**
+ * Parses and narrows a raw go2rtc `/api/streams` JSON payload into a frozen stream table mapping
+ * stream names to normalized consumer lists, or returns `{ok: false, streams: null, error}`.
+ *
+ * @param {unknown} json - Parsed JSON body from `GET /api/streams`.
+ * @returns {Readonly<{
+ *   ok: false,
+ *   streams: null,
+ *   error: string,
+ * }> | Readonly<{
+ *   ok: true,
+ *   streams: Readonly<Record<string, Go2rtcStreamInfo>>,
+ *   error: '',
+ * }>}
+ */
+function parseGo2rtcStreamTable(json) {
+  if (!isPlainStreamObject(json)) {
+    return INVALID_GO2RTC_STREAM_TABLE;
+  }
+  /** @type {Record<string, Go2rtcStreamInfo>} */
+  const streams = {};
+  for (const [streamName, rawInfo] of Object.entries(json)) {
+    if (rawInfo === null || rawInfo === undefined) {
+      streams[streamName] = NO_STREAM_INFO;
+      continue;
+    }
+    if (!isPlainStreamObject(rawInfo)) {
+      return Object.freeze({ok: false, streams: null, error: 'invalid stream entry for ' + streamName});
+    }
+    if (rawInfo.consumers !== undefined && rawInfo.consumers !== null && !Array.isArray(rawInfo.consumers)) {
+      return Object.freeze({ok: false, streams: null, error: 'invalid consumers list for ' + streamName});
+    }
+    const rawConsumers = Array.isArray(rawInfo.consumers) ? rawInfo.consumers : [];
+    const consumers = Object.freeze(
+      rawConsumers.filter(isPlainStreamObject).map((c) =>
+        Object.freeze({
+          id: typeof c.id === 'string' || typeof c.id === 'number' ? c.id : '',
+          user_agent: typeof c.user_agent === 'string' ? c.user_agent : '',
+          format_name: typeof c.format_name === 'string' ? c.format_name : '',
+          protocol: typeof c.protocol === 'string' ? c.protocol : '',
+          remote_addr: typeof c.remote_addr === 'string' ? c.remote_addr : '',
+        })
+      )
+    );
+    streams[streamName] = consumers.length > 0 ? Object.freeze({consumers}) : NO_STREAM_INFO;
+  }
+  return Object.freeze({ok: true, streams: Object.freeze(streams), error: ''});
+}
+
+/**
  * Fetches the go2rtc stream table (stream name -> info with `consumers`) for all streams in one request. Never
  * throws: HTTP failures and network errors are reported through `error` with `reachable: false`, and an unreadable
  * body through `error` with `reachable: true`.
  *
- * @returns {Promise<{ reachable: boolean, streams: Record<string, *>|null, error: string }>}
+ * @returns {Promise<{ reachable: boolean, streams: Readonly<Record<string, Go2rtcStreamInfo>>|null, error: string }>}
  */
 async function fetchGo2rtcStreams() {
   let response;
@@ -148,12 +263,11 @@ async function fetchGo2rtcStreams() {
     return {reachable: false, streams: null, error: formatErrorMessage(err)};
   }
   try {
-    const streams = await response.json();
-    const isStreamTable = Boolean(streams) && typeof streams === 'object' && !Array.isArray(streams);
+    const parsed = parseGo2rtcStreamTable(await response.json());
     return {
       reachable: true,
-      streams: isStreamTable ? streams : null,
-      error: isStreamTable ? '' : 'unexpected response',
+      streams: parsed.ok ? parsed.streams : null,
+      error: parsed.ok ? '' : parsed.error,
     };
   } catch (err) {
     return {reachable: true, streams: null, error: formatErrorMessage(err)};
@@ -165,16 +279,17 @@ async function fetchGo2rtcStreams() {
  * them to `newConnections`), and prunes viewers that disconnected.
  *
  * @param {Camera} cam - Camera whose stream was polled.
- * @param {Record<string, *>} streamInfo - go2rtc stream info containing `consumers`.
- * @param {Array<{ cam: Camera, id: string, clientInfo: string, now: number }>} newConnections - New viewer sink.
+ * @param {Go2rtcStreamInfo} streamInfo - go2rtc stream info containing `consumers`.
+ * @param {Array<{ cam: Camera, id: string|number, clientInfo: string, now: number }>} newConnections - New viewer sink.
  */
 function applyStreamConsumers(cam, streamInfo, newConnections) {
-  const consumers = streamInfo.consumers || [];
+  const consumers = streamInfo.consumers;
   const pollTimestamp = Date.now();
   if (cam.notifyEncoderConsumersObserved(consumers.length, OFFLINE_SNAPSHOT_SEED_MS, pollTimestamp)) {
     pushFrameToEncoder(cam, pollTimestamp);
   }
-  const activeViewers = consumers.filter((c) => !INTERNAL_RECORDER_USER_AGENT_REGEX.test(c.user_agent || ''));
+  const activeViewers = consumers.filter(isHumanViewerConsumer);
+  /** @type {Set<string|number>} */
   const activeConsumerIds = new Set();
 
   for (let i = 0; i < activeViewers.length; i++) {
@@ -207,7 +322,11 @@ function applyStreamConsumers(cam, streamInfo, newConnections) {
  * Updates go2rtc service health flags and edge-triggered outage/recovery logs after one bulk stream poll.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {{ reachable: boolean, streams: Record<string, *>|null, error: string }} poll - Poll result.
+ * @param {{
+ *   reachable: boolean,
+ *   streams: Readonly<Record<string, Go2rtcStreamInfo>>|null,
+ *   error: string
+ * }} poll - Poll result.
  * @param {string} lastPollError - Latest HTTP or stream-processing error string.
  */
 function updateGo2rtcHealthFromPoll(cams, poll, lastPollError) {
@@ -239,7 +358,7 @@ function updateGo2rtcHealthFromPoll(cams, poll, lastPollError) {
  * and returns the newest waking P2P camera (if any) for same-station viewer switching.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {Array<{ cam: Camera, id: string, clientInfo: string, now: number }>} newConnections - Newly joined viewers.
+ * @param {Array<{ cam: Camera, id: string|number, clientInfo: string, now: number }>} newConnections - New viewers.
  * @param {boolean} isDashboardGrid - True when viewers opened across multiple cameras simultaneously.
  * @returns {Camera|null}
  */
@@ -311,7 +430,7 @@ function flushNewViewerKeyframes(distinctNewCams, isDashboardGrid) {
  * Polls go2rtc once every 750ms (bulk `/api/streams`) for the active stream consumers of every camera.
  *
  * @param {Camera[]} cams - Array of Camera instances.
- * @param {Record<string, Function>} hooks - Orchestrator/telemetry callbacks.
+ * @param {PollViewersHooks} hooks - Orchestrator/telemetry callbacks.
  */
 async function pollViewers(cams, hooks) {
   const {isShuttingDown, fetchAllCameraTelemetry, stopCam, triggerCam} = hooks;
@@ -320,6 +439,7 @@ async function pollViewers(cams, hooks) {
   }
   isPollingViewers = true;
   try {
+    /** @type {Array<{ cam: Camera, id: string|number, clientInfo: string, now: number }>} */
     const newConnections = [];
 
     // One bulk request per tick; a stream go2rtc does not list yet simply has no consumers.
@@ -398,4 +518,10 @@ async function pollViewers(cams, hooks) {
   }
 }
 
-module.exports = {isGo2rtcConnected, VIEWER_BLOCKER_GUARDS, classifyViewerAction, pollViewers};
+module.exports = {
+  isGo2rtcConnected,
+  VIEWER_BLOCKER_GUARDS,
+  classifyViewerAction,
+  parseGo2rtcStreamTable,
+  pollViewers,
+};

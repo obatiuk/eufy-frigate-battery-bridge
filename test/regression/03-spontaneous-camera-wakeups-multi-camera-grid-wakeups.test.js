@@ -26,25 +26,29 @@ describe('Regression 3. Spontaneous Camera Wakeups, Multi-Camera Grid Wakeups & 
       // cameras, while mid-session P2P resolution shifts restarted FFmpeg and froze video.
       const camA = new Camera({serial: 'T8161T0000030001', name: 'grid_a', mode: 'rtsp'});
       const camB = new Camera({serial: 'T8161T0000030002', name: 'grid_b', mode: 'rtsp'});
+      /** @type {string[]} */
       const woken = [];
       const origFetch = global.fetch;
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return {
-            grid_a: {
-              consumers: [
-                {id: 'rec-bridge', user_agent: 'FFmpeg Frigate', remote_addr: '172.18.0.5:51000'},
-                {id: 'mse-a', user_agent: 'Mozilla/5.0', format_name: 'mse'},
-              ],
+      global.fetch = async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                grid_a: {
+                  consumers: [
+                    {id: 'rec-bridge', user_agent: 'FFmpeg Frigate', remote_addr: '172.18.0.5:51000'},
+                    {id: 'mse-a', user_agent: 'Mozilla/5.0', format_name: 'mse'},
+                  ],
+                },
+                grid_b: {
+                  consumers: [{id: 'mse-b', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+                },
+              };
             },
-            grid_b: {
-              consumers: [{id: 'mse-b', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
-            },
-          };
-        },
-      });
+          })
+        );
       try {
         await pollViewers([camA, camB], {
           isShuttingDown: () => false,

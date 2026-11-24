@@ -56,6 +56,7 @@ const CLOCK_HANDS_OPACITY = 1;
 const CLOCK_NA_OPACITY = 0.72;
 
 const RGB_CHANNEL_MASK = 0xff;
+/** @typedef {import('../domain/telemetry-visuals').EvaluatedTelemetryVisualState} EvaluatedTelemetryVisualState */
 
 /**
  * Resolves which Lucide inline power icon ('solar', 'plugged', 'bolt', 'unknown', or 'none') accompanies the battery.
@@ -89,7 +90,7 @@ function resolvePowerBadgeKind(powerLabel, showBadge, hasBat = true) {
  *   y: number,
  *   rgbOverride?: readonly number[]|null
  * }} pos - Top-left position and optional color override.
- * @param {Record<string, *>} st - Evaluated telemetry state from evaluateTelemetryState().
+ * @param {EvaluatedTelemetryVisualState} st - Evaluated telemetry state from evaluateTelemetryState().
  */
 function drawStatusGlyph(canvas, pos, st) {
   const spriteSet = LUCIDE_ICON_SPRITES.status;
@@ -166,11 +167,12 @@ function drawBatteryFillBar(canvas, bar) {
  * @returns {number}
  */
 function drawBatteryIcon(canvas, pos, opts) {
-  const hasBadge = Boolean(opts.badgeKind && opts.badgeKind !== POWER_BADGE_KINDS.NONE);
-  const shell = hasBadge ? LUCIDE_ICON_SPRITES.batteryCutout[opts.badgeKind] : LUCIDE_ICON_SPRITES.batteryShell;
+  const activeBadge = opts.badgeKind && opts.badgeKind !== POWER_BADGE_KINDS.NONE ? opts.badgeKind : null;
+  const hasBadge = activeBadge !== null;
+  const shell = activeBadge ? LUCIDE_ICON_SPRITES.batteryCutout[activeBadge] : LUCIDE_ICON_SPRITES.batteryShell;
   const topY = Math.round(pos.cy - shell.height / 2) + (hasBadge ? BADGE_BATTERY_SHIFT_DOWN_Y : 0);
   const lowCrit = opts.hasBat && opts.economyMode && !opts.charging;
-  const isPowered = opts.charging || (hasBadge && opts.badgeKind !== POWER_BADGE_KINDS.UNKNOWN);
+  const isPowered = opts.charging || (activeBadge !== null && activeBadge !== POWER_BADGE_KINDS.UNKNOWN);
   const alertRgb = opts.batRgb || COLOR_YELLOW;
   const shellRgb = !opts.hasBat ? COLOR_GREY : lowCrit ? alertRgb : COLOR_WHITE;
 
@@ -184,7 +186,7 @@ function drawBatteryIcon(canvas, pos, opts) {
       w: fillW,
       rgb: fillRgb,
       alpha: fillAlpha,
-      keepMap: hasBadge ? LUCIDE_ICON_SPRITES.batteryFillKeep[opts.badgeKind] : null,
+      keepMap: activeBadge ? LUCIDE_ICON_SPRITES.batteryFillKeep[activeBadge] : null,
     });
   }
 
@@ -194,8 +196,8 @@ function drawBatteryIcon(canvas, pos, opts) {
     {rgb: shellRgb, opacity: opts.hasBat ? BAT_SHELL_OPACITY : BAT_NA_OPACITY, shadow: false}
   );
 
-  if (hasBadge) {
-    const badge = LUCIDE_ICON_SPRITES.powerBadge15[opts.badgeKind];
+  if (activeBadge) {
+    const badge = LUCIDE_ICON_SPRITES.powerBadge15[activeBadge];
     blitAlphaSprite(
       canvas,
       {x: pos.x + POWER_BADGE_OFFSET_X, y: topY + POWER_BADGE_OFFSET_Y, sprite: badge},
@@ -237,7 +239,7 @@ function drawWifiArcsIcon(canvas, pos, opts) {
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
  * @param {{ x: number, cy: number }} pos - Left X and vertical center Y.
- * @param {Record<string, *>} st - Evaluated telemetry state.
+ * @param {EvaluatedTelemetryVisualState} st - Evaluated telemetry state.
  * @returns {number}
  */
 function drawThermometerIcon(canvas, pos, st) {
@@ -287,7 +289,7 @@ function drawAnalogClockIcon(canvas, pos, seenVal) {
  * Resolves the top-right 15x15 power badge kind for a visible battery slot given live telemetry state.
  *
  * @param {boolean} showPowerSource - Whether power-source badges are enabled on the layout.
- * @param {Record<string, *>} st - Evaluated telemetry state.
+ * @param {EvaluatedTelemetryVisualState} st - Evaluated telemetry state.
  * @returns {'solar'|'plugged'|'bolt'|'unknown'|'none'}
  */
 function resolveSlotBatteryBadge(showPowerSource, st) {
@@ -302,7 +304,7 @@ function resolveSlotBatteryBadge(showPowerSource, st) {
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
  * @param {import("../domain/status-card").CardSlotLayout} slot - Pre-computed slot layout.
  * @param {{
- *   st: Record<string, *>,
+ *   st: EvaluatedTelemetryVisualState,
  *   showPowerSource: boolean,
  *   statusRgbOverride: readonly number[]|null
  * }} ctx - Evaluated telemetry state and theme overrides.
@@ -350,8 +352,8 @@ function drawCardGlyphSlot(canvas, slot, ctx) {
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
  * @param {import("../domain/status-card").CardLayout} layout - Card layout whose slots are drawn.
- * @param {{ st: Record<string, *>, statusRgbOverride: readonly number[]|null }} opts - Evaluated telemetry state and
- *   optional status icon color override.
+ * @param {{ st: EvaluatedTelemetryVisualState, statusRgbOverride: readonly number[]|null }} opts - Evaluated telemetry
+ *   state and optional status icon color override.
  */
 function drawGlyphSlots(canvas, layout, opts) {
   const slotCtx = {st: opts.st, showPowerSource: layout.showPowerSource, statusRgbOverride: opts.statusRgbOverride};

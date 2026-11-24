@@ -19,6 +19,7 @@ const {isFrigateConnected, isGo2rtcConnected} = require('./frigate-client');
 
 const MS_PER_SECOND = 1000;
 const startedAtMs = Date.now();
+/** @type {readonly never[]} */
 const EMPTY_FROZEN_ARRAY = Object.freeze([]);
 
 const EUFY_BRIDGE_CONFIG_KEYS = Object.freeze([
@@ -51,8 +52,19 @@ const DEFAULT_STATUS_SERVICES = Object.freeze({
 /**
  * Aggregates high-level camera status, disruption, battery, backfill, and viewer counts in one pass.
  *
- * @param {ReadonlyArray<Record<string, *>>} cameraSummaries - Per-camera toStatusSummary() objects.
- * @returns {Readonly<Record<string, number>>}
+ * @param {ReadonlyArray<Record<string, unknown>>} cameraSummaries - Per-camera toStatusSummary() objects.
+ * @returns {Readonly<{
+ *   total_cameras: number,
+ *   streaming_cameras: number,
+ *   waking_cameras: number,
+ *   waiting_cameras: number,
+ *   sleeping_cameras: number,
+ *   disrupted_cameras: number,
+ *   offline_cameras: number,
+ *   low_battery_cameras: number,
+ *   pending_backfills: number,
+ *   connected_viewers: number,
+ * }>}
  */
 function buildCamerasAggregateSummary(cameraSummaries) {
   let streaming = 0;
@@ -81,13 +93,21 @@ function buildCamerasAggregateSummary(cameraSummaries) {
     if (cam.offline) {
       offline++;
     }
-    if (!cam.offline && cam.telemetry && cam.telemetry.low_battery) {
+    const telemetry =
+      cam.telemetry && typeof cam.telemetry === 'object'
+        ? /** @type {Record<string, unknown>} */ (cam.telemetry)
+        : null;
+    if (!cam.offline && telemetry && telemetry.low_battery) {
       lowBattery++;
     }
-    if (cam.backfill && (cam.backfill.pending || cam.backfill.playing)) {
+    const backfill =
+      cam.backfill && typeof cam.backfill === 'object' ? /** @type {Record<string, unknown>} */ (cam.backfill) : null;
+    if (backfill && (backfill.pending || backfill.playing)) {
       pendingBackfills++;
     }
-    connectedViewers += cam.viewers ? cam.viewers.connected : 0;
+    const viewers =
+      cam.viewers && typeof cam.viewers === 'object' ? /** @type {Record<string, unknown>} */ (cam.viewers) : null;
+    connectedViewers += viewers && typeof viewers.connected === 'number' ? viewers.connected : 0;
   }
 
   return Object.freeze({
@@ -105,25 +125,60 @@ function buildCamerasAggregateSummary(cameraSummaries) {
 }
 
 /**
+ * @template [TCam=Readonly<Record<string, unknown>>]
+ * @typedef {Readonly<{
+ *   version: string|null,
+ *   commit: string|null,
+ *   log_level: string|null,
+ *   width: number,
+ *   height: number,
+ *   live_fps: number,
+ *   idle_fps: number,
+ *   audio: boolean,
+ *   hwaccel: string|null,
+ *   use_rtsp: boolean|null,
+ *   backfill_enabled: boolean|null,
+ *   backfill_delay_secs: number|null,
+ *   view_has_priority: boolean|null,
+ *   instant_event_snapshot: boolean|null,
+ *   snapshot_capture_delay_secs: number|null,
+ *   view_cooldown_secs: number|null,
+ *   telemetry_poll_secs: number|null,
+ *   low_battery_threshold: number|null,
+ *   critical_battery_threshold: number|null,
+ *   power_mode: string|null,
+ *   streaming_quality: string|number|null,
+ *   track_stuck_spotlight: boolean|null,
+ *   forward_face_names: boolean|null,
+ *   auto_frigate_mask: boolean,
+ *   card_show_on_live: boolean|null,
+ *   ha_webhook_configured: boolean,
+ *   cameras: readonly TCam[],
+ * }> & Readonly<Record<string, unknown>>} ConfigPayload
+ */
+
+/**
  * Pure capability-gated builder assembling the 27-key GET/HEAD /api/config JSON payload from any
  * frozen BridgeConfigBuilder configuration without reading module-level singletons.
+ *
+ * @template [TCam=Readonly<Record<string, unknown>>]
  */
 class ConfigPayloadBuilder {
   /**
-   * @param {Readonly<Record<string, *>>} bridgeConfig - Frozen bridge configuration object.
+   * @param {Readonly<Record<string, unknown>>} bridgeConfig - Frozen bridge configuration object.
    */
   constructor(bridgeConfig) {
-    /** @type {Readonly<Record<string, *>>} */
+    /** @type {Readonly<Record<string, unknown>>} */
     this._cfg = bridgeConfig;
-    /** @type {Readonly<Record<string, *>>} */
+    /** @type {Readonly<Record<string, unknown>>} */
     this._buildSlice = DEFAULT_BUILD_SLICE;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._videoSlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._eufySlice = null;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this._overlaySlice = null;
-    /** @type {ReadonlyArray<Readonly<Record<string, *>>>} */
+    /** @type {readonly TCam[]} */
     this._cameras = EMPTY_FROZEN_ARRAY;
   }
 
@@ -131,7 +186,7 @@ class ConfigPayloadBuilder {
    * Populates build version, Git commit hash, and active log level in schema order.
    *
    * @param {{ version: string|null, commit: string|null, logLevel: string|null }} buildInfo - Build and log metadata.
-   * @returns {ConfigPayloadBuilder}
+   * @returns {ConfigPayloadBuilder<TCam>}
    */
   withBuildInfo(buildInfo) {
     this._buildSlice = Object.freeze({
@@ -145,7 +200,7 @@ class ConfigPayloadBuilder {
   /**
    * Populates output video dimensions, frame rates, audio toggle, and hardware encoder mode.
    *
-   * @returns {ConfigPayloadBuilder}
+   * @returns {ConfigPayloadBuilder<TCam>}
    */
   withVideoAndAudio() {
     this._videoSlice = Object.freeze({
@@ -163,7 +218,7 @@ class ConfigPayloadBuilder {
    * Populates the 14 Eufy-WS runtime keys when at least one Eufy camera is configured, or sets all 14 to `null`.
    *
    * @param {{ hasEufyCameras: boolean, hasCustomEufyCamera: boolean }} caps - Aggregate camera capabilities.
-   * @returns {ConfigPayloadBuilder}
+   * @returns {ConfigPayloadBuilder<TCam>}
    */
   withEufyRuntime(caps) {
     if (!caps.hasEufyCameras) {
@@ -177,12 +232,12 @@ class ConfigPayloadBuilder {
     this._eufySlice = Object.freeze({
       use_rtsp: Boolean(this._cfg.use_rtsp),
       backfill_enabled: Boolean(this._cfg.backfill_enabled),
-      backfill_delay_secs: Math.round(this._cfg.backfillDelayMs / MS_PER_SECOND),
+      backfill_delay_secs: Math.round(Number(this._cfg.backfillDelayMs) / MS_PER_SECOND),
       view_has_priority: Boolean(this._cfg.view_has_priority),
       instant_event_snapshot: Boolean(this._cfg.instant_event_snapshot),
-      snapshot_capture_delay_secs: Math.round(this._cfg.snapDelayMs / MS_PER_SECOND),
-      view_cooldown_secs: Math.round(this._cfg.cooldownMs / MS_PER_SECOND),
-      telemetry_poll_secs: Math.round(this._cfg.telemetryPollMs / MS_PER_SECOND),
+      snapshot_capture_delay_secs: Math.round(Number(this._cfg.snapDelayMs) / MS_PER_SECOND),
+      view_cooldown_secs: Math.round(Number(this._cfg.cooldownMs) / MS_PER_SECOND),
+      telemetry_poll_secs: Math.round(Number(this._cfg.telemetryPollMs) / MS_PER_SECOND),
       low_battery_threshold: this._cfg.low_battery_threshold,
       critical_battery_threshold: this._cfg.critical_battery_threshold,
       power_mode: effectivePowerMode,
@@ -197,7 +252,7 @@ class ConfigPayloadBuilder {
    * Populates global status card overlay, Frigate mask sync, and Home Assistant webhook flags.
    *
    * @param {{ hasLiveCardTarget: boolean }} caps - Overlay capability flags across configured cameras.
-   * @returns {ConfigPayloadBuilder}
+   * @returns {ConfigPayloadBuilder<TCam>}
    */
   withOverlayAndWebhook(caps) {
     this._overlaySlice = Object.freeze({
@@ -211,8 +266,8 @@ class ConfigPayloadBuilder {
   /**
    * Populates the frozen array of sanitized per-camera configuration summaries.
    *
-   * @param {ReadonlyArray<Readonly<Record<string, *>>>} cameraSummaries - Per-camera `toConfigSummary()` objects.
-   * @returns {ConfigPayloadBuilder}
+   * @param {ReadonlyArray<TCam>} cameraSummaries - Per-camera `toConfigSummary()` objects.
+   * @returns {ConfigPayloadBuilder<TCam>}
    */
   withCameras(cameraSummaries) {
     this._cameras = Object.freeze([...cameraSummaries]);
@@ -222,25 +277,52 @@ class ConfigPayloadBuilder {
   /**
    * Finalizes and freezes the GET/HEAD /api/config response payload in canonical 27-key order.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {ConfigPayload<TCam>}
    */
   build() {
     if (!this._videoSlice) this.withVideoAndAudio();
     if (!this._eufySlice) this.withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false});
     if (!this._overlaySlice) this.withOverlayAndWebhook({hasLiveCardTarget: true});
-    return Object.freeze({
-      ...this._buildSlice,
-      ...this._videoSlice,
-      ...this._eufySlice,
-      ...this._overlaySlice,
-      cameras: this._cameras,
-    });
+    return /** @type {ConfigPayload<TCam>} */ (
+      Object.freeze({
+        ...this._buildSlice,
+        ...this._videoSlice,
+        ...this._eufySlice,
+        ...this._overlaySlice,
+        cameras: this._cameras,
+      })
+    );
   }
 }
 
 /**
+ * @template [TCam=Readonly<Record<string, unknown>>]
+ * @template [TStation=Readonly<Record<string, unknown>>]
+ * @typedef {Readonly<{
+ *   ok: boolean,
+ *   shutting_down: boolean,
+ *   version: string|null,
+ *   commit: string|null,
+ *   uptime_secs: number,
+ *   services: Readonly<{
+ *     ws_connected: boolean|null,
+ *     initial_telemetry_loaded: boolean|null,
+ *     frigate_connected: boolean,
+ *     go2rtc_connected: boolean,
+ *     ha_webhook_configured: boolean,
+ *   }>,
+ *   stations: readonly TStation[],
+ *   summary: ReturnType<typeof buildCamerasAggregateSummary>,
+ *   cameras: readonly TCam[],
+ * }>} StatusPayload
+ */
+
+/**
  * Pure staged builder assembling the 9-key GET/HEAD /api/status JSON payload while keeping
  * `summary` aggregate counts atomically derived from `cameras`.
+ *
+ * @template {Readonly<Record<string, unknown>>} [TCam=Readonly<Record<string, unknown>>]
+ * @template [TStation=Readonly<Record<string, unknown>>]
  */
 class StatusPayloadBuilder {
   /**
@@ -257,13 +339,21 @@ class StatusPayloadBuilder {
     this._startMs = now;
     /** @type {boolean} */
     this._shuttingDown = false;
-    /** @type {Readonly<Record<string, boolean|null>>} */
+    /**
+     * @type {Readonly<{
+     *   ws_connected: boolean|null,
+     *   initial_telemetry_loaded: boolean|null,
+     *   frigate_connected: boolean,
+     *   go2rtc_connected: boolean,
+     *   ha_webhook_configured: boolean,
+     * }>}
+     */
     this._services = DEFAULT_STATUS_SERVICES;
-    /** @type {ReadonlyArray<Readonly<Record<string, *>>>} */
+    /** @type {readonly TStation[]} */
     this._stations = EMPTY_FROZEN_ARRAY;
-    /** @type {ReadonlyArray<Readonly<Record<string, *>>>} */
+    /** @type {readonly TCam[]} */
     this._cameras = EMPTY_FROZEN_ARRAY;
-    /** @type {Readonly<Record<string, number>>} */
+    /** @type {ReturnType<typeof buildCamerasAggregateSummary>} */
     this._summary = buildCamerasAggregateSummary(EMPTY_FROZEN_ARRAY);
   }
 
@@ -271,7 +361,7 @@ class StatusPayloadBuilder {
    * Sets build metadata, startup timestamp, and graceful-shutdown latch state.
    *
    * @param {{ version: string|null, commit: string|null, startMs: number, shuttingDown: boolean }} meta - Runtime meta.
-   * @returns {StatusPayloadBuilder}
+   * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withRuntimeMeta(meta) {
     this._version = meta.version;
@@ -292,7 +382,7 @@ class StatusPayloadBuilder {
    *   go2rtcConnected: boolean,
    *   haWebhookConfigured: boolean,
    * }} svc - Upstream service connectivity flags.
-   * @returns {StatusPayloadBuilder}
+   * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withServices(svc) {
     this._services = Object.freeze({
@@ -309,8 +399,8 @@ class StatusPayloadBuilder {
    * Populates HomeBase station P2P slot summaries (or `[]` when no Eufy cameras are configured).
    *
    * @param {boolean} hasEufyCameras - Whether at least one camera uses `eufy-security-ws`.
-   * @param {ReadonlyArray<Readonly<Record<string, *>>>} stationsSummary - Per-station status summaries.
-   * @returns {StatusPayloadBuilder}
+   * @param {ReadonlyArray<TStation>} stationsSummary - Per-station status summaries.
+   * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withStations(hasEufyCameras, stationsSummary) {
     this._stations = hasEufyCameras ? Object.freeze([...stationsSummary]) : EMPTY_FROZEN_ARRAY;
@@ -320,8 +410,8 @@ class StatusPayloadBuilder {
   /**
    * Stores the per-camera status summaries and atomically derives the aggregate `summary` counters from them.
    *
-   * @param {ReadonlyArray<Readonly<Record<string, *>>>} cameraSummaries - Per-camera `toStatusSummary()` objects.
-   * @returns {StatusPayloadBuilder}
+   * @param {ReadonlyArray<TCam>} cameraSummaries - Per-camera `toStatusSummary()` objects.
+   * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withCameras(cameraSummaries) {
     const frozenCameras = Object.freeze([...cameraSummaries]);
@@ -333,7 +423,7 @@ class StatusPayloadBuilder {
   /**
    * Finalizes and freezes the GET/HEAD /api/status response payload.
    *
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {StatusPayload<TCam, TStation>}
    */
   build() {
     return Object.freeze({
@@ -356,12 +446,12 @@ class StatusPayloadBuilder {
  *
  * @param {Camera[]} cams - Configured Camera instances.
  * @param {{
- *   bridgeConfig?: Readonly<Record<string, *>>,
+ *   bridgeConfig?: Readonly<Record<string, unknown>>,
  *   version?: string,
  *   commit?: string,
  *   logLevel?: string,
  * }} [opts={}] - Optional synthetic configuration and build metadata overrides.
- * @returns {Readonly<Record<string, *>>}
+ * @returns {ConfigPayload<ReturnType<Camera['toConfigSummary']>>}
  */
 function buildConfigPayload(cams, opts = {}) {
   const bridgeConfig = opts.bridgeConfig || cfg;
@@ -369,7 +459,9 @@ function buildConfigPayload(cams, opts = {}) {
   const hasCustomEufyCamera =
     cams.length === 0 || cams.some((c) => c.usesEufyWs() && c.getConfiguredMode() === CAMERA_MODES.CUSTOM);
   const hasLiveCardTarget = cams.length === 0 || cams.some((c) => c.supportsLiveCardOverlay());
-  return new ConfigPayloadBuilder(bridgeConfig)
+  /** @type {ConfigPayloadBuilder<ReturnType<Camera['toConfigSummary']>>} */
+  const builder = new ConfigPayloadBuilder(bridgeConfig);
+  return builder
     .withBuildInfo({
       version: opts.version !== undefined ? opts.version : BRIDGE_VERSION,
       commit: opts.commit !== undefined ? opts.commit : BRIDGE_COMMIT,
@@ -398,7 +490,10 @@ function buildConfigPayload(cams, opts = {}) {
  *   go2rtcConnected?: boolean,
  *   haWebhookConfigured?: boolean,
  * }} [opts={}] - Status timing, shutdown, and optional synthetic health overrides.
- * @returns {Readonly<Record<string, *>>}
+ * @returns {StatusPayload<
+ *   import('../domain/camera/camera-summaries').CameraStatusSummary,
+ *   ReturnType<typeof stations.buildSummaries>[number]
+ * >}
  */
 function buildStatusPayload(cams, opts = {}) {
   const shuttingDown = Boolean(opts.shuttingDown);
@@ -424,7 +519,14 @@ function buildStatusPayload(cams, opts = {}) {
     opts.haWebhookConfigured !== undefined ? Boolean(opts.haWebhookConfigured) : Boolean(cfg.ha_webhook_url);
   const stationItems = hasEufyCameras ? stations.buildSummaries(cams, wsConnected) : EMPTY_FROZEN_ARRAY;
 
-  return new StatusPayloadBuilder(now)
+  /**
+   * @type {StatusPayloadBuilder<
+   *   import('../domain/camera/camera-summaries').CameraStatusSummary,
+   *   ReturnType<typeof stations.buildSummaries>[number]
+   * >}
+   */
+  const builder = new StatusPayloadBuilder(now);
+  return builder
     .withRuntimeMeta({
       version: BRIDGE_VERSION,
       commit: BRIDGE_COMMIT,

@@ -22,44 +22,26 @@ const KB = 1024;
 /**
  * Loads the check-docs exports, or returns null when scripts/ is absent (the Dockerfile builder stage skips it).
  *
- * @returns {Record<string, Function>|null}
+ * @returns {typeof import('../../scripts/check-docs')|null}
  */
 function loadCheckDocs() {
   if (!fs.existsSync(CHECK_DOCS_PATH)) {
     return null;
   }
-  const {
-    listFiles,
-    parseRegressionIndexEntry,
-    widthLines,
-    checkSizeBudget,
-    collectSrcBasenames,
-    checkChangelogReleaseTag,
-    checkChangelogPostRelease,
-    checkComposeHasNoHealthcheck,
-  } = require(CHECK_DOCS_PATH);
+  const mod = require(CHECK_DOCS_PATH);
   for (const [name, fn] of Object.entries({
-    listFiles,
-    parseRegressionIndexEntry,
-    widthLines,
-    checkSizeBudget,
-    collectSrcBasenames,
-    checkChangelogReleaseTag,
-    checkChangelogPostRelease,
-    checkComposeHasNoHealthcheck,
+    listFiles: mod.listFiles,
+    parseRegressionIndexEntry: mod.parseRegressionIndexEntry,
+    widthLines: mod.widthLines,
+    checkSizeBudget: mod.checkSizeBudget,
+    collectSrcBasenames: mod.collectSrcBasenames,
+    checkChangelogReleaseTag: mod.checkChangelogReleaseTag,
+    checkChangelogPostRelease: mod.checkChangelogPostRelease,
+    checkComposeHasNoHealthcheck: mod.checkComposeHasNoHealthcheck,
   })) {
     assert.equal(typeof fn, 'function', 'scripts/check-docs.js must export ' + name);
   }
-  return {
-    listFiles,
-    parseRegressionIndexEntry,
-    widthLines,
-    checkSizeBudget,
-    collectSrcBasenames,
-    checkChangelogReleaseTag,
-    checkChangelogPostRelease,
-    checkComposeHasNoHealthcheck,
-  };
+  return mod;
 }
 
 const ENTRY =
@@ -87,7 +69,7 @@ describe('regression index entries', () => {
     if (!docs) return;
     const entry = '- **16** [`"backfill"` Mode `/api/wake` With No Clip](regression/16-x.md) - `camera.js` - -';
     const parsed = docs.parseRegressionIndexEntry(entry);
-    assert.equal(parsed.ok, true);
+    assert.ok(parsed && parsed.ok);
     assert.equal(parsed.title, '`"backfill"` Mode `/api/wake` With No Clip');
     assert.equal(parsed.atText, '-');
   });
@@ -130,6 +112,7 @@ describe('size budgets', () => {
     // Verify: README.md stays under 68 KB while preserving its standalone end-user setup and troubleshooting guide.
     const docs = loadCheckDocs();
     if (!docs) return;
+    /** @type {string[]} */
     const errs = [];
     docs.checkSizeBudget('README.md', 68 * KB, errs);
     assert.deepEqual(errs, []);
@@ -142,6 +125,7 @@ describe('size budgets', () => {
     // Verify: keeps the existing limits for AGENTS.md, docs, and skills.
     const docs = loadCheckDocs();
     if (!docs) return;
+    /** @type {string[]} */
     const errs = [];
     docs.checkSizeBudget('AGENTS.md', 16 * KB, errs);
     docs.checkSizeBudget('docs/architecture.md', 20 * KB, errs);
@@ -162,18 +146,22 @@ describe('release changelog and compose checks', () => {
     if (!docs) return;
 
     const validChangelog = '# Changelog\n\n## v0.0.2\n\n- Ship clean release\n\n## v0.0.1\n\n- Initial release\n';
+    /** @type {string[]} */
     const okErrors = [];
     docs.checkChangelogReleaseTag('v0.0.2', validChangelog, okErrors);
     assert.deepEqual(okErrors, []);
 
+    /** @type {string[]} */
     const devErrors = [];
     docs.checkChangelogReleaseTag('v0.0.2', '# Changelog\n\n## dev\n\n- Unreleased item\n', devErrors);
     assert.ok(devErrors.some((e) => e.includes('## dev')));
 
+    /** @type {string[]} */
     const mismatchErrors = [];
     docs.checkChangelogReleaseTag('v0.0.3', validChangelog, mismatchErrors);
     assert.ok(mismatchErrors.some((e) => e.includes('v0.0.3')));
 
+    /** @type {string[]} */
     const emptyErrors = [];
     docs.checkChangelogReleaseTag(
       'v0.0.2',
@@ -188,6 +176,7 @@ describe('release changelog and compose checks', () => {
     const docs = loadCheckDocs();
     if (!docs) return;
 
+    /** @type {string[]} */
     const cleanErrs = [];
     docs.checkComposeHasNoHealthcheck(
       'deploy/docker-compose.example.yml',
@@ -196,6 +185,7 @@ describe('release changelog and compose checks', () => {
     );
     assert.deepEqual(cleanErrs, []);
 
+    /** @type {string[]} */
     const dupErrs = [];
     docs.checkComposeHasNoHealthcheck(
       'deploy/docker-compose.example.yml',
@@ -215,6 +205,7 @@ describe('release changelog and compose checks', () => {
     const taggedV002 =
       '# Changelog\n\nFinished work, newest first.\n\n## v0.0.2\n\n- Ship v0.0.2\n\n## v0.0.1\n\n- Initial release\n';
 
+    /** @type {string[]} */
     const unchangedErrs = [];
     docs.checkChangelogPostRelease('v0.0.2', taggedV002, taggedV002, '0.0.2', unchangedErrs);
     assert.deepEqual(unchangedErrs, []);
@@ -222,6 +213,7 @@ describe('release changelog and compose checks', () => {
     const mutatedRelease =
       '# Changelog\n\nFinished work, newest first.\n\n## v0.0.2\n\n- Ship v0.0.2 and sneak in post-release fix\n\n' +
       '## v0.0.1\n\n- Initial release\n';
+    /** @type {string[]} */
     const mutatedErrs = [];
     docs.checkChangelogPostRelease('v0.0.2', taggedV002, mutatedRelease, '0.0.2', mutatedErrs);
     assert.ok(
@@ -232,6 +224,7 @@ describe('release changelog and compose checks', () => {
     const validDev =
       '# Changelog\n\nFinished work, newest first.\n\n## dev\n\n- Fix backfill clip preservation\n\n' +
       '## v0.0.2\n\n- Ship v0.0.2\n\n## v0.0.1\n\n- Initial release\n';
+    /** @type {string[]} */
     const devOkErrs = [];
     docs.checkChangelogPostRelease('v0.0.2', taggedV002, validDev, '0.0.2', devOkErrs);
     assert.deepEqual(devOkErrs, []);
@@ -239,6 +232,7 @@ describe('release changelog and compose checks', () => {
     const emptyDev =
       '# Changelog\n\nFinished work, newest first.\n\n## dev\n\n' +
       '## v0.0.2\n\n- Ship v0.0.2\n\n## v0.0.1\n\n- Initial release\n';
+    /** @type {string[]} */
     const emptyDevErrs = [];
     docs.checkChangelogPostRelease('v0.0.2', taggedV002, emptyDev, '0.0.2', emptyDevErrs);
     assert.ok(emptyDevErrs.some((e) => e.includes('## dev')));
@@ -246,10 +240,12 @@ describe('release changelog and compose checks', () => {
     const nextRelease =
       '# Changelog\n\nFinished work, newest first.\n\n## v0.0.3\n\n- Fix backfill clip preservation\n\n' +
       '## v0.0.2\n\n- Ship v0.0.2\n\n## v0.0.1\n\n- Initial release\n';
+    /** @type {string[]} */
     const nextUnbumpedErrs = [];
     docs.checkChangelogPostRelease('v0.0.2', taggedV002, nextRelease, '0.0.2', nextUnbumpedErrs);
     assert.ok(nextUnbumpedErrs.length > 0, 'Next release heading without package.json bump must fail');
 
+    /** @type {string[]} */
     const nextBumpedErrs = [];
     docs.checkChangelogPostRelease('v0.0.2', taggedV002, nextRelease, '0.0.3', nextBumpedErrs);
     assert.deepEqual(nextBumpedErrs, []);
@@ -285,14 +281,17 @@ describe('release changelog and compose checks', () => {
           "domain/backfill-job');\nit('AT-02: matches clips', () => {});\n",
       },
     ];
+    /** @type {string[]} */
     const okErrs = [];
     checkAcceptanceTestSuite(validIds, cleanSources, okErrs);
     assert.deepEqual(okErrs, []);
 
+    /** @type {string[]} */
     const missingFileErrs = [];
     checkAcceptanceTestSuite(validIds, [cleanSources[0]], missingFileErrs);
     assert.ok(missingFileErrs.some((e) => e.includes('test/acceptance/AT-02.test.js')));
 
+    /** @type {string[]} */
     const orphanAndWrongIdErrs = [];
     checkAcceptanceTestSuite(
       new Set(['AT-01']),
@@ -305,6 +304,7 @@ describe('release changelog and compose checks', () => {
     assert.ok(orphanAndWrongIdErrs.some((e) => e.includes('AT-01.test.js')));
     assert.ok(orphanAndWrongIdErrs.some((e) => e.includes('AT-99.test.js')));
 
+    /** @type {string[]} */
     const constImportErrs = [];
     checkAcceptanceTestSuite(
       new Set(['AT-01']),

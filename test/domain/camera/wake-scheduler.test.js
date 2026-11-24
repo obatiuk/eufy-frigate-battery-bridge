@@ -23,8 +23,15 @@ afterEach(() => {
 /**
  * Builds a frozen wake request.
  *
- * @param {Record<string, *>} [opts] - kind, reason, durationMs, initiator, priority, createEvent.
- * @returns {*}
+ * @param {{
+ *   kind?: 'motion'|'view',
+ *   reason?: string,
+ *   durationMs?: number,
+ *   initiator?: string,
+ *   priority?: number,
+ *   createEvent?: boolean,
+ * }} [opts] - kind, reason, durationMs, initiator, priority, createEvent.
+ * @returns {ReturnType<WakeRequest['build']>}
  */
 function wake(opts = {}) {
   const builder =
@@ -138,6 +145,7 @@ describe('WakeScheduler paced api wake', () => {
     // Verify: scheduleApi stores the timer and pending options and clears both before invoking onFire.
     mock.timers.enable({apis: ['setTimeout']});
     const scheduler = new WakeScheduler();
+    /** @type {Array<{durationMs: number, reason: string, createEvent: boolean}>} */
     const fired = [];
     assert.equal(scheduler.hasPendingApiTimer(), false);
     assert.equal(scheduler.getScheduledApiDurationMs(), 0);
@@ -160,6 +168,7 @@ describe('WakeScheduler paced api wake', () => {
     // Verify: calling scheduleApi while a timer is pending cancels the earlier timer before scheduling the replacement.
     mock.timers.enable({apis: ['setTimeout']});
     const scheduler = new WakeScheduler();
+    /** @type {string[]} */
     const fired = [];
     scheduler.scheduleApi({durationMs: 1000, reason: 'first', createEvent: false, delayMs: 15, now: 0}, () =>
       fired.push('first')
@@ -248,8 +257,17 @@ describe('WakeScheduler deferred live wake', () => {
     // WakeRequest builders always set an initiator, so plain request objects exercise the fallbacks.
     const scheduler = new WakeScheduler();
     scheduler.defer(wake({kind: 'motion', reason: 'first', initiator: 'api-wake', priority: 100, createEvent: true}));
-    scheduler.defer({kind: 'view', reason: '', durationMs: 500, initiator: '', priority: 0, createEvent: false});
+    scheduler.defer({
+      kind: 'view',
+      reason: '',
+      durationMs: 500,
+      initiator: '',
+      priority: 0,
+      createEvent: false,
+      delayMs: 0,
+    });
     const taken = scheduler.takeDeferred();
+    assert.ok(taken);
     assert.equal(taken.reason, 'first');
     assert.equal(taken.initiator, 'api-wake');
     assert.equal(taken.createEvent, true);
@@ -259,11 +277,21 @@ describe('WakeScheduler deferred live wake', () => {
   it('defaults the initiator to api-wake and ignores a request that is not an object', () => {
     // Verify: defaults the initiator to api-wake and ignores a request that is not an object.
     const scheduler = new WakeScheduler();
-    assert.equal(scheduler.defer(null), 0);
-    assert.equal(scheduler.defer('nope'), 0);
+    assert.equal(scheduler.defer(/** @type {ReturnType<WakeRequest['build']>} */ (/** @type {unknown} */ (null))), 0);
+    assert.equal(scheduler.defer(/** @type {ReturnType<WakeRequest['build']>} */ (/** @type {unknown} */ ('nope'))), 0);
     assert.equal(scheduler.hasDeferred(), false);
-    scheduler.defer({kind: 'view', reason: 'x', durationMs: 100, initiator: '', priority: 0, createEvent: false});
-    assert.equal(scheduler.takeDeferred().initiator, 'api-wake');
+    scheduler.defer({
+      kind: 'view',
+      reason: 'x',
+      durationMs: 100,
+      initiator: '',
+      priority: 0,
+      createEvent: false,
+      delayMs: 0,
+    });
+    const deferred = scheduler.takeDeferred();
+    assert.ok(deferred);
+    assert.equal(deferred.initiator, 'api-wake');
   });
 
   it('absorbs the deferred priority into a hardware event priority and drops the deferred wake', () => {

@@ -69,7 +69,9 @@ describe('External Service API Version Soft Validation (src/services/service-ver
 
   it('passes silently when Frigate and go2rtc meet minimum supported API versions on startup', async () => {
     // Verify Frigate >= 0.14.0 and go2rtc >= 1.9.0 produce zero startup warnings.
+    /** @type {string[]} */
     const warnings = [];
+    /** @type {string[]} */
     const requestedUrls = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warnings.push(args.join(' '));
@@ -78,22 +80,26 @@ describe('External Service API Version Soft Validation (src/services/service-ver
         const u = String(url);
         requestedUrls.push(u);
         if (u === 'http://frigate:5000/api/version') {
-          return /** @type {*} */ ({
-            ok: true,
-            status: 200,
-            async text() {
-              return '0.14.0-9034454\n';
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return '0.14.0-9034454\n';
+              },
+            })
+          );
         }
         if (u === 'http://frigate:1984/api') {
-          return /** @type {*} */ ({
-            ok: true,
-            status: 200,
-            async text() {
-              return JSON.stringify({version: '1.9.0', revision: 'dfe4755', rtsp: {listen: ':8554'}});
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return JSON.stringify({version: '1.9.0', revision: 'dfe4755', rtsp: {listen: ':8554'}});
+              },
+            })
+          );
         }
         throw new Error('Unexpected URL: ' + u);
       }
@@ -113,6 +119,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
 
   it('logs warnings without failing startup when Frigate or go2rtc API versions are below minimum', async () => {
     // Verify soft validation warns clearly when Frigate < 0.14.0 or go2rtc < 1.9.0 and continues cleanly.
+    /** @type {string[]} */
     const warnings = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warnings.push(args.join(' '));
@@ -120,22 +127,26 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       async (url) => {
         const u = String(url);
         if (u === 'http://frigate:5000/api/version') {
-          return /** @type {*} */ ({
-            ok: true,
-            status: 200,
-            async text() {
-              return '0.13.2-26ae608';
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return '0.13.2-26ae608';
+              },
+            })
+          );
         }
         if (u === 'http://frigate:1984/api') {
-          return /** @type {*} */ ({
-            ok: true,
-            status: 200,
-            async text() {
-              return JSON.stringify({version: '1.8.5', rtsp: {listen: ':8554'}});
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return JSON.stringify({version: '1.8.5', rtsp: {listen: ':8554'}});
+              },
+            })
+          );
         }
         throw new Error('Unexpected URL: ' + u);
       }
@@ -163,7 +174,9 @@ describe('External Service API Version Soft Validation (src/services/service-ver
   it('retries unverified upstream services after startup network errors and ignores dev stubs', async () => {
     // Verify slow-booting Frigate is retried without re-querying already-verified go2rtc, and warns once reachable.
     mock.timers.enable({apis: ['setTimeout']});
+    /** @type {string[]} */
     const warnings = [];
+    /** @type {string[]} */
     const calls = [];
     let frigateUp = false;
     const origWarn = log.warn;
@@ -176,22 +189,26 @@ describe('External Service API Version Soft Validation (src/services/service-ver
           if (!frigateUp) {
             throw new Error('connect ECONNREFUSED');
           }
-          return /** @type {*} */ ({
-            ok: true,
-            status: 200,
-            async text() {
-              return JSON.stringify({version: '0.12.1'});
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return JSON.stringify({version: '0.12.1'});
+              },
+            })
+          );
         }
         if (u === 'http://frigate:1984/api') {
-          return /** @type {*} */ ({
-            ok: true,
-            status: 200,
-            async text() {
-              return JSON.stringify({version: 'dev'});
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return JSON.stringify({version: 'dev'});
+              },
+            })
+          );
         }
         throw new Error('Unexpected URL: ' + u);
       }
@@ -204,7 +221,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
         retryDelayMs: 5000,
         maxRetries: 2,
       });
-      assert.deepEqual(warnings, []);
+      assert.equal(warnings.length, 0);
       assert.equal(calls.filter((u) => u.endsWith('/api')).length, 1);
       assert.equal(calls.filter((u) => u.endsWith('/api/version')).length, 1);
 
@@ -227,6 +244,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
   it('validates eufy-security-ws serverVersion (>= 1.9.9) and maxSchemaVersion (>= 18) without duplicate spam', () => {
     // Verify eufy-security-ws soft validation accepts 1.9.9 / schema 18, warns on lower serverVersion or schema,
     // and deduplicates identical reconnect handshakes.
+    /** @type {string[]} */
     const warnings = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warnings.push(args.join(' '));
@@ -273,6 +291,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
 
   it('never throws or emits false schema-0 warnings on malformed eufy-security-ws version frames', () => {
     // Verify malformed or non-numeric maxSchemaVersion/serverVersion fields never throw or coerce to schema 0.
+    /** @type {string[]} */
     const warnings = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warnings.push(args.join(' '));
@@ -313,7 +332,9 @@ describe('External Service API Version Soft Validation (src/services/service-ver
   it('aborts in-flight probes on shutdown, caps oversized bodies, and never rejects on broken responses', async () => {
     // Verify stopUpstreamVersionChecks aborts hanging startup probes, suppresses post-shutdown warnings,
     // caps streaming bodies, and swallows broken Response errors without unhandled rejections.
+    /** @type {string[]} */
     const warnings = [];
+    /** @type {string[]} */
     const errors = [];
     const origWarn = log.warn;
     const origError = log.error;
@@ -324,7 +345,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       let shuttingDown = false;
       /** @type {AbortSignal|null} */
       let frigateSignal = null;
-      /** @type {((val: *) => void)|null} */
+      /** @type {((val: Response) => void)|null} */
       let resolveGo2rtc = null;
 
       global.fetch = /** @type {typeof fetch} */ (
@@ -355,20 +376,26 @@ describe('External Service API Version Soft Validation (src/services/service-ver
         isShuttingDown: () => shuttingDown,
       });
 
-      assert.ok(frigateSignal, 'Expected AbortSignal to be passed to startup version fetch');
-      assert.equal(frigateSignal.aborted, false);
+      const observedSignal = /** @type {AbortSignal|null} */ (frigateSignal);
+      assert.ok(observedSignal, 'Expected AbortSignal to be passed to startup version fetch');
+      assert.equal(observedSignal.aborted, false);
 
       shuttingDown = true;
       stopUpstreamVersionChecks();
-      assert.equal(frigateSignal.aborted, true, 'stopUpstreamVersionChecks() must abort in-flight startup fetch');
-      if (resolveGo2rtc) {
-        resolveGo2rtc({
-          ok: true,
-          status: 200,
-          async text() {
-            return JSON.stringify({version: '1.8.0'});
-          },
-        });
+      assert.equal(observedSignal.aborted, true, 'stopUpstreamVersionChecks() must abort in-flight startup fetch');
+      const go2rtcResolver = /** @type {((val: Response) => void)|null} */ (resolveGo2rtc);
+      if (go2rtcResolver) {
+        go2rtcResolver(
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async text() {
+                return JSON.stringify({version: '1.8.0'});
+              },
+            })
+          )
+        );
       }
       await inFlightCheck;
       assert.deepEqual(warnings, [], 'Post-shutdown responses must not emit startup version warnings');
@@ -389,7 +416,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
               streamCancelled = true;
             },
           });
-          return /** @type {*} */ ({ok: true, status: 200, body});
+          return /** @type {Response} */ (/** @type {unknown} */ ({ok: true, status: 200, body}));
         }
       );
 
@@ -405,21 +432,25 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       global.fetch = /** @type {typeof fetch} */ (
         async (url) => {
           if (String(url).endsWith('/api/version')) {
-            return /** @type {*} */ ({
-              ok: true,
-              status: 200,
-              text() {
-                throw new Error('sync 200 text throw');
-              },
-            });
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                text() {
+                  throw new Error('sync 200 text throw');
+                },
+              })
+            );
           }
-          return /** @type {*} */ ({
-            ok: false,
-            status: 500,
-            text() {
-              throw new Error('sync 500 text throw');
-            },
-          });
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 500,
+              text() {
+                throw new Error('sync 500 text throw');
+              },
+            })
+          );
         }
       );
 
@@ -535,7 +566,9 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       });
     });
 
-    await new Promise((resolve) => upstreamServer.listen(0, '127.0.0.1', resolve));
+    await /** @type {Promise<void>} */ (
+      new Promise((resolve) => upstreamServer.listen(0, '127.0.0.1', () => resolve()))
+    );
     const upstreamPort = /** @type {net.AddressInfo} */ (upstreamServer.address()).port;
     const bridgePort = await reservePort();
 
@@ -554,23 +587,25 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       };
       notifyMockState = wakeWaiters;
 
-      const waitForCondition = (predicate, description) =>
-        new Promise((resolve, reject) => {
-          const check = () => {
-            if (predicate()) {
-              resolve();
-              return;
-            }
-            if (child && child.exitCode !== null) {
-              reject(
-                new Error('Bridge exited early (' + child.exitCode + ') before ' + description + '\n' + state.logs)
-              );
-              return;
-            }
-            state.waiters.push(check);
-          };
-          check();
-        });
+      const waitForCondition = (/** @type {() => boolean} */ predicate, /** @type {string} */ description) =>
+        /** @type {Promise<void>} */ (
+          new Promise((resolve, reject) => {
+            const check = () => {
+              if (predicate()) {
+                resolve();
+                return;
+              }
+              if (child && child.exitCode !== null) {
+                reject(
+                  new Error('Bridge exited early (' + child.exitCode + ') before ' + description + '\n' + state.logs)
+                );
+                return;
+              }
+              state.waiters.push(check);
+            };
+            check();
+          })
+        );
 
       const caseTmp = path.join(bootDir, 'tmp-http');
       fs.mkdirSync(caseTmp, {recursive: true});
@@ -588,19 +623,21 @@ describe('External Service API Version Soft Validation (src/services/service-ver
         EUFY_WS_URL: 'ws://127.0.0.1:' + upstreamPort,
       };
 
-      child = spawn(process.execPath, [path.join(REPO_ROOT, 'src/app.js')], {
+      const spawnedBridge = spawn(process.execPath, [path.join(REPO_ROOT, 'src/app.js')], {
         env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      child.stdout.on('data', (chunk) => {
+      child = spawnedBridge;
+      assert.ok(spawnedBridge.stdout && spawnedBridge.stderr);
+      spawnedBridge.stdout.on('data', (chunk) => {
         state.logs += chunk.toString('utf8');
         wakeWaiters();
       });
-      child.stderr.on('data', (chunk) => {
+      spawnedBridge.stderr.on('data', (chunk) => {
         state.logs += chunk.toString('utf8');
         wakeWaiters();
       });
-      child.once('exit', wakeWaiters);
+      spawnedBridge.once('exit', wakeWaiters);
 
       await waitForCondition(
         () =>
@@ -615,28 +652,30 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       // While Frigate /api/version is still hanging and other upstreams reported outdated versions,
       // both HTTP /healthz and the exact Dockerfile HEALTHCHECK CMD must succeed immediately.
       execFileSync('/bin/sh', ['-c', healthCmd], {env: childEnv, stdio: 'pipe'});
-      const healthProbe = await new Promise((resolve, reject) => {
-        http
-          .get('http://127.0.0.1:' + bridgePort + '/healthz', (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', (c) => {
-              body += c;
-            });
-            res.on('end', () => resolve({status: res.statusCode, body}));
-          })
-          .once('error', reject);
-      });
+      const healthProbe = await /** @type {Promise<{ status: number|undefined, body: string }>} */ (
+        new Promise((resolve, reject) => {
+          http
+            .get('http://127.0.0.1:' + bridgePort + '/healthz', (res) => {
+              let body = '';
+              res.setEncoding('utf8');
+              res.on('data', (c) => {
+                body += c;
+              });
+              res.on('end', () => resolve({status: res.statusCode, body}));
+            })
+            .once('error', reject);
+        })
+      );
       assert.equal(healthProbe.status, 200);
       assert.equal(healthProbe.body, '{"ok":true}');
-      assert.equal(child.exitCode, null);
+      assert.equal(spawnedBridge.exitCode, null);
       assert.equal(state.logs.includes('[ERROR]'), false, 'Unexpected [ERROR] during startup:\n' + state.logs);
 
       // SIGTERM must immediately abort the hanging Frigate version check before exit delay elapses
-      const exitPromise = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
-      child.kill('SIGTERM');
+      const exitPromise = new Promise((resolve) => spawnedBridge.once('exit', (code) => resolve(code)));
+      spawnedBridge.kill('SIGTERM');
       await waitForCondition(() => frigateRequestAborted, 'hanging Frigate version probe abort on SIGTERM');
-      assert.equal(child.exitCode, null, 'Hanging probe must abort immediately before 1500ms process.exit');
+      assert.equal(spawnedBridge.exitCode, null, 'Hanging probe must abort immediately before 1500ms process.exit');
       const exitCode = await exitPromise;
       assert.equal(exitCode, 0);
       assert.equal(fs.existsSync(path.join(caseTmp, 'eufy-bridge-ready.pid')), false);
@@ -661,23 +700,27 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       };
 
       let portZeroLogs = '';
-      portZeroChild = spawn(process.execPath, [path.join(REPO_ROOT, 'src/app.js')], {
+      const spawnedPortZero = spawn(process.execPath, [path.join(REPO_ROOT, 'src/app.js')], {
         env: portZeroEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      await new Promise((resolve, reject) => {
-        const onChunk = (chunk) => {
-          portZeroLogs += chunk.toString('utf8');
-          if (portZeroLogs.includes('eufy-frigate-battery-bridge starting:')) {
-            resolve();
-          }
-        };
-        portZeroChild.stdout.on('data', onChunk);
-        portZeroChild.stderr.on('data', onChunk);
-        portZeroChild.once('exit', (code) =>
-          reject(new Error('BRIDGE_HTTP_PORT=0 exited early (' + code + '):\n' + portZeroLogs))
-        );
-      });
+      portZeroChild = spawnedPortZero;
+      assert.ok(spawnedPortZero.stdout && spawnedPortZero.stderr);
+      await /** @type {Promise<void>} */ (
+        new Promise((resolve, reject) => {
+          const onChunk = (/** @type {Buffer} */ chunk) => {
+            portZeroLogs += chunk.toString('utf8');
+            if (portZeroLogs.includes('eufy-frigate-battery-bridge starting:')) {
+              resolve();
+            }
+          };
+          spawnedPortZero.stdout.on('data', onChunk);
+          spawnedPortZero.stderr.on('data', onChunk);
+          spawnedPortZero.once('exit', (code) =>
+            reject(new Error('BRIDGE_HTTP_PORT=0 exited early (' + code + '):\n' + portZeroLogs))
+          );
+        })
+      );
 
       execFileSync('/bin/sh', ['-c', healthCmd], {env: portZeroEnv, stdio: 'pipe'});
       assert.equal(portZeroLogs.includes('unhandled promise rejection'), false);
@@ -691,7 +734,7 @@ describe('External Service API Version Soft Validation (src/services/service-ver
       }
       wss.close();
       upstreamServer.closeAllConnections();
-      await new Promise((resolve) => upstreamServer.close(() => resolve()));
+      await /** @type {Promise<void>} */ (new Promise((resolve) => upstreamServer.close(() => resolve())));
       fs.rmSync(bootDir, {recursive: true, force: true});
     }
   });

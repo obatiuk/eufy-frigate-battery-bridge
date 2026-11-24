@@ -94,7 +94,7 @@ describe('Telemetry RSSI reset on state-reported offline', () => {
     assert.equal(tel.isDeviceOffline(), true);
     assert.equal(tel.rssi, null);
     assert.equal(tel.wifi, null);
-    assert.equal(tel.toStatusSummary().rssi_dbm, null);
+    assert.equal(tel.toStatusSummary()?.rssi_dbm, null);
   });
 
   it('clears an RSSI delivered in the same update as the offline state', () => {
@@ -678,6 +678,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       assert.equal(motionReq.kind, WAKE_KINDS.MOTION);
       assert.equal(viewReq.kind, WAKE_KINDS.VIEW);
 
+      /** @type {Array<NodeJS.Signals|number|undefined>} */
       const signalsSent = [];
       cam.attachEncoder({
         kill(sig) {
@@ -711,11 +712,11 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       // 1. Initial battery property arrives before wifiRssi
       const firstOutcome = doorbell.applyTelemetryProperties({battery: 9}, false);
       assert.equal(firstOutcome.shouldRebuildCard, true);
-      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, null);
+      assert.equal(doorbell.toStatusSummary().telemetry?.wifi_signal, null);
 
       // 2. Subsequent wifiRssi property arrives (-26 dBm -> wifi=4 bars): must rebuild card so 3rd dot turns Green
       const wifiLoadedOutcome = doorbell.applyTelemetryProperties({wifiRssi: -26}, false);
-      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, 4);
+      assert.equal(doorbell.toStatusSummary().telemetry?.wifi_signal, 4);
       assert.equal(
         wifiLoadedOutcome.shouldRebuildCard,
         true,
@@ -724,18 +725,18 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
 
       // 3. Minor 1 dBm RSSI fluctuation within the same 4-bar tier (-26 -> -27 dBm) must not rebuild card
       const jitterOutcome = doorbell.applyTelemetryProperties({wifiRssi: -27}, false);
-      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, 4);
+      assert.equal(doorbell.toStatusSummary().telemetry?.wifi_signal, 4);
       assert.equal(jitterOutcome.shouldRebuildCard, false);
 
       // 4. Signal drop across bar tiers (-27 -> -76 dBm, 4 -> 2 bars) must rebuild card
       const tierChangeOutcome = doorbell.applyTelemetryProperties({wifiRssi: -76}, false);
-      assert.equal(doorbell.toStatusSummary().telemetry.wifi_signal, 2);
+      assert.equal(doorbell.toStatusSummary().telemetry?.wifi_signal, 2);
       assert.equal(tierChangeOutcome.shouldRebuildCard, true);
 
       // 5. Subsequent batteryTemperature property arriving (null -> 21°C) must rebuild card so
       // Grey thermometer turns Green
       const tempLoadedOutcome = doorbell.applyTelemetryProperties({batteryTemperature: 21}, false);
-      assert.equal(doorbell.toStatusSummary().telemetry.temperature_c, 21);
+      assert.equal(doorbell.toStatusSummary().telemetry?.temperature_c, 21);
       assert.equal(tempLoadedOutcome.shouldRebuildCard, true);
     }
   );
@@ -840,7 +841,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         enabledSummary: 'human, face',
       });
       assert.equal(defaultTriggerCam.consumeTriggerDetectionWarning(), null, 'Deduplicates unchanged mismatch');
-      assert.deepEqual(defaultTriggerCam.toStatusSummary(1000).telemetry.motion_detection, {
+      assert.deepEqual(defaultTriggerCam.toStatusSummary(1000).telemetry?.motion_detection, {
         enabled: true,
         human: true,
         face: true,
@@ -1015,7 +1016,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       assert.equal('hwMotionHuman' in tel, false);
       assert.equal('hwPetStandalone' in tel, false);
       assert.equal('hwCrying' in tel, false);
-      assert.equal(tel.toStatusSummary().motion_detection, null, 'Unreported detection channels return null summary');
+      assert.equal(tel.toStatusSummary()?.motion_detection, null, 'Unreported detection channels return null summary');
 
       // 1. Legacy otherMotions + standalone petDetection=false + soundDetection=false fallback for crying
       const wrappedBag = EufyPropertyBagBuilder.schemaWrapped()
@@ -1037,7 +1038,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       assert.deepEqual(wrappedBag.battery, {value: 82});
 
       tel.applyProperties(wrappedBag, 1000);
-      assert.deepEqual(tel.toStatusSummary().motion_detection, {
+      assert.deepEqual(tel.toStatusSummary()?.motion_detection, {
         enabled: true,
         human: true,
         face: null,
@@ -1068,8 +1069,8 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         false
       );
       assert.equal(cryingDogCam.consumeTriggerDetectionWarning(), null);
-      assert.equal(cryingDogCam.toStatusSummary(1000).telemetry.motion_detection.pet, true);
-      assert.equal(cryingDogCam.toStatusSummary(1000).telemetry.motion_detection.sound, true);
+      assert.equal(cryingDogCam.toStatusSummary(1000).telemetry?.motion_detection?.pet, true);
+      assert.equal(cryingDogCam.toStatusSummary(1000).telemetry?.motion_detection?.sound, true);
 
       // 3. Dog-only false reports dog (motionDetectionTypeDog=false) while sound+crying both true reports 'sound' once
       const dogFalseCam = new Camera(

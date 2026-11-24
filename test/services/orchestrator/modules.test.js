@@ -146,10 +146,12 @@ describe('src/services/orchestrator split modules', () => {
     // Verify offline api-wake refresh and post-stop device.get_properties never leak unhandled rejections.
     /** @type {unknown[]} */
     const unhandled = [];
-    const onUnhandled = (err) => unhandled.push(err);
+    const onUnhandled = (/** @type {unknown} */ err) => unhandled.push(err);
     process.on('unhandledRejection', onUnhandled);
 
+    /** @type {string[]} */
     const warnings = [];
+    /** @type {string[]} */
     const debugs = [];
     const origWarn = log.warn;
     const origDebug = log.debug;
@@ -163,7 +165,7 @@ describe('src/services/orchestrator split modules', () => {
         this.readyState = 1;
         GuardWs.last = this;
       }
-      send(raw, cb) {
+      send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
         const msg = JSON.parse(raw);
         if (cb) cb(null);
         setImmediate(() => {
@@ -216,7 +218,9 @@ describe('src/services/orchestrator split modules', () => {
       configureEufyClientHooks({
         cams,
         bySerial,
-        WebSocket: /** @type {*} */ (GuardWs),
+        WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (GuardWs)
+        ),
         isShuttingDown: () => false,
         onDeviceOnlineResume: () => {
           if (throwOnResume) {
@@ -225,8 +229,9 @@ describe('src/services/orchestrator split modules', () => {
         },
       });
       connectWs();
-      assert.ok(GuardWs.last);
-      GuardWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      const guardWs = /** @type {GuardWs|null} */ (GuardWs.last);
+      assert.ok(guardWs);
+      guardWs.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
       await flushAsync(6);
 
       offlineCam.applyTelemetryProperties({state: 3, battery: 1, chargingStatus: 2, wifiRssi: -100}, false);
@@ -277,7 +282,7 @@ describe('src/services/orchestrator split modules', () => {
         this.readyState = 1;
         ReadyWs.last = this;
       }
-      send(raw, cb) {
+      send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
         const msg = JSON.parse(raw);
         if (cb) cb(null);
         setImmediate(() => {
@@ -301,12 +306,15 @@ describe('src/services/orchestrator split modules', () => {
       configureEufyClientHooks({
         cams,
         bySerial,
-        WebSocket: /** @type {*} */ (ReadyWs),
+        WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (ReadyWs)
+        ),
         isShuttingDown: () => false,
       });
       connectWs();
-      assert.ok(ReadyWs.last);
-      ReadyWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      const readyWs = /** @type {ReadyWs|null} */ (ReadyWs.last);
+      assert.ok(readyWs);
+      readyWs.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
       await flushAsync(6);
 
       const fromTriggerSpy = t.mock.method(WakeRequest, 'fromTrigger');
@@ -347,7 +355,7 @@ describe('src/services/orchestrator split modules', () => {
     const origInfo = log.info;
     log.info = (_scope, ...args) => infos.push(args.join(' '));
 
-    /** @type {Array<Record<string, *>>} */
+    /** @type {Array<Record<string, unknown>>} */
     const sentCommands = [];
     let preemptDuringStart = false;
     /** @type {Camera|null} */
@@ -359,7 +367,7 @@ describe('src/services/orchestrator split modules', () => {
         this.readyState = 1;
         PreemptWs.last = this;
       }
-      send(raw, cb) {
+      send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
         const msg = JSON.parse(raw);
         sentCommands.push(msg);
         if (cb) cb(null);
@@ -386,12 +394,15 @@ describe('src/services/orchestrator split modules', () => {
       configureEufyClientHooks({
         cams: [cam],
         bySerial: new Map([[cam.getSerial(), cam]]),
-        WebSocket: /** @type {*} */ (PreemptWs),
+        WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (PreemptWs)
+        ),
         isShuttingDown: () => false,
       });
       connectWs();
-      assert.ok(PreemptWs.last);
-      PreemptWs.last.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      const preemptWs = /** @type {PreemptWs|null} */ (PreemptWs.last);
+      assert.ok(preemptWs);
+      preemptWs.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
       await flushAsync(6);
 
       // 1. Non-preempted initial start succeeds without sending stop_livestream.
@@ -493,7 +504,8 @@ describe('src/services/orchestrator split modules', () => {
       ctx.setStationTransition(isoCam, transitionDone);
       assert.equal(ctx.getActiveStationTransitionCount(), 1);
       assert.equal(getActiveStationTransitionCount(), 0, 'isolated context must not touch global station transitions');
-      if (releaseTransition) releaseTransition();
+      const releaseFn = /** @type {(() => void)|null} */ (releaseTransition);
+      if (releaseFn) releaseFn();
       await ctx.waitForStationTransitions();
       assert.equal(ctx.getActiveStationTransitionCount(), 0);
 

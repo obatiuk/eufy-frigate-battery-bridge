@@ -50,6 +50,25 @@ function roundTenths(val) {
 }
 
 /**
+ * @typedef {{
+ *   pid?: number,
+ *   exitCode?: number|null,
+ *   signalCode?: string|null,
+ *   stdin?: { writable?: boolean, writableNeedDrain?: boolean, write: (chunk: Uint8Array) => unknown }|null,
+ *   stdio?: ReadonlyArray<
+ *     | { writable?: boolean, writableNeedDrain?: boolean, write?: (chunk: Uint8Array) => unknown }
+ *     | import('node:stream').Readable
+ *     | import('node:events').EventEmitter
+ *     | null
+ *     | undefined
+ *   >,
+ *   kill?: (signal?: NodeJS.Signals|number) => unknown,
+ *   once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ *   removeListener?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ * } & object} EncoderProcessLike
+ */
+
+/**
  * Owns one camera's persistent FFmpeg encoder handle, burst pacing, FPS counters, and zero-allocation frame pools.
  */
 class FramePipeline {
@@ -63,7 +82,7 @@ class FramePipeline {
   constructor(opts = {}) {
     const startNow = opts.now ?? Date.now();
     this.useHwaccel = Boolean(opts.useHwaccel ?? ACTIVE_HWACCEL);
-    /** @type {*} */
+    /** @type {EncoderProcessLike|null} */
     this.enc = null;
     /** @type {ManagedTimer} */
     this.encKillTimer = new ManagedTimer();
@@ -98,15 +117,24 @@ class FramePipeline {
    * Returns true if proc can safely receive a POSIX signal without triggering libuv kill(0, sig) on an unspawned
    * ChildProcess handle whose pid is undefined or 0.
    *
-   * @param {*} proc - Candidate ChildProcess or test double.
-   * @returns {boolean}
+   * @param {unknown} proc - Candidate ChildProcess or test double.
+   * @returns {proc is {
+   *   kill: (signal?: NodeJS.Signals|number) => unknown,
+   *   pid?: number,
+   *   once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+   *   removeListener?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+   * }}
    */
   static canSignalProcess(proc) {
-    if (!proc || typeof proc.kill !== 'function') {
+    if (!proc || typeof proc !== 'object') {
       return false;
     }
-    if ('pid' in proc) {
-      return typeof proc.pid === 'number' && proc.pid > 0;
+    const candidate = /** @type {Record<string, unknown>} */ (proc);
+    if (typeof candidate.kill !== 'function') {
+      return false;
+    }
+    if ('pid' in candidate) {
+      return typeof candidate.pid === 'number' && candidate.pid > 0;
     }
     return true;
   }
@@ -114,14 +142,17 @@ class FramePipeline {
   /**
    * Returns true if proc has already reported an exit code or terminating signal.
    *
-   * @param {*} proc - Candidate ChildProcess or test double.
+   * @param {unknown} proc - Candidate ChildProcess or test double.
    * @returns {boolean}
    */
   static hasProcessExited(proc) {
+    if (!proc || typeof proc !== 'object') {
+      return false;
+    }
+    const candidate = /** @type {Record<string, unknown>} */ (proc);
     return Boolean(
-      proc &&
-      ((proc.exitCode !== null && proc.exitCode !== undefined) ||
-        (proc.signalCode !== null && proc.signalCode !== undefined))
+      (candidate.exitCode !== null && candidate.exitCode !== undefined) ||
+      (candidate.signalCode !== null && candidate.signalCode !== undefined)
     );
   }
 
@@ -363,7 +394,8 @@ class FramePipeline {
    * @returns {Buffer}
    */
   acquireDownloadFrameBuffer(rawBuf) {
-    const buf = this.downloadFramePool.length > 0 ? this.downloadFramePool.pop() : Buffer.allocUnsafe(FRAME);
+    const popped = this.downloadFramePool.pop();
+    const buf = popped || Buffer.allocUnsafe(FRAME);
     buf.set(rawBuf);
     return buf;
   }
@@ -612,7 +644,7 @@ class FramePipeline {
   /**
    * Attaches a newly spawned persistent FFmpeg encoder process and initializes burst state.
    *
-   * @param {*} enc - Spawned FFmpeg encoder ChildProcess.
+   * @param {EncoderProcessLike|null} enc - Spawned FFmpeg encoder ChildProcess.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    */
   attachEncoder(enc, now = Date.now()) {
@@ -627,7 +659,7 @@ class FramePipeline {
   /**
    * Clears the attached encoder if it matches enc.
    *
-   * @param {*} enc - Exiting FFmpeg encoder process.
+   * @param {unknown} enc - Exiting FFmpeg encoder process.
    * @returns {boolean} True if matched and detached.
    */
   detachEncoderIfMatch(enc) {
@@ -830,7 +862,7 @@ class FramePipeline {
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    */
   writeVideoFrame(outFrame, rawFrame, now = Date.now()) {
-    if (this.hasWritableEncoderStdin()) {
+    if (this.hasWritableEncoderStdin() && this.enc && this.enc.stdin) {
       this.enc.stdin.write(outFrame);
       this.markFrameEncoded(rawFrame, now);
     }
@@ -844,7 +876,13 @@ class FramePipeline {
    */
   writeAudioTick(produceChunk) {
     const audioPipe = this.enc && this.enc.stdio ? this.enc.stdio[ENCODER_AUDIO_PIPE_INDEX] : null;
-    if (!audioPipe || !audioPipe.writable || audioPipe.writableNeedDrain) {
+    if (
+      !audioPipe ||
+      !('writable' in audioPipe) ||
+      !audioPipe.writable ||
+      audioPipe.writableNeedDrain ||
+      typeof audioPipe.write !== 'function'
+    ) {
       return false;
     }
     audioPipe.write(produceChunk());
@@ -897,7 +935,18 @@ class FramePipeline {
    *   sessionActive: boolean,
    *   globalHwaccel?: string,
    * }} opts - Offline pause, active session, and global hwaccel state.
-   * @returns {Readonly<Record<string, *>>}
+   * @returns {Readonly<{
+   *   running: boolean,
+   *   paused_for_offline: boolean,
+   *   codec: string,
+   *   hwaccel_fallback: boolean,
+   *   consumer_connected: boolean,
+   *   stdin_backpressured: boolean,
+   *   target_fps: number,
+   *   measured_fps: number,
+   *   last_write_ago_secs: number,
+   *   has_cached_snapshot: boolean,
+   * }>}
    */
   toEncoderStatusSummary(now, opts) {
     const globalHwaccel = opts.globalHwaccel ?? ACTIVE_HWACCEL;

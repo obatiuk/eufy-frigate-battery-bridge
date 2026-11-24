@@ -128,9 +128,18 @@ function canTransitionBackfill(fromState, toState) {
 }
 
 /**
+ * @typedef {Readonly<{
+ *   devSn: string,
+ *   storagePath: string,
+ *   cipherId: number,
+ *   clipMs: number,
+ * }>} DatabaseClipCandidate
+ */
+
+/**
  * Parses the recording timestamp (ms) from a HomeBase database record's start_time or storage_path.
  *
- * @param {string|number} startVal - ISO string or numeric epoch timestamp from the database record.
+ * @param {unknown} startVal - ISO string or numeric epoch timestamp from the database record.
  * @param {string} storagePath - HomeBase internal storage path containing YYYYMMDDHHMMSS.
  * @returns {number}
  */
@@ -166,22 +175,25 @@ function parseClipTimestampMs(startVal, storagePath) {
 /**
  * Unwraps an inner `record` dictionary when present on a HomeBase database row, or returns null.
  *
- * @param {*} item - Raw row from station database query response.
- * @returns {Record<string, *>|null}
+ * @param {unknown} item - Raw row from station database query response.
+ * @returns {Record<string, unknown>|null}
  */
 function unwrapDatabaseRecord(item) {
-  if (!item || typeof item !== 'object') {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
     return null;
   }
-  return item.record && typeof item.record === 'object' ? item.record : item;
+  const obj = /** @type {Record<string, unknown>} */ (item);
+  return obj.record && typeof obj.record === 'object' && !Array.isArray(obj.record)
+    ? /** @type {Record<string, unknown>} */ (obj.record)
+    : obj;
 }
 
 /**
  * Returns the first truthy property value across `keys` on `record`, or `''` when none match.
  *
- * @param {Record<string, *>} record - Unwrapped HomeBase database record.
+ * @param {Record<string, unknown>} record - Unwrapped HomeBase database record.
  * @param {ReadonlyArray<string>} keys - Ordered candidate property names.
- * @returns {*}
+ * @returns {unknown}
  */
 function pickFirstTruthyValue(record, keys) {
   for (const key of keys) {
@@ -195,7 +207,7 @@ function pickFirstTruthyValue(record, keys) {
 /**
  * Returns `Number(record[key])` for the first defined non-null key in `keys`, or `fallback`.
  *
- * @param {Record<string, *>} record - Unwrapped HomeBase database record.
+ * @param {Record<string, unknown>} record - Unwrapped HomeBase database record.
  * @param {ReadonlyArray<string>} keys - Ordered candidate property names.
  * @param {number} [fallback=0] - Fallback numeric value.
  * @returns {number}
@@ -212,7 +224,7 @@ function pickFirstDefinedNumber(record, keys, fallback = 0) {
 /**
  * Synthesizes a `.zxvideo` path from a `crop_local_path` / `thumb_path` directory when `storage_path` is omitted.
  *
- * @param {*} cropPath - Candidate thumbnail path on the record.
+ * @param {unknown} cropPath - Candidate thumbnail path on the record.
  * @returns {string}
  */
 function synthesizeStoragePathFromCrop(cropPath) {
@@ -227,8 +239,8 @@ function synthesizeStoragePathFromCrop(cropPath) {
  * Extracts a normalized clip candidate { devSn, storagePath, cipherId, clipMs } from a raw
  * HomeBase database query row, or returns null if the row is incomplete.
  *
- * @param {*} item - Raw row from station database query response.
- * @returns {{ devSn: string, storagePath: string, cipherId: number, clipMs: number }|null}
+ * @param {unknown} item - Raw row from station database query response.
+ * @returns {DatabaseClipCandidate|null}
  */
 function extractDatabaseRecordCandidate(item) {
   const rec = unwrapDatabaseRecord(item);
@@ -258,22 +270,37 @@ function extractDatabaseRecordCandidate(item) {
  */
 class BackfillJob {
   /**
-   * @param {Record<string, *>} opts - Backfill job parameters.
+   * @param {{
+   *   name?: string,
+   *   cameraName?: string,
+   *   at?: number,
+   *   lastActivityAt?: number,
+   *   event?: string,
+   *   personName?: string,
+   *   reason?: string,
+   *   priority?: number,
+   *   attempts?: number,
+   *   ignoreTimeWindow?: boolean,
+   *   recordingActive?: boolean,
+   *   clearedAt?: number,
+   *   followUpQueried?: boolean,
+   *   activeEvents?: string[],
+   * } & Record<string, unknown>} [opts={}] - Backfill job parameters.
    */
   constructor(opts = {}) {
     this.name = String(opts.name || opts.cameraName || 'backfill');
-    this.at = opts.at ?? Date.now();
-    this.lastActivityAt = opts.lastActivityAt ?? this.at;
-    this.event = opts.event || 'motion detected';
-    this.personName = opts.personName || '';
-    this.reason = opts.reason || this.event;
-    this.priority = opts.priority ?? DEFAULT_EVENT_PRIORITY;
-    this.attempts = opts.attempts ?? 0;
+    this.at = typeof opts.at === 'number' ? opts.at : Date.now();
+    this.lastActivityAt = typeof opts.lastActivityAt === 'number' ? opts.lastActivityAt : this.at;
+    this.event = opts.event ? String(opts.event) : 'motion detected';
+    this.personName = opts.personName ? String(opts.personName) : '';
+    this.reason = opts.reason ? String(opts.reason) : this.event;
+    this.priority = typeof opts.priority === 'number' ? opts.priority : DEFAULT_EVENT_PRIORITY;
+    this.attempts = typeof opts.attempts === 'number' ? opts.attempts : 0;
     this.ignoreTimeWindow = Boolean(opts.ignoreTimeWindow);
     this.recordingActive = opts.recordingActive !== undefined ? Boolean(opts.recordingActive) : !this.ignoreTimeWindow;
-    this.clearedAt = opts.clearedAt ?? 0;
+    this.clearedAt = typeof opts.clearedAt === 'number' ? opts.clearedAt : 0;
     this.followUpQueried = Boolean(opts.followUpQueried);
-    this.activeEvents = new Set(Array.isArray(opts.activeEvents) ? opts.activeEvents : []);
+    this.activeEvents = new Set(Array.isArray(opts.activeEvents) ? opts.activeEvents.map(String) : []);
     if (this.recordingActive && this.event && !this.ignoreTimeWindow) {
       this.activeEvents.add(String(this.event).toLowerCase());
     }
@@ -737,7 +764,7 @@ class BackfillJob {
   /**
    * Checks whether a parsed HomeBase clip candidate falls within this job's trigger time window.
    *
-   * @param {{ storagePath: string, clipMs: number }} candidate - Parsed clip candidate.
+   * @param {{ devSn?: string, storagePath: string, cipherId?: number, clipMs: number }} candidate - Parsed candidate.
    * @param {Set<string>} downloadedPaths - Set of already downloaded storage paths.
    * @returns {boolean}
    */
@@ -754,7 +781,7 @@ class BackfillJob {
   /**
    * Creates an immutable matched clip descriptor ready for device.start_download and transitions to MATCHED.
    *
-   * @param {{ storagePath: string, cipherId: number, clipMs?: number }} candidate - Matched database candidate.
+   * @param {{ devSn?: string, storagePath: string, cipherId: number, clipMs?: number }} candidate - Matched candidate.
    * @returns {Readonly<{
    *   storagePath: string,
    *   cipherId: number,
@@ -781,7 +808,7 @@ class BackfillJob {
   /**
    * Matches and enqueues a candidate clip in chronological order inside this job's matchedClips queue.
    *
-   * @param {{ storagePath: string, cipherId: number, clipMs: number }} candidate - Database candidate.
+   * @param {{ devSn?: string, storagePath: string, cipherId: number, clipMs: number }} candidate - Database candidate.
    * @param {Set<string>} downloadedPaths - Set of already downloaded storage paths.
    * @returns {boolean} True if the candidate matched and was enqueued.
    */
@@ -919,13 +946,23 @@ function formatBackfillQueryDateRange(now = Date.now()) {
 }
 
 /**
+ * Returns true when candidate is non-null.
+ *
+ * @param {DatabaseClipCandidate|null} candidate - Extracted candidate or null.
+ * @returns {candidate is DatabaseClipCandidate}
+ */
+function isPresentCandidate(candidate) {
+  return candidate !== null;
+}
+
+/**
  * Parses a HomeBase "database query local" / "database query latest" station event into a debug
  * log line and newest-first candidate clip descriptors.
  *
- * @param {Record<string, *>} e - Station event payload from eufy-security-ws.
+ * @param {import('../services/eufy/ws-transport').EufyWsEventPayload} e - Station event payload from eufy-security-ws.
  * @returns {Readonly<{
  *   eventLog: string,
- *   candidates: Array<{ devSn: string, storagePath: string, cipherId: number, clipMs: number }>,
+ *   candidates: DatabaseClipCandidate[],
  * }>}
  */
 function parseDatabaseQueryEvent(e) {
@@ -943,7 +980,7 @@ function parseDatabaseQueryEvent(e) {
   if (rows.length === 0) {
     return Object.freeze({eventLog, candidates: []});
   }
-  const candidates = rows.map(extractDatabaseRecordCandidate).filter(Boolean);
+  const candidates = rows.map(extractDatabaseRecordCandidate).filter(isPresentCandidate);
   candidates.sort((a, b) => b.clipMs - a.clipMs);
   return Object.freeze({eventLog, candidates});
 }

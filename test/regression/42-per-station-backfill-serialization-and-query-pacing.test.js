@@ -112,19 +112,22 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
         station_serial: hb2Sn,
       });
 
+      /** @type {Array<{msg: Record<string, unknown>, resolve: (success?: boolean) => void}>} */
       const hb1PendingRpcs = [];
+      /** @type {Array<{station: string, command: string, serialNumber: string, serialNumbers: string[]|null}>} */
       const rpcLog = [];
       let holdHb1Rpcs = false;
 
       class ControlledBackfillWs {
         constructor() {
           this.readyState = 1;
+          /** @type {Map<string, (arg?: unknown) => unknown>} */
           this.handlers = new Map();
         }
-        on(ev, fn) {
+        on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
           this.handlers.set(ev, fn);
         }
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           if (cb) cb();
           const h = this.handlers.get('message');
@@ -176,20 +179,24 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
         }
       }
 
+      /** @type {ControlledBackfillWs|null} */
       let wsInst = null;
       const testCams = [camA, camB, camC];
       const testBySn = new Map(testCams.map((c) => [c.getSerial(), c]));
       const origFetch = global.fetch;
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return {event_id: 'ev-bf-serial'};
-        },
-        async text() {
-          return '';
-        },
-      });
+      global.fetch = async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return {event_id: 'ev-bf-serial'};
+            },
+            async text() {
+              return '';
+            },
+          })
+        );
 
       try {
         initOrchestrator(testCams, testBySn, () => false);
@@ -197,13 +204,21 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
           cams: testCams,
           bySerial: testBySn,
           isShuttingDown: () => false,
-          WebSocket: function MockWs() {
-            wsInst = new ControlledBackfillWs();
-            return wsInst;
-          },
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (
+              function MockWs() {
+                wsInst = new ControlledBackfillWs();
+                return wsInst;
+              }
+            )
+          ),
         });
         connectWs();
-        await wsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const ws = /** @type {ControlledBackfillWs|null} */ (wsInst);
+        assert.ok(ws);
+        const onMsg = ws.handlers.get('message');
+        assert.ok(onMsg);
+        await onMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         await new Promise((resolve) => setImmediate(resolve));
         configureEufyClientHooks({isShuttingDown: () => false, wsReadyAt: Date.now() - 10000});
 
@@ -243,7 +258,7 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
 
         // 3. Advance HB1 to database_query_by_date, then emit mid-query clip match for camB (triggers re-entrant call)
         assert.equal(hb1PendingRpcs.length, 1);
-        hb1PendingRpcs.shift().resolve(true);
+        hb1PendingRpcs.shift()?.resolve(true);
         await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(
           rpcLog.filter((r) => r.station === hb1Sn).map((r) => r.command),
@@ -274,7 +289,7 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
 
         // Resolve database_query_by_date -> database_query_latest_info runs next -> still no start_download yet
         assert.equal(hb1PendingRpcs.length, 1);
-        hb1PendingRpcs.shift().resolve(true);
+        hb1PendingRpcs.shift()?.resolve(true);
         await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(
           rpcLog.filter((r) => r.station === hb1Sn).map((r) => r.command),
@@ -285,7 +300,7 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
         // Resolve database_query_latest_info and let coalesced follow-up step dispatch device.start_download cleanly
         holdHb1Rpcs = false;
         assert.equal(hb1PendingRpcs.length, 1);
-        hb1PendingRpcs.shift().resolve(true);
+        hb1PendingRpcs.shift()?.resolve(true);
         await Promise.all([p1, p2, p3]);
         await new Promise((resolve) => setImmediate(resolve));
 
@@ -339,14 +354,15 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
       } finally {
         holdHb1Rpcs = false;
         while (hb1PendingRpcs.length > 0) {
-          hb1PendingRpcs.shift().resolve(false);
+          hb1PendingRpcs.shift()?.resolve(false);
         }
         await new Promise((resolve) => setImmediate(resolve));
         await new Promise((resolve) => setImmediate(resolve));
         global.fetch = origFetch;
         for (const c of testCams) {
-          if (c.getFrigateEventTimer()) {
-            clearTimeout(c.getFrigateEventTimer());
+          const timer = c.getFrigateEventTimer();
+          if (timer) {
+            clearTimeout(timer);
             c.setFrigateEventTimer(null);
           }
           c.clearPendingBackfill();

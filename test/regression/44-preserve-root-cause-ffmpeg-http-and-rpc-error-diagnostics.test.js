@@ -108,27 +108,41 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
       assert.equal(typeof loggerMod.formatErrorMessage, 'function', 'logger.js must export formatErrorMessage');
 
       // 1. formatErrorMessage unwraps fetch cause + dual-stack AggregateError("") with sub-errors
-      const dualStackAgg = new AggregateError([
-        Object.assign(new Error('connect ECONNREFUSED ::1:5000'), {code: 'ECONNREFUSED'}),
-        Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5000'), {code: 'ECONNREFUSED'}),
-      ]);
-      dualStackAgg.code = 'ECONNREFUSED';
+      const dualStackAgg = Object.assign(
+        new AggregateError([
+          Object.assign(new Error('connect ECONNREFUSED ::1:5000'), {code: 'ECONNREFUSED'}),
+          Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5000'), {code: 'ECONNREFUSED'}),
+        ]),
+        {code: 'ECONNREFUSED'}
+      );
       const fetchErr = new TypeError('fetch failed', {cause: dualStackAgg});
       const formattedFetchErr = loggerMod.formatErrorMessage(fetchErr);
       assert.equal(formattedFetchErr.includes('fetch failed'), true);
       assert.equal(formattedFetchErr.includes('connect ECONNREFUSED ::1:5000'), true);
       assert.equal(formattedFetchErr.includes('connect ECONNREFUSED 127.0.0.1:5000'), true);
 
+      /** @type {string[]} */
       const warnings = [];
+      /** @type {string[]} */
       const errors = [];
       const origWarn = log.warn;
       const origError = log.error;
       const origFetch = global.fetch;
       log.warn = (scope, ...args) => {
-        warnings.push((typeof scope === 'object' && scope ? scope.name : String(scope)) + ': ' + args.join(' '));
+        const scopeObj = /** @type {{name?: string}|string} */ (scope);
+        warnings.push(
+          (typeof scopeObj === 'object' && scopeObj && scopeObj.name ? scopeObj.name : String(scope)) +
+            ': ' +
+            args.join(' ')
+        );
       };
       log.error = (scope, ...args) => {
-        errors.push((typeof scope === 'object' && scope ? scope.name : String(scope)) + ': ' + args.join(' '));
+        const scopeObj = /** @type {{name?: string}|string} */ (scope);
+        errors.push(
+          (typeof scopeObj === 'object' && scopeObj && scopeObj.name ? scopeObj.name : String(scope)) +
+            ': ' +
+            args.join(' ')
+        );
       };
 
       const diagCam = new Camera({
@@ -152,13 +166,15 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         global.fetch = async () => {
           maskCallIdx++;
           if (maskCallIdx === 1) {
-            return {
-              ok: false,
-              status: 422,
-              async text() {
-                return longValidationMsg;
-              },
-            };
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: false,
+                status: 422,
+                async text() {
+                  return longValidationMsg;
+                },
+              })
+            );
           }
           throw new Error('The operation was aborted due to timeout');
         };
@@ -182,13 +198,16 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
 
         // 3. pollViewers surfaces go2rtc HTTP/network failure reason and notifyHA surfaces non-2xx body + fetch cause
         // Reset go2rtcApiDown first with one 200 OK poll
-        global.fetch = async () => ({
-          ok: true,
-          status: 200,
-          async json() {
-            return {consumers: []};
-          },
-        });
+        global.fetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {consumers: []};
+              },
+            })
+          );
         await pollViewers([diagCam], {
           isShuttingDown: () => false,
           fetchAllCameraTelemetry: () => {},
@@ -215,13 +234,16 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         );
 
         warnings.length = 0;
-        global.fetch = async () => ({
-          ok: false,
-          status: 400,
-          async text() {
-            return 'Webhook invalid payload schema';
-          },
-        });
+        global.fetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 400,
+              async text() {
+                return 'Webhook invalid payload schema';
+              },
+            })
+          );
         const haOk = await notifyHA(diagCam, {}, 'http://homeassistant.local:8123/api/webhook/test');
         assert.equal(haOk, false);
         assert.equal(
@@ -233,6 +255,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         // 4. WebSocket dual-stack AggregateError("") on socket error and RPC res.message on start_download failure
         errors.length = 0;
         warnings.length = 0;
+        /** @type {MockDiagWs|null} */
         let activeWs = null;
         class MockDiagWs extends EventEmitter {
           constructor() {
@@ -240,7 +263,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
             this.readyState = 1;
             activeWs = this;
           }
-          send(raw, cb) {
+          send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
             if (cb) cb(null);
             const msg = JSON.parse(raw);
             if (msg.command === 'set_api_schema' || msg.command === 'start_listening') {
@@ -292,11 +315,14 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
           bySerial: camMap,
           isShuttingDown: () => false,
           onEvent,
-          WebSocket: MockDiagWs,
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (MockDiagWs)
+          ),
         });
         connectWs();
-        assert.ok(activeWs);
-        activeWs.emit('error', dualStackAgg);
+        const ws = /** @type {MockDiagWs|null} */ (activeWs);
+        assert.ok(ws);
+        ws.emit('error', dualStackAgg);
         assert.equal(
           errors.some(
             (e) => e.includes('eufy-security-ws error:') && e.includes('connect ECONNREFUSED 127.0.0.1:5000')
@@ -305,7 +331,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
           'eufy-security-ws socket error must render AggregateError sub-errors instead of blank err.message'
         );
 
-        activeWs.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        ws.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         await flushAsync();
 
         const nowMs = Date.now();
@@ -316,8 +342,6 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
           storagePath: '/zx/diag_fail.zxvideo',
           cipherId: 9,
           clipMs: nowMs - 19000,
-          eventLabel: 'person detected',
-          personName: '',
         });
         errors.length = 0;
         warnings.length = 0;
@@ -363,9 +387,10 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
       const childProcess = require('node:child_process');
 
       // 1. >600-char RTSP DESCRIBE failure burst with FFmpeg 7/8 exit footers and embedded credentials
-      const mockProc = new EventEmitter();
-      mockProc.stderr = new EventEmitter();
-      const collector = FfmpegArgsBuilder.attachStderrTailCollector(mockProc);
+      const mockProc = Object.assign(new EventEmitter(), {stderr: new EventEmitter()});
+      const collector = FfmpegArgsBuilder.attachStderrTailCollector(
+        /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (mockProc))
+      );
       const longPass = 's3cr3t_password_padding_' + 'x'.repeat(220);
       mockProc.stderr.emit(
         'data',
@@ -393,21 +418,30 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         rtsp_url: 'rtsp://viewer:pw@192.0.2.55:554/live0',
       });
       directCam.beginRtspDirectProbeSession(10000);
+      /**
+       * @type {Array<{
+       *   stderr: import('node:events').EventEmitter,
+       *   emit: (ev: string, ...args: unknown[]) => boolean
+       * }>}
+       */
       const spawnedProcs = [];
+      /** @type {Array<{cam: Camera, code: number|null, reasonText: string}>} */
       const dropEvents = [];
       configureDecoderHooks({
-        spawn: /** @type {*} */ (
-          () => {
-            const p = Object.assign(new EventEmitter(), {
-              pid: 4242,
-              stdout: new EventEmitter(),
-              stderr: new EventEmitter(),
-              stdio: [null, new EventEmitter(), new EventEmitter(), null, new EventEmitter()],
-              kill() {},
-            });
-            spawnedProcs.push(p);
-            return p;
-          }
+        spawn: /** @type {typeof import('node:child_process').spawn} */ (
+          /** @type {unknown} */ (
+            () => {
+              const p = Object.assign(new EventEmitter(), {
+                pid: 4242,
+                stdout: new EventEmitter(),
+                stderr: new EventEmitter(),
+                stdio: [null, new EventEmitter(), new EventEmitter(), null, new EventEmitter()],
+                kill() {},
+              });
+              spawnedProcs.push(p);
+              return p;
+            }
+          )
         ),
       });
       setRtspDropHandler((cam, code, reasonText) => {
@@ -441,12 +475,13 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
       const snapCam = new Camera({serial: 'T8161T0000009991', name: 'snap_diag_cam'});
       const snapFile = getCacheFilePath(snapCam, new Date(2026, 10, 19, 9, 30, 0));
       fs.writeFileSync(snapFile, Buffer.from('corrupt-jpeg'));
+      /** @type {string[]} */
       const capturedWarns = [];
       const origWarn = log.warn;
-      log.warn = (scope, ...args) => {
+      log.warn = (_scope, ...args) => {
         capturedWarns.push(args.join(' '));
       };
-      t.mock.method(childProcess, 'spawn', (_cmd, args) => {
+      t.mock.method(childProcess, 'spawn', (/** @type {string} */ _cmd, /** @type {readonly string[]} */ args) => {
         const isDecode = Array.isArray(args) && args.includes('rawvideo') && args[args.length - 1] === 'pipe:1';
         const proc = createFakeFfmpegProcess();
         const stderrText = isDecode
@@ -460,7 +495,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
             'global headers:0KiB muxing overhead: unknown\n' +
             'Conversion failed!\n';
         setImmediate(() => finishFakeFfmpegProcess(proc, {status: 1, stderr: Buffer.from(stderrText)}));
-        return proc;
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
       });
       try {
         const loaded = await loadCachedFrame(snapCam);

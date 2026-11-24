@@ -22,7 +22,12 @@ afterEach(() => {
 /**
  * Builds a StreamSession with default test timers.
  *
- * @param {Record<string, *>} [overrides] - Optional constructor overrides.
+ * @param {{
+ *   directRtsp?: boolean,
+ *   timers?: Partial<ConstructorParameters<typeof StreamSession>[0]['timers']>,
+ *   onDecoderTransition?: (prev: string, next: string, reason: string) => void,
+ *   onDecoderRefused?: (prev: string, next: string, reason: string) => void,
+ * }} [overrides] - Optional constructor overrides.
  * @returns {StreamSession}
  */
 function makeSession(overrides = {}) {
@@ -302,13 +307,16 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
   it('transitions decoder states, pauses/resumes stdout, and drains bounded A/V packets to EOF', () => {
     // Verify: decoder FSM transitions DETACHED -> HANDSHAKING -> DECODING -> PAUSED_BACKPRESSURE -> FLUSHING_EOF ->
     // DETACHED while preserving queued packets and counting evictions.
+    /** @type {string[]} */
     const transitions = [];
     const s = makeSession({
       onDecoderTransition: (prev, next, reason) => transitions.push(prev + '->' + next + ':' + reason),
     });
     s.begin('download', 1000, true);
 
+    /** @type {Uint8Array[]} */
     const writtenVideo = [];
+    /** @type {Uint8Array[]} */
     const writtenAudio = [];
     let paused = 0;
     let resumed = 0;
@@ -318,6 +326,7 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
       stdin: {
         writable: true,
         writableNeedDrain: false,
+        /** @param {Uint8Array} pkt */
         write(pkt) {
           writtenVideo.push(pkt);
         },
@@ -343,6 +352,7 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
         {
           writable: true,
           writableNeedDrain: false,
+          /** @param {Uint8Array} pkt */
           write(pkt) {
             writtenAudio.push(pkt);
           },
@@ -399,6 +409,7 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
 
   it('reports refused decoder state transitions via onDecoderRefused without mutating decoderState', () => {
     // Verify: disallowed decoder transitions invoke onDecoderRefused and preserve the current decoderState.
+    /** @type {string[]} */
     const refused = [];
     const s = makeSession({
       onDecoderRefused: (prev, next, reason) => {

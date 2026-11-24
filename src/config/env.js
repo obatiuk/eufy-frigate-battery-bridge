@@ -128,7 +128,7 @@ function formatHostForUrl(rawHost) {
  * Normalizes a base HTTP service URL by trimming whitespace and stripping any accidental trailing
  * '/' or '/api' path suffix.
  *
- * @param {*} rawUrl - Raw URL string.
+ * @param {unknown} rawUrl - Raw URL string.
  * @returns {string}
  */
 function normalizeBaseHttpUrl(rawUrl) {
@@ -143,7 +143,7 @@ function normalizeBaseHttpUrl(rawUrl) {
  * Extracts the URL protocol and host/hostname from a base service URL, falling back to
  * 'http:' and 'frigate' when parsing fails.
  *
- * @param {*} rawUrl - Candidate service URL.
+ * @param {unknown} rawUrl - Candidate service URL.
  * @returns {Readonly<{ protocol: string, host: string }>}
  */
 function extractUrlProtocolAndHost(rawUrl) {
@@ -307,7 +307,7 @@ function resolveServiceEndpoints(env = process.env) {
 /**
  * Normalizes and validates the requested hardware acceleration mode from BRIDGE_HWACCEL.
  *
- * @param {*} rawHwaccel - Raw BRIDGE_HWACCEL string value.
+ * @param {unknown} rawHwaccel - Raw BRIDGE_HWACCEL string value.
  * @returns {string}
  */
 function parseHwaccelMode(rawHwaccel) {
@@ -444,16 +444,16 @@ function expandEnvString(rawStr, keyPath, ctx) {
  * Recursively walks a parsed YAML configuration value and expands ${ENV_VAR} placeholders
  * across all string values without mutating the input structure.
  *
- * @param {*} value - Parsed YAML configuration value.
+ * @param {unknown} value - Parsed YAML configuration value.
  * @param {string} keyPath - Current configuration key path for error reporting.
  * @param {{ env: Record<string, string|undefined>, errors: string[] }} ctx - Expansion context.
- * @returns {*}
+ * @returns {unknown}
  */
 function expandEnvNode(value, keyPath, ctx) {
   if (typeof value === 'string') return expandEnvString(value, keyPath, ctx);
   if (Array.isArray(value)) return value.map((item, idx) => expandEnvNode(item, keyPath + '[' + idx + ']', ctx));
   if (value && typeof value === 'object') {
-    /** @type {Record<string, *>} */
+    /** @type {Record<string, unknown>} */
     const out = {};
     for (const [key, child] of Object.entries(value)) {
       out[key] = expandEnvNode(child, keyPath ? keyPath + '.' + key : key, ctx);
@@ -480,7 +480,7 @@ function expandConfigEnvVars(rawCfg, env = process.env) {
   if (errors.length > 0) {
     throw new Error('config.yaml: ' + [...new Set(errors)].join('; '));
   }
-  return expanded;
+  return /** @type {T} */ (expanded);
 }
 
 /**

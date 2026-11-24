@@ -28,7 +28,11 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
       let nowMs = t0;
       Date.now = () => nowMs;
 
-      const buildActiveRtspCam = (serial, name, extra = {}) => {
+      const buildActiveRtspCam = (
+        /** @type {string} */ serial,
+        /** @type {string} */ name,
+        /** @type {Record<string, unknown>} */ extra = {}
+      ) => {
         const cam = new Camera({
           serial,
           name,
@@ -63,35 +67,41 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           global.fetch = async (url) => {
             if (String(url).includes('/api/events')) {
               if (failureKind === 'http500') {
-                return {
-                  ok: false,
-                  status: 500,
-                  async json() {
-                    return [];
-                  },
-                };
+                return /** @type {Response} */ (
+                  /** @type {unknown} */ ({
+                    ok: false,
+                    status: 500,
+                    async json() {
+                      return [];
+                    },
+                  })
+                );
               }
               if (failureKind === 'timeout') {
                 throw new Error('fetch failed: timeout');
               }
-              return {
+              return /** @type {Response} */ (
+                /** @type {unknown} */ ({
+                  ok: true,
+                  status: 200,
+                  async json() {
+                    throw new SyntaxError('invalid json');
+                  },
+                })
+              );
+            }
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
                 ok: true,
                 status: 200,
                 async json() {
-                  throw new SyntaxError('invalid json');
+                  return [];
                 },
-              };
-            }
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return [];
-              },
-              async text() {
-                return '';
-              },
-            };
+                async text() {
+                  return '';
+                },
+              })
+            );
           };
 
           nowMs = t0 + 27_000;
@@ -130,13 +140,16 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
         });
         earlyCam.recordMotionCleared(t0 + 5_000, 5_000, 10_000, 'motion detected');
         initOrchestrator([earlyCam], new Map([[earlyCam.getSerial(), earlyCam]]), () => false);
-        global.fetch = async () => ({
-          ok: false,
-          status: 503,
-          async json() {
-            return [];
-          },
-        });
+        global.fetch = async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 503,
+              async json() {
+                return [];
+              },
+            })
+          );
 
         nowMs = t0 + 20_000;
         earlyCam.setLastVideoAt(nowMs);

@@ -39,14 +39,14 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       cam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
       cam.recordMotionCleared(t0 + 10000, 4000, 10000, 'motion detected');
       assert.equal(cam.canQueryBackfill(t0 + 14500, 4000, 4000), true);
-      assert.equal(cam.getPendingBackfillJob().state, BACKFILL_STATES.SETTLING);
-      assert.equal(cam.getPendingBackfillJob().markReadyToQueryIfSettled(t0 + 14500, 4000), true);
-      assert.equal(cam.getPendingBackfillJob().state, BACKFILL_STATES.READY_TO_QUERY);
+      assert.equal(cam.getPendingBackfillJob()?.state, BACKFILL_STATES.SETTLING);
+      assert.equal(cam.getPendingBackfillJob()?.markReadyToQueryIfSettled(t0 + 14500, 4000), true);
+      assert.equal(cam.getPendingBackfillJob()?.state, BACKFILL_STATES.READY_TO_QUERY);
 
       // Trailing state=false for another property must not reset clearedAt or regress READY_TO_QUERY back to SETTLING
       cam.recordMotionCleared(t0 + 15000, 4000, 10000, 'person detected');
-      assert.equal(cam.getPendingBackfillJob().state, BACKFILL_STATES.READY_TO_QUERY);
-      assert.equal(cam.getPendingBackfillJob().clearedAt, t0 + 10000);
+      assert.equal(cam.getPendingBackfillJob()?.state, BACKFILL_STATES.READY_TO_QUERY);
+      assert.equal(cam.getPendingBackfillJob()?.clearedAt, t0 + 10000);
       assert.equal(cam.canQueryBackfill(t0 + 15500, 4000, 4000), true);
 
       // A new trigger arriving after Clip 1 settled (t0 + 16s) keeps Job 1 ready to query Clip 1 while queuing Job 2
@@ -77,7 +77,9 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       );
 
       // Starting Clip 1 promotes Job 1 to activeBackfillJob and shifts Job 2 into pendingBackfill
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t0 + 17000);
+      const matchedClip1 = cam.getBackfillClip();
+      assert.ok(matchedClip1);
+      cam.beginBackfillDownload(matchedClip1, false, t0 + 17000);
       assert.equal(cam.getPendingBackfillJob()?.at, t0 + 16000);
       assert.equal(cam.getPendingBackfillJob()?.recordingActive, true);
 
@@ -140,7 +142,9 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         cipherId: 1,
         clipMs: t0 + 1000,
       });
-      splitCam.beginBackfillDownload(splitCam.getBackfillClip(), false, t0 + 51000);
+      const splitClip1 = splitCam.getBackfillClip();
+      assert.ok(splitClip1);
+      splitCam.beginBackfillDownload(splitClip1, false, t0 + 51000);
       splitCam.endSession(t0 + 60000, true, false, 'download');
       assert.equal(splitCam.getPendingBackfillJob()?.followUpQueried, true);
       assert.equal(
@@ -162,7 +166,9 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         }),
         true
       );
-      splitCam.beginBackfillDownload(splitCam.getBackfillClip(), false, t0 + 61000);
+      const splitClip2 = splitCam.getBackfillClip();
+      assert.ok(splitClip2);
+      splitCam.beginBackfillDownload(splitClip2, false, t0 + 61000);
       splitCam.endSession(t0 + 70000, true, false, 'download');
       assert.equal(
         splitCam.getPendingBackfillJob()?.followUpQueried,
@@ -261,14 +267,19 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         stdio: [null, stdoutEmitter, null, null, null],
       };
       cam.attachDecoder(mockDec);
+      /** @type {number[]} */
       const decodedCount = [];
-      attachDecoderStreams(cam, /** @type {*} */ (mockDec), {
-        sessionId: sid,
-        onCompleteFrame: (frameBuf, now) => {
-          handleDecodedP2pFrame(cam, frameBuf, now);
-          decodedCount.push(frameBuf[0]);
-        },
-      });
+      attachDecoderStreams(
+        cam,
+        /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (mockDec)),
+        {
+          sessionId: sid,
+          onCompleteFrame: (frameBuf, now) => {
+            handleDecodedP2pFrame(cam, frameBuf, now);
+            decodedCount.push(frameBuf[0]);
+          },
+        }
+      );
 
       const frame0 = Buffer.alloc(FRAME, 0xaa);
       stdoutEmitter.emit('data', frame0);

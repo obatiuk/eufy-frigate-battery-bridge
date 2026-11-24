@@ -60,10 +60,13 @@ describe('Regression 48. Per-Camera Housekeeping Error Isolation & Fatal Uncaugh
         throw new Error('corrupt camera state');
       });
 
+      /** @type {Array<{scope: string, msg: string}>} */
       const errorLogs = [];
       const origError = log.error;
       log.error = (scope, msg) => {
-        const name = scope && typeof scope === 'object' && scope.getScopeName ? scope.getScopeName() : String(scope);
+        const scopeObj = /** @type {{getScopeName?: () => string}|string} */ (scope);
+        const name =
+          typeof scopeObj === 'object' && scopeObj && scopeObj.getScopeName ? scopeObj.getScopeName() : String(scope);
         errorLogs.push({scope: name, msg: String(msg)});
       };
 
@@ -101,9 +104,11 @@ describe('Regression 48. Per-Camera Housekeeping Error Isolation & Fatal Uncaugh
 
         // Fatal top-level uncaughtException must initiate shutdown and exit with code 1 instead of continuing.
         t.mock.timers.enable({apis: ['setTimeout']});
+        /** @type {Array<string|number|null|undefined>} */
         const exitCodes = [];
-        t.mock.method(process, 'exit', (code) => {
+        t.mock.method(process, 'exit', (/** @type {string|number|null|undefined} */ code) => {
           exitCodes.push(code);
+          return /** @type {never} */ (undefined);
         });
         assert.equal(typeof handleUncaughtException, 'function');
         handleUncaughtException([], new Error('unrecoverable invariant violation'));

@@ -32,6 +32,72 @@ const DOORBELL_SERIAL_PREFIX = 'T8214';
  */
 
 /**
+ * @typedef {Readonly<{
+ *   mode: 'auto'|'rtsp'|'p2p'|'backfill'|'custom',
+ *   rtspDirect: boolean,
+ *   useRtsp: boolean,
+ *   alwaysBackfill: boolean,
+ *   backfillDownloads: boolean,
+ *   maxMs: number,
+ *   viewMaxMs: number,
+ *   holdMs: number,
+ *   lingerMs: number,
+ *   eventSecs: number,
+ *   earlySleepMs: number,
+ *   lowBatThreshold: number,
+ *   criticalBatThreshold: number,
+ *   lowBatHoldMs: number,
+ *   lowBatWakeOnView: boolean,
+ *   letEufyDecideEnd: boolean,
+ *   hasExplicitHoldSecs: boolean,
+ *   hasExplicitEventSecs: boolean,
+ *   hasExplicitEndEarly: boolean,
+ * }>} CameraTimersConfig
+ */
+
+/**
+ * @typedef {Readonly<{
+ *   theme: 'glance'|'minimal'|'pebbles'|'hud'|'none',
+ *   position: 'center'|'top-left'|'top-center'|'top-right'|'bottom-left'|'bottom-center'|'bottom-right',
+ *   sleepScreen: 'snapshot'|'slate'|'black',
+ * }>} CardResolvedConfig
+ */
+
+/**
+ * @typedef {Readonly<{
+ *   enabled: boolean,
+ *   battery: boolean,
+ *   powerSource: boolean,
+ *   wifi: boolean,
+ *   rssi: boolean,
+ *   temperature: boolean,
+ *   lastSeen: boolean,
+ * }>} TelemetryVisibilityConfig
+ */
+
+/**
+ * @typedef {Readonly<{
+ *   powerMode: 'keep'|'battery'|'surveillance'|'custom'|null,
+ *   streamingQuality: 'keep'|'auto'|'low'|'medium'|'high'|'ultra'|number|null,
+ *   powerWorkingMode: number|null,
+ *   recordingClipLength: number|null,
+ *   recordingEndClipMotionStops: boolean|null,
+ *   recordingRetriggerInterval: number|null,
+ * }>} HardwareRecordingConfig
+ */
+
+/**
+ * @typedef {Readonly<CameraConfig & {
+ *   timers: CameraTimersConfig,
+ *   triggers: Set<string>,
+ *   rawTriggers: ReadonlySet<string>,
+ *   cardConfig: CardResolvedConfig,
+ *   telemetryConfig: Readonly<TelemetryVisibilityConfig & Record<string, boolean>>,
+ *   hwRecordingConfig: HardwareRecordingConfig,
+ * } & Record<string, unknown>>} ResolvedCameraConfig
+ */
+
+/**
  * Returns true when serial belongs to a P2P-only Eufy Video Doorbell (T8214*).
  *
  * @param {unknown} serial - Candidate hardware serial number.
@@ -151,12 +217,14 @@ function hasDirectRtspUrl(camConfig) {
 /**
  * Resolves the normalized operating mode name from `CameraConfig` constructor props.
  *
- * @param {Record<string, *>} props - Constructor properties bag.
+ * @param {Record<string, unknown>} props - Constructor properties bag.
  * @returns {string}
  */
 function resolvePropsMode(props) {
-  if (props.timers && props.timers.mode) {
-    return String(props.timers.mode);
+  const timers =
+    props.timers && typeof props.timers === 'object' ? /** @type {{ mode?: unknown }} */ (props.timers) : null;
+  if (timers && timers.mode) {
+    return String(timers.mode);
   }
   return String(props.mode || '');
 }
@@ -164,7 +232,7 @@ function resolvePropsMode(props) {
 /**
  * Derives fallback mode and backfill flags when `new CameraConfig(props)` is called without resolved `timers`.
  *
- * @param {Record<string, *>} props - Constructor properties bag.
+ * @param {Record<string, unknown>} props - Constructor properties bag.
  * @param {CameraConfig} camCfg - Initialized `CameraConfig` instance fields.
  * @returns {{ rtspDirect: boolean, useRtsp: boolean, alwaysBackfill: boolean, backfillDownloads: boolean }}
  */
@@ -184,13 +252,13 @@ function resolveUntimedCapabilitySpec(props, camCfg) {
 /**
  * Resolves or reuses frozen startup capability traits from `CameraConfig` constructor props.
  *
- * @param {Record<string, *>} props - Constructor properties bag.
+ * @param {Record<string, unknown>} props - Constructor properties bag.
  * @param {CameraConfig} camCfg - Initialized `CameraConfig` instance fields.
  * @returns {CameraCapabilities}
  */
 function resolvePropsCapabilities(props, camCfg) {
-  if (props.capabilities && Object.isFrozen(props.capabilities)) {
-    return props.capabilities;
+  if (props.capabilities && typeof props.capabilities === 'object' && Object.isFrozen(props.capabilities)) {
+    return /** @type {CameraCapabilities} */ (props.capabilities);
   }
   const {timers, hwRecordingConfig} = camCfg;
   const baseSpec = timers
@@ -214,7 +282,7 @@ function resolvePropsCapabilities(props, camCfg) {
  */
 class CameraConfig {
   /**
-   * @param {Record<string, *>} props - Resolved camera configuration properties.
+   * @param {Record<string, unknown>} [props={}] - Resolved camera configuration properties.
    */
   constructor(props = {}) {
     /** @type {string} */
@@ -244,16 +312,28 @@ class CameraConfig {
     /** @type {boolean} */
     this.trackStuckSpotlight = Boolean(props.trackStuckSpotlight ?? false);
     /** @type {boolean|string} */
-    this.startupSnapshot = props.startupSnapshot ?? true;
-    this.timers = props.timers || null;
-    this.triggers = props.triggers || null;
+    this.startupSnapshot =
+      typeof props.startupSnapshot === 'boolean' || typeof props.startupSnapshot === 'string'
+        ? props.startupSnapshot
+        : true;
+    /** @type {CameraTimersConfig|null} */
+    this.timers = props.timers ? /** @type {CameraTimersConfig} */ (props.timers) : null;
+    /** @type {Set<string>|null} */
+    this.triggers = props.triggers instanceof Set ? props.triggers : null;
     /** @type {boolean} */
     this.hasExplicitTriggers = Boolean(props.hasExplicitTriggers);
     /** @type {ReadonlySet<string>|null} */
     this.rawTriggers = props.rawTriggers instanceof Set ? props.rawTriggers : null;
-    this.cardConfig = props.cardConfig || null;
-    this.telemetryConfig = props.telemetryConfig || null;
-    this.hwRecordingConfig = props.hwRecordingConfig || null;
+    /** @type {CardResolvedConfig|null} */
+    this.cardConfig = props.cardConfig ? /** @type {CardResolvedConfig} */ (props.cardConfig) : null;
+    /** @type {TelemetryVisibilityConfig|null} */
+    this.telemetryConfig = props.telemetryConfig
+      ? /** @type {TelemetryVisibilityConfig} */ (props.telemetryConfig)
+      : null;
+    /** @type {HardwareRecordingConfig|null} */
+    this.hwRecordingConfig = props.hwRecordingConfig
+      ? /** @type {HardwareRecordingConfig} */ (props.hwRecordingConfig)
+      : null;
     /** @type {CameraCapabilities} */
     this.capabilities = resolvePropsCapabilities(props, this);
   }
@@ -319,7 +399,7 @@ class CameraConfig {
    * Returns true if camConfig is an already-built and frozen CameraConfig instance.
    *
    * @param {unknown} camConfig - Candidate camera configuration object.
-   * @returns {boolean}
+   * @returns {camConfig is ResolvedCameraConfig}
    */
   static isResolved(camConfig) {
     return Boolean(camConfig instanceof CameraConfig && Object.isFrozen(camConfig));

@@ -18,6 +18,9 @@ const {
   buildFrigateMaskPayload,
   buildFrigateMaskDeletePayload,
   isFrigateMaskIntact,
+  parseFrigateCameraMasks,
+  parseFrigateEventsResponse,
+  parseGo2rtcStreamTable,
   syncFrigateMotionMasks,
   syncSingleFrigateMaskSection,
   pollViewers,
@@ -41,7 +44,10 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
     const payload = buildFrigateMaskPayload('driveway', 'motion', {enabled: true, coordinates: poly});
     assert.equal(payload.requires_restart, 0);
     assert.equal(payload.update_topic, 'config/cameras/driveway/motion');
-    assert.equal(payload.config_data.cameras.driveway.motion.mask.eufy_bridge_card.coordinates, poly);
+    const cardEntry = /** @type {{ coordinates: string }} */ (
+      payload.config_data.cameras.driveway.motion.mask.eufy_bridge_card
+    );
+    assert.equal(cardEntry.coordinates, poly);
 
     const deletePayload = buildFrigateMaskDeletePayload('driveway', 'objects');
     assert.equal(deletePayload.requires_restart, 0);
@@ -53,6 +59,9 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
     assert.equal(isFrigateMaskIntact({enabled: false, coordinates: poly}, poly), false);
     assert.equal(isFrigateMaskIntact({enabled: true, coordinates: '0.1,0.1'}, poly), false);
     assert.equal(isFrigateMaskIntact(null, poly), false);
+    assert.equal(parseFrigateCameraMasks(null, 'driveway').found, false);
+    assert.equal(parseFrigateEventsResponse(null).ok, false);
+    assert.equal(parseGo2rtcStreamTable(null).ok, false);
   });
 
   it('Verify deleting only bridge-created eufy_bridge_card masks when card_theme="none"', async () => {
@@ -91,62 +100,79 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
     });
 
     const intactPoly = intactCam.computeMaskPolygon();
+    /**
+     * @type {Array<{
+     *   update_topic: string,
+     *   config_data: {
+     *     cameras: Record<string, {
+     *       motion: { mask: Record<string, { enabled?: boolean, coordinates?: string } | string> },
+     *       objects: { mask: Record<string, { enabled?: boolean, coordinates?: string } | string> },
+     *     }>,
+     *   },
+     * }>}
+     */
     const putCalls = [];
     const origFetch = global.fetch;
 
-    global.fetch = async (url, opts = {}) => {
-      if (String(url).endsWith('/api/config')) {
-        return {
-          ok: true,
-          async json() {
-            return {
-              cameras: {
-                driveway: {
-                  motion: {mask: {}},
-                  objects: {mask: {}},
-                },
-                garage: {
-                  motion: {mask: {eufy_bridge_card: {enabled: true, coordinates: intactPoly}}},
-                  objects: {mask: {eufy_bridge_card: {enabled: true, coordinates: [intactPoly]}}},
-                },
-                doorbell: {
-                  motion: {
-                    mask: {
-                      eufy_bridge_card: {enabled: true, coordinates: intactPoly},
-                      user_trees: {enabled: true, coordinates: '0.1,0.1,0.2,0.2'},
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url, opts = {}) => {
+        if (String(url).endsWith('/api/config')) {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return {
+                  cameras: {
+                    driveway: {
+                      motion: {mask: {}},
+                      objects: {mask: {}},
+                    },
+                    garage: {
+                      motion: {mask: {eufy_bridge_card: {enabled: true, coordinates: intactPoly}}},
+                      objects: {mask: {eufy_bridge_card: {enabled: true, coordinates: [intactPoly]}}},
+                    },
+                    doorbell: {
+                      motion: {
+                        mask: {
+                          eufy_bridge_card: {enabled: true, coordinates: intactPoly},
+                          user_trees: {enabled: true, coordinates: '0.1,0.1,0.2,0.2'},
+                        },
+                      },
+                      objects: {
+                        mask: {
+                          eufy_bridge_card: {enabled: false, coordinates: intactPoly},
+                          user_street: {enabled: true, coordinates: '0.3,0.3,0.4,0.4'},
+                        },
+                      },
+                    },
+                    patio: {
+                      motion: {mask: {user_hedge: {enabled: true, coordinates: '0.1,0.1,0.2,0.2'}}},
+                      objects: {mask: {user_car: {enabled: true, coordinates: '0.3,0.3,0.4,0.4'}}},
+                    },
+                    porch: {
+                      motion: {mask: ['0.1,0.1,0.2,0.2']},
+                      objects: {mask: ['0.3,0.3,0.4,0.4']},
                     },
                   },
-                  objects: {
-                    mask: {
-                      eufy_bridge_card: {enabled: false, coordinates: intactPoly},
-                      user_street: {enabled: true, coordinates: '0.3,0.3,0.4,0.4'},
-                    },
-                  },
-                },
-                patio: {
-                  motion: {mask: {user_hedge: {enabled: true, coordinates: '0.1,0.1,0.2,0.2'}}},
-                  objects: {mask: {user_car: {enabled: true, coordinates: '0.3,0.3,0.4,0.4'}}},
-                },
-                porch: {
-                  motion: {mask: ['0.1,0.1,0.2,0.2']},
-                  objects: {mask: ['0.3,0.3,0.4,0.4']},
-                },
+                };
               },
-            };
-          },
-        };
+            })
+          );
+        }
+        if (String(url).includes('/api/config/set')) {
+          putCalls.push(JSON.parse(String(opts.body || '')));
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async text() {
+                return '';
+              },
+            })
+          );
+        }
+        throw new Error('Unexpected URL: ' + url);
       }
-      if (String(url).includes('/api/config/set')) {
-        putCalls.push(JSON.parse(opts.body));
-        return {
-          ok: true,
-          async text() {
-            return '';
-          },
-        };
-      }
-      throw new Error('Unexpected URL: ' + url);
-    };
+    );
 
     try {
       await syncFrigateMotionMasks([applyCam, intactCam, deleteCam, userOnlyCam, legacyListCam], {
@@ -162,13 +188,16 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
     // masks (even if disabled); garage, patio (user-only masks), porch (legacy list masks): 0 PUTs
     assert.equal(putCalls.length, 4);
     assert.equal(putCalls[0].update_topic, 'config/cameras/driveway/motion');
-    assert.equal(putCalls[0].config_data.cameras.driveway.motion.mask.eufy_bridge_card.enabled, true);
-    assert.equal(
-      putCalls[0].config_data.cameras.driveway.motion.mask.eufy_bridge_card.coordinates,
-      applyCam.computeMaskPolygon()
+    const drivewayMotion = /** @type {{ enabled: boolean, coordinates: string }} */ (
+      putCalls[0].config_data.cameras.driveway.motion.mask.eufy_bridge_card
     );
+    assert.equal(drivewayMotion.enabled, true);
+    assert.equal(drivewayMotion.coordinates, applyCam.computeMaskPolygon());
     assert.equal(putCalls[1].update_topic, 'config/cameras/driveway/objects');
-    assert.equal(putCalls[1].config_data.cameras.driveway.objects.mask.eufy_bridge_card.enabled, true);
+    const drivewayObjects = /** @type {{ enabled: boolean, coordinates: string }} */ (
+      putCalls[1].config_data.cameras.driveway.objects.mask.eufy_bridge_card
+    );
+    assert.equal(drivewayObjects.enabled, true);
 
     assert.equal(putCalls[2].update_topic, 'config/cameras/doorbell/motion');
     assert.equal(putCalls[2].config_data.cameras.doorbell.motion.mask.eufy_bridge_card, '');
@@ -191,13 +220,18 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
     };
     const origFetch = global.fetch;
 
-    global.fetch = async () => ({
-      ok: false,
-      status: 500,
-      async text() {
-        return 'internal error';
-      },
-    });
+    global.fetch = /** @type {typeof fetch} */ (
+      async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: false,
+            status: 500,
+            async text() {
+              return 'internal error';
+            },
+          })
+        )
+    );
     let statusHttpErr;
     try {
       statusHttpErr = await syncSingleFrigateMaskSection(cam, camCfg, {
@@ -239,6 +273,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       stopCam: () => {},
       triggerCam: () => {},
     };
+    /** @type {string[]} */
     const requestedUrls = [];
     const origFetch = global.fetch;
     try {
@@ -255,25 +290,29 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       );
 
       requestedUrls.length = 0;
-      global.fetch = async (url) => {
-        requestedUrls.push(String(url));
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return {
-              poll_bulk_1: {producers: [], consumers: []},
-              poll_bulk_3: {
-                producers: [{url: 'rtsp://user:pw@192.0.2.9:554/live'}],
-                consumers: [{id: 'viewer-bulk-3', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url) => {
+          requestedUrls.push(String(url));
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  poll_bulk_1: {producers: [], consumers: []},
+                  poll_bulk_3: {
+                    producers: [{url: 'rtsp://user:pw@192.0.2.9:554/live'}],
+                    consumers: [{id: 'viewer-bulk-3', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+                  },
+                  unrelated_frigate_cam: {
+                    consumers: [{id: 'viewer-unrelated', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+                  },
+                };
               },
-              unrelated_frigate_cam: {
-                consumers: [{id: 'viewer-unrelated', user_agent: 'Mozilla/5.0', format_name: 'mse'}],
-              },
-            };
-          },
-        };
-      };
+            })
+          );
+        }
+      );
       await pollViewers(pollCams, hooks);
       assert.equal(requestedUrls.length, 1);
       assert.ok(requestedUrls[0].endsWith('/api/streams'), 'must use the bulk endpoint without a src filter');
@@ -305,20 +344,26 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       stopCam: () => {},
       triggerCam: () => {},
     };
+    /** @type {string[]} */
     const warnings = [];
     const origWarn = log.warn;
     const origFetch = global.fetch;
     log.warn = (scope, ...args) => {
       warnings.push(String(scope) + ': ' + args.join(' '));
     };
-    const replyWith = (body) => {
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return body;
-        },
-      });
+    const replyWith = (/** @type {unknown} */ body) => {
+      global.fetch = /** @type {typeof fetch} */ (
+        async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return body;
+              },
+            })
+          )
+      );
     };
     const unusableWarnings = () => warnings.filter((w) => w.includes('unusable stream list')).length;
     try {
@@ -527,7 +572,9 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       directActiveCam.beginRtspDirectProbeSession(50000);
       directActiveCam.markRtspFrameReceived(50500);
 
+      /** @type {string[]} */
       const capturedLogs = [];
+      /** @type {string[]} */
       const triggeredCams = [];
       const origFetch = global.fetch;
       const origStdoutWrite = process.stdout.write;
@@ -537,17 +584,22 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
         return true;
       };
       try {
-        global.fetch = async () => ({
-          ok: true,
-          status: 200,
-          async json() {
-            return {
-              yard_battery_cam: {consumers: [{id: 'v-yard', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
-              baby_crib_cam: {consumers: [{id: 'v-crib', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
-              baby_playroom_cam: {consumers: [{id: 'v-play', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
-            };
-          },
-        });
+        global.fetch = /** @type {typeof fetch} */ (
+          async () =>
+            /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return {
+                    yard_battery_cam: {consumers: [{id: 'v-yard', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
+                    baby_crib_cam: {consumers: [{id: 'v-crib', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
+                    baby_playroom_cam: {consumers: [{id: 'v-play', user_agent: 'Mozilla/5.0', format_name: 'mse'}]},
+                  };
+                },
+              })
+            )
+        );
 
         await pollViewers([batteryGridCam, directActiveCam, directIdleCam], {
           isShuttingDown: () => false,
@@ -612,6 +664,9 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
     const masks = require('../../src/services/frigate-masks');
     const viewers = require('../../src/services/go2rtc-viewers');
     const health = require('../../src/services/upstream-health');
+    const clientMap = /** @type {Record<string, unknown>} */ (client);
+    const masksMap = /** @type {Record<string, unknown>} */ (masks);
+    const viewersMap = /** @type {Record<string, unknown>} */ (viewers);
     for (const name of [
       'isFrigateConnected',
       'buildFrigateMaskPayload',
@@ -622,12 +677,12 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       'handleEncoderReconnectMaskSync',
       'checkPeriodicMaskSync',
     ]) {
-      assert.equal(typeof masks[name], 'function', name + ' must be exported by frigate-masks.js');
-      assert.equal(client[name], masks[name], name + ' must be re-exported unchanged by frigate-client.js');
+      assert.equal(typeof masksMap[name], 'function', name + ' must be exported by frigate-masks.js');
+      assert.equal(clientMap[name], masksMap[name], name + ' must be re-exported unchanged by frigate-client.js');
     }
     for (const name of ['isGo2rtcConnected', 'classifyViewerAction', 'pollViewers']) {
-      assert.equal(typeof viewers[name], 'function', name + ' must be exported by go2rtc-viewers.js');
-      assert.equal(client[name], viewers[name], name + ' must be re-exported unchanged by frigate-client.js');
+      assert.equal(typeof viewersMap[name], 'function', name + ' must be exported by go2rtc-viewers.js');
+      assert.equal(clientMap[name], viewersMap[name], name + ' must be re-exported unchanged by frigate-client.js');
     }
     assert.equal(typeof health.syncServiceHealthFlags, 'function');
     assert.equal(typeof health.readHttpErrorSnippet, 'function');
@@ -649,32 +704,30 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
     const t0 = 1_700_000_000_000;
     const origFetch = global.fetch;
 
+    const mockJsonFetch = (/** @type {boolean} */ ok, /** @type {number} */ status, /** @type {() => unknown} */ fn) =>
+      /** @type {typeof fetch} */ (
+        async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok,
+              status,
+              async json() {
+                return fn();
+              },
+            })
+          )
+      );
+
     try {
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return [];
-        },
-      });
+      global.fetch = mockJsonFetch(true, 200, () => []);
       assert.equal(await isFrigateCameraIdle(cam, t0), FRIGATE_CAMERA_STATES.IDLE);
 
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return [{id: 'ev-1', label: 'person', data: {type: 'object'}, start_time: t0 / 1000, end_time: null}];
-        },
-      });
+      global.fetch = mockJsonFetch(true, 200, () => [
+        {id: 'ev-1', label: 'person', data: {type: 'object'}, start_time: t0 / 1000, end_time: null},
+      ]);
       assert.equal(await isFrigateCameraIdle(cam, t0), FRIGATE_CAMERA_STATES.ACTIVE);
 
-      global.fetch = async () => ({
-        ok: false,
-        status: 500,
-        async json() {
-          return [];
-        },
-      });
+      global.fetch = mockJsonFetch(false, 500, () => []);
       assert.equal(await isFrigateCameraIdle(cam, t0), FRIGATE_CAMERA_STATES.UNKNOWN);
 
       global.fetch = async () => {
@@ -684,22 +737,12 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       };
       assert.equal(await isFrigateCameraIdle(cam, t0), FRIGATE_CAMERA_STATES.UNKNOWN);
 
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          throw new SyntaxError('Unexpected token < in JSON');
-        },
+      global.fetch = mockJsonFetch(true, 200, () => {
+        throw new SyntaxError('Unexpected token < in JSON');
       });
       assert.equal(await isFrigateCameraIdle(cam, t0), FRIGATE_CAMERA_STATES.UNKNOWN);
 
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return {detail: 'unexpected object'};
-        },
-      });
+      global.fetch = mockJsonFetch(true, 200, () => ({detail: 'unexpected object'}));
       assert.equal(await isFrigateCameraIdle(cam, t0), FRIGATE_CAMERA_STATES.UNKNOWN);
     } finally {
       global.fetch = origFetch;
@@ -716,25 +759,37 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       card_position: 'bottom-left',
       auto_frigate_mask: true,
     });
+    /** @type {string[]} */
     const putUrls = [];
+    /** @type {string[]} */
     const warnings = [];
     const origWarn = log.warn;
     const origFetch = global.fetch;
     log.warn = (scope, ...args) => {
-      warnings.push((typeof scope === 'object' && scope ? scope.getName() : String(scope)) + ': ' + args.join(' '));
+      const scopeName =
+        typeof scope === 'object' && scope !== null && 'getLogScope' in scope
+          ? scope.getLogScope().name
+          : typeof scope === 'object' && scope !== null
+            ? scope.name
+            : String(scope);
+      warnings.push(scopeName + ': ' + args.join(' '));
     };
 
     try {
-      global.fetch = async (url) => {
-        putUrls.push(String(url));
-        return {
-          ok: false,
-          status: 422,
-          async text() {
-            return 'validation failed';
-          },
-        };
-      };
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url) => {
+          putUrls.push(String(url));
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 422,
+              async text() {
+                return 'validation failed';
+              },
+            })
+          );
+        }
+      );
       const status = await syncSingleFrigateMaskSection(
         cam,
         {motion: {mask: {}}},
@@ -748,13 +803,18 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       );
 
       warnings.length = 0;
-      global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return {cameras: {other_cam: {motion: {mask: {}}, objects: {mask: {}}}}};
-        },
-      });
+      global.fetch = /** @type {typeof fetch} */ (
+        async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {cameras: {other_cam: {motion: {mask: {}}, objects: {mask: {}}}}};
+              },
+            })
+          )
+      );
       await syncFrigateMotionMasks([cam], {
         forceResync: false,
         shuttingDown: false,
@@ -834,7 +894,7 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
         'inCooldown',
       ];
       for (let mask = 0; mask < 1 << flags.length; mask++) {
-        /** @type {Record<string, *>} */
+        /** @type {import('../../src/services/go2rtc-viewers').ViewerActionParams} */
         const params = {offlineReason: 'offline', activeMotionCamName: 'other_cam', batteryPct: 15};
         flags.forEach((flag, idx) => {
           params[flag] = Boolean(mask & (1 << idx));
@@ -848,6 +908,96 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
         } else {
           assert.equal(res.actionDesc, params.camActive ? 'extending active live view' : 'waking the camera');
         }
+      }
+    }
+  );
+
+  it(
+    'narrows Frigate events, Frigate camera masks, and go2rtc stream tables at wire boundaries ' +
+      '(parseFrigateEventsResponse, parseFrigateCameraMasks, parseGo2rtcStreamTable)',
+    () => {
+      // Verify R-08e boundary parsers normalize unknown Frigate and go2rtc JSON payloads into frozen discriminated
+      // outcomes without propagating untyped records.
+      const client = require('../../src/services/frigate-client');
+      const masks = require('../../src/services/frigate-masks');
+      const viewers = require('../../src/services/go2rtc-viewers');
+
+      assert.equal(typeof client.parseFrigateEventsResponse, 'function');
+      assert.equal(typeof masks.parseFrigateCameraMasks, 'function');
+      assert.equal(client.parseFrigateCameraMasks, masks.parseFrigateCameraMasks);
+      assert.equal(typeof viewers.parseGo2rtcStreamTable, 'function');
+      assert.equal(client.parseGo2rtcStreamTable, viewers.parseGo2rtcStreamTable);
+
+      const okEvents = client.parseFrigateEventsResponse([{id: 'ev-1', label: 'person'}, null, 'stray']);
+      assert.equal(Object.isFrozen(okEvents), true);
+      assert.equal(okEvents.ok, true);
+      if (okEvents.ok) {
+        assert.equal(Object.isFrozen(okEvents.events), true);
+        assert.deepEqual(okEvents.events, [{id: 'ev-1', label: 'person'}]);
+      }
+      for (const badEvents of [null, undefined, 'bad', 42, {detail: 'err'}]) {
+        const res = client.parseFrigateEventsResponse(badEvents);
+        assert.equal(Object.isFrozen(res), true);
+        assert.deepEqual(res, {ok: false, events: null});
+      }
+
+      const missingMask = masks.parseFrigateCameraMasks({cameras: {other: {}}}, 'driveway');
+      assert.equal(Object.isFrozen(missingMask), true);
+      assert.equal(missingMask.found, false);
+      assert.equal(missingMask.cameraConfig, null);
+      assert.deepEqual(missingMask.motion, {hasBridgeMask: false, bridgeMask: null});
+      assert.deepEqual(missingMask.objects, {hasBridgeMask: false, bridgeMask: null});
+      assert.equal(masks.parseFrigateCameraMasks(null, 'driveway').found, false);
+      assert.equal(masks.parseFrigateCameraMasks({cameras: []}, 'driveway').found, false);
+
+      const poly = '0.01,0.90,0.20,0.90,0.20,0.99,0.01,0.99';
+      const foundMask = masks.parseFrigateCameraMasks(
+        {
+          cameras: {
+            driveway: {
+              motion: {mask: {eufy_bridge_card: {enabled: true, coordinates: poly}}},
+              objects: {mask: ['0.1,0.1,0.2,0.2']},
+            },
+          },
+        },
+        'driveway'
+      );
+      assert.equal(Object.isFrozen(foundMask), true);
+      assert.equal(foundMask.found, true);
+      if (foundMask.found) {
+        assert.equal(foundMask.motion.hasBridgeMask, true);
+        assert.deepEqual(foundMask.motion.bridgeMask, {enabled: true, coordinates: poly});
+        assert.equal(foundMask.objects.hasBridgeMask, false);
+        assert.equal(foundMask.objects.bridgeMask, null);
+      }
+
+      const okStreams = viewers.parseGo2rtcStreamTable({
+        porch: {
+          consumers: [
+            {id: 101, user_agent: 'Mozilla/5.0', format_name: 'webrtc', remote_addr: '198.51.100.4'},
+            {user_agent: 'FFmpeg Frigate'},
+          ],
+        },
+        idle_null: null,
+        idle_empty: {},
+      });
+      assert.equal(Object.isFrozen(okStreams), true);
+      assert.equal(okStreams.ok, true);
+      if (okStreams.ok) {
+        assert.equal(okStreams.error, '');
+        assert.equal(okStreams.streams.porch.consumers.length, 2);
+        assert.equal(okStreams.streams.porch.consumers[0].id, 101);
+        assert.equal(okStreams.streams.porch.consumers[0].format_name, 'webrtc');
+        assert.deepEqual(okStreams.streams.idle_null.consumers, []);
+        assert.deepEqual(okStreams.streams.idle_empty.consumers, []);
+      }
+
+      for (const badStreams of [null, [], 'not-json-obj', {porch: 'bad'}, {porch: {consumers: 'bad'}}]) {
+        const res = viewers.parseGo2rtcStreamTable(badStreams);
+        assert.equal(Object.isFrozen(res), true);
+        assert.equal(res.ok, false);
+        assert.equal(res.streams, null);
+        assert.equal(res.error.length > 0, true);
       }
     }
   );

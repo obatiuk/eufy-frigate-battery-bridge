@@ -50,6 +50,7 @@ const {arbitrate} = require('./arbitration');
 const {handleDatabaseQueryResult, handleDownloadFinishedEvent} = require('./backfill-queue');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
+/** @typedef {import("../eufy/ws-transport").EufyWsEventPayload} EufyWsEventPayload */
 
 const MID_STREAM_RETRIGGER_GRACE_MS = 5000;
 const EUFY_CLEARED_SETTLE_MS = 5000;
@@ -64,18 +65,19 @@ const RTSP_RECENT_START_RETRY_DELAY_MS = 750;
 /**
  * Handles station-level events ('close', 'connection error', 'connect', and database query results).
  *
- * @param {Record<string, *>} e - Station event object from eufy-security-ws.
+ * @param {EufyWsEventPayload} e - Station event object from eufy-security-ws.
  */
 function handleStationEvent(e) {
-  const stationId = e.serialNumber || 'homebase';
-  const stationCams = getCams().filter((cam) => cam.isOnStation(e.serialNumber));
+  const stationSn = typeof e.serialNumber === 'string' ? e.serialNumber : '';
+  const stationId = stationSn || 'homebase';
+  const stationCams = getCams().filter((cam) => cam.isOnStation(stationSn));
   switch (e.event) {
     case 'close':
     case 'connection error': {
       if (stationCams.length === 0) {
         return;
       }
-      if (isStationRecycling(e.serialNumber || '')) {
+      if (isStationRecycling(stationSn)) {
         log.debug(
           'bridge',
           'ignoring HomeBase station (' + stationId + ') ' + e.event + ' during active station recycle'
@@ -83,7 +85,7 @@ function handleStationEvent(e) {
         return;
       }
       updateStationHealth(stationId, false);
-      scheduleStationReconnect(e.serialNumber || '');
+      scheduleStationReconnect(stationSn);
       log.warn('bridge', 'HomeBase station (' + stationId + ') P2P disconnected or restarting (' + e.event + ')');
       for (const c of stationCams) {
         if (c.handleStationDisconnected('station_disconnected')) {
@@ -115,7 +117,7 @@ function handleStationEvent(e) {
       break;
     }
     default:
-      if (e.event && e.event.includes('database query')) {
+      if (typeof e.event === 'string' && e.event.includes('database query')) {
         handleDatabaseQueryResult(e);
       }
       break;
@@ -172,28 +174,26 @@ function handleLivestreamStoppedEvent(cam) {
  * Handles Eufy motion/person/pet/ring trigger events (both state=true start and state=false end).
  *
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} e - Trigger event payload from eufy-security-ws.
+ * @param {EufyWsEventPayload} e - Trigger event payload from eufy-security-ws.
  */
 function handleTriggerEvent(cam, e) {
   const now = Date.now();
+  const evName = String(e.event || '');
   const personName = extractRecognizedPerson(e);
-  if (cam.isDuplicateTriggerEvent(e.event, e.state !== false, {personName, now})) {
+  if (cam.isDuplicateTriggerEvent(evName, e.state !== false, {personName, now})) {
     return;
   }
   if (e.state === false) {
     const shortenedSecs = cam.recordMotionCleared(now, {
       settleMs: EUFY_CLEARED_SETTLE_MS,
       minVideoMs: MIN_EVENT_VIDEO_DURATION_MS,
-      eventName: e.event,
+      eventName: evName,
     });
     if (shortenedSecs !== null) {
-      log.info(
-        cam,
-        'eufy reported activity cleared (event="' + e.event + '"), ending stream in ' + shortenedSecs + 's'
-      );
+      log.info(cam, 'eufy reported activity cleared (event="' + evName + '"), ending stream in ' + shortenedSecs + 's');
       return;
     }
-    const {isInfo, logMsg} = cam.evaluateBackfillAfterMotionCleared(e.event);
+    const {isInfo, logMsg} = cam.evaluateBackfillAfterMotionCleared(evName);
     if (isInfo) {
       log.info(cam, logMsg);
     } else {
@@ -203,12 +203,12 @@ function handleTriggerEvent(cam, e) {
   }
 
   if (e.state === true && isWsSettledForEvents(now, WS_READY_EVENT_SETTLE_MS)) {
-    resumeOfflineCameraIfNeeded(cam, 'event "' + e.event + '"');
+    resumeOfflineCameraIfNeeded(cam, 'event "' + evName + '"');
     cam.prepareForMotionTrigger();
-    const triggerDesc = personName ? e.event + ' (' + personName + ')' : e.event;
-    const evPrio = getEventPriority(e.event);
+    const triggerDesc = personName ? evName + ' (' + personName + ')' : evName;
+    const evPrio = getEventPriority(evName);
     cam.queueEventBackfill(now, {
-      eventName: e.event,
+      eventName: evName,
       personName,
       reason: triggerDesc,
       evPriority: evPrio,
@@ -238,7 +238,7 @@ function handleTriggerEvent(cam, e) {
       evPriority: evPrio,
     });
     if (cam.isActiveLiveSession()) {
-      frigateEvent(cam, e.event, personName);
+      frigateEvent(cam, evName, personName);
     }
   }
 }
@@ -480,7 +480,7 @@ function handleRtspStreamDropped(cam, code, reasonText) {
 
 /**
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} e - Event payload.
+ * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleLivestreamVideoData(cam, e) {
   resumeOfflineCameraIfNeeded(cam, 'livestream video data');
@@ -511,7 +511,7 @@ function handleLivestreamVideoData(cam, e) {
 
 /**
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} e - Event payload.
+ * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleLivestreamAudioData(cam, e) {
   if (!cam.isBackfillPlayback()) {
@@ -521,7 +521,7 @@ function handleLivestreamAudioData(cam, e) {
 
 /**
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} e - Event payload.
+ * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleDownloadVideoData(cam, e) {
   if (cam.isCurrentSession(cam.getSessionId(), STREAM_MODES.DOWNLOAD)) {
@@ -531,7 +531,7 @@ function handleDownloadVideoData(cam, e) {
 
 /**
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} e - Event payload.
+ * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleDownloadAudioData(cam, e) {
   if (cam.isCurrentSession(cam.getSessionId(), STREAM_MODES.DOWNLOAD)) {
@@ -659,19 +659,20 @@ function handleLivestreamStarted(cam) {
 
 /**
  * @param {Camera} cam - Camera domain instance.
- * @param {Record<string, *>} e - Event payload.
+ * @param {EufyWsEventPayload} e - Event payload.
  */
 function handlePropertyChanged(cam, e) {
   noteStationActivity(cam.getStationSerial());
   cam.markDeviceHeardInSession();
   const prevRssi = cam.getRssi();
-  if (isTrackedPropertyEvent(e.name)) {
-    applyDeviceProperties(cam, {[e.name]: e.value}, {allowCardRebuild: false, fullSync: false});
+  const propName = typeof e.name === 'string' ? e.name : '';
+  if (propName && isTrackedPropertyEvent(propName)) {
+    applyDeviceProperties(cam, {[propName]: e.value}, {allowCardRebuild: false, fullSync: false});
   }
-  if (e.name === 'wifiRssi' && cam.getRssi() !== prevRssi && cam.recordIdleRssiChange(Date.now())) {
+  if (propName === 'wifiRssi' && cam.getRssi() !== prevRssi && cam.recordIdleRssiChange(Date.now())) {
     forceStopWedgedP2pRadio(cam);
   }
-  const mappedTriggerEvent = resolvePropertyTriggerEvent(e.name);
+  const mappedTriggerEvent = propName ? resolvePropertyTriggerEvent(propName) : null;
   if (mappedTriggerEvent && typeof e.value === 'boolean' && cam.shouldTriggerOnEvent(mappedTriggerEvent)) {
     handleTriggerEvent(cam, {
       event: mappedTriggerEvent,
@@ -684,7 +685,7 @@ function handlePropertyChanged(cam, e) {
 /**
  * Frozen dispatch table mapping canonical Eufy device event names to their per-camera handlers.
  *
- * @type {Readonly<Record<string, (cam: Camera, e: Record<string, *>) => void>>}
+ * @type {Readonly<Record<string, (cam: Camera, e: EufyWsEventPayload) => void>>}
  */
 const DEVICE_EVENT_HANDLERS = Object.freeze({
   'livestream video data': handleLivestreamVideoData,
@@ -703,14 +704,20 @@ const DEVICE_EVENT_HANDLERS = Object.freeze({
 /**
  * Handles incoming event notifications from eufy-security-ws.
  *
- * @param {Record<string, *>} eventPayload - Event object from eufy-security-ws.
+ * @param {EufyWsEventPayload} eventPayload - Event object from eufy-security-ws.
  */
 function onEvent(eventPayload) {
   if (isShuttingDown()) {
     return;
   }
   const e = eventPayload;
-  if (e.event === 'device added' && e.device && e.device.serialNumber) {
+  if (
+    e.event === 'device added' &&
+    e.device &&
+    typeof e.device === 'object' &&
+    typeof e.device.serialNumber === 'string' &&
+    e.device.serialNumber
+  ) {
     const cam = findCameraBySerial(e.device.serialNumber);
     if (cam && cam.usesEufyWs()) {
       applyDeviceProperties(cam, e.device);
@@ -734,14 +741,13 @@ function onEvent(eventPayload) {
     return;
   }
 
-  const handler = Object.prototype.hasOwnProperty.call(DEVICE_EVENT_HANDLERS, e.event)
-    ? DEVICE_EVENT_HANDLERS[e.event]
-    : null;
+  const evName = typeof e.event === 'string' ? e.event : '';
+  const handler = evName && Object.hasOwn(DEVICE_EVENT_HANDLERS, evName) ? DEVICE_EVENT_HANDLERS[evName] : null;
   if (handler) {
     handler(cam, e);
     return;
   }
-  if (cam.shouldTriggerOnEvent(e.event)) {
+  if (evName && cam.shouldTriggerOnEvent(evName)) {
     handleTriggerEvent(cam, e);
   }
 }

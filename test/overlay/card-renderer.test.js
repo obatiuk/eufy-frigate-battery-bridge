@@ -99,7 +99,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       const livePebbles = renderLiveFrameWithCard(pebblesCam, rawFrame);
       assert.notEqual(livePebbles, rawFrame, 'Pebbles corner overlay must render onto scratch buffer');
       assert.equal(
-        livePebbles.equals(Buffer.from(liveGlance)),
+        Buffer.from(livePebbles).equals(Buffer.from(liveGlance)),
         false,
         'Pebbles overlay must differ from single-capsule Glance overlay'
       );
@@ -366,7 +366,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       // Verify overlaid Lucide power badges (Solar vs Plugged vs Charging) + sky-blue fill on "glance" theme
       const snap = Buffer.alloc(FRAME, 0x30);
       snap.fill(0x80, 1280 * 720);
-      const makeGlanceCardForCharging = (chargingStatus) => {
+      const makeGlanceCardForCharging = (/** @type {number} */ chargingStatus) => {
         const c = new Camera(
           {serial: 'T8161T5555555555', card_theme: 'glance', card_position: 'top-left'},
           {frame: snap, lastSeen: '10:20'}
@@ -513,6 +513,9 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       const minBounds = minCam.getCardBounds();
       const glanceBounds = glanceCam.getCardBounds();
       const pebblesBounds = pebblesCam.getCardBounds();
+      assert.ok(minBounds);
+      assert.ok(glanceBounds);
+      assert.ok(pebblesBounds);
       assert.deepEqual(minBounds, {boxX: 24, boxY: 684, boxW: 64, boxH: 12});
       assert.equal(glanceBounds.boxH, 44, 'Glance capsule must be 44px tall for crisp 24x24 icons');
       assert.equal(pebblesBounds.boxH, 44, 'Pebbles split theme must match 44px height');
@@ -606,8 +609,11 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       // Verify Battery dot (x=33) and Wi-Fi dot (x=52) render identical 12x12 dots when healthy unplugged
       for (let row = 0; row < 12; row++) {
         for (let col = 0; col < 12; col++) {
+          /** @type {number} */
           const y = minBounds.boxY + row;
+          /** @type {number} */
           const pBat = minCam.getAsleepCardBuffer()[y * 1280 + (minBounds.boxX + 33 + col)];
+          /** @type {number} */
           const pWifi = minCam.getAsleepCardBuffer()[y * 1280 + (minBounds.boxX + 52 + col)];
           assert.equal(pBat, pWifi, 'Healthy Battery and Wi-Fi 12x12 dots must match identically');
         }
@@ -701,6 +707,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       const pebblesCy = pebblesBounds.boxY + 22;
       // All-icons layout: [44, 44, 44, 44, 44] with 8px gaps at x offsets 44..51, 96..103, 148..155, 200..207
       for (const gapStart of [44, 96, 148, 200]) {
+        /** @type {number} */
         const gapMidX = pebblesBounds.boxX + gapStart + 4;
         assert.equal(
           pebblesCam.getAsleepCardBuffer()[pebblesCy * 1280 + gapMidX],
@@ -721,7 +728,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       noTempClockPebblesCam.applyTelemetryProperties({battery: 85, chargingStatus: 2, wifiRssi: -60, temperature: 21});
       renderCameraCards(noTempClockPebblesCam);
       assert.equal(
-        noTempClockPebblesCam.getCardBounds().boxW,
+        noTempClockPebblesCam.getCardBounds()?.boxW,
         44 + 8 + 44 + 8 + 44,
         'Pebbles bounds must shrink to match only the configured 44x44 pebbles (Status + Battery + Wi-Fi)'
       );

@@ -27,11 +27,65 @@ const {UpstreamHealthTracker, EpisodeLogGate} = require('../upstream-health');
  *   close: () => void,
  *   ping?: () => void,
  *   terminate?: () => void,
- *   on: (event: string, listener: (...args: *[]) => void) => void,
+ *   on: (event: string, listener: (...args: unknown[]) => void) => void,
  * }} WsSocketLike
  */
 /** @typedef {new (url: string, options?: {handshakeTimeout?: number}) => WsSocketLike} WsSocketConstructor */
 /** @typedef {Readonly<{ok: boolean, permanentRejection: boolean}>} PropertyWriteOutcome */
+/**
+ * @typedef {{
+ *   type?: string,
+ *   messageId?: string,
+ *   success?: boolean,
+ *   errorCode?: string,
+ *   message?: unknown,
+ *   error?: unknown,
+ *   result?: Record<string, unknown>,
+ * } & Record<string, unknown>} RpcResponse
+ */
+/**
+ * @typedef {{
+ *   source?: string,
+ *   event?: string,
+ *   serialNumber?: string,
+ *   state?: boolean,
+ *   name?: string,
+ *   value?: unknown,
+ *   device?: { serialNumber?: string } & Record<string, unknown>,
+ *   data?: unknown,
+ *   returnCode?: number,
+ *   buffer?: Buffer | { type?: string, data?: number[] } | ArrayLike<number>,
+ *   metadata?: {
+ *     videoCodec?: string,
+ *     videoFPS?: number,
+ *     videoWidth?: number,
+ *     videoHeight?: number,
+ *   } & Record<string, unknown>,
+ * } & Record<string, unknown>} EufyWsEventPayload
+ */
+/**
+ * @typedef {{
+ *   onEnsureInitialConnected?: (stateObj: Record<string, unknown>) => Promise<void>,
+ *   onFetchAllTelemetry?: (forceRefresh?: boolean) => Promise<void>,
+ *   onApplyDeviceProperties?: (cam: Camera, props: Record<string, unknown>, allowCardRebuild?: boolean) => void,
+ *   onRecoverDriverAndStations?: (reason: string) => Promise<void>,
+ * }} EufySubsystemHandlers
+ */
+/**
+ * @typedef {{
+ *   stationRegistry?: StationRegistry,
+ *   cams?: Camera[],
+ *   bySerial?: Map<string, Camera>,
+ *   wsReadyAt?: number,
+ *   isShuttingDown?: () => boolean,
+ *   onEvent?: (eventPayload: EufyWsEventPayload) => void,
+ *   onWsClosedStop?: (cam: Camera) => void,
+ *   onDeviceOfflineStop?: (cam: Camera) => void,
+ *   onDeviceOnlineResume?: (cam: Camera) => void,
+ *   onInitialTelemetryLoaded?: () => void,
+ *   WebSocket?: WsSocketConstructor,
+ * } & EufySubsystemHandlers} EufyClientHooks
+ */
 
 const WS_OPEN = 1;
 const WS_RPC_TIMEOUT_MS = 20000;
@@ -46,6 +100,33 @@ const WS_PONG_TIMEOUT_MS = 10000;
 const MS_PER_SECOND = 1000;
 const INITIAL_TELEMETRY_RETRY_MS = 10000;
 const MAX_SUPPORTED_API_SCHEMA = 21;
+
+const INBOUND_WS_MESSAGE_KINDS = Object.freeze({
+  VERSION: 'version',
+  RESULT: 'result',
+  EVENT: 'event',
+  INVALID: 'invalid',
+});
+
+/**
+ * @typedef {Readonly<{
+ *   kind: 'version',
+ *   message: Record<string, unknown>,
+ *   serverVersion: string,
+ *   maxSchemaVersion: unknown,
+ * }> | Readonly<{
+ *   kind: 'result',
+ *   messageId: string,
+ *   response: RpcResponse,
+ * }> | Readonly<{
+ *   kind: 'event',
+ *   event: EufyWsEventPayload,
+ * }> | Readonly<{
+ *   kind: 'invalid',
+ *   error: string,
+ *   malformedJson: boolean,
+ * }>} InboundWsMessage
+ */
 
 const PROPERTY_SYNC_KINDS = Object.freeze({
   QUALITY: 'quality',
@@ -110,10 +191,89 @@ function needsInitialTelemetryRetry(cam) {
 }
 
 /**
+ * Returns true when value is a non-null, non-array plain object.
+ *
+ * @param {unknown} value - Candidate JSON value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainWsObject(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
+ * Parses and narrows a raw inbound WebSocket frame from eufy-security-ws into a frozen
+ * discriminated union (`version`, `result`, `event`, or `invalid`).
+ *
+ * @param {unknown} rawFrame - Raw UTF-8 string or Buffer frame from `ws`.
+ * @returns {InboundWsMessage}
+ */
+function parseInboundWsMessage(rawFrame) {
+  if (rawFrame === null || rawFrame === undefined) {
+    return Object.freeze({
+      kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+      error: 'empty WebSocket frame',
+      malformedJson: true,
+    });
+  }
+  /** @type {unknown} */
+  let parsed;
+  try {
+    const rawText = Buffer.isBuffer(rawFrame) ? rawFrame.toString('utf8') : String(rawFrame);
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    return Object.freeze({
+      kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+      error: formatErrorMessage(err),
+      malformedJson: true,
+    });
+  }
+  if (!isPlainWsObject(parsed)) {
+    return Object.freeze({
+      kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+      error: 'expected JSON object frame',
+      malformedJson: true,
+    });
+  }
+  switch (parsed.type) {
+    case INBOUND_WS_MESSAGE_KINDS.VERSION:
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.VERSION,
+        message: parsed,
+        serverVersion: typeof parsed.serverVersion === 'string' ? parsed.serverVersion : '',
+        maxSchemaVersion: parsed.maxSchemaVersion,
+      });
+    case INBOUND_WS_MESSAGE_KINDS.RESULT:
+      if (typeof parsed.messageId !== 'string' || !parsed.messageId) {
+        return Object.freeze({
+          kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+          error: 'missing result messageId',
+          malformedJson: false,
+        });
+      }
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.RESULT,
+        messageId: parsed.messageId,
+        response: /** @type {RpcResponse} */ (parsed),
+      });
+    case INBOUND_WS_MESSAGE_KINDS.EVENT:
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.EVENT,
+        event: /** @type {EufyWsEventPayload} */ (isPlainWsObject(parsed.event) ? parsed.event : {}),
+      });
+    default:
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+        error: 'unsupported message type',
+        malformedJson: false,
+      });
+  }
+}
+
+/**
  * Formats an eufy-security-ws RPC error response, combining errorCode with any diagnostic
  * message or error detail so generic errorCodes like 'unknown_error' do not hide root causes.
  *
- * @param {Record<string, *>|null|undefined} res - RPC response object from eufy-security-ws.
+ * @param {Record<string, unknown>|null|undefined} res - RPC response object from eufy-security-ws.
  * @returns {string}
  */
 function formatRpcError(res) {
@@ -132,7 +292,7 @@ function formatRpcError(res) {
  */
 class EufyWsSession {
   /**
-   * @param {Record<string, *>} [hooks={}] - Optional initial client hooks and subsystem callbacks.
+   * @param {EufyClientHooks} [hooks={}] - Optional initial client hooks and subsystem callbacks.
    */
   constructor(hooks = {}) {
     /** @type {StationRegistry} */
@@ -145,13 +305,13 @@ class EufyWsSession {
     this.wsReadyAt = 0;
     this.wsHealth = new UpstreamHealthTracker({
       flagKey: 'wsConnected',
-      onFirstOutage: (retrySecs) =>
+      onFirstOutage: (/** @type {number} */ retrySecs) =>
         log.warn('bridge', 'eufy-security-ws connection closed, retrying in ' + retrySecs + ' s'),
-      onRepeatOutage: (retrySecs) =>
+      onRepeatOutage: (/** @type {number} */ retrySecs) =>
         log.debug('bridge', 'eufy-security-ws connection closed, retrying in ' + retrySecs + ' s'),
-      onRecovered: (_cams, targetSchema) =>
+      onRecovered: (_cams, /** @type {number} */ targetSchema) =>
         log.info('bridge', 'eufy-security-ws reconnected, listening for eufy events (apiSchema=' + targetSchema + ')'),
-      onInitialHealthy: (_cams, targetSchema) =>
+      onInitialHealthy: (_cams, /** @type {number} */ targetSchema) =>
         log.info('bridge', 'listening for eufy events (apiSchema=' + targetSchema + ')'),
     });
     this.wsErrorLogGate = new EpisodeLogGate();
@@ -164,7 +324,7 @@ class EufyWsSession {
     this.initialTelemetryRetryTimer = new ManagedTimer();
     this.initialTelemetryLoaded = false;
     this.rpcSequence = 0;
-    /** @type {Map<string, (res: Record<string, *>) => void>} */
+    /** @type {Map<string, (res: RpcResponse) => void>} */
     this.pendingRpcMap = new Map();
 
     /** @type {Camera[]} */
@@ -173,7 +333,7 @@ class EufyWsSession {
     this.bySerial = new Map();
     /** @type {() => boolean} */
     this.isShuttingDownFn = DEFAULT_SHUTTING_DOWN_FN;
-    /** @type {((eventPayload: Record<string, *>) => void)|null} */
+    /** @type {((eventPayload: EufyWsEventPayload) => void)|null} */
     this.onEventCallback = null;
     /** @type {((cam: Camera) => void)|null} */
     this.onWsClosedStopCallback = null;
@@ -184,20 +344,20 @@ class EufyWsSession {
     /** @type {(() => void)|null} */
     this.onInitialTelemetryCallback = null;
 
-    /** @type {(stateObj: Record<string, *>) => Promise<void>} */
+    /** @type {(stateObj: Record<string, unknown>) => Promise<void>} */
     this.defaultEnsureInitialConnectedFn = NOOP_ASYNC_FN;
     /** @type {(forceRefresh?: boolean) => Promise<void>} */
     this.defaultFetchAllTelemetryFn = NOOP_ASYNC_FN;
-    /** @type {(cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void} */
+    /** @type {(cam: Camera, props: Record<string, unknown>, allowCardRebuild?: boolean) => void} */
     this.defaultApplyDevicePropertiesFn = NOOP_SYNC_FN;
     /** @type {(reason: string) => Promise<void>} */
     this.defaultRecoverDriverAndStationsFn = NOOP_ASYNC_FN;
 
-    /** @type {(stateObj: Record<string, *>) => Promise<void>} */
+    /** @type {(stateObj: Record<string, unknown>) => Promise<void>} */
     this.onEnsureInitialConnectedFn = NOOP_ASYNC_FN;
     /** @type {(forceRefresh?: boolean) => Promise<void>} */
     this.onFetchAllTelemetryFn = NOOP_ASYNC_FN;
-    /** @type {(cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void} */
+    /** @type {(cam: Camera, props: Record<string, unknown>, allowCardRebuild?: boolean) => void} */
     this.onApplyDevicePropertiesFn = NOOP_SYNC_FN;
     /** @type {(reason: string) => Promise<void>} */
     this.onRecoverDriverAndStationsFn = NOOP_ASYNC_FN;
@@ -227,12 +387,7 @@ class EufyWsSession {
   /**
    * Registers cross-module handshake, recovery, and property-sync callbacks.
    *
-   * @param {{
-   *   onEnsureInitialConnected?: (stateObj: Record<string, *>) => Promise<void>,
-   *   onFetchAllTelemetry?: (forceRefresh?: boolean) => Promise<void>,
-   *   onApplyDeviceProperties?: (cam: Camera, props: Record<string, *>, allowCardRebuild?: boolean) => void,
-   *   onRecoverDriverAndStations?: (reason: string) => Promise<void>,
-   * }} [handlers={}] - Subsystem callbacks.
+   * @param {EufySubsystemHandlers} [handlers={}] - Subsystem callbacks.
    * @param {boolean} [asDefaults=false] - Whether to record these callbacks as baseline defaults for reset().
    */
   registerSubsystems(handlers = {}, asDefaults = false) {
@@ -257,7 +412,7 @@ class EufyWsSession {
   /**
    * Configures runtime camera references and lifecycle callbacks on this session.
    *
-   * @param {Record<string, *>} [hooks={}] - Client wiring options.
+   * @param {EufyClientHooks} [hooks={}] - Client wiring options.
    */
   configureHooks(hooks = {}) {
     if (Array.isArray(hooks.cams)) {
@@ -661,8 +816,8 @@ class EufyWsSession {
   /**
    * Sends a command object to eufy-security-ws over WebSocket and resolves with the response message.
    *
-   * @param {Record<string, *>} commandPayload - Command fields to send alongside the generated messageId.
-   * @returns {Promise<Record<string, *>>} Response object from eufy-security-ws.
+   * @param {Record<string, unknown>} commandPayload - Command fields to send alongside the generated messageId.
+   * @returns {Promise<RpcResponse>} Response object from eufy-security-ws.
    */
   call(commandPayload) {
     return new Promise((resolve) => {
@@ -729,7 +884,7 @@ class EufyWsSession {
    * and schedules a reconnect attempt.
    *
    * @param {string} commandName - Handshake RPC command name ('set_api_schema' or 'start_listening').
-   * @param {Record<string, *>|null|undefined} rpcRes - Failed RPC response object.
+   * @param {Record<string, unknown>|null|undefined} rpcRes - Failed RPC response object.
    */
   failHandshakeAndScheduleReconnect(commandName, rpcRes) {
     this.wsReady = false;
@@ -747,7 +902,7 @@ class EufyWsSession {
    * Handles the initial 'version' message from eufy-security-ws by negotiating schema version
    * and starting event listening.
    *
-   * @param {Record<string, *>} m - Parsed 'version' message from eufy-security-ws.
+   * @param {Record<string, unknown>} m - Parsed 'version' message from eufy-security-ws.
    */
   async handleVersionMessage(m) {
     this.clearHandshakeTimer();
@@ -771,12 +926,13 @@ class EufyWsSession {
     this.wsReconnectAttempts = 0;
     this.wsErrorLogGate.reset();
     this.wsHealth.markHealthy(this.cams, targetSchema);
-    const stateSnapshot = (st.result && st.result.state) || {};
+    const rawResult = isPlainWsObject(st.result) ? st.result : null;
+    const stateSnapshot = rawResult && isPlainWsObject(rawResult.state) ? rawResult.state : {};
     await this.onEnsureInitialConnectedFn(stateSnapshot);
     await this.onFetchAllTelemetryFn();
-    const devices = stateSnapshot.devices || [];
+    const devices = Array.isArray(stateSnapshot.devices) ? stateSnapshot.devices : [];
     for (const dev of devices) {
-      if (dev && typeof dev === 'object' && dev.serialNumber) {
+      if (isPlainWsObject(dev) && typeof dev.serialNumber === 'string' && dev.serialNumber) {
         const cam = this.findCameraBySerial(dev.serialNumber);
         if (cam && cam.usesEufyWs() && !cam.hasBatteryReading() && !cam.isDeviceOffline()) {
           this.onApplyDevicePropertiesFn(cam, dev, true);
@@ -893,41 +1049,36 @@ class EufyWsSession {
 
     socket.on('message', async (rawFrame) => {
       this.noteSocketInbound(socket);
-      let parsedMsg;
-      try {
-        parsedMsg = JSON.parse(String(rawFrame));
-      } catch (err) {
-        log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + formatErrorMessage(err) + ')');
-        return;
-      }
-
-      switch (parsedMsg.type) {
-        case 'version':
+      const inbound = parseInboundWsMessage(rawFrame);
+      switch (inbound.kind) {
+        case INBOUND_WS_MESSAGE_KINDS.VERSION:
           try {
-            await this.handleVersionMessage(parsedMsg);
+            await this.handleVersionMessage(inbound.message);
           } catch (err) {
             log.error('bridge', 'unhandled error in version handshake: ' + formatErrorMessage(err, true));
           }
           break;
-        case 'result':
-          if (parsedMsg.messageId) {
-            const resolvePending = this.pendingRpcMap.get(parsedMsg.messageId);
-            if (resolvePending) {
-              this.pendingRpcMap.delete(parsedMsg.messageId);
-              resolvePending(parsedMsg);
-            }
+        case INBOUND_WS_MESSAGE_KINDS.RESULT: {
+          const resolvePending = this.pendingRpcMap.get(inbound.messageId);
+          if (resolvePending) {
+            this.pendingRpcMap.delete(inbound.messageId);
+            resolvePending(inbound.response);
           }
           break;
-        case 'event':
+        }
+        case INBOUND_WS_MESSAGE_KINDS.EVENT:
           if (this.onEventCallback) {
             try {
-              this.onEventCallback(parsedMsg.event || {});
+              this.onEventCallback(inbound.event);
             } catch (err) {
               log.error('bridge', 'unhandled error in onEvent: ' + formatErrorMessage(err, true));
             }
           }
           break;
-        default:
+        case INBOUND_WS_MESSAGE_KINDS.INVALID:
+          if (inbound.malformedJson) {
+            log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + inbound.error + ')');
+          }
           break;
       }
     });
@@ -956,11 +1107,23 @@ class EufyWsSession {
 
 const eufySession = new EufyWsSession();
 const resetEufyWsSession = () => eufySession.reset();
+/** @param {EufySubsystemHandlers} [handlers] */
 const registerEufySubsystems = (handlers) => eufySession.registerSubsystems(handlers);
+/** @param {EufyClientHooks} [hooks] */
 const configureEufyClientHooks = (hooks) => eufySession.configureHooks(hooks);
 const isWsReady = () => eufySession.isReady();
 const isInitialTelemetryLoaded = () => eufySession.isInitialTelemetryLoaded();
+/**
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @param {number} settleMs - Post-connect settle window in milliseconds.
+ * @returns {boolean}
+ */
 const isWsSettledForEvents = (now, settleMs) => eufySession.isSettledForEvents(now, settleMs);
+/**
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @param {number} readyDelayMs - Required post-connect delay in milliseconds.
+ * @returns {boolean}
+ */
 const canRunStartupProbeNow = (now, readyDelayMs) => eufySession.canRunStartupProbeNow(now, readyDelayMs);
 const getCams = () => eufySession.getCams();
 const isShuttingDown = () => eufySession.isShuttingDown();
@@ -968,13 +1131,17 @@ const getOfflineStopCallback = () => eufySession.getOfflineStopCallback();
 const getOnlineResumeCallback = () => eufySession.getOnlineResumeCallback();
 const getOpenWsSocket = () => eufySession.getOpenSocket();
 const markInitialTelemetryLoaded = () => eufySession.markInitialTelemetryLoaded();
+/** @param {string} reason - Recovery diagnostic reason. @returns {Promise<void>} */
 const invokeRecoverDriverAndStations = (reason) => eufySession.invokeRecoverDriverAndStations(reason);
+/** @param {Record<string, unknown>} commandPayload - RPC command payload. @returns {Promise<RpcResponse>} */
 const call = (commandPayload) => eufySession.call(commandPayload);
+/** @param {{wsConnected?: boolean, rtspDirectOnly?: boolean}} [opts] */
 const ensureCameraEncodersStarted = (opts) => eufySession.ensureCameraEncodersStarted(opts);
 const connectWs = () => eufySession.connect();
 const stopWsClient = () => eufySession.stop();
 
 module.exports = {
+  INBOUND_WS_MESSAGE_KINDS,
   PROPERTY_SYNC_KINDS,
   EufyWsSession,
   eufySession,
@@ -992,6 +1159,7 @@ module.exports = {
   getOpenWsSocket,
   markInitialTelemetryLoaded,
   invokeRecoverDriverAndStations,
+  parseInboundWsMessage,
   formatRpcError,
   computeWsReconnectDelayMs,
   call,

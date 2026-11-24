@@ -24,6 +24,16 @@ const STATION_DISCONNECT_RETRY_MS = 10000;
 const ZOMBIE_STATION_TIMEOUT_THRESHOLD = 1;
 
 /**
+ * Returns true when value is a non-null, non-array plain object.
+ *
+ * @param {unknown} value - Candidate record value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainStationRecord(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
  * Returns true while recoverUnresponsiveStation is actively recycling stationSn via
  * station.disconnect -> station.connect.
  *
@@ -260,7 +270,7 @@ async function ensureRtspUrlAfterWakeStart(cam, attempt) {
   const serial = cam.getSerial();
   if (!cam.getRtspUrl() && attempt.isCurrent()) {
     const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
-    if (propsRes.success && propsRes.result && propsRes.result.properties) {
+    if (propsRes.success && propsRes.result && isPlainStationRecord(propsRes.result.properties)) {
       applyDeviceProperties(cam, propsRes.result.properties, false);
     }
   }
@@ -273,7 +283,7 @@ async function ensureRtspUrlAfterWakeStart(cam, attempt) {
     await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: true});
     await call({command: 'device.start_rtsp_livestream', serialNumber: serial});
     const retryProps = await call({command: 'device.get_properties', serialNumber: serial});
-    if (retryProps.success && retryProps.result && retryProps.result.properties) {
+    if (retryProps.success && retryProps.result && isPlainStationRecord(retryProps.result.properties)) {
       applyDeviceProperties(cam, retryProps.result.properties, false);
     }
   }
@@ -289,7 +299,7 @@ async function ensureRtspUrlAfterWakeStart(cam, attempt) {
 async function refreshMissingRtspUrlOnStart(cam, attempt) {
   const serial = cam.getSerial();
   const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
-  if (propsRes.success && propsRes.result && propsRes.result.properties) {
+  if (propsRes.success && propsRes.result && isPlainStationRecord(propsRes.result.properties)) {
     applyDeviceProperties(cam, propsRes.result.properties, false);
   }
   if (cam.getRtspUrl() || !attempt.isCurrent()) {
@@ -308,7 +318,7 @@ async function refreshMissingRtspUrlOnStart(cam, attempt) {
     return;
   }
   const retryProps = await call({command: 'device.get_properties', serialNumber: serial});
-  if (retryProps.success && retryProps.result && retryProps.result.properties) {
+  if (retryProps.success && retryProps.result && isPlainStationRecord(retryProps.result.properties)) {
     applyDeviceProperties(cam, retryProps.result.properties, false);
   }
 }
@@ -369,13 +379,14 @@ async function recoverDriverAndStations(reason) {
 /**
  * Verifies driver and station connectivity from the start_listening snapshot on initial WebSocket handshake.
  *
- * @param {Record<string, *>} stateObj - State dictionary from start_listening.result.state.
+ * @param {Record<string, unknown>} stateObj - State dictionary from start_listening.result.state.
  */
 async function ensureInitialDriverAndStationsConnected(stateObj) {
   if (!isWsReady()) {
     return;
   }
-  if (stateObj && stateObj.driver && stateObj.driver.connected === false) {
+  const driverState = stateObj && isPlainStationRecord(stateObj.driver) ? stateObj.driver : null;
+  if (driverState && driverState.connected === false) {
     log.warn('bridge', 'eufy-security-ws driver is disconnected on startup, sending driver.connect');
     await call({command: 'driver.connect'});
   } else {
@@ -390,12 +401,13 @@ async function ensureInitialDriverAndStationsConnected(stateObj) {
   const handledStations = new Set();
   const rawStations = (stateObj && Array.isArray(stateObj.stations) && stateObj.stations) || [];
   for (const entry of rawStations) {
-    const sn = typeof entry === 'string' ? entry : entry && entry.serialNumber;
+    const entryObj = isPlainStationRecord(entry) ? entry : null;
+    const sn = typeof entry === 'string' ? entry : entryObj ? entryObj.serialNumber : undefined;
     if (!sn || typeof sn !== 'string') {
       continue;
     }
     stations.registerKnown(sn);
-    if (typeof entry === 'object' && entry !== null && entry.connected === false) {
+    if (entryObj && entryObj.connected === false) {
       handledStations.add(sn);
       updateStationHealth(sn, false);
       log.warn('bridge', 'HomeBase station (' + sn + ') is disconnected on startup, sending station.connect');

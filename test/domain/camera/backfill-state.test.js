@@ -21,7 +21,7 @@ const {
 /**
  * Builds a BackfillState instance with default test parameters.
  *
- * @param {Record<string, *>} [overrides] - Optional constructor overrides.
+ * @param {Partial<ConstructorParameters<typeof BackfillState>[0]>} [overrides] - Optional constructor overrides.
  * @returns {BackfillState}
  */
 function makeBackfill(overrides = {}) {
@@ -65,6 +65,7 @@ describe('BackfillState job queuing, upgrades, and settled split-job preservatio
       isLiveWithVideo: false,
       runtimeExtended: false,
     });
+    assert.ok(bf.pending);
     assert.equal(bf.pending.personName, 'Alice');
     assert.equal(bf.getPriority(), 400);
     assert.equal(bf.queued, null);
@@ -83,9 +84,11 @@ describe('BackfillState job queuing, upgrades, and settled split-job preservatio
       isLiveWithVideo: false,
       runtimeExtended: false,
     });
+    assert.ok(bf.pending);
     assert.equal(bf.pending.recordingActive, false, 'settled pending job stays settled');
-    assert.ok(bf.queued, 'follow-on trigger queues a second BackfillJob');
-    assert.equal(bf.queued.event, 'vehicle detected');
+    const queuedJob = bf.getQueuedJob();
+    assert.ok(queuedJob, 'follow-on trigger queues a second BackfillJob');
+    assert.equal(queuedJob.event, 'vehicle detected');
   });
 
   it('upgrades existing jobs on /api/wake without clobbering specific Eufy event labels', () => {
@@ -103,6 +106,7 @@ describe('BackfillState job queuing, upgrades, and settled split-job preservatio
     });
     const upgraded = bf.queueOrUpgradeApiWake(2000, 'gate sensor', {evPriority: 250});
     assert.equal(upgraded, true);
+    assert.ok(bf.pending);
     assert.equal(bf.pending.event, 'person detected');
     assert.equal(bf.pending.personName, 'Bob');
     assert.equal(bf.pending.reason, 'gate sensor');
@@ -128,15 +132,18 @@ describe('BackfillState clip matching, download retries, and bounded history', (
 
     assert.equal(bf.tryMatchCandidate({devSn: 'SN1', storagePath: '/b.zxvideo', cipherId: 2, clipMs: 12000}), true);
     assert.equal(bf.tryMatchCandidate({devSn: 'SN1', storagePath: '/a.zxvideo', cipherId: 1, clipMs: 9000}), true);
+    assert.ok(bf.clip);
     assert.equal(bf.clip.storagePath, '/a.zxvideo');
     assert.equal(bf.clipQueue.length, 2);
 
     const activeClip1 = bf.prepareDownload(bf.clip, 20000);
     assert.equal(activeClip1.downloadAttempts, 1);
     assert.equal(bf.downloadedPaths.has('/a.zxvideo'), true);
+    assert.ok(bf.clip);
     assert.equal(bf.clip.storagePath, '/b.zxvideo');
 
     bf.finalizeDownloadEnd(22000, false, false);
+    assert.ok(bf.clip);
     assert.equal(bf.clip.storagePath, '/a.zxvideo', 'failed attempt 1 re-queues at front of clipQueue');
     assert.equal(bf.downloadedPaths.has('/a.zxvideo'), false);
     assert.equal(bf.isReadyForDownload(23000, false, 4000), false, '4s retry cooldown blocks immediate retry');
@@ -145,6 +152,7 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     bf.prepareDownload(bf.clip, 27000);
     bf.finalizeDownloadEnd(28000, true, false);
     assert.equal(bf.continuation, true, 'remaining clip keeps continuation true');
+    assert.ok(bf.clip);
     assert.equal(bf.clip.storagePath, '/b.zxvideo');
   });
 
@@ -161,11 +169,14 @@ describe('BackfillState clip matching, download retries, and bounded history', (
       isLiveWithVideo: false,
       runtimeExtended: false,
     });
+    assert.ok(bf.pending);
     bf.pending.lastActivityAt = 35000;
     assert.equal(bf.tryMatchCandidate({devSn: 'SN1', storagePath: '/c.zxvideo', cipherId: 3, clipMs: 12000}), true);
+    assert.ok(bf.clip);
     bf.prepareDownload(bf.clip, 20000);
     bf.finalizeDownloadEnd(25000, true, false);
     assert.equal(bf.shouldClearStationQueryCooldown('download'), true);
+    assert.ok(bf.pending);
     assert.equal(bf.pending.followUpQueried, true);
   });
 
@@ -203,6 +214,7 @@ describe('BackfillState clip matching, download retries, and bounded history', (
       isLiveWithVideo: false,
       runtimeExtended: false,
     });
+    assert.ok(bf.pending);
     bf.pending.clearedAt = 1000;
     bf.queueEvent(10000, {
       eventName: 'person',
@@ -216,6 +228,7 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     });
     const out = bf.beginDatabaseQuery(12000, false, 0);
     assert.equal(out.allowed, false);
+    assert.ok(bf.pending);
     assert.equal(bf.pending.reason, 'second');
     assert.equal(bf.queued, null);
   });
@@ -240,6 +253,7 @@ describe('BackfillState clip matching, download retries, and bounded history', (
       cipherId: 1,
       clipMs: 1000,
     });
+    assert.ok(bf.clip);
     bf.prepareDownload(bf.clip, 2000);
     bf.bufferFrame(true, Buffer.alloc(4), 10);
     bf.markTransferFinished(3000, 0);

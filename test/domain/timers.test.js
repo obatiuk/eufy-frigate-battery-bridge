@@ -73,7 +73,7 @@ describe('ManagedTimer (src/domain/timers.js)', () => {
       });
 
       mock.timers.tick(249);
-      assert.deepEqual(events, []);
+      assert.equal(events.length, 0);
       mock.timers.tick(1);
       assert.deepEqual(events, ['active:false']);
       assert.equal(timer.isActive(), true, 're-entrant after() inside callback must remain armed');
@@ -84,7 +84,9 @@ describe('ManagedTimer (src/domain/timers.js)', () => {
       assert.equal(timer.getHandle(), null);
 
       // clear() cancels an armed timer and is a safe no-op when already idle.
-      timer.after(50, () => events.push('cancelled'));
+      timer.after(50, () => {
+        events.push('cancelled');
+      });
       assert.equal(timer.isActive(), true);
       timer.clear();
       assert.equal(timer.isActive(), false);
@@ -124,17 +126,19 @@ describe('ManagedTimer (src/domain/timers.js)', () => {
 
     // adopt() unrefs when available, tolerates plain handles without .unref(), and clears on null.
     let unrefCalls = 0;
-    const rawHandle = /** @type {*} */ ({
-      unref() {
-        unrefCalls += 1;
-      },
-    });
+    const rawHandle = /** @type {ReturnType<typeof setTimeout>} */ (
+      /** @type {unknown} */ ({
+        unref() {
+          unrefCalls += 1;
+        },
+      })
+    );
     timer.adopt(rawHandle);
     assert.equal(unrefCalls, 1);
     assert.equal(timer.isActive(), true);
     assert.equal(timer.getHandle(), rawHandle);
 
-    const bareHandle = /** @type {*} */ ({id: 7});
+    const bareHandle = /** @type {ReturnType<typeof setTimeout>} */ (/** @type {unknown} */ ({id: 7}));
     timer.adopt(bareHandle);
     assert.equal(timer.isActive(), true);
     assert.equal(timer.getHandle(), bareHandle);
@@ -154,11 +158,13 @@ describe('ManagedTimer (src/domain/timers.js)', () => {
     const cleared = [];
 
     global.setTimeout = /** @type {typeof setTimeout} */ (
-      (fn, ms) => {
-        const entry = {id: scheduled.length + 1, ms: Number(ms) || 0, fn: /** @type {() => void} */ (fn)};
-        scheduled.push(entry);
-        return /** @type {*} */ (entry.id);
-      }
+      /** @type {unknown} */ (
+        (/** @type {() => void} */ fn, /** @type {number} */ ms) => {
+          const entry = {id: scheduled.length + 1, ms: Number(ms) || 0, fn};
+          scheduled.push(entry);
+          return entry.id;
+        }
+      )
     );
     global.clearTimeout = /** @type {typeof clearTimeout} */ (
       (id) => {
@@ -224,6 +230,7 @@ describe('computeBackoffMs (src/domain/timers.js)', () => {
 
   it('computes initial additive jitter and centered proportional jitter clamped to [baseMs, maxMs]', () => {
     // Verify: jittered backoff preserves exact computeWsReconnectDelayMs bounds across attempts 0..8 and edge inputs.
+    /** @param {number} attempt @param {number} randVal */
     const wsPolicy = (attempt, randVal) =>
       computeBackoffMs({
         baseMs: 10000,

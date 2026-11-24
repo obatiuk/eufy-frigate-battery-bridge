@@ -243,26 +243,27 @@ describe('CardLayoutBuilder', () => {
             assert.equal(Object.isFrozen(layout.surfaces), true);
             assert.equal(Object.isFrozen(layout.slots), true);
             assert.ok(layout.box);
-            assert.equal(Object.isFrozen(layout.box), true);
+            const box = layout.box;
+            assert.equal(Object.isFrozen(box), true);
 
             if (pos === 'center') {
               assert.equal(layout.maskBounds, null);
             } else {
-              assert.deepEqual(layout.maskBounds, layout.box);
+              assert.deepEqual(layout.maskBounds, box);
             }
 
             for (const surface of layout.surfaces) {
               assert.equal(Object.isFrozen(surface), true);
-              assert.ok(surface.boxX >= layout.box.boxX);
-              assert.ok(surface.boxY >= layout.box.boxY);
-              assert.ok(surface.boxX + surface.boxW <= layout.box.boxX + layout.box.boxW);
-              assert.ok(surface.boxY + surface.boxH <= layout.box.boxY + layout.box.boxH);
+              assert.ok(surface.boxX >= box.boxX);
+              assert.ok(surface.boxY >= box.boxY);
+              assert.ok(surface.boxX + surface.boxW <= box.boxX + box.boxW);
+              assert.ok(surface.boxY + surface.boxH <= box.boxY + box.boxH);
             }
 
             layout.slots.forEach((slot, idx) => {
               assert.equal(Object.isFrozen(slot), true);
-              assert.ok(slot.x >= layout.box.boxX);
-              assert.ok(slot.x + slot.width <= layout.box.boxX + layout.box.boxW);
+              assert.ok(slot.x >= box.boxX);
+              assert.ok(slot.x + slot.width <= box.boxX + box.boxW);
               if (theme === 'pebbles') {
                 const pebble = layout.surfaces[idx];
                 assert.ok(slot.x >= pebble.boxX);

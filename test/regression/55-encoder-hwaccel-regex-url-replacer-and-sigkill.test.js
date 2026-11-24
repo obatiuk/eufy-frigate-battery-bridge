@@ -31,7 +31,7 @@ const {configureEncoderHooks, buildEncoderArgs, startEncoder} = require('../../s
  *   stderr: EventEmitter,
  *   stdio: Array<EventEmitter|null>,
  *   signals: string[],
- *   kill: (sig: string) => void
+ *   kill: (sig?: NodeJS.Signals|number) => boolean
  * }}
  */
 function createFakeEncoderProcess() {
@@ -44,7 +44,9 @@ function createFakeEncoderProcess() {
   const audioPipe = new EventEmitter();
   return Object.assign(new EventEmitter(), {
     pid: 5500,
+    /** @type {number|null} */
     exitCode: null,
+    /** @type {string|null} */
     signalCode: null,
     stdin,
     stderr,
@@ -52,10 +54,12 @@ function createFakeEncoderProcess() {
     /** @type {string[]} */
     signals: [],
     /**
-     * @param {string} sig - Signal name.
+     * @param {NodeJS.Signals|number} [sig] - Signal name or number.
+     * @returns {boolean}
      */
     kill(sig) {
-      this.signals.push(sig);
+      this.signals.push(String(sig));
+      return true;
     },
   });
 }
@@ -76,15 +80,19 @@ describe('Regression 55: Tighten Encoder hwaccel Fallback Regex, Safe {name} Rep
 
       /** @type {Array<{args: string[], proc: ReturnType<typeof createFakeEncoderProcess>}>} */
       const spawned = [];
+      /**
+       * @param {string} _cmd - Executable name.
+       * @param {readonly string[]} args - Spawned CLI arguments.
+       * @returns {import('node:child_process').ChildProcess}
+       */
+      const fakeEncoderSpawn = (_cmd, args) => {
+        const proc = createFakeEncoderProcess();
+        spawned.push({args: [...args], proc});
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      };
       configureEncoderHooks({
         isShuttingDown: () => false,
-        spawn: /** @type {*} */ (
-          (_cmd, args) => {
-            const proc = createFakeEncoderProcess();
-            spawned.push({args, proc});
-            return proc;
-          }
-        ),
+        spawn: /** @type {typeof import('node:child_process').spawn} */ (fakeEncoderSpawn),
       });
 
       const cam = new Camera({serial: 'T8161T0000000055', name: 'front_device_driver'});
@@ -138,7 +146,7 @@ describe('Regression 55: Tighten Encoder hwaccel Fallback Regex, Safe {name} Rep
       // Regression: $& / $$ replacement patterns must not expand in rtsp_publish_url and stopEncoderProcess must
       // escalate to SIGKILL if SIGTERM does not terminate ffmpeg.
       t.mock.timers.enable({apis: ['setTimeout']});
-      const specialCam = /** @type {*} */ ({getName: () => 'cam_$&_$$'});
+      const specialCam = /** @type {Camera} */ (/** @type {unknown} */ ({getName: () => 'cam_$&_$$'}));
       const builtArgs = buildEncoderArgs(specialCam, '');
       assert.equal(builtArgs[builtArgs.length - 1].endsWith('/cam_$&_$$'), true);
 

@@ -37,25 +37,30 @@ describe('Regression 16. `"backfill"` Mode `/api/wake` With No Eufy Clip, Viewer
         cams: [bfCam],
         bySerial: new Map([[bfCam.getSerial(), bfCam]]),
         isShuttingDown: () => false,
-        WebSocket: function MockIsoWs() {
-          const handlers = new Map();
-          return {
-            readyState: 1,
-            on(ev, fn) {
-              handlers.set(ev, fn);
-            },
-            send(raw, cb) {
-              const msg = JSON.parse(raw);
-              if (cb) cb();
-              const onMsg = handlers.get('message');
-              if (onMsg) {
-                queueMicrotask(() => {
-                  onMsg(JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}}));
-                });
-              }
-            },
-          };
-        },
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function MockIsoWs() {
+              /** @type {Map<string, (arg?: unknown) => unknown>} */
+              const handlers = new Map();
+              return {
+                readyState: 1,
+                on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
+                  handlers.set(ev, fn);
+                },
+                send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
+                  const msg = JSON.parse(raw);
+                  if (cb) cb();
+                  const onMsg = handlers.get('message');
+                  if (onMsg) {
+                    queueMicrotask(() => {
+                      onMsg(JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}}));
+                    });
+                  }
+                },
+              };
+            }
+          )
+        ),
       });
       connectWs();
       configureEufyClientHooks({isShuttingDown: () => true});

@@ -226,11 +226,11 @@ describe('Camera Mode Presets & Non-Invasive power_mode / streaming_quality Reso
       // explicitSerial='')
       const directOnlyCfg = {
         cameras: [
-          {
+          /** @type {Record<string, unknown>} */ ({
             name: 'baby_crib',
             mode: 'rtsp',
             rtsp_url: 'rtsp://192.168.1.50:554/live0',
-          },
+          }),
         ],
       };
       assert.doesNotThrow(() => validateConfig(directOnlyCfg));
@@ -647,6 +647,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       assert.equal(cam.hasValidIdentity(), true);
       assert.equal(cam.hasPendingViewerWake(), false);
 
+      /** @type {Record<string, unknown>} */
       const unnamedRaw = {serial: '  T8214T2222222222  '};
       assert.equal(CameraConfig.hasValidIdentity(unnamedRaw), true);
       assert.equal(unnamedRaw.name, undefined);
@@ -826,7 +827,9 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
     () => {
       // Verify: logs startup warnings when explicitly specified top-level or per-camera configuration options are
       // ignored.
+      /** @param {() => void} fn @returns {Array<{scope: string, msg: string}>} */
       const captureWarnings = (fn) => {
+        /** @type {Array<{scope: string, msg: string}>} */
         const warnings = [];
         const origWarn = log.warn;
         log.warn = (scope, ...args) => {
@@ -841,7 +844,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       };
 
       // 1. Clean full example config emits zero ignored-option warnings
-      const fullExample = /** @type {Record<string, *>} */ (
+      const fullExample = /** @type {Record<string, unknown>} */ (
         jsYaml.load(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.example.full.yaml'), 'utf8'))
       );
       const fullWarnings = captureWarnings(() => {
@@ -1114,7 +1117,9 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       assert.equal(typeof rule.when, 'function');
     }
 
+    /** @param {() => void} fn @returns {Array<{scope: string, msg: string}>} */
     const collectWarns = (fn) => {
+      /** @type {Array<{scope: string, msg: string}>} */
       const out = [];
       const origWarn = log.warn;
       log.warn = (scope, ...args) => out.push({scope: String(scope), msg: args.join(' ')});

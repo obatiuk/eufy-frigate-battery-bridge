@@ -45,9 +45,10 @@ describe('Station wake pacing, transition locks, and backfill serialization', ()
     // Verify: trackTransition serializes teardown promises and removes itself from active count once settled.
     const reg = new StationRegistry();
     assert.equal(reg.activeTransitionCount(), 0);
-    let release;
+    /** @type {() => void} */
+    let release = () => {};
     const gate = new Promise((resolve) => {
-      release = resolve;
+      release = () => resolve(undefined);
     });
     const st = reg.get('SN_HB1');
     st.trackTransition(gate);
@@ -60,10 +61,12 @@ describe('Station wake pacing, transition locks, and backfill serialization', ()
   it('serializes backfill steps per station, coalesces re-entrant ticks, and tracks query cooldown', async () => {
     // Verify: scheduleBackfill runs steps sequentially with the latest coalesced timestamp (Regression 42).
     const st = new Station('SN_HB1');
+    /** @type {number[]} */
     const seen = [];
-    let releaseFirst;
+    /** @type {() => void} */
+    let releaseFirst = () => {};
     const firstBlock = new Promise((resolve) => {
-      releaseFirst = resolve;
+      releaseFirst = () => resolve(undefined);
     });
 
     const p1 = st.scheduleBackfill(

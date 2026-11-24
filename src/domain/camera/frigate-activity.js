@@ -23,7 +23,7 @@ const NOT_EARLY_SLEEP_DUE = Object.freeze({due: false, clearedByEufy: false});
 /**
  * Returns true when a Frigate event payload carries synthetic bridge or API markers.
  *
- * @param {Record<string, *>|null|undefined} ev - Candidate Frigate event object.
+ * @param {Record<string, unknown>|null|undefined} ev - Candidate Frigate event object.
  * @param {string} lastCreatedId - Latest Frigate event ID created by the bridge.
  * @returns {boolean}
  */
@@ -34,7 +34,9 @@ function hasSyntheticBridgeMarkers(ev, lastCreatedId) {
   if (lastCreatedId && ev.id === lastCreatedId) {
     return true;
   }
-  return ev.sub_label === 'eufy' || ev.source_type === 'api' || ev.data?.type === 'api';
+  const evData =
+    ev.data !== null && typeof ev.data === 'object' ? /** @type {Record<string, unknown>} */ (ev.data) : null;
+  return ev.sub_label === 'eufy' || ev.source_type === 'api' || (evData !== null && evData.type === 'api');
 }
 
 /**
@@ -92,7 +94,7 @@ class FrigateActivityTracker {
   /**
    * Returns true if ev is a real non-synthetic Frigate object detection rather than a bridge-injected event.
    *
-   * @param {Record<string, *>|null|undefined} ev - Frigate event object from /api/events.
+   * @param {Record<string, unknown>|null|undefined} ev - Frigate event object from /api/events.
    * @param {{ lastCreatedId?: string, person?: string }} [filing={}] - Bridge event filing identifiers.
    * @returns {boolean}
    */
@@ -100,7 +102,9 @@ class FrigateActivityTracker {
     if (hasSyntheticBridgeMarkers(ev, filing.lastCreatedId || '')) {
       return false;
     }
-    if (ev && ev.data?.type === 'object') {
+    const evData =
+      ev && ev.data !== null && typeof ev.data === 'object' ? /** @type {Record<string, unknown>} */ (ev.data) : null;
+    if (evData !== null && evData.type === 'object') {
       return true;
     }
     return Boolean(ev && (!filing.person || ev.sub_label !== filing.person));
@@ -109,7 +113,7 @@ class FrigateActivityTracker {
   /**
    * Pure evaluation of a Frigate /api/events list for in-progress or recently-ended real object detections.
    *
-   * @param {Array<Record<string, *>>} events - Frigate events array from /api/events.
+   * @param {ReadonlyArray<Record<string, unknown>>} events - Frigate events array from /api/events.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @param {{
    *   startedAt?: number,

@@ -99,8 +99,9 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
         assert.equal(cams[0].getRtspUrl(), 'rtsp://admin:s3cr3t_value@192.0.2.10:554/live0');
         const apiPayload = buildConfigPayload(cams);
         const serialized = JSON.stringify(apiPayload);
-        assert.equal(apiPayload.cameras[0].rtsp_url, 'rtsp://***@192.0.2.10:554/live0');
-        assert.equal(apiPayload.cameras[1].rtsp_url, 'rtsps://***@192.0.2.11:8555/live0');
+        const apiCams = /** @type {Array<Record<string, unknown>>} */ (apiPayload.cameras);
+        assert.equal(apiCams[0].rtsp_url, 'rtsp://***@192.0.2.10:554/live0');
+        assert.equal(apiCams[1].rtsp_url, 'rtsps://***@192.0.2.11:8555/live0');
         assert.equal(serialized.includes('s3cr3t_value'), false);
         assert.equal(serialized.includes('other_s3cr3t'), false);
       } finally {
@@ -139,14 +140,12 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
               EMPTY_RTSP_PASSWORD: '',
             }),
           (err) => {
-            assert.match(err.message, /config\.yaml:/);
-            assert.match(err.message, /environment variable "MISSING_RTSP_USER" is not set \(cameras\[0\]\.rtsp_url\)/);
-            assert.match(
-              err.message,
-              /environment variable "EMPTY_RTSP_PASSWORD" is not set \(cameras\[0\]\.rtsp_url\)/
-            );
-            assert.match(err.message, /environment variable "toString" is not set \(cameras\[0\]\.rtsp_url\)/);
-            assert.equal(err.message.includes('DO_NOT_LEAK_ME_999'), false);
+            const msg = err instanceof Error ? err.message : String(err);
+            assert.match(msg, /config\.yaml:/);
+            assert.match(msg, /environment variable "MISSING_RTSP_USER" is not set \(cameras\[0\]\.rtsp_url\)/);
+            assert.match(msg, /environment variable "EMPTY_RTSP_PASSWORD" is not set \(cameras\[0\]\.rtsp_url\)/);
+            assert.match(msg, /environment variable "toString" is not set \(cameras\[0\]\.rtsp_url\)/);
+            assert.equal(msg.includes('DO_NOT_LEAK_ME_999'), false);
             return true;
           }
         );
@@ -170,6 +169,7 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith('#'));
 
+    /** @param {string} relPosix @returns {boolean} */
     const isDockerIgnored = (relPosix) =>
       ignorePatterns.some((pat) => {
         if (pat.endsWith('/')) {
@@ -181,6 +181,7 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
         return relPosix === pat;
       });
 
+    /** @param {string} srcAbs @param {string} dstAbs @param {string} relPosix */
     const copyFiltered = (srcAbs, dstAbs, relPosix) => {
       if (isDockerIgnored(relPosix)) {
         return;

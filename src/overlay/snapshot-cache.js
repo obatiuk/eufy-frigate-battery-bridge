@@ -134,6 +134,11 @@ function runSnapshotFfmpeg(args, input, maxStdoutBytes) {
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let settled = false;
+    /**
+     * @param {number|null} status
+     * @param {string|null} signal
+     * @param {Error|undefined} error
+     */
     const settle = (status, signal, error) => {
       if (settled) {
         return;
@@ -472,7 +477,8 @@ async function migrateLegacyCacheFile(cam, cacheDir = CACHE_DIR) {
     if (existingLegacy.length === 0) {
       return;
     }
-    const hasCanonicalSnapshot = (entry) => extractCameraSnapshotTimestampMs(entry, matchCtx.canonicalPrefix) > 0;
+    const hasCanonicalSnapshot = (/** @type {string} */ entry) =>
+      extractCameraSnapshotTimestampMs(entry, matchCtx.canonicalPrefix) > 0;
     if ([...entrySet].some(hasCanonicalSnapshot)) {
       await Promise.all(
         existingLegacy.map((name) => fs.promises.rm(path.join(cacheDir, name), {force: true}).catch(ignoreError))
@@ -510,7 +516,7 @@ async function removeSupersededSnapshots(cam, cacheDir, keepFileName) {
     return;
   }
   const checkCtx = {keepFileName, matchCtx: buildCameraCacheMatchContext(cam)};
-  const isSuperseded = (entry) => isSupersededSnapshotEntry(entry, checkCtx);
+  const isSuperseded = (/** @type {string} */ entry) => isSupersededSnapshotEntry(entry, checkCtx);
   const staleFiles = entries.filter(isSuperseded);
   await Promise.all(
     staleFiles.map((entry) => fs.promises.rm(path.join(cacheDir, entry), {force: true}).catch(ignoreError))
@@ -551,7 +557,13 @@ async function listCameraSnapshotCandidates(cam, cacheDir) {
  * Formats the user-friendly startup INFO message describing a restored snapshot file, its local capture timestamp,
  * and its relative age, or returns an empty string when no cached snapshot was loaded.
  *
- * @param {{ fileName?: string, takenAtMs?: number }|null|undefined} snapshot - Loaded snapshot descriptor.
+ * @param {{
+ *   frame?: Uint8Array|null,
+ *   lastSeen?: string,
+ *   fileName?: string,
+ *   filePath?: string,
+ *   takenAtMs?: number
+ * }|null|undefined} snapshot - Loaded snapshot descriptor.
  * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
  * @returns {string}
  */
@@ -621,9 +633,13 @@ async function saveCachedFrame(cam) {
     log.debug(cam, 'skipping cached snapshot save, previous save still running');
     return;
   }
+  const lastFrame = cam.getLastFrameBuffer();
+  if (!lastFrame) {
+    return;
+  }
   const targetFile = getCacheFilePath(cam);
   const tempFile = targetFile + SNAPSHOT_TEMP_SUFFIX;
-  const frameCopy = Buffer.from(cam.getLastFrameBuffer());
+  const frameCopy = Buffer.from(lastFrame);
   const saveTask = (async () => {
     try {
       const r = await runSnapshotFfmpeg(buildEncodeJpegArgs(tempFile), frameCopy, ENCODE_MAX_STDOUT_BYTES);

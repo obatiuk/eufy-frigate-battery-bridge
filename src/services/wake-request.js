@@ -42,7 +42,7 @@ const ALL_OFFLINE_ERROR = 'Target camera(s) offline; telemetry refresh requested
 /**
  * Normalizes a camera identifier or title into a lowercase alphanumeric slug for flexible matching.
  *
- * @param {string} str - Raw camera name, serial, or title.
+ * @param {unknown} str - Raw camera name, serial, or title.
  * @returns {string}
  */
 function normalizeLookupKey(str) {
@@ -130,6 +130,19 @@ function hasOversizedContentLengthHeader(req) {
 }
 
 /**
+ * @typedef {{
+ *   ok: true,
+ *   body: Record<string, unknown>,
+ * } | {
+ *   ok: false,
+ *   statusCode: number,
+ *   errorCode: string,
+ *   error: string,
+ *   closeConnection?: boolean,
+ * }} JsonBodyReadOutcome
+ */
+
+/**
  * Builds the standard 413 PAYLOAD_TOO_LARGE outcome for readJsonBody.
  *
  * @returns {{ ok: false, statusCode: number, errorCode: string, error: string, closeConnection: true }}
@@ -148,18 +161,13 @@ function buildPayloadTooLargeOutcome() {
  * Parses a buffered UTF-8 body string into a non-array JSON object (treating empty text as {}).
  *
  * @param {string} raw - Trimmed UTF-8 request body string.
- * @returns {{
- *   ok: boolean,
- *   body?: Record<string, *>,
- *   statusCode?: number,
- *   errorCode?: string,
- *   error?: string,
- * }}
+ * @returns {JsonBodyReadOutcome}
  */
 function parseRawJsonObject(raw) {
   if (!raw) {
     return {ok: true, body: {}};
   }
+  /** @type {unknown} */
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -179,21 +187,14 @@ function parseRawJsonObject(raw) {
       error: 'JSON request body must be an object',
     };
   }
-  return {ok: true, body: parsed};
+  return {ok: true, body: /** @type {Record<string, unknown>} */ (parsed)};
 }
 
 /**
  * Reads and strictly validates an optional JSON object request body (up to 16 KB within 5s).
  *
  * @param {import('node:http').IncomingMessage} req - Incoming HTTP request.
- * @returns {Promise<{
- *   ok: boolean,
- *   body?: Record<string, *>,
- *   statusCode?: number,
- *   errorCode?: string,
- *   error?: string,
- *   closeConnection?: boolean,
- * }>}
+ * @returns {Promise<JsonBodyReadOutcome>}
  */
 function readJsonBody(req) {
   if (hasOversizedContentLengthHeader(req)) {
@@ -210,6 +211,7 @@ function readJsonBody(req) {
     let settled = false;
     const bodyTimer = new ManagedTimer();
 
+    /** @param {boolean} abortedEarly */
     const detachStreamListeners = (abortedEarly) => {
       bodyTimer.clear();
       if (typeof req.off === 'function') {
@@ -233,6 +235,10 @@ function readJsonBody(req) {
       }
     };
 
+    /**
+     * @param {JsonBodyReadOutcome} outcome - Resolved body parse outcome.
+     * @param {boolean} [abortedEarly=false] - Whether reading aborted before EOF.
+     */
     const finish = (outcome, abortedEarly = false) => {
       if (settled) {
         return;
@@ -242,6 +248,7 @@ function readJsonBody(req) {
       resolve(outcome);
     };
 
+    /** @param {Buffer|string} chunk */
     const onData = (chunk) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       totalBytes += buf.length;
@@ -288,12 +295,14 @@ function readJsonBody(req) {
 /**
  * Validates and extracts wake request parameters from parsed JSON body and URL query string.
  *
- * @param {Record<string, *>} body - Parsed JSON body object.
+ * @param {Record<string, unknown>} body - Parsed JSON body object.
  * @param {URL} urlObj - Parsed request URL.
  * @returns {{
- *   ok: boolean,
- *   params?: { rawDuration: *, reason: string, createEvent: boolean },
- *   error?: string,
+ *   ok: true,
+ *   params: { rawDuration: unknown, reason: string, createEvent: boolean },
+ * } | {
+ *   ok: false,
+ *   error: string,
  * }}
  */
 function parseWakeParams(body, urlObj) {
@@ -349,7 +358,7 @@ function canServeWakeRequest(targets, wsConnected = isWsReady()) {
 /**
  * Returns true if a single per-camera /api/wake result represents an accepted wake/backfill action.
  *
- * @param {Record<string, *>} result - Single camera result object.
+ * @param {Record<string, unknown>} result - Single camera result object.
  * @returns {boolean}
  */
 function isWakeSuccessResult(result) {
@@ -366,8 +375,16 @@ function isWakeSuccessResult(result) {
  * as unsupported and skipping Eufy cameras when WS is down.
  *
  * @param {Camera[]} targets - Resolved target Camera instances.
- * @param {{ rawDuration: *, reason: string, createEvent: boolean, wakeCameraExternal: Function }} opts - Wake options.
- * @returns {Array<Record<string, *>>}
+ * @param {{
+ *   rawDuration: unknown,
+ *   reason: string,
+ *   createEvent: boolean,
+ *   wakeCameraExternal: (
+ *     cam: Camera,
+ *     req: ReturnType<WakeRequest['build']>
+ *   ) => Record<string, unknown>,
+ * }} opts - Wake options.
+ * @returns {Array<Record<string, unknown>>}
  */
 function dispatchWakeTargets(targets, {rawDuration, reason, createEvent, wakeCameraExternal}) {
   const wsConnected = isWsReady();
@@ -396,7 +413,7 @@ function dispatchWakeTargets(targets, {rawDuration, reason, createEvent, wakeCam
  *
  * @param {import('node:http').IncomingMessage} req - Incoming HTTP request.
  * @param {import('node:http').ServerResponse} res - Outgoing HTTP response.
- * @param {Awaited<ReturnType<typeof readJsonBody>>} bodyResult - Failed body read outcome.
+ * @param {Extract<JsonBodyReadOutcome, {ok: false}>} bodyResult - Failed body read outcome.
  */
 function respondWakeBodyError(req, res, bodyResult) {
   const statusCode = bodyResult.statusCode || HTTP_STATUS_BAD_REQUEST;
@@ -425,7 +442,15 @@ function respondWakeBodyError(req, res, bodyResult) {
  *
  * @param {import('node:http').IncomingMessage} req - Incoming HTTP request.
  * @param {import('node:http').ServerResponse} res - Outgoing HTTP response.
- * @param {{ urlObj: URL, cams: Camera[], wakeCameraExternal: Function, isShuttingDown?: Function }} ctx - Context.
+ * @param {{
+ *   urlObj: URL,
+ *   cams: Camera[],
+ *   wakeCameraExternal: (
+ *     cam: Camera,
+ *     req: ReturnType<WakeRequest['build']>
+ *   ) => Record<string, unknown>,
+ *   isShuttingDown?: () => boolean,
+ * }} ctx - Context.
  * @returns {Promise<void>}
  */
 async function handleWakeHttpRequest(req, res, {urlObj, cams, wakeCameraExternal, isShuttingDown}) {
@@ -449,13 +474,14 @@ async function handleWakeHttpRequest(req, res, {urlObj, cams, wakeCameraExternal
     return;
   }
 
+  /** @type {JsonBodyReadOutcome} */
   const bodyResult = req.method === 'POST' ? await readJsonBody(req) : {ok: true, body: {}};
   if (!bodyResult.ok) {
     respondWakeBodyError(req, res, bodyResult);
     return;
   }
 
-  const paramResult = parseWakeParams(bodyResult.body || {}, urlObj);
+  const paramResult = parseWakeParams(bodyResult.body, urlObj);
   if (!paramResult.ok) {
     sendJson(res, HTTP_STATUS_BAD_REQUEST, {
       ok: false,

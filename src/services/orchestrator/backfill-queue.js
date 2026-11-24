@@ -34,7 +34,7 @@ const EXPECTED_STATION_CONNECT_ERROR_REGEX = /already_connected|ws_closed/i;
  * Handles station database query results ("database query local" / "database query latest")
  * to locate and download missed event clips from the HomeBase internal storage.
  *
- * @param {Record<string, *>} e - Station event payload from eufy-security-ws.
+ * @param {import('../eufy/ws-transport').EufyWsEventPayload} e - Station event payload from eufy-security-ws.
  */
 function handleDatabaseQueryResult(e) {
   const {eventLog, candidates} = parseDatabaseQueryEvent(e);

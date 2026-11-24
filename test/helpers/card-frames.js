@@ -38,7 +38,7 @@ const ALL_TELEMETRY = Object.freeze({
 /**
  * Telemetry scenarios: the property bag is applied to the camera (null keeps the camera without any telemetry).
  *
- * @typedef {Readonly<{ telemetry: Record<string, boolean>|null, props: Record<string, *>|null }>} CardVariant
+ * @typedef {Readonly<{ telemetry: Record<string, boolean>|null, props: Record<string, unknown>|null }>} CardVariant
  * @type {Readonly<Record<string, CardVariant>>}
  */
 const CARD_VARIANTS = Object.freeze({
@@ -86,6 +86,7 @@ function buildBackdropFrame() {
 function digestCardFrames(theme, position, variantName) {
   const variant = CARD_VARIANTS[variantName];
   const backdrop = buildBackdropFrame();
+  /** @type {Record<string, unknown>} */
   const rawCfg = {serial: 'T8161T0000000000', card_theme: theme, card_position: position};
   if (variant.telemetry) {
     rawCfg.telemetry = variant.telemetry;
@@ -105,7 +106,7 @@ function digestCardFrames(theme, position, variantName) {
     const digest = crypto.createHash('sha1');
     digest.update(cam.getAsleepCardBuffer());
     digest.update(wakingBuf);
-    digest.update(cam.getBusyCardBuffer());
+    digest.update(/** @type {Uint8Array} */ (cam.getBusyCardBuffer()));
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
 
     cam.setSessionActive(true);

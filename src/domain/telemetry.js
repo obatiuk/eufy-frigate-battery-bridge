@@ -359,7 +359,12 @@ const QUALITY_TIER_PATTERNS = Object.freeze({
   [STREAMING_QUALITIES.ULTRA]: /\b(?:ultra|4k|max|uhd)\b/i,
 });
 
-/** @type {ReadonlyArray<{ name: string, coerce: (v: *) => number|boolean }>} */
+/**
+ * @typedef {'powerWorkingMode'|'recordingClipLength'|'recordingEndClipMotionStops'|'recordingRetriggerInterval'}
+ *   RecordingModePropertyKey
+ */
+
+/** @type {ReadonlyArray<{ name: RecordingModePropertyKey, coerce: (v: unknown) => number|boolean }>} */
 const RECORDING_MODE_PROPERTIES = Object.freeze([
   {name: 'powerWorkingMode', coerce: Number},
   {name: 'recordingClipLength', coerce: Number},
@@ -370,7 +375,7 @@ const RECORDING_MODE_PROPERTIES = Object.freeze([
 /**
  * Returns true when `name` is present on `props` with a defined unwrapped value.
  *
- * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+ * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
  * @param {string} name - Property name.
  * @returns {boolean}
  */
@@ -382,7 +387,7 @@ function hasPresentProperty(props, name) {
  * Formats a Eufy Power Manager `name=value` pair, appending the human mode label on `powerWorkingMode`.
  *
  * @param {string} name - Eufy property name.
- * @param {*} value - Unwrapped property value.
+ * @param {unknown} value - Unwrapped property value.
  * @returns {string}
  */
 function formatRecordingPropertyPair(name, value) {
@@ -398,7 +403,7 @@ function formatRecordingPropertyPair(name, value) {
  * Formats a `videoStreamingQuality=<code>` pair, appending the device metadata state label when known.
  *
  * @param {number|null} code - Numeric Eufy streaming quality code.
- * @param {Readonly<Record<string, *>>|null} states - Loaded metadata `states` dictionary, if any.
+ * @param {Readonly<Record<string, unknown>>|null} states - Loaded metadata `states` dictionary, if any.
  * @returns {string}
  */
 function formatStreamingQualityPair(code, states) {
@@ -414,7 +419,7 @@ function formatStreamingQualityPair(code, states) {
  * lower-resolution hardware, or `DEFAULT_QUALITY_TIER_CODES` when no states map is loaded.
  *
  * @param {string} tier - Named streaming_quality tier ('auto', 'low', 'medium', 'high', 'ultra').
- * @param {Readonly<Record<string, *>>|null} states - Metadata states map from eufy-security-ws, if loaded.
+ * @param {Readonly<Record<string, unknown>>|null} states - Metadata states map from eufy-security-ws, if loaded.
  * @returns {number|null}
  */
 function resolveQualityCodeFromStates(tier, states) {
@@ -455,12 +460,12 @@ function resolveQualityCodeFromStates(tier, states) {
  * Unwraps a property value returned by eufy-security-ws, handling both direct values
  * (API schema 10+) and metadata-wrapped { value } objects (older schemas).
  *
- * @param {*} prop - Raw property entry from eufy-security-ws.
- * @returns {*} Unwrapped primitive or object value.
+ * @param {unknown} prop - Raw property entry from eufy-security-ws.
+ * @returns {unknown} Unwrapped primitive or object value.
  */
 function unwrapProperty(prop) {
   if (prop !== null && typeof prop === 'object' && 'value' in prop) {
-    return prop.value;
+    return /** @type {{ value: unknown }} */ (prop).value;
   }
   return prop;
 }
@@ -468,7 +473,7 @@ function unwrapProperty(prop) {
 /**
  * Coerces a raw value to a finite-or-signed number, returning null when absent or NaN.
  *
- * @param {*} raw - Unwrapped property value.
+ * @param {unknown} raw - Unwrapped property value.
  * @returns {number|null}
  */
 function parseValidNumber(raw) {
@@ -482,7 +487,7 @@ function parseValidNumber(raw) {
 /**
  * Coerces a present property value via Number(), returning null only when undefined or null.
  *
- * @param {*} raw - Unwrapped property value.
+ * @param {unknown} raw - Unwrapped property value.
  * @returns {number|null}
  */
 function parsePresentNumber(raw) {
@@ -492,7 +497,7 @@ function parsePresentNumber(raw) {
 /**
  * Coerces a negative RSSI reading in dBm, ignoring non-negative placeholders and missing values.
  *
- * @param {*} raw - Unwrapped RSSI property value.
+ * @param {unknown} raw - Unwrapped RSSI property value.
  * @returns {number|null}
  */
 function parseNegativeRssi(raw) {
@@ -503,7 +508,7 @@ function parseNegativeRssi(raw) {
 /**
  * Trims a non-empty string property, returning null when absent or non-string.
  *
- * @param {*} raw - Unwrapped string property value.
+ * @param {unknown} raw - Unwrapped string property value.
  * @returns {string|null}
  */
 function parseTrimmedString(raw) {
@@ -513,7 +518,7 @@ function parseTrimmedString(raw) {
 /**
  * Returns a boolean when `raw` is strictly boolean, or `null` when absent/non-boolean.
  *
- * @param {*} raw - Unwrapped Eufy property value.
+ * @param {unknown} raw - Unwrapped Eufy property value.
  * @returns {boolean|null}
  */
 function parseOptionalBoolean(raw) {
@@ -534,7 +539,7 @@ function formatDisabledDetectionEntry(category, propName) {
 /**
  * Reads the first boolean-valued property from `propNames` in `props`, or returns `null`.
  *
- * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+ * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
  * @param {ReadonlyArray<string>} propNames - Ordered candidate property names for a channel.
  * @returns {boolean|null}
  */
@@ -586,7 +591,7 @@ function reduceDetectionStatusValue(statusMode, prev, cur) {
 /**
  * Parses read-only Eufy Motion Detection configuration booleans from a raw property dictionary.
  *
- * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+ * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
  * @returns {Readonly<Record<string, boolean|null>>}
  */
 function parseMotionDetectionConfig(props) {
@@ -602,20 +607,20 @@ function parseMotionDetectionConfig(props) {
  * Normalizes a raw Eufy device property bag into a frozen structure of unwrapped sensor,
  * hardware-setting, and identity values.
  *
- * @param {Record<string, *>} [props={}] - Raw properties object from eufy-security-ws.
+ * @param {Record<string, unknown>} [props={}] - Raw properties object from eufy-security-ws.
  * @returns {Readonly<{
  *   deviceName: string|null,
  *   modelName: string|null,
  *   firmware: string|null,
- *   model: *,
- *   swVer: *,
+ *   model: unknown,
+ *   swVer: unknown,
  *   hasStateProp: boolean,
  *   deviceState: number|null,
  *   hasBatteryProp: boolean,
  *   battery: number|null,
- *   chargingStatus: *,
- *   batteryIsCharging: *,
- *   powerSource: *,
+ *   chargingStatus: unknown,
+ *   batteryIsCharging: unknown,
+ *   powerSource: unknown,
  *   wifi: number|null,
  *   rssi: number|null,
  *   temp: number|null,
@@ -692,7 +697,7 @@ function parseTelemetryProperties(props = {}) {
  *   nowCritBat: boolean,
  *   nowOffline: boolean
  * }} next - Updated readings after applying properties and offline reconciliation.
- * @param {{ model?: *, swVer?: * }} [rawMeta={}] - Unwrapped model and firmware values for logging.
+ * @param {{ model?: unknown, swVer?: unknown }} [rawMeta={}] - Unwrapped model and firmware values for logging.
  * @returns {Readonly<{
  *   hadInitialTelemetry: boolean,
  *   prevBattery: number|null,
@@ -702,8 +707,8 @@ function parseTelemetryProperties(props = {}) {
  *   stateChanged: boolean,
  *   wifiTierChanged: boolean,
  *   minorTelemetryChanged: boolean,
- *   model: *,
- *   swVer: *
+ *   model: unknown,
+ *   swVer: unknown
  * }>}
  */
 function detectTelemetryChanges(prev, next, rawMeta = {}) {
@@ -748,7 +753,7 @@ function detectTelemetryChanges(prev, next, rawMeta = {}) {
  */
 class Telemetry {
   /**
-   * @param {Record<string, *>} rawCamCfg - Camera entry from config.yaml.
+   * @param {Record<string, unknown>} [rawCamCfg={}] - Camera entry from config.yaml.
    * @param {string} [initialLastSeen=''] - Initial lastSeen 'HH:MM' string from snapshot cache.
    * @param {ReturnType<typeof import("../config").resolveCameraTimers>|null} [resolvedTimers=null] - Camera timers.
    */
@@ -762,8 +767,11 @@ class Telemetry {
     this.lowBatWakeOnView = Boolean(timers.lowBatWakeOnView);
     /** @type {import('../config/camera-config').CameraCapabilities} */
     this.capabilities =
-      rawCamCfg && rawCamCfg.capabilities && Object.isFrozen(rawCamCfg.capabilities)
-        ? rawCamCfg.capabilities
+      rawCamCfg &&
+      rawCamCfg.capabilities &&
+      typeof rawCamCfg.capabilities === 'object' &&
+      Object.isFrozen(rawCamCfg.capabilities)
+        ? /** @type {import('../config/camera-config').CameraCapabilities} */ (rawCamCfg.capabilities)
         : resolveCameraCapabilities({
             rtspDirect: Boolean(timers.rtspDirect || (rawCamCfg && rawCamCfg.rtsp_url)),
             serial: this.serial,
@@ -782,16 +790,20 @@ class Telemetry {
     this.stationConnected = true;
     this.frigateConnected = true;
     this.go2rtcConnected = true;
+    /** @type {number|null} */
     this.battery = null;
     this.charging = false;
     this.powerLabel = '';
+    /** @type {number|null} */
     this.wifi = null;
+    /** @type {number|null} */
     this.rssi = null;
+    /** @type {number|null} */
     this.temp = null;
     this.lastSeen = initialLastSeen;
     this.lastLowBatRefreshAt = 0;
     this.qualityChecked = false;
-    /** @type {Readonly<Record<string, *>>|null} */
+    /** @type {Readonly<Record<string, unknown>>|null} */
     this.qualityStates = null;
     this.qualityStatesLoaded = false;
     this.recordingModeChecked = false;
@@ -817,7 +829,7 @@ class Telemetry {
       rawCamCfg && rawCamCfg.rawTriggers instanceof Set
         ? rawCamCfg.rawTriggers
         : Array.isArray(rawCamCfg.trigger_events)
-          ? new Set(rawCamCfg.trigger_events.map((t) => String(t).toLowerCase().trim()))
+          ? new Set(rawCamCfg.trigger_events.map((/** @type {unknown} */ t) => String(t).toLowerCase().trim()))
           : new Set();
     /** @type {Record<string, boolean|null>} */
     this.hwDetection = createMotionDetectionState();
@@ -854,7 +866,7 @@ class Telemetry {
   /**
    * Returns the resolved Eufy Power Manager hardware recording configuration.
    *
-   * @returns {Record<string, *>}
+   * @returns {import('../config/camera-config').HardwareRecordingConfig}
    */
   getHardwareRecordingConfig() {
     return this.hwRecordingCfg;
@@ -985,7 +997,7 @@ class Telemetry {
    * Updates the cached Power Manager reading immediately after a `device.set_property` write succeeds.
    *
    * @param {string} name - Confirmed Eufy property name.
-   * @param {*} value - Confirmed target value.
+   * @param {unknown} value - Confirmed target value.
    */
   applyConfirmedRecordingProperty(name, value) {
     if (name === POWER_WORKING_MODE_PROP) {
@@ -1132,7 +1144,28 @@ class Telemetry {
    * Returns an immutable live sensor and hardware-settings summary for GET /api/status,
    * or null on direct rtsp_url cameras where Eufy hardware telemetry does not apply.
    *
-   * @returns {Readonly<Record<string, *>>|null}
+   * @returns {Readonly<{
+   *   model: string|null,
+   *   firmware: string|null,
+   *   device_state: number|null,
+   *   battery_pct: number|null,
+   *   charging: boolean,
+   *   power_source: string|null,
+   *   low_battery: boolean,
+   *   critical_battery: boolean,
+   *   wifi_signal: number|null,
+   *   rssi_dbm: number|null,
+   *   temperature_c: number|null,
+   *   light_on: boolean,
+   *   last_seen: string|null,
+   *   hardware_settings: Readonly<{
+   *     power_working_mode: number|null,
+   *     recording_clip_length: number|null,
+   *     recording_end_early: boolean|null,
+   *     streaming_quality: number|null,
+   *   }>,
+   *   motion_detection: ReturnType<Telemetry['_buildMotionDetectionStatusSummary']>,
+   * }>|null}
    */
   toStatusSummary() {
     if (!this.capabilities.supportsTelemetry) {
@@ -1390,7 +1423,7 @@ class Telemetry {
    * Stores the camera's `videoStreamingQuality.states` metadata dictionary from `eufy-security-ws`
    * so named quality tiers resolve against the hardware's native enum scale.
    *
-   * @param {Record<string, *>|null|undefined} states - `states` object from `device.get_properties_metadata`.
+   * @param {Record<string, unknown>|null|undefined} states - `states` object from `device.get_properties_metadata`.
    */
   setQualityMetadataStates(states) {
     this.qualityStates = states && typeof states === 'object' ? Object.freeze({...states}) : null;
@@ -1468,7 +1501,7 @@ class Telemetry {
   /**
    * Returns true when `hwRecordingCfg` specifies a non-null target value for `name`.
    *
-   * @param {string} name - Recording property key.
+   * @param {RecordingModePropertyKey} name - Recording property key.
    * @returns {boolean}
    */
   _hasConfiguredRecordingTarget(name) {
@@ -1480,7 +1513,7 @@ class Telemetry {
    * Pure evaluation of whether the camera's `videoStreamingQuality` property needs to be updated when an
    * explicit `streaming_quality` profile or integer is configured (`"keep"` never writes).
    *
-   * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
    * @returns {Readonly<{ shouldUpdate: boolean, currentQuality: number, targetQuality: number|null }>}
    */
   evaluateQualityChange(props) {
@@ -1501,8 +1534,12 @@ class Telemetry {
    * `"battery"`/`"surveillance"`, or all 4 recording keys for `"custom"`) need to be synced to the camera
    * via `device.set_property` once every required target key is present in `props`.
    *
-   * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
-   * @returns {ReadonlyArray<Readonly<{ name: string, currentValue: *, targetValue: * }>>}
+   * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
+   * @returns {ReadonlyArray<Readonly<{
+   *   name: RecordingModePropertyKey,
+   *   currentValue: unknown,
+   *   targetValue: number|boolean|null,
+   * }>>}
    */
   evaluateRecordingModeChanges(props) {
     if (!this.capabilities.supportsPowerSync || this.recordingModeChecked || !props || typeof props !== 'object') {
@@ -1526,7 +1563,7 @@ class Telemetry {
   /**
    * Returns true when all configured Power Manager recording target keys are present in `props` and already match.
    *
-   * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
    * @returns {boolean}
    */
   isRecordingModeAligned(props) {
@@ -1543,8 +1580,8 @@ class Telemetry {
   /**
    * Builds a structured summary of existing Eufy Power Manager settings vs target overrides for `WARN` logging.
    *
-   * @param {Record<string, *>} props - Raw properties object from eufy-security-ws.
-   * @param {ReadonlyArray<{ name: string, currentValue: *, targetValue: * }>} updates - Pending property updates.
+   * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
+   * @param {ReadonlyArray<{ name: string, currentValue: unknown, targetValue: unknown }>} updates - Pending updates.
    * @returns {Readonly<{ powerMode: string, existingSummary: string, targetSummary: string }>}
    */
   describeRecordingOverride(props, updates) {
@@ -1959,7 +1996,7 @@ class Telemetry {
   /**
    * Applies raw Eufy device properties to this Telemetry model and returns change flags.
    *
-   * @param {Record<string, *>} props - Properties object from eufy-security-ws.
+   * @param {Record<string, unknown>} props - Properties object from eufy-security-ws.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {ReturnType<typeof detectTelemetryChanges>}
    */
@@ -1990,7 +2027,7 @@ class Telemetry {
   /**
    * Builds a plain status snapshot object used by the card renderer.
    *
-   * @returns {Record<string, *>}
+   * @returns {import('./telemetry-visuals').TelemetryStatusInput}
    */
   toStatusSnapshot() {
     return {
@@ -2013,7 +2050,7 @@ class Telemetry {
    * Evaluates the 6-color visual state for the given status heading ('Live', 'Asleep', etc.).
    *
    * @param {string} titleText - Card heading string.
-   * @returns {Record<string, *>}
+   * @returns {import('./telemetry-visuals').EvaluatedTelemetryVisualState}
    */
   evaluateVisualState(titleText) {
     return evaluateTelemetryState(titleText, {
@@ -2085,8 +2122,8 @@ class Telemetry {
   /**
    * Formats the initial telemetry summary log line when device properties are first loaded.
    *
-   * @param {*} model - Unwrapped camera model name.
-   * @param {*} swVer - Unwrapped camera firmware version.
+   * @param {unknown} model - Unwrapped camera model name.
+   * @param {unknown} swVer - Unwrapped camera firmware version.
    * @param {boolean} [nowLowBat=this.isLowBattery()] - Whether low-battery economy mode is active.
    * @returns {string}
    */

@@ -28,7 +28,7 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
       // a stale-snapshot Frigate event before the 4s backfill retry filed a second event.
       t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1000000});
 
-      const advanceFakeClock = async (totalMs, stepMs = 100) => {
+      const advanceFakeClock = async (/** @type {number} */ totalMs, stepMs = 100) => {
         for (let elapsed = 0; elapsed < totalMs; elapsed += stepMs) {
           t.mock.timers.tick(Math.min(stepMs, totalMs - elapsed));
           await Promise.resolve();
@@ -41,30 +41,35 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
         {serial: 'T8214T0000000108', name: 'doorbell_abort_ev', mode: 'backfill'},
         {frame: cachedSnap, lastSeen: '11:30'}
       );
+      /** @type {Array<{url: string, body: Record<string, unknown>}>} */
       const createdEvents = [];
       const origFetch = global.fetch;
       global.fetch = async (url, opts = {}) => {
         const u = String(url);
         if (u.includes('/api/events/')) {
-          createdEvents.push({url: u, body: JSON.parse(opts.body)});
-          return {
+          createdEvents.push({url: u, body: JSON.parse(String(opts.body || '{}'))});
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {event_id: 'ev-' + createdEvents.length};
+              },
+            })
+          );
+        }
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
             ok: true,
             status: 200,
             async json() {
-              return {event_id: 'ev-' + createdEvents.length};
+              return [];
             },
-          };
-        }
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return [];
-          },
-          async text() {
-            return '';
-          },
-        };
+            async text() {
+              return '';
+            },
+          })
+        );
       };
 
       try {
@@ -81,7 +86,9 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
           true
         );
 
-        cam.beginBackfillDownload(cam.getBackfillClip(), false, Date.now());
+        const abortSnapClip = cam.getBackfillClip();
+        assert.ok(abortSnapClip);
+        cam.beginBackfillDownload(abortSnapClip, false, Date.now());
         frigateEvent(cam, 'person detected', 'Alice');
         assert.equal(cam.getFrigateEventState(Date.now()), 'queued');
 
@@ -106,7 +113,9 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
         // 4s retry succeeds and decodes Frame 0 -> files exactly one real Frigate event
         await advanceFakeClock(3000);
         assert.equal(cam.isReadyForBackfillDownload(Date.now()), true);
-        cam.beginBackfillDownload(cam.getBackfillClip(), false, Date.now());
+        const retrySnapClip = cam.getBackfillClip();
+        assert.ok(retrySnapClip);
+        cam.beginBackfillDownload(retrySnapClip, false, Date.now());
         frigateEvent(cam, 'person detected', 'Alice');
         const realFrame = Buffer.alloc(FRAME, 0x99);
         cam.recordDecodedFrame(realFrame, realFrame, Date.now() + 100, '11:31');

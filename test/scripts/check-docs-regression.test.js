@@ -42,6 +42,7 @@ function runCheck(entries, titles, untaggedBaseline = []) {
     return null;
   }
   const source = titles.map((title) => "  it('" + title + "', () => {});").join('\n');
+  /** @type {string[]} */
   const errs = [];
   check(entries, [{file: 'test/sample.test.js', text: source}], new Set(untaggedBaseline), errs);
   return errs;
@@ -130,10 +131,12 @@ describe('regression tag check (scripts/check-docs.js)', () => {
       'scripts/check-docs.js must export checkRegressionTestFiles'
     );
 
+    /** @type {string[]} */
     const okErrs = [];
     checkRegressionTestFiles(['docs/regression/01-first.md', 'test/regression/01-first.test.js'], okErrs);
     assert.deepEqual(okErrs, []);
 
+    /** @type {string[]} */
     const missingTestErrs = [];
     checkRegressionTestFiles(
       ['docs/regression/01-first.md', 'docs/regression/02-second.md', 'test/regression/01-first.test.js'],
@@ -145,6 +148,7 @@ describe('regression tag check (scripts/check-docs.js)', () => {
       /docs\/regression\/02-second\.md: missing matching test file test\/regression\/02-second\.test\.js/
     );
 
+    /** @type {string[]} */
     const orphanTestErrs = [];
     checkRegressionTestFiles(
       ['docs/regression/01-first.md', 'test/regression/01-first.test.js', 'test/regression/03-orphan.test.js'],

@@ -32,12 +32,24 @@ describe('Regression 46. Event-Loop-Blocking Snapshot FFmpeg Calls & Serial go2r
       '10:00'
     );
     const finalFile = getCacheFilePath(cam);
+    /**
+     * @type {Array<{
+     *   cmd: string,
+     *   args: string[],
+     *   opts: Record<string, unknown>,
+     *   proc: ReturnType<typeof createFakeFfmpegProcess>
+     * }>}
+     */
     const spawned = [];
-    t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
-      const proc = createFakeFfmpegProcess();
-      spawned.push({cmd, args, opts, proc});
-      return proc;
-    });
+    t.mock.method(
+      childProcess,
+      'spawn',
+      (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {Record<string, unknown>} */ opts) => {
+        const proc = createFakeFfmpegProcess();
+        spawned.push({cmd, args, opts, proc});
+        return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+      }
+    );
     try {
       const saving = saveCachedFrame(cam);
       await waitUntil(() => spawned.length > 0);

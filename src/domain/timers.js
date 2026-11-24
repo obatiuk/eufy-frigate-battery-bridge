@@ -28,10 +28,10 @@ const JITTER_CENTERED_SCALE = 2;
 /**
  * Calls `.unref()` on a timer handle when supported by the active runtime or test stub.
  *
- * @param {*} handle - Timer handle returned by setTimeout or setInterval.
+ * @param {unknown} handle - Timer handle returned by setTimeout or setInterval.
  */
 function unrefTimerHandle(handle) {
-  if (handle && typeof handle.unref === 'function') {
+  if (handle && typeof handle === 'object' && 'unref' in handle && typeof handle.unref === 'function') {
     handle.unref();
   }
 }

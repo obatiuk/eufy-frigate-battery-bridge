@@ -89,7 +89,9 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         }),
         true
       );
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tPlay + 10000);
+      const job1Part1 = cam.getBackfillClip();
+      assert.ok(job1Part1);
+      cam.beginBackfillDownload(job1Part1, false, tPlay + 10000);
       assert.equal(cam.getBackfillClip()?.storagePath, '/zx/job1_part2.zxvideo');
 
       // Queue stale Job 2 into pendingBackfill, then fresh Job 3 behind it while Clip 1 is playing

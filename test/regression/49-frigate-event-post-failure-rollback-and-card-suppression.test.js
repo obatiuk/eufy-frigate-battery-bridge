@@ -57,48 +57,56 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
           if (u.includes('/api/events/porch_event_cam/motion/create')) {
             postAttempts += 1;
             if (postAttempts === 1) {
-              return {
-                ok: false,
-                status: 500,
-                async text() {
-                  return 'Internal Server Error';
-                },
-              };
+              return /** @type {Response} */ (
+                /** @type {unknown} */ ({
+                  ok: false,
+                  status: 500,
+                  async text() {
+                    return 'Internal Server Error';
+                  },
+                })
+              );
             }
             if (postAttempts === 2) {
               throw new Error('socket hang up');
             }
-            return {
-              ok: true,
-              status: 200,
-              async json() {
-                return {event_id: 'evt-recovered-49'};
-              },
-            };
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return {event_id: 'evt-recovered-49'};
+                },
+              })
+            );
           }
           if (u.includes('/api/review')) {
             suppressedDuringReviewLookup = cam.disableCleanSnapshotCardSuppression();
-            return {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return [];
+                },
+              })
+            );
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
               ok: true,
               status: 200,
               async json() {
-                return [];
+                return {};
               },
-            };
-          }
-          return {
-            ok: true,
-            status: 200,
-            async json() {
-              return {};
-            },
-            async text() {
-              return '';
-            },
-          };
+              async text() {
+                return '';
+              },
+            })
+          );
         };
 
-        const tickUntilAttempt = async (targetAttempt, maxSteps = 140) => {
+        const tickUntilAttempt = async (/** @type {number} */ targetAttempt, maxSteps = 140) => {
           for (let i = 0; i < maxSteps; i++) {
             t.mock.timers.tick(250);
             await flushAsync();
@@ -147,8 +155,9 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
         await flushAsync();
         assert.equal(suppressedDuringReviewLookup, false);
       } finally {
-        if (cam.getFrigateEventTimer()) {
-          clearTimeout(cam.getFrigateEventTimer());
+        const timer = cam.getFrigateEventTimer();
+        if (timer) {
+          clearTimeout(timer);
           cam.setFrigateEventTimer(null);
         }
         cam.endSession(Date.now(), false, false, 'rtsp');

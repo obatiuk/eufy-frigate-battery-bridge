@@ -74,7 +74,6 @@ describe('Regression 12. Delayed Offline Battery-Swap Recovery & Early Pre-Decod
         {
           storagePath: '/zx/clip_done.zxvideo',
           cipherId: 0,
-          cipher_id: 0,
           clipMs: tBurst - 10000,
           event: 'person detected',
           personName: '',

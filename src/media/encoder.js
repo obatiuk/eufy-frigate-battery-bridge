@@ -83,6 +83,7 @@ const AUDIO_BITRATE = '32k';
 const RAWVIDEO_THREAD_QUEUE_SIZE = '2';
 const AUDIO_PIPE_THREAD_QUEUE_SIZE = '8';
 
+/** @type {(() => void)|null} */
 let onEncoderDropCallback = null;
 let isShuttingDownFn = () => false;
 /** @type {typeof spawn} */
@@ -229,7 +230,15 @@ function getWriteOptsForFlags(isLive, stateChanged, inBurst) {
  *
  * @param {Camera} cam - Camera state object.
  * @param {number|boolean} nowOrIsLive - Current epoch timestamp in ms (or legacy AT-18 `isLive` boolean).
- * @param {{ isLive: boolean, stateChanged: boolean, inBurst: boolean }|boolean} state - Selected frame state flags.
+ * @param {{
+ *   isLive: boolean,
+ *   stateChanged: boolean,
+ *   inBurst: boolean,
+ *   liveFps?: number,
+ *   idleFps?: number,
+ *   downloadPaceLeadMs?: number,
+ *   liveHeartbeatWriteMs?: number,
+ * }|boolean} state - Selected frame state flags.
  * @returns {boolean}
  */
 function shouldWriteEncoderFrame(cam, nowOrIsLive, state) {
@@ -237,10 +246,10 @@ function shouldWriteEncoderFrame(cam, nowOrIsLive, state) {
     const opts = getWriteOptsForFlags(nowOrIsLive, Boolean(state), Boolean(arguments[3]));
     return cam.shouldWriteEncoderFrame(Number(arguments[4]), opts);
   }
-  const flags = /** @type {Record<string, *>} */ (state);
+  const flags = /** @type {Record<string, unknown>} */ (state);
   const opts =
-    'liveFps' in flags
-      ? flags
+    typeof flags.liveFps === 'number'
+      ? /** @type {ReturnType<typeof getWriteOptsForFlags>} */ (flags)
       : getWriteOptsForFlags(Boolean(flags.isLive), Boolean(flags.stateChanged), Boolean(flags.inBurst));
   return cam.shouldWriteEncoderFrame(nowOrIsLive, opts);
 }
@@ -501,8 +510,9 @@ function startEncoder(cam, allowOfflineSeed = false) {
       }
     });
   }
-  if (AUDIO && enc.stdio && enc.stdio[3]) {
-    enc.stdio[3].on('error', ignoreEncoderPipeError);
+  const audioStdin = AUDIO && enc.stdio ? enc.stdio[3] : null;
+  if (audioStdin && typeof audioStdin.on === 'function') {
+    audioStdin.on('error', ignoreEncoderPipeError);
   }
 
   enc.on('exit', (exitCode) => {

@@ -36,7 +36,9 @@ describe('Regression 35. Stale Backfill Trigger Expiry, Timestamp-Less Clip Reje
         cipherId: 1,
         clipMs: t0 + 1000,
       });
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t0 + 41000);
+      const lostClearClip = cam.getBackfillClip();
+      assert.ok(lostClearClip);
+      cam.beginBackfillDownload(lostClearClip, false, t0 + 41000);
       cam.endSession(t0 + 55000, true, false, 'download');
 
       // Within max clip window (120s), un-cleared trigger is still considered active

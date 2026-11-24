@@ -142,7 +142,9 @@ describe('Regression 36. Same-Camera Backfill Chronological Event Ordering & Def
         }),
         true
       );
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t2 + 22000);
+      const ev2Clip = cam.getBackfillClip();
+      assert.ok(ev2Clip);
+      cam.beginBackfillDownload(ev2Clip, false, t2 + 22000);
       cam.endSession(t2 + 30000, true, false, 'download');
       assert.equal(
         cam.wantsRtspWake(t2 + 30000),
@@ -206,6 +208,7 @@ describe('Regression 36. Same-Camera Backfill Chronological Event Ordering & Def
       });
       autoCam.updateDiscoveredRtspConfig('T8030P0000000096', 'rtsp://192.0.2.10/live1');
 
+      /** @type {string[]} */
       const infos = [];
       const origInfo = log.info;
       log.info = (_scope, msg) => {
@@ -216,12 +219,13 @@ describe('Regression 36. Same-Camera Backfill Chronological Event Ordering & Def
         class MockSeqWs {
           constructor() {
             this.readyState = 1;
+            /** @type {Map<string, (arg?: unknown) => unknown>} */
             this.handlers = new Map();
           }
-          on(ev, fn) {
+          on(/** @type {string} */ ev, /** @type {(arg?: unknown) => unknown} */ fn) {
             this.handlers.set(ev, fn);
           }
-          send(raw, cb) {
+          send(/** @type {string} */ raw, /** @type {(() => void)|undefined} */ cb) {
             const msg = JSON.parse(raw);
             if (cb) cb();
             const h = this.handlers.get('message');
@@ -232,6 +236,7 @@ describe('Regression 36. Same-Camera Backfill Chronological Event Ordering & Def
             }
           }
         }
+        /** @type {MockSeqWs|null} */
         let wsInst = null;
         const cams = [p2pNoBf, autoCam];
         const bySn = new Map(cams.map((c) => [c.getSerial(), c]));
@@ -240,13 +245,21 @@ describe('Regression 36. Same-Camera Backfill Chronological Event Ordering & Def
           cams,
           bySerial: bySn,
           isShuttingDown: () => false,
-          WebSocket: function SeqWs() {
-            wsInst = new MockSeqWs();
-            return wsInst;
-          },
+          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+            /** @type {unknown} */ (
+              function SeqWs() {
+                wsInst = new MockSeqWs();
+                return wsInst;
+              }
+            )
+          ),
         });
         connectWs();
-        await wsInst.handlers.get('message')(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+        const ws = /** @type {MockSeqWs|null} */ (wsInst);
+        assert.ok(ws);
+        const onMsg = ws.handlers.get('message');
+        assert.ok(onMsg);
+        await onMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         configureEufyClientHooks({isShuttingDown: () => false, wsReadyAt: Date.now() - 10000});
 
         // 1. autoCam in DOWNLOAD: Eufy motion queues Job 2 without logging "already live" or mutating Event 1 reason

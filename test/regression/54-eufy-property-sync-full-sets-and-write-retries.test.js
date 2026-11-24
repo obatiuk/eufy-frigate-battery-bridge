@@ -39,7 +39,7 @@ class PropSyncFakeWs extends EventEmitter {
     super();
     this.url = url;
     this.readyState = 1;
-    /** @type {Array<Record<string, *>>} */
+    /** @type {Array<Record<string, unknown>>} */
     this.sent = [];
     PropSyncFakeWs.lastInstance = this;
   }
@@ -66,14 +66,14 @@ class PropSyncFakeWs extends EventEmitter {
 }
 /** @type {PropSyncFakeWs|null} */
 PropSyncFakeWs.lastInstance = null;
-/** @type {((sock: PropSyncFakeWs, msg: Record<string, *>) => void)|null} */
+/** @type {((sock: PropSyncFakeWs, msg: Record<string, unknown>) => void)|null} */
 PropSyncFakeWs.onSend = null;
 
 /**
  * Connects PropSyncFakeWs through the initial version + start_listening handshake.
  *
  * @param {Camera[]} cams - Configured Camera instances.
- * @param {(sock: PropSyncFakeWs, msg: Record<string, *>) => void} rpcHandler - Per-command handler after handshake.
+ * @param {(sock: PropSyncFakeWs, msg: Record<string, unknown>) => void} rpcHandler - Post-handshake RPC handler.
  * @returns {Promise<PropSyncFakeWs>}
  */
 async function setupPropSyncWs(cams, rpcHandler) {
@@ -273,7 +273,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
 
       const firstPassWrites = sock.sent
         .filter((m) => m.command === 'device.set_property')
-        .map((m) => m.name + '=' + m.value);
+        .map((m) => String(m.name) + '=' + String(m.value));
       assert.deepEqual(firstPassWrites, [
         'recordingClipLength=20',
         'recordingEndClipMotionStops=true',
@@ -302,7 +302,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
 
       const retryWrites = sock.sent
         .filter((m) => m.command === 'device.set_property')
-        .map((m) => m.name + '=' + m.value);
+        .map((m) => String(m.name) + '=' + String(m.value));
       assert.deepEqual(retryWrites, [
         'recordingClipLength=20',
         'recordingEndClipMotionStops=true',
@@ -326,11 +326,11 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       await flushAsync(6);
 
       assert.deepEqual(
-        sock.sent.filter((m) => m.command === 'device.set_property').map((m) => m.name + '=' + m.value),
+        sock.sent.filter((m) => m.command === 'device.set_property').map((m) => String(m.name) + '=' + String(m.value)),
         ['light=false']
       );
       assert.equal(
-        cam.toStatusSummary().telemetry.light_on,
+        cam.toStatusSummary().telemetry?.light_on,
         true,
         'Failed light=false RPC must keep spotlight state active for retry'
       );
@@ -341,10 +341,10 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       await flushAsync(6);
 
       assert.deepEqual(
-        sock.sent.filter((m) => m.command === 'device.set_property').map((m) => m.name + '=' + m.value),
+        sock.sent.filter((m) => m.command === 'device.set_property').map((m) => String(m.name) + '=' + String(m.value)),
         ['light=false']
       );
-      assert.equal(cam.toStatusSummary().telemetry.light_on, false);
+      assert.equal(cam.toStatusSummary().telemetry?.light_on, false);
     }
   );
 });

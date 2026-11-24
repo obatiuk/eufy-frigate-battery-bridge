@@ -32,7 +32,7 @@ describe('Regression 51. Eufy WebSocket Keepalive Pings, Handshake Timeout & Jit
       class KeepaliveWs extends EventEmitter {
         /**
          * @param {string} url - WebSocket URL.
-         * @param {Record<string, *>} [options] - Constructor options.
+         * @param {Record<string, unknown>} [options] - Constructor options.
          */
         constructor(url, options = {}) {
           super();
@@ -44,7 +44,7 @@ describe('Regression 51. Eufy WebSocket Keepalive Pings, Handshake Timeout & Jit
           sockets.push(this);
         }
 
-        send(raw, cb) {
+        send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
           const msg = JSON.parse(raw);
           if (cb) {
             cb(null);

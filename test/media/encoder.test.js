@@ -70,11 +70,6 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       {frame: Buffer.alloc(FRAME, 0x20), lastSeen: '10:00'},
       renderCameraCards
     );
-    const otherCam = new Camera(
-      {serial: 'T8161T1111111111', mode: 'p2p'},
-      {frame: null, lastSeen: ''},
-      renderCameraCards
-    );
 
     const t0 = 50000;
     // Sleeping state selects card.asleep
@@ -94,6 +89,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
     assert.equal(shouldWriteEncoderFrame(cam, t0 + 300, {isLive: false, stateChanged: true, inBurst: true}), true);
 
     // Backpressure handling: when writableNeedDrain is true for > 10s, kills wedged encoder process
+    /** @type {NodeJS.Signals|number|string} */
     let killedSignal = '';
     cam.attachEncoder(
       {
@@ -105,7 +101,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
           },
         },
         kill(sig) {
-          killedSignal = sig;
+          killedSignal = sig || '';
         },
       },
       t0
@@ -219,7 +215,8 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         renderCameraCards
       );
 
-      const attachMockEncoder = (targetCam) => {
+      const attachMockEncoder = (/** @type {Camera} */ targetCam) => {
+        /** @type {{ killedSignal: NodeJS.Signals|number|string, writtenCount: number }} */
         const state = {killedSignal: '', writtenCount: 0};
         targetCam.attachEncoder(
           {
@@ -231,7 +228,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
               },
             },
             kill(sig) {
-              state.killedSignal = sig;
+              state.killedSignal = sig || '';
             },
           },
           1000
@@ -293,7 +290,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
   it('preserves literal replacement tokens in buildEncoderArgs and escalates stopEncoderProcess to SIGKILL', (t) => {
     // Verify buildEncoderArgs uses a function replacer for {name} and stopEncoderProcess escalates wedged encoders.
     t.mock.timers.enable({apis: ['setTimeout']});
-    const fakeCam = /** @type {*} */ ({getName: () => 'patio_$&_$$'});
+    const fakeCam = /** @type {Camera} */ (/** @type {unknown} */ ({getName: () => 'patio_$&_$$'}));
     const args = buildEncoderArgs(fakeCam, '');
     assert.equal(args[args.length - 1].endsWith('/patio_$&_$$'), true);
 
@@ -301,10 +298,10 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
     const cam = new Camera({serial: 'T8161T0000000055', name: 'patio'});
     const wedgedProc = Object.assign(new EventEmitter(), {
       pid: 4100,
-      exitCode: null,
-      signalCode: null,
-      signals: [],
-      kill(sig) {
+      exitCode: /** @type {number|null} */ (null),
+      signalCode: /** @type {string|null} */ (null),
+      signals: /** @type {Array<NodeJS.Signals|number|undefined>} */ ([]),
+      kill(/** @type {NodeJS.Signals|number|undefined} */ sig) {
         this.signals.push(sig);
       },
     });
@@ -317,10 +314,10 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
 
     const cleanProc = Object.assign(new EventEmitter(), {
       pid: 4101,
-      exitCode: null,
-      signalCode: null,
-      signals: [],
-      kill(sig) {
+      exitCode: /** @type {number|null} */ (null),
+      signalCode: /** @type {string|null} */ (null),
+      signals: /** @type {Array<NodeJS.Signals|number|undefined>} */ ([]),
+      kill(/** @type {NodeJS.Signals|number|undefined} */ sig) {
         this.signals.push(sig);
       },
     });

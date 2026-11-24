@@ -78,6 +78,7 @@ function listSubdirs(rootDir, currentDir = rootDir) {
 describe('test hygiene', () => {
   it('has no fixed setTimeout wait in any unlocked test file', () => {
     // Verify: fixed waits make tests slow and flaky; each hit below is a wall-clock sleep to replace.
+    /** @type {string[]} */
     const offenders = [];
     for (const rel of listUnlockedTestFiles(TEST_DIR)) {
       const lines = fs.readFileSync(path.join(TEST_DIR, rel), 'utf8').split('\n');
@@ -94,6 +95,7 @@ describe('test hygiene', () => {
   it('loads test/helpers/test-env before importing src/ in every unlocked test file', () => {
     // Verify: importing src/ before isolating BRIDGE_CONFIG and scrubbing host env vars could read a local
     // ./config.yaml or developer environment variables.
+    /** @type {string[]} */
     const offenders = [];
     for (const rel of listUnlockedTestFiles(TEST_DIR)) {
       const text = fs.readFileSync(path.join(TEST_DIR, rel), 'utf8');
@@ -111,6 +113,7 @@ describe('test hygiene', () => {
 
   it('never resets lastLowBatRefreshAt to reuse a shared camera across telemetry refresh tests', () => {
     // Verify: each telemetry refresh test constructs its own camera instead of mutating cooldown timestamps.
+    /** @type {string[]} */
     const offenders = [];
     for (const rel of listUnlockedTestFiles(TEST_DIR)) {
       const lines = fs.readFileSync(path.join(TEST_DIR, rel), 'utf8').split('\n');
@@ -126,6 +129,7 @@ describe('test hygiene', () => {
   it('scrubs ambient host service/runtime variables and writes an isolated BRIDGE_CONFIG fixture', () => {
     // Verify: initTestEnv isolates tests from host environment overrides and local ./config.yaml files.
     const {initTestEnv} = require('./helpers/test-env');
+    /** @type {Record<string, string|undefined>} */
     const sampleEnv = {
       PATH: '/usr/bin',
       EUFY_WS_URL: 'ws://192.0.2.10:3000',
@@ -352,6 +356,7 @@ describe('test hygiene', () => {
   it('forbids explicit JSDoc any types and dynamic Object.assign(this) across src/ and scripts/', () => {
     // Verify: production and tooling scripts avoid explicit JSDoc any annotations and dynamic constructor shapes.
     const scriptsDir = path.join(TEST_DIR, '..', 'scripts');
+    /** @param {string} dir @returns {string[]} */
     const listJs = (dir) =>
       fs.readdirSync(dir, {withFileTypes: true}).flatMap((e) => {
         const abs = path.join(dir, e.name);
@@ -359,6 +364,7 @@ describe('test hygiene', () => {
       });
     const explicitAnyRe = /@(?:type|typedef|property|param|returns?)\s*\{[^}]*\bany\b/;
     const dynamicThisRe = /\bObject\.assign\(\s*this\s*,/;
+    /** @type {string[]} */
     const offenders = [];
     const targetFiles = [...listJs(SRC_DIR), ...(fs.existsSync(scriptsDir) ? listJs(scriptsDir) : [])];
 
@@ -377,15 +383,61 @@ describe('test hygiene', () => {
     assert.deepEqual(offenders, []);
   });
 
+  it('enforces strict tsconfig with test coverage and forbids JSDoc * wildcard annotations', () => {
+    // Verify B.1 / R-08e: scripts/tsconfig.json enables strict: true and includes ../test/**/*.js, and zero JSDoc *
+    // wildcard type annotations remain across src/, scripts/, or unlocked test/ files.
+    const repoRoot = path.join(TEST_DIR, '..');
+    const tsconfigPath = path.join(repoRoot, 'scripts', 'tsconfig.json');
+    if (fs.existsSync(tsconfigPath)) {
+      const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, 'utf8'));
+      assert.equal(tsconfig.compilerOptions.strict, true, 'scripts/tsconfig.json must set compilerOptions.strict=true');
+      assert.equal(
+        Array.isArray(tsconfig.include) && tsconfig.include.includes('../test/**/*.js'),
+        true,
+        'scripts/tsconfig.json must include ../test/**/*.js'
+      );
+    }
+
+    const scriptsDir = path.join(repoRoot, 'scripts');
+    /** @param {string} dir @returns {string[]} */
+    const listJs = (dir) =>
+      fs.readdirSync(dir, {withFileTypes: true}).flatMap((e) => {
+        const abs = path.join(dir, e.name);
+        return e.isDirectory() ? listJs(abs) : abs.endsWith('.js') ? [abs] : [];
+      });
+    const unlockedTestJs = listJs(TEST_DIR).filter((abs) => {
+      const rel = path.relative(TEST_DIR, abs).split(path.sep).join('/');
+      return !rel.startsWith('acceptance/');
+    });
+    const targets = [...listJs(SRC_DIR), ...(fs.existsSync(scriptsDir) ? listJs(scriptsDir) : []), ...unlockedTestJs];
+    const jsdocWildcardTagRe = /@(?:type|typedef|property|param|returns?|template)\b[^\n]*\{[^}]*\*/;
+    const jsdocMultilinePropWildcardRe = /^\s*\*\s+[^@/]*:\s*\*/;
+    /** @type {string[]} */
+    const wildcardOffenders = [];
+    for (const abs of targets) {
+      const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+      const lines = fs.readFileSync(abs, 'utf8').split('\n');
+      lines.forEach((line, idx) => {
+        const isCommentClose = /^\s*\*\/\s*$/.test(line);
+        if (jsdocWildcardTagRe.test(line) || (!isCommentClose && jsdocMultilinePropWildcardRe.test(line))) {
+          wildcardOffenders.push(rel + ':' + (idx + 1));
+        }
+      });
+    }
+    assert.deepEqual(wildcardOffenders.slice(0, 25), []);
+  });
+
   it('forbids JS template literals and undocumented silent catch blocks', (t) => {
     // Verify: string concatenation is used instead of template literals and every silent catch documents why.
     const scriptsDir = path.join(TEST_DIR, '..', 'scripts');
+    /** @param {string} dir @returns {string[]} */
     const listJs = (dir) =>
       fs.readdirSync(dir, {withFileTypes: true}).flatMap((e) => {
         const abs = path.join(dir, e.name);
         return e.isDirectory() ? listJs(abs) : abs.endsWith('.js') ? [abs] : [];
       });
 
+    /** @type {string[]} */
     const catchOffenders = [];
     const bareCatchCallbackRe = /\.catch\(\s*\(\s*\)\s*=>\s*(?:\{\s*\}|''|""|false|null|undefined)\s*\)/g;
     const silentTryCatchRe = /catch\s*(?:\([^)]*\))?\s*\{([\s\S]*?)\}/g;
@@ -407,6 +459,7 @@ describe('test hygiene', () => {
     }
     assert.deepEqual(catchOffenders, []);
 
+    /** @type {typeof import('typescript')|null} */
     let ts = null;
     try {
       ts = require('typescript');
@@ -419,11 +472,13 @@ describe('test hygiene', () => {
     }
     const unlockedAbs = listUnlockedTestFiles(TEST_DIR).map((rel) => path.join(TEST_DIR, rel));
     const astTargets = [...listJs(SRC_DIR), ...(fs.existsSync(scriptsDir) ? listJs(scriptsDir) : []), ...unlockedAbs];
+    /** @type {string[]} */
     const templateOffenders = [];
     for (const abs of astTargets) {
       const rel = path.relative(path.join(TEST_DIR, '..'), abs).split(path.sep).join('/');
       const src = fs.readFileSync(abs, 'utf8');
       const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true);
+      /** @param {import('typescript').Node} node */
       const visit = (node) => {
         if (
           node.kind === ts.SyntaxKind.TemplateExpression ||
@@ -441,6 +496,7 @@ describe('test hygiene', () => {
 
   it('starts every unlocked it() body with a // Verify or // Regression comment', (t) => {
     // Verify: every unlocked unit and regression test documents what behavior it verifies on its first body line.
+    /** @type {typeof import('typescript')|null} */
     let ts = null;
     try {
       ts = require('typescript');
@@ -451,11 +507,13 @@ describe('test hygiene', () => {
       t.skip('typescript is not installed');
       return;
     }
+    /** @type {string[]} */
     const offenders = [];
     for (const rel of listUnlockedTestFiles(TEST_DIR).sort()) {
       const abs = path.join(TEST_DIR, rel);
       const src = fs.readFileSync(abs, 'utf8');
       const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true);
+      /** @param {import('typescript').Node} node */
       const visit = (node) => {
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'it') {
           const fnArg = node.arguments.find((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));

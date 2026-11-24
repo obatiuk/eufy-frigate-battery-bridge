@@ -133,8 +133,9 @@ describe('Regression 17. Back-to-Back Same-Station P2P Switching Lost ~2.5s Reco
       } finally {
         camC.clearApiWakeTimer();
         for (const c of [camA, camB, camC, rtspCam]) {
-          if (c.getFrigateEventTimer()) {
-            clearTimeout(c.getFrigateEventTimer());
+          const timer = c.getFrigateEventTimer();
+          if (timer) {
+            clearTimeout(timer);
             c.setFrigateEventTimer(null);
           }
         }

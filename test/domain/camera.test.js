@@ -166,8 +166,9 @@ describe('Camera & Telemetry Domain Models', () => {
     const t0 = 500000;
     p2pCam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
     p2pCam.applyMotionTrigger(t0, 'motion detected', 60000, 'eufy-event', 10, 3000, 5000, 3000);
-    assert.ok(p2pCam.getPendingBackfillJob() instanceof BackfillJob);
-    assert.equal(p2pCam.getPendingBackfillJob().event, 'motion detected');
+    const initialPending = p2pCam.getPendingBackfillJob();
+    assert.ok(initialPending instanceof BackfillJob);
+    assert.equal(initialPending.event, 'motion detected');
 
     p2pCam.beginSession('p2p', t0, true);
     // Companion person event 4s later before 5s of video is decoded -> must upgrade, NOT cancel pendingBackfill
@@ -180,9 +181,10 @@ describe('Camera & Telemetry Domain Models', () => {
       true
     );
     p2pCam.applyMotionTrigger(t0 + 4000, 'identity person detected (Alice)', 60000, 'eufy-event', 300);
-    assert.ok(p2pCam.getPendingBackfillJob() instanceof BackfillJob);
-    assert.equal(p2pCam.getPendingBackfillJob().event, 'identity person detected');
-    assert.equal(p2pCam.getPendingBackfillJob().personName, 'Alice');
+    const upgradedPending = p2pCam.getPendingBackfillJob();
+    assert.ok(upgradedPending instanceof BackfillJob);
+    assert.equal(upgradedPending.event, 'identity person detected');
+    assert.equal(upgradedPending.personName, 'Alice');
 
     // Once >= 20% of hold_secs (12s for a 60s hold) of live video is decoded, subsequent extension
     // clears pendingBackfill (AT-15)
@@ -437,10 +439,11 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
     const backfillCam = new Camera({serial: 'T8214T2222222222', name: 'doorbell', mode: 'backfill'});
     const t0 = 200000;
 
+    /** @type {string[]} */
     const loggedLines = [];
     const origConsoleLog = console.log;
     initLogger('debug');
-    console.log = (line) => loggedLines.push(line);
+    console.log = (/** @type {unknown} */ line) => loggedLines.push(String(line));
 
     try {
       // 1. RTSP transitions including mid-session re-wake and cooldown expiry
@@ -1124,6 +1127,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       assert.equal(eufyEco.services.ws_connected, true);
       assert.equal(eufyEco.services.station_connected, true);
       assert.equal(eufyEco.services.endpoint_reachable, null);
+      assert.ok(eufyEco.telemetry);
       assert.equal(eufyEco.telemetry.model, 'T8161');
       assert.equal(eufyEco.telemetry.firmware, '3.4.3.0');
       assert.equal(eufyEco.telemetry.battery_pct, 25);
@@ -1323,6 +1327,7 @@ describe('Camera Log Scope Contract', () => {
   it('logs refused session, Frigate event, and decoder FSM transitions at DEBUG level', () => {
     // Verify: Camera wires refused-transition callbacks on SessionLifecycle, FrigateEventFiling, and StreamSession.
     const {log} = require('../../src/logger');
+    /** @type {string[]} */
     const debugLines = [];
     const origDebug = log.debug;
     log.debug = (_scope, ...args) => debugLines.push(args.join(' '));
@@ -1415,9 +1420,9 @@ describe('Camera Log Scope Contract', () => {
     //    checkEarlySleepDue, isStartupProbeCaptureComplete, and shouldRefreshOfflineOnView are pure
     cam.applyTelemetryProperties({light: true, battery: 80}, false, t0 + 130000);
     assert.equal(cam.canTurnOffStuckIdleLight(t0 + 270000), true);
-    assert.equal(cam.toStatusSummary().telemetry.light_on, true);
+    assert.equal(cam.toStatusSummary().telemetry?.light_on, true);
     cam.confirmStuckSpotlightTurnedOff();
-    assert.equal(cam.toStatusSummary().telemetry.light_on, false);
+    assert.equal(cam.toStatusSummary().telemetry?.light_on, false);
 
     assert.equal(cam.shouldStopUnsolicitedVideo(t0 + 130000, 3000).shouldStop, true);
     assert.equal(cam.shouldStopUnsolicitedVideo(t0 + 130500, 3000).shouldStop, true);
