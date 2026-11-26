@@ -2,7 +2,7 @@ FROM docker.io/library/node:22-alpine3.23 AS builder
 LABEL org.opencontainers.image.source="https://github.com/obatiuk/eufy-frigate-battery-bridge"
 WORKDIR /app
 COPY package.json package-lock.json /app/
-RUN apk add --no-cache binutils \
+RUN apk add --no-cache binutils ffmpeg \
     && strip --strip-unneeded /usr/local/bin/node \
     && npm ci --omit=dev --no-audit --no-fund \
     && rm -rf /app/node_modules/.bin /app/node_modules/.package-lock.json \

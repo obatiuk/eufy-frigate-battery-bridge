@@ -44,6 +44,7 @@ const RTSP_MAX_SPAWN_BACKOFF_MS = 15000;
 const P2P_SPAWN_RETRY_DELAY_MS = 1000;
 const P2P_MAX_SPAWN_BACKOFF_MS = 15000;
 const DECODER_SIGKILL_DELAY_MS = 2000;
+const AUDIO_EOF_FLUSH_TIMEOUT_MS = 5000;
 const STARTUP_PROBE_CAPTURE_MS = 2000;
 const MAX_DOWNLOAD_BUFFER_SECS = 120;
 const KEY_PACKET_SCAN_BYTES = 4096;
@@ -69,6 +70,19 @@ let decoderSpawnFn = spawn;
  * }>}
  */
 const decoderSpawnStateByCam = new WeakMap();
+/**
+ * @typedef {{
+ *   proc: import("child_process").ChildProcess,
+ *   inputFlushing: boolean,
+ *   settled: boolean,
+ *   eofTimer: ManagedTimer,
+ *   onSettled: (() => void)|null,
+ * }} AudioDecoderEntry
+ */
+/** @type {WeakMap<Camera, import("../domain/camera/stream-session").DecoderProcessLike>} */
+const activeP2pDecoderByCam = new WeakMap();
+/** @type {WeakMap<import("../domain/camera/stream-session").DecoderProcessLike, AudioDecoderEntry>} */
+const audioDecoderByVideoDecoder = new WeakMap();
 
 /**
  * Registers optional test/runtime hooks for the FFmpeg decoder manager.
@@ -224,14 +238,16 @@ function buildScaleFilter(preserveAspect) {
 }
 
 /**
- * Builds the FFmpeg CLI arguments for a low-latency P2P Annex-B stream decoder.
+ * Builds the FFmpeg CLI arguments for a low-latency P2P Annex-B video-only decoder.
+ * Audio is decoded by a separate lightweight FFmpeg child to prevent audio pipe
+ * starvation from blocking video decoder output during bursty HomeBase 3 P2P backfill.
  *
  * @param {string} vfmt - Input video format ('hevc' or 'h264').
  * @param {string} scaleFilter - FFmpeg -vf scale filter string.
  * @returns {readonly string[]}
  */
 function buildP2pDecoderArgs(vfmt, scaleFilter) {
-  const builder = new FfmpegArgsBuilder()
+  return new FfmpegArgsBuilder()
     .hideBanner()
     .withSingleFilterThreads()
     .withLowLatencyFlags()
@@ -248,10 +264,25 @@ function buildP2pDecoderArgs(vfmt, scaleFilter) {
       vfmt,
       '-i',
       'pipe:0'
-    );
+    )
+    .append('-map', '0:v', '-vf', scaleFilter)
+    .withRawYuvOutput()
+    .build();
+}
 
-  if (AUDIO) {
-    builder.append(
+/**
+ * Builds the FFmpeg CLI arguments for a lightweight standalone P2P AAC audio decoder.
+ * This separate child process decodes AAC to s16le PCM, preventing the mux scheduler
+ * stall that occurs when sparse AAC frames arrive during bursty video playback.
+ *
+ * @returns {readonly string[]}
+ */
+function buildP2pAudioDecoderArgs() {
+  return new FfmpegArgsBuilder()
+    .hideBanner()
+    .withSingleFilterThreads()
+    .withLowLatencyFlags()
+    .append(
       '-probesize',
       P2P_AUDIO_PROBESIZE_BYTES,
       '-analyzeduration',
@@ -261,12 +292,16 @@ function buildP2pDecoderArgs(vfmt, scaleFilter) {
       '-f',
       'aac',
       '-i',
-      'pipe:3'
-    );
-  }
-
-  builder.append('-map', '0:v', '-vf', scaleFilter).withRawYuvOutput().withS16leAudioOutput(AUDIO, '1:a', RATE);
-  return builder.build();
+      'pipe:0',
+      '-ar',
+      String(RATE),
+      '-ac',
+      '1',
+      '-f',
+      's16le',
+      'pipe:1'
+    )
+    .build();
 }
 
 /**
@@ -424,6 +459,91 @@ function handleDecodedRtspFrame(cam, rawBuf, nowOrMeta) {
 const ignorePipeWriteError = () => {};
 
 /**
+ * Returns true when a child process readable pipe is still open and supports `.once('close', ...)`.
+ *
+ * @param {import("node:stream").Readable|import("node:events").EventEmitter|null|undefined} stream - Candidate pipe.
+ * @returns {stream is import("node:stream").Readable}
+ */
+function hasUnclosedReadablePipe(stream) {
+  return Boolean(
+    stream &&
+    ('closed' in stream || 'readableEnded' in stream) &&
+    !('closed' in stream && stream.closed) &&
+    !('readableEnded' in stream && stream.readableEnded) &&
+    typeof stream.once === 'function'
+  );
+}
+
+/**
+ * Marks a standalone P2P audio decoder entry settled, clears its EOF timer, and fires any deferred detach callback.
+ *
+ * @param {import("../domain/camera/stream-session").DecoderProcessLike} videoDec - Parent video decoder process.
+ * @param {AudioDecoderEntry} audioEntry - Tracked audio decoder state.
+ */
+function settleAudioDecoderEntry(videoDec, audioEntry) {
+  if (audioEntry.settled) {
+    return;
+  }
+  audioEntry.settled = true;
+  audioEntry.eofTimer.clear();
+  audioDecoderByVideoDecoder.delete(videoDec);
+  const cb = audioEntry.onSettled;
+  audioEntry.onSettled = null;
+  if (cb) {
+    cb();
+  }
+}
+
+/**
+ * Stops the audio decoder child process spawned alongside the video decoder.
+ *
+ * @param {import("../domain/camera/stream-session").DecoderProcessLike|null} videoDec - Video decoder process.
+ */
+function stopAudioDecoderChild(videoDec) {
+  if (!videoDec) {
+    return;
+  }
+  const audioEntry = audioDecoderByVideoDecoder.get(videoDec);
+  if (!audioEntry) {
+    return;
+  }
+  audioEntry.settled = true;
+  audioEntry.eofTimer.clear();
+  audioEntry.onSettled = null;
+  audioDecoderByVideoDecoder.delete(videoDec);
+  const audioDec = audioEntry.proc;
+  try {
+    if (audioDec.stdin && audioDec.stdin.end) {
+      audioDec.stdin.end();
+    }
+  } catch (err) {
+    // Ignore errors when closing audio decoder stdin.
+  }
+  if (!Camera.canSignalProcess(audioDec)) {
+    return;
+  }
+  try {
+    if (audioDec.kill) {
+      audioDec.kill(PROCESS_SIGNALS.SIGTERM);
+    }
+  } catch (err) {
+    // Ignore errors when sending SIGTERM.
+  }
+  new ManagedTimer().after(DECODER_SIGKILL_DELAY_MS, () => {
+    if (!Camera.canSignalProcess(audioDec)) {
+      return;
+    }
+    try {
+      if (audioDec.kill) {
+        audioDec.kill(PROCESS_SIGNALS.SIGKILL);
+      }
+    } catch (err) {
+      // Ignore errors if audio decoder already exited.
+    }
+  });
+}
+
+/**
  * Attaches stdout rawvideo frame chunking, audio PCM pipe ingestion, and stderr tail
  * buffering to a spawned FFmpeg decoder process.
  *
@@ -479,13 +599,80 @@ function attachDecoderStreams(cam, decoderProcess, streamOpts) {
 }
 
 /**
- * Handles FFmpeg P2P/backfill decoder process exit without discarding unread tail frames
- * that are still buffered in a paused stdout stream when the child process exits on EOF.
+ * Returns true when an exiting P2P video decoder has an active standalone audio decoder still flushing EOF audio.
  *
  * @param {Camera} cam - Camera state object.
- * @param {{
- *   stdout?: { once?: (ev: string, fn: () => void) => void, on?: (ev: string, fn: () => void) => void }|null
- * } & object} dec - Exiting FFmpeg decoder process.
+ * @param {import("../domain/camera/stream-session").DecoderProcessLike} dec - Exiting video decoder process.
+ * @param {number|null} code - Video decoder exit code.
+ * @returns {boolean}
+ */
+function shouldWaitForAudioEofFlush(cam, dec, code) {
+  const audioEntry = audioDecoderByVideoDecoder.get(dec);
+  return cam.isDecoderProcess(dec) && Boolean(audioEntry && !audioEntry.settled)
+    ? Boolean(audioEntry && (audioEntry.inputFlushing || (cam.isBackfillPlayback() && code === 0)))
+    : false;
+}
+
+/**
+ * Defers detaching `dec` until video stdout closes and any active EOF audio flush finishes (bounded by timeout).
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {import("../domain/camera/stream-session").DecoderProcessLike} dec - Exiting video decoder process.
+ * @param {AudioDecoderEntry|null} audioEntry - Active audio decoder entry when waiting for audio EOF, else null.
+ */
+function deferP2pDecoderDetach(cam, dec, audioEntry) {
+  let videoStdoutDone = !cam.shouldDeferDecoderDetachOnExit(dec);
+  let audioFlushDone = !audioEntry;
+  const finishDeferredDetach = () => {
+    if (!videoStdoutDone || !audioFlushDone) {
+      return;
+    }
+    if (cam.isDecoderProcess(dec)) {
+      cam.resumeDecoderStdout();
+    }
+    if (activeP2pDecoderByCam.get(cam) === dec) {
+      activeP2pDecoderByCam.delete(cam);
+    }
+    cam.detachDecoderIfMatch(dec, false);
+  };
+  if (!videoStdoutDone) {
+    const onVideoStdoutClose = () => {
+      videoStdoutDone = true;
+      finishDeferredDetach();
+    };
+    if (dec.stdout && typeof dec.stdout.once === 'function') {
+      dec.stdout.once('close', onVideoStdoutClose);
+    } else if (dec.stdout && typeof dec.stdout.on === 'function') {
+      dec.stdout.on('close', onVideoStdoutClose);
+    }
+  }
+  if (audioEntry) {
+    audioEntry.onSettled = () => {
+      audioFlushDone = true;
+      finishDeferredDetach();
+    };
+    audioEntry.eofTimer.after(AUDIO_EOF_FLUSH_TIMEOUT_MS, () => {
+      const pendingCb = audioEntry.onSettled;
+      stopAudioDecoderChild(dec);
+      if (cam.isDecoderProcess(dec)) {
+        cam.drainPendingDecoderInput(AUDIO);
+      }
+      if (pendingCb) {
+        pendingCb();
+      }
+    });
+  }
+  if (cam.shouldResumePausedDecoderOnExit()) {
+    cam.resumeDecoderStdout();
+  }
+}
+
+/**
+ * Handles FFmpeg P2P/backfill decoder process exit without discarding unread tail frames
+ * or queued/buffered PCM audio that are still flushing on EOF.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {import("../domain/camera/stream-session").DecoderProcessLike} dec - Exiting FFmpeg decoder process.
  * @param {{
  *   sessionId: number,
  *   code: number|null,
@@ -494,22 +681,20 @@ function attachDecoderStreams(cam, decoderProcess, streamOpts) {
  */
 function handleP2pDecoderExit(cam, dec, exitMeta) {
   const {sessionId: mySession, code, getLastStderrLine = () => ''} = exitMeta;
-  if (cam.shouldDeferDecoderDetachOnExit(dec)) {
-    const detachWhenStdoutCloses = () => {
-      cam.detachDecoderIfMatch(dec, false);
-    };
-    if (dec.stdout && typeof dec.stdout.once === 'function') {
-      dec.stdout.once('close', detachWhenStdoutCloses);
-    } else if (dec.stdout && typeof dec.stdout.on === 'function') {
-      dec.stdout.on('close', detachWhenStdoutCloses);
-    }
-    if (cam.shouldResumePausedDecoderOnExit()) {
-      cam.resumeDecoderStdout();
-    }
+  const waitAudioFlush = shouldWaitForAudioEofFlush(cam, dec, code);
+  if (!waitAudioFlush) {
+    stopAudioDecoderChild(dec);
+  }
+  const pendingAudioEntry = waitAudioFlush ? audioDecoderByVideoDecoder.get(dec) || null : null;
+  if (cam.shouldDeferDecoderDetachOnExit(dec) || pendingAudioEntry) {
+    deferP2pDecoderDetach(cam, dec, pendingAudioEntry);
     return;
   }
   if (cam.isDecoderProcess(dec)) {
     cam.resumeDecoderStdout();
+  }
+  if (activeP2pDecoderByCam.get(cam) === dec) {
+    activeP2pDecoderByCam.delete(cam);
   }
   if (cam.detachDecoderIfMatch(dec, false)) {
     if (cam.shouldLogUnexpectedDecoderExit(mySession, code)) {
@@ -542,6 +727,72 @@ function scheduleP2pDecoderSpawnRetry(cam, mySession, delayMs) {
 }
 
 /**
+ * Spawns the standalone lightweight P2P AAC audio decoder child when AUDIO is enabled and proxies
+ * its stdin/stdout onto `decoderProcess.stdio[3]` and `decoderProcess.stdio[4]` (leaving pre-populated
+ * mock stdio pipes untouched in unit tests).
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {import("child_process").ChildProcess} decoderProcess - Spawned video FFmpeg decoder process.
+ */
+function wireP2pAudioDecoderChild(cam, decoderProcess) {
+  if (!AUDIO || !Array.isArray(decoderProcess.stdio) || decoderProcess.stdio[3] || decoderProcess.stdio[4]) {
+    return;
+  }
+  const audioArgs = buildP2pAudioDecoderArgs();
+  /** @type {import("child_process").ChildProcess|null} */
+  let audioDec;
+  try {
+    audioDec = decoderSpawnFn('ffmpeg', /** @type {string[]} */ (audioArgs), {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch (err) {
+    log.debug(cam, 'audio decoder spawn error (non-fatal): ' + formatErrorMessage(err));
+    audioDec = null;
+  }
+  if (!audioDec) {
+    return;
+  }
+  /** @type {AudioDecoderEntry} */
+  const audioEntry = {
+    proc: audioDec,
+    inputFlushing: false,
+    settled: false,
+    eofTimer: new ManagedTimer(),
+    onSettled: null,
+  };
+  audioDecoderByVideoDecoder.set(decoderProcess, audioEntry);
+  decoderProcess.stdio[3] = audioDec.stdin;
+  decoderProcess.stdio[4] = audioDec.stdout;
+  audioDec.on('error', (/** @type {Error} */ err) => {
+    if (decoderProcess.stdio && decoderProcess.stdio[3] === audioDec.stdin) {
+      decoderProcess.stdio[3] = null;
+    }
+    if (cam.isDecoderProcess(decoderProcess)) {
+      cam.drainPendingDecoderInput(AUDIO);
+    }
+    log.debug(cam, 'audio decoder error (non-fatal): ' + formatErrorMessage(err));
+    settleAudioDecoderEntry(decoderProcess, audioEntry);
+  });
+  audioDec.on('exit', (/** @type {number|null} */ code) => {
+    if (decoderProcess.stdio && decoderProcess.stdio[3] === audioDec.stdin) {
+      decoderProcess.stdio[3] = null;
+    }
+    if (cam.isDecoderProcess(decoderProcess)) {
+      cam.drainPendingDecoderInput(AUDIO);
+    }
+    log.debug(cam, 'audio decoder exited (code=' + code + ')');
+    if (hasUnclosedReadablePipe(audioDec.stdout)) {
+      audioDec.stdout.once('close', () => settleAudioDecoderEntry(decoderProcess, audioEntry));
+      return;
+    }
+    settleAudioDecoderEntry(decoderProcess, audioEntry);
+  });
+  if (typeof audioDec.on === 'function') {
+    audioDec.on('close', () => settleAudioDecoderEntry(decoderProcess, audioEntry));
+  }
+}
+
+/**
  * Spawns a low-latency per-session FFmpeg decoder for an active camera livestream.
  *
  * @param {Camera} cam - Camera state object.
@@ -557,7 +808,7 @@ function startDecoder(cam, codec = cam.getVideoCodec()) {
   let decoderProcess;
   try {
     decoderProcess = decoderSpawnFn('ffmpeg', /** @type {string[]} */ (args), {
-      stdio: ['pipe', 'pipe', 'pipe', AUDIO ? 'pipe' : 'ignore', AUDIO ? 'pipe' : 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (err) {
     log.error(cam, 'decoder process error: ' + formatErrorMessage(err));
@@ -567,24 +818,8 @@ function startDecoder(cam, codec = cam.getVideoCodec()) {
     }
     return;
   }
-  cam.attachDecoder(decoderProcess);
-  log.debug(cam, 'started FFmpeg decoder (codec=' + vfmt + ', session=' + mySession + ')');
 
-  let settled = false;
-  decoderProcess.on('error', (e) => {
-    log.error(cam, 'decoder process error: ' + formatErrorMessage(e));
-    if (settled) {
-      return;
-    }
-    settled = true;
-    if (cam.isDecoderProcess(decoderProcess)) {
-      cam.resumeDecoderStdout();
-    }
-    if (cam.detachDecoderIfMatch(decoderProcess, false) && cam.isCurrentSession(mySession)) {
-      const delayMs = recordP2pDecoderSpawnFailure(cam, mySession);
-      scheduleP2pDecoderSpawnRetry(cam, mySession, delayMs);
-    }
-  });
+  wireP2pAudioDecoderChild(cam, decoderProcess);
   if (decoderProcess.stdin) {
     decoderProcess.stdin.on('error', ignorePipeWriteError);
     decoderProcess.stdin.on('drain', () => cam.drainPendingDecoderInput(AUDIO, true));
@@ -602,12 +837,40 @@ function startDecoder(cam, codec = cam.getVideoCodec()) {
     },
   });
 
-  decoderProcess.on('exit', (exitCode) => {
+  cam.attachDecoder(decoderProcess);
+  activeP2pDecoderByCam.set(cam, decoderProcess);
+  log.debug(cam, 'started FFmpeg decoder (codec=' + vfmt + ', session=' + mySession + ')');
+
+  let settled = false;
+  decoderProcess.on('error', (/** @type {Error} */ e) => {
+    log.error(cam, 'decoder process error: ' + formatErrorMessage(e));
     if (settled) {
       return;
     }
     settled = true;
-    handleP2pDecoderExit(cam, decoderProcess, {sessionId: mySession, code: exitCode, getLastStderrLine});
+    stopAudioDecoderChild(decoderProcess);
+    if (activeP2pDecoderByCam.get(cam) === decoderProcess) {
+      activeP2pDecoderByCam.delete(cam);
+    }
+    if (cam.isDecoderProcess(decoderProcess)) {
+      cam.resumeDecoderStdout();
+    }
+    if (cam.detachDecoderIfMatch(decoderProcess, false) && cam.isCurrentSession(mySession)) {
+      const delayMs = recordP2pDecoderSpawnFailure(cam, mySession);
+      scheduleP2pDecoderSpawnRetry(cam, mySession, delayMs);
+    }
+  });
+
+  decoderProcess.on('exit', (/** @type {number|null} */ exitCode) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    handleP2pDecoderExit(cam, decoderProcess, {
+      sessionId: mySession,
+      code: exitCode,
+      getLastStderrLine,
+    });
   });
 }
 
@@ -653,6 +916,7 @@ function startRtspDecoder(cam) {
     }
     return;
   }
+  activeP2pDecoderByCam.delete(cam);
   cam.attachDecoder(rtspProcess, Date.now());
   log.debug(cam, 'started FFmpeg RTSP pull decoder (session=' + mySession + ')');
 
@@ -716,6 +980,11 @@ function flushDecoderInput(cam) {
   if (!cam.hasDecoderProcess()) {
     return;
   }
+  const activeVideoDec = activeP2pDecoderByCam.get(cam);
+  const audioEntry = activeVideoDec ? audioDecoderByVideoDecoder.get(activeVideoDec) : undefined;
+  if (audioEntry) {
+    audioEntry.inputFlushing = true;
+  }
   cam.markDecoderInputEnded();
 }
 
@@ -729,10 +998,12 @@ function stopDecoder(targetCam) {
   if (spawnState) {
     spawnState.p2pRetryTimer.clear();
   }
+  activeP2pDecoderByCam.delete(targetCam);
   const activeDec = targetCam.detachDecoder();
   if (!activeDec) {
     return;
   }
+  stopAudioDecoderChild(activeDec);
   try {
     if (activeDec.stdin && activeDec.stdin.end) {
       activeDec.stdin.end();
@@ -925,6 +1196,7 @@ module.exports = {
   setRtspDropHandler,
   buildScaleFilter,
   buildP2pDecoderArgs,
+  buildP2pAudioDecoderArgs,
   buildRtspDecoderArgs,
   findNalHeaderOffset,
   isKeyPacket,

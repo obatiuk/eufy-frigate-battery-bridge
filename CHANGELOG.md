@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Fix a ~2-second mid-clip video freeze during `HomeBase 3` `P2P` backfill playback by decoupling `P2P` `AAC` audio
+  decoding into a dedicated lightweight `FFmpeg` child process, drain pre-keyframe queued `P2P` audio packets on attach,
+  flush all queued and buffered backfill audio on end-of-file even when the video decoder exits first, and enforce
+  real-binary pipe boundary tests and bounded refactor slices in the project change workflow
 - Reset wedged `HomeBase` `RTSP` mounts and refresh stream URLs on wake retries and wake timeouts, recycle unresponsive
   station sessions when a camera stays silent behind echoed `RTSP` start acknowledgments, clear stuck waking session
   states when a mid-stream `RTSP` re-wake times out into cooldown, and restore missing spaces in `FFmpeg` `RTSP` status

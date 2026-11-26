@@ -17,6 +17,7 @@ const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60000;
 const TENTHS_ROUNDING_FACTOR = 10;
 const DECODER_AUDIO_PIPE_INDEX = 3;
+const DECODER_AUDIO_STDOUT_INDEX = 4;
 
 /**
  * Rounds a floating-point value to one decimal place.
@@ -1784,15 +1785,30 @@ class StreamSession {
         }
       }
     }
+    const audioStream = this._drainPendingAudioPackets(audioEnabled);
+    if (this.decoderInputEnded) {
+      this._closeEndedDecoderPipes(stdin, audioStream);
+    }
+  }
+
+  /**
+   * Drains queued AAC audio packets into decoder stdio[3] (or clears them when no writable audio pipe is attached).
+   *
+   * @param {boolean} audioEnabled - Whether audio pipe draining is enabled.
+   * @returns {DecoderWritablePipeLike|null} Active decoder audio writable pipe, if any.
+   */
+  _drainPendingAudioPackets(audioEnabled) {
     const rawAudio =
-      audioEnabled && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
+      audioEnabled && this.dec && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
         ? this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
         : null;
     const audioStream = rawAudio && 'writable' in rawAudio ? rawAudio : null;
+    if (!audioStream || !audioStream.writable) {
+      this.pendingAudioPackets.length = 0;
+      return audioStream;
+    }
     while (
       this.pendingAudioPackets.length > 0 &&
-      audioStream &&
-      audioStream.writable &&
       !audioStream.writableNeedDrain &&
       typeof audioStream.write === 'function'
     ) {
@@ -1801,9 +1817,7 @@ class StreamSession {
         audioStream.write(nextAudio);
       }
     }
-    if (this.decoderInputEnded) {
-      this._closeEndedDecoderPipes(stdin, audioStream);
-    }
+    return audioStream;
   }
 
   /**
@@ -2349,7 +2363,23 @@ class StreamSession {
    */
   isDecoderPipeDrained() {
     const hasUnreadStdout = Boolean(this.dec && this.dec.stdout && (this.dec.stdout.readableLength || 0) > 0);
-    return this.pendingVideoPackets.length === 0 && !this.decoderStdoutPaused && !hasUnreadStdout;
+    const rawAudioOut =
+      this.dec && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_STDOUT_INDEX]
+        ? this.dec.stdio[DECODER_AUDIO_STDOUT_INDEX]
+        : null;
+    const hasUnreadAudioStdout = Boolean(
+      rawAudioOut &&
+      'readableLength' in rawAudioOut &&
+      typeof rawAudioOut.readableLength === 'number' &&
+      rawAudioOut.readableLength > 0
+    );
+    return (
+      this.pendingVideoPackets.length === 0 &&
+      this.pendingAudioPackets.length === 0 &&
+      !this.decoderStdoutPaused &&
+      !hasUnreadStdout &&
+      !hasUnreadAudioStdout
+    );
   }
 
   /**

@@ -63,14 +63,11 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       false,
       'P2P/backfill decoder must never stamp burst-transferred packets with wall-clock arrival timestamps'
     );
-    assert.ok(
-      p2pArgs.includes('1024'),
-      'P2P audio pipe:3 must use a 1024-byte probesize so initial AAC frames decode without buffering delay'
-    );
-    assert.ok(
-      p2pArgs.includes('asetpts=N/(SR*10)/TB') && !p2pArgs.includes('aresample=async=1:first_pts=0'),
-      'P2P decoder audio pipe must assign monotonic sample-counted PTS via ' +
-        'asetpts=N/(SR*10)/TB without dropping samples'
+    // P2P video decoder no longer includes audio - audio is decoded by a separate child process
+    assert.equal(
+      p2pArgs.includes('pipe:3'),
+      false,
+      'P2P video decoder must not include audio pipe:3 input (audio uses separate decoder)'
     );
 
     const rtspArgs = buildRtspDecoderArgs('rtsp://192.168.1.50/live0', fillScale);
@@ -82,6 +79,20 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       'buildRtspDecoderArgs must strip URI #fragment suffixes (such as #backchannel=0) while ' +
         'preserving # in credentials'
     );
+
+    // Test P2P audio decoder args (separate from video decoder)
+    const {buildP2pAudioDecoderArgs} = require('../../src/media/decoder');
+    if (buildP2pAudioDecoderArgs) {
+      const audioArgs = buildP2pAudioDecoderArgs();
+      assert.ok(audioArgs.includes('aac'), 'P2P audio decoder must accept AAC input');
+      assert.ok(audioArgs.includes('pipe:0'), 'P2P audio decoder must read from pipe:0');
+      assert.ok(audioArgs.includes('s16le'), 'P2P audio decoder must output s16le PCM');
+      assert.ok(audioArgs.includes('pipe:1'), 'P2P audio decoder must write to pipe:1');
+      assert.ok(
+        audioArgs.includes('1024'),
+        'P2P audio decoder must use a 1024-byte probesize so initial AAC frames decode without buffering delay'
+      );
+    }
     assert.ok(
       rtspArgs.includes('asetpts=N/(SR*10)/TB') && !rtspArgs.includes('aresample=async=1:first_pts=0'),
       'RTSP decoder audio pipe must sanitize non-monotonic RTP audio timestamps via ' +

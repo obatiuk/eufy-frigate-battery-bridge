@@ -19,14 +19,17 @@ The always-on rules and the doc map are in `AGENTS.md`. This skill is the checkl
    or backfill logic).
 3. Verify validity and Red (`tdd-workflow`): reproduce the `TODO` or expected behavior in `test/<package>/*.test.js`
    (derived from the task, not the code; starting with `// Verify ...` or `// Regression: ...`) and run `make test` to
-   confirm the issue still exists and fails before changing `src/`.
+   confirm the issue still exists and fails before changing `src/`. When testing or changing `src/media/decoder.js`,
+   `src/media/encoder.js`, or `src/media/ffmpeg-args.js`, spawn real `ffmpeg` with bursty Eufy HomeBase 3 P2P video and
+   sparse AAC audio pacing - never rely solely on `PassThrough` mocks.
 4. Green: change `src/` without editing the Red test. Run `make check` until it passes.
 5. If config keys, defaults, or bounds changed, sync `src/config/`, `deploy/config.schema.json`,
    `deploy/config.example.*.yaml`, and `README.md` (`test/config/config.test.js` checks schema defaults). If
    user-visible behavior changed, update `README.md`. If you finished a `docs/TODO.md` item, move it to `CHANGELOG.md`
    as one plain-language line (no file paths or code symbols).
-
-6. Extracting a model out of `Camera` or splitting a large module: follow `references/model-extraction.md`.
+6. Extracting a model out of `Camera` or splitting a large module: follow `references/model-extraction.md`. Cap each
+   refactoring slice at `<= 3` `src/` files per commit, never mix structural extraction with hot-path changes in
+   `pushFrameToEncoder`, `yuv-canvas`, or P2P message handlers, and stop to commit after `make check` passes.
 
 ## 2. Bug fix or regression
 

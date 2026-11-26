@@ -70,15 +70,17 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
   Compressed `P2P` packets queue and drain via `enqueueOrWriteVideoPacket`, `enqueueOrWriteAudioPacket`, and
   `drainPendingDecoderInput`, while backfill RAM backpressure pauses/resumes `decoder.stdout` (`pauseDecoderStdout`,
   `resumeDecoderStdout`) so fast `.zxvideo` bursts never drop decoded frames.
-- **Two-Pipe `P2P` Annex-B & Backfill Decoder (`startDecoder`, `buildP2pDecoderArgs`):**
-  - Spawns `ffmpeg` with 5 stdio descriptors (`pipe:0` compressed `h264`/`hevc` video, `pipe:1` raw `YUV420p` stdout,
-    `pipe:2` stderr tail, `pipe:3` raw `AAC` audio input, `pipe:4` decoded `s16le` mono PCM audio output).
-  - Uses `-fflags +genpts -flags low_delay -probesize 32768 -analyzeduration 0` on `pipe:0` (deliberately omitting
-    `+nobuffer` so `avformat_find_stream_info` retains the initial `32 KB` probed keyframe packets and never drops the
-    opening ~1 second / Frame `0` of a backfill clip) and `-probesize 1024 -analyzeduration 0` on `pipe:3`.
-  - Applies `-af asetpts=N/(SR*10)/TB` (`DEC_PCM_PTS_FILTER`) on `pipe:4` so `s16le` audio receives monotonic
-    sample-counted timestamps without `aresample=async=1` discarding burst-downloaded backfill samples or deadlocking
-    `pipe:3 -> pipe:4` when `pipe:1` rawvideo pauses under backpressure.
+- **Decoupled `P2P` Annex-B & Backfill Video + `AAC` Audio Decoders (`startDecoder`, `buildP2pDecoderArgs`,
+  `buildP2pAudioDecoderArgs`):**
+  - Spawns a dedicated video `ffmpeg` child (`stdio: ['pipe', 'pipe', 'pipe']`: `pipe:0` compressed `h264`/`hevc` video,
+    `pipe:1` raw `YUV420p` stdout, `pipe:2` stderr tail) with `-fflags +genpts -flags low_delay -probesize 32768
+-analyzeduration 0` (deliberately omitting `+nobuffer` so `avformat_find_stream_info` retains initial `32 KB` probed
+    keyframe packets and never drops Frame `0`).
+  - When `audio: true`, spawns a standalone lightweight `AAC` `ffmpeg` child (`-probesize 1024 -analyzeduration 0 -f aac
+-i pipe:0 -ar <RATE> -ac 1 -f s16le pipe:1`, tracked via `audioDecoderByVideoDecoder` `WeakMap` and proxied onto
+    `decoderProcess.stdio[3]` / `stdio[4]` before `attachDecoder()` drains pre-keyframe packets) so sparse `8-16 kbps`
+    `HomeBase 3` `AAC` bursts can never stall the video muxer scheduler mid-clip (`Regression 63`). Single-input `RTSP`
+    pull decoders retain `-af asetpts=N/(SR*10)/TB` (`DEC_PCM_PTS_FILTER`) on `pipe:4`.
 - **Keyframe Gate, In-Band Codec Switches & Clean EOF Tail Drain (`onVideo`, `flushDecoderInput`,
   `handleP2pDecoderExit`):**
   - Live `P2P` streams wait for an Annex-B keyframe parameter set (`isKeyPacket`: `HEVC` `VPS=32`/`SPS=33` or `H.264`
@@ -87,10 +89,11 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
   - If `videoEvent.metadata.videoCodec` switches mid-session (`H264` <-> `H265`), `onVideo()` stops and respawns the
     decoder (`initiator=camera-stream`); in-band resolution changes update `updateStreamFormat` without restarting.
   - On `'download finished'`, `flushDecoderInput()` closes `pipe:0` and `pipe:3` (`markDecoderInputEnded`) so `ffmpeg`
-    flushes trailing reorder-buffer frames to `pipe:1` before exiting. If `decoder.stdout` is still open or paused when
-    the process `'exit'` event fires (`shouldDeferDecoderDetachOnExit`), `handleP2pDecoderExit()` resumes `stdout` and
-    waits for `stdout` `'close'` before detaching so buffered tail frames finish draining. Forced `stopDecoder()` calls
-    send `SIGTERM` followed by a `2s` `SIGKILL` timer (`DECODER_SIGKILL_DELAY_MS`).
+    flushes trailing reorder-buffer frames to `pipe:1` before exiting. If `decoder.stdout` is still open or paused or
+    standalone `AAC` `EOF` audio is still draining when video `'exit'` fires (`shouldDeferDecoderDetachOnExit`,
+    `shouldWaitForAudioEofFlush`), `handleP2pDecoderExit()` resumes `stdout` and waits for both outputs to close (with a
+    `5s` audio flush cap) before detaching. Forced `stopDecoder()` calls send `SIGTERM` followed by a `2s` `SIGKILL`
+    timer (`DECODER_SIGKILL_DELAY_MS`).
 - **`HomeBase` & Direct `RTSP` Pull Decoder (`startRtspDecoder`, `buildRtspDecoderArgs`, `buildRtspVideoFilter`):**
   - Pulls TCP `RTSP` (`-rtsp_transport tcp -timeout 5000000` on `HomeBase` `RTSP`, or `-timeout 15000000` on direct
     `rtsp_url` cameras to tolerate Wi-Fi TCP retransmissions, with `-probesize 524288 -analyzeduration 1000000`), URL
