@@ -2,7 +2,7 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
-## dev
+## v0.0.4
 
 - Fix a ~2-second mid-clip video freeze during `HomeBase 3` `P2P` backfill playback by decoupling `P2P` `AAC` audio
   decoding into a dedicated lightweight `FFmpeg` child process, drain pre-keyframe queued `P2P` audio packets on attach,
