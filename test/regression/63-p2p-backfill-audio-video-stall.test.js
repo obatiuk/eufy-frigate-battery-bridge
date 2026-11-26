@@ -37,6 +37,9 @@ const SPARSE_AUDIO_STEPS = 7;
 const TICK_INTERVAL_MS = 50;
 const WAIT_POLL_MS = 20;
 const WAIT_TIMEOUT_MS = 3000;
+const FIXTURE_TOTAL_VIDEO_FRAMES = 45;
+const MIN_PRE_EOF_DECODED_VIDEO = 40;
+const MIN_PRE_EOF_ENCODED_VIDEO = 36;
 const BACKFILL_EOF_AUDIO_REPEATS = 38;
 const BACKFILL_EOF_VIDEO_PACKETS = 12;
 const BACKFILL_EOF_MIN_DECODED_VIDEO = 8;
@@ -116,7 +119,8 @@ function splitAdtsFrames(adtsBuf) {
 }
 
 /**
- * Generates deterministic 3-second 15 fps H.264 Annex-B and 16 kbps 16 kHz mono ADTS AAC fixtures via real FFmpeg.
+ * Generates deterministic single-slice 3-second 15 fps H.264 Annex-B (> 1 KB/frame) and 16 kbps 16 kHz mono ADTS AAC
+ * fixtures via real FFmpeg so raw Annex-B 1024-byte reads and CPU core counts never vary packet count across hosts.
  *
  * @returns {{ videoPackets: Buffer[], audioPackets: Buffer[] }}
  */
@@ -128,13 +132,25 @@ function generateBackfillFixtures() {
     '-f',
     'lavfi',
     '-i',
-    'testsrc=size=160x120:rate=15:duration=3',
+    'testsrc2=size=320x240:rate=15:duration=3',
+    '-threads',
+    '1',
     '-c:v',
     'libx264',
     '-preset',
     'ultrafast',
     '-tune',
     'zerolatency',
+    '-b:v',
+    '400k',
+    '-minrate',
+    '400k',
+    '-maxrate',
+    '400k',
+    '-bufsize',
+    '400k',
+    '-x264-params',
+    'nal-hrd=cbr',
     '-g',
     '15',
     '-bf',
@@ -196,7 +212,13 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
     async () => {
       // Regression 63: Feeding bursty H.264 video plus sparse 16 kbps ADTS AAC audio into a single two-pipe FFmpeg
       // decoder (pipe:0 + pipe:3 with asetpts=N/(SR*10)/TB) stalled pipe:1 rawvideo around frame 20-33 until pipe:3
-      // closed on EOF. Verify real FFmpeg decodes >= 40/45 frames with < 600ms max inter-frame gap BEFORE EOF.
+      // closed on EOF. Verify real FFmpeg decodes >= 40/45 frames (holding only the 2-4 frame raw Annex-B parser,
+      // +genpts, and 2-thread decoder pipeline tail while pipe:0 stays open) with < 800ms max gap BEFORE EOF.
+      assert.equal(
+        fixtures.videoPackets.length,
+        FIXTURE_TOTAL_VIDEO_FRAMES,
+        'Single-slice H.264 fixture must emit one access unit per frame across all CPU core counts'
+      );
       /** @type {import('node:child_process').ChildProcess[]} */
       const spawnedChildren = [];
       configureDecoderHooks({
@@ -284,7 +306,7 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
 
       try {
         for (const vp of fixtures.videoPackets) {
-          onVideo(cam, {buffer: vp, metadata: {videoCodec: 'H264', videoWidth: 160, videoHeight: 120}});
+          onVideo(cam, {buffer: vp, metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240}});
         }
         const halfAudio = Math.floor(fixtures.audioPackets.length / 2);
         for (let i = 0; i < halfAudio; i++) {
@@ -309,16 +331,22 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
         }
         const lastEncodedAt = encodedDistinctFrameTimes[encodedDistinctFrameTimes.length - 1];
         const trailingFreezeMs = lastEncodedAt !== undefined ? Date.now() - lastEncodedAt : Infinity;
-        if (framesBeforeEof < 45 && trailingFreezeMs > maxEncoderGapMs) {
+        if (encodedDistinctFrameTimes.length < MIN_PRE_EOF_DECODED_VIDEO && trailingFreezeMs > maxEncoderGapMs) {
           maxEncoderGapMs = trailingFreezeMs;
         }
 
         assert.ok(
-          framesBeforeEof >= 42,
-          'Expected >= 42/45 video frames decoded BEFORE flushDecoderInput, got ' + framesBeforeEof
+          framesBeforeEof >= MIN_PRE_EOF_DECODED_VIDEO,
+          'Expected >= ' +
+            MIN_PRE_EOF_DECODED_VIDEO +
+            '/' +
+            FIXTURE_TOTAL_VIDEO_FRAMES +
+            ' video frames decoded BEFORE flushDecoderInput, got ' +
+            framesBeforeEof
         );
         assert.ok(
-          encodedDistinctFrameTimes.length >= 36 && maxEncoderGapMs < MAX_ENCODER_INTER_FRAME_GAP_MS,
+          encodedDistinctFrameTimes.length >= MIN_PRE_EOF_ENCODED_VIDEO &&
+            maxEncoderGapMs < MAX_ENCODER_INTER_FRAME_GAP_MS,
           'Expected continuous backfill playback (< ' +
             MAX_ENCODER_INTER_FRAME_GAP_MS +
             'ms max frame gap) BEFORE flushDecoderInput, got ' +
@@ -332,7 +360,9 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
           onAudio(cam, {buffer: fixtures.audioPackets[i]});
         }
         flushDecoderInput(cam);
-        await waitUntil(() => decodedTimes.length >= 45 && (!AUDIO || decodedPcmBytes >= RATE * 2 * 2));
+        await waitUntil(
+          () => decodedTimes.length >= FIXTURE_TOTAL_VIDEO_FRAMES && (!AUDIO || decodedPcmBytes >= RATE * 2 * 2)
+        );
         if (AUDIO) {
           assert.ok(
             decodedPcmBytes >= RATE * 2 * 2,
@@ -380,7 +410,7 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
       for (let i = 0; i < 15; i++) {
         onVideo(cam, {
           buffer: fixtures.videoPackets[i],
-          metadata: {videoCodec: 'H264', videoWidth: 160, videoHeight: 120},
+          metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
         });
       }
 
@@ -459,7 +489,7 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
     onAudio(mockCam, {buffer: Buffer.from([0xff, 0xf1, 0x50, 0x40, 0x01, 0x1f, 0xfc, 0xaa])});
     onVideo(mockCam, {
       buffer: fixtures.videoPackets[0],
-      metadata: {videoCodec: 'H264', videoWidth: 160, videoHeight: 120},
+      metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
     });
     assert.equal(spawnCount, 1, 'Pre-populated mock stdio[3]/[4] must not spawn a second audio process');
     if (AUDIO) {
@@ -515,7 +545,7 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
     onAudio(dlCam, {buffer: Buffer.from([0xff, 0xf1, 0x50, 0x40, 0x01, 0x1f, 0xfc, 0xbb])});
     onVideo(dlCam, {
       buffer: fixtures.videoPackets[0],
-      metadata: {videoCodec: 'H264', videoWidth: 160, videoHeight: 120},
+      metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
     });
     flushDecoderInput(dlCam);
     assert.equal(
@@ -542,9 +572,11 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
         '-f',
         'lavfi',
         '-i',
-        'testsrc=size=1280x720:rate=15:duration=2',
+        'testsrc2=size=1280x720:rate=15:duration=2',
         '-frames:v',
         String(BACKFILL_EOF_VIDEO_PACKETS),
+        '-threads',
+        '1',
         '-c:v',
         'libx264',
         '-preset',
@@ -560,6 +592,11 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
         'pipe:1',
       ]);
       const hdVideoPackets = splitAnnexBAccessUnits(hdH264Stream);
+      assert.equal(
+        hdVideoPackets.length,
+        BACKFILL_EOF_VIDEO_PACKETS,
+        'Single-slice 720p H.264 fixture must emit one access unit per frame across all CPU core counts'
+      );
       const highBitrateAdts = execFileSync(
         'ffmpeg',
         [
