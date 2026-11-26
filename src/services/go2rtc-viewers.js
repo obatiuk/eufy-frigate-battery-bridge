@@ -33,6 +33,7 @@ const {
 /**
  * @typedef {Readonly<{
  *   consumers: ReadonlyArray<Go2rtcConsumer>,
+ *   totalConsumers: number,
  * }>} Go2rtcStreamInfo
  */
 /**
@@ -70,10 +71,24 @@ const DIRECT_RTSP_VIEWER_ACTIONS = Object.freeze({
   ACTIVE: 'streaming direct RTSP',
   IDLE: 'connecting direct RTSP stream',
 });
+const SINGLE_RECORDER_COUNT = 1;
+const MAX_RECORDER_ONLY_SENTINEL_COUNT = 4;
 const NO_GO2RTC_POLL = Object.freeze({reachable: false, streams: null, error: ''});
+/** @type {readonly Go2rtcConsumer[]} */
+const EMPTY_CONSUMERS = Object.freeze([]);
+/** @type {ReadonlyArray<Go2rtcStreamInfo>} */
+const RECORDER_ONLY_STREAM_INFOS = Object.freeze(
+  Array.from({length: MAX_RECORDER_ONLY_SENTINEL_COUNT + 1}, (_, totalConsumers) =>
+    Object.freeze({consumers: EMPTY_CONSUMERS, totalConsumers})
+  )
+);
 /** @type {Go2rtcStreamInfo} */
-const NO_STREAM_INFO = Object.freeze({consumers: /** @type {readonly Go2rtcConsumer[]} */ (Object.freeze([]))});
+const NO_STREAM_INFO = RECORDER_ONLY_STREAM_INFOS[0];
 const INVALID_GO2RTC_STREAM_TABLE = Object.freeze({ok: false, streams: null, error: 'unexpected response'});
+/** @type {Set<string|number>} */
+const EMPTY_CONSUMER_ID_SET = new Set();
+/** @type {WeakMap<Camera[], Readonly<{ cams: readonly Camera[], names: ReadonlySet<string> }>>} */
+const streamNamesByCamList = new WeakMap();
 
 let isPollingViewers = false;
 const go2rtcHealth = new UpstreamHealthTracker({
@@ -184,20 +199,77 @@ function isPlainStreamObject(value) {
 }
 
 /**
- * Returns true when a go2rtc consumer represents a human viewer rather than an internal recorder.
+ * Returns true when a raw go2rtc consumer object represents a human viewer rather than an internal recorder.
  *
- * @param {Go2rtcConsumer} consumer - Normalized go2rtc stream consumer.
+ * @param {Record<string, unknown>} rawConsumer - Plain consumer object from go2rtc `/api/streams`.
  * @returns {boolean}
  */
-function isHumanViewerConsumer(consumer) {
-  return !INTERNAL_RECORDER_USER_AGENT_REGEX.test(consumer.user_agent);
+function isHumanViewerConsumer(rawConsumer) {
+  const userAgent = typeof rawConsumer.user_agent === 'string' ? rawConsumer.user_agent : '';
+  return !INTERNAL_RECORDER_USER_AGENT_REGEX.test(userAgent);
+}
+
+/**
+ * Validates and normalizes one stream entry from go2rtc `/api/streams`, filtering internal recorders
+ * before allocating `Go2rtcConsumer` objects and returning an error string if malformed.
+ *
+ * @param {string} streamName - Stream name in go2rtc.
+ * @param {unknown} rawInfo - Raw stream entry value.
+ * @returns {Go2rtcStreamInfo|string}
+ */
+function parseSingleStreamEntry(streamName, rawInfo) {
+  if (rawInfo === null || rawInfo === undefined) {
+    return NO_STREAM_INFO;
+  }
+  if (!isPlainStreamObject(rawInfo)) {
+    return 'invalid stream entry for ' + streamName;
+  }
+  if (rawInfo.consumers !== undefined && rawInfo.consumers !== null && !Array.isArray(rawInfo.consumers)) {
+    return 'invalid consumers list for ' + streamName;
+  }
+  const rawConsumers = Array.isArray(rawInfo.consumers) ? rawInfo.consumers : null;
+  if (!rawConsumers || rawConsumers.length === 0) {
+    return NO_STREAM_INFO;
+  }
+  /** @type {Go2rtcConsumer[]|null} */
+  let humanConsumers = null;
+  let totalConsumers = 0;
+  for (let i = 0; i < rawConsumers.length; i++) {
+    const c = rawConsumers[i];
+    if (!isPlainStreamObject(c)) {
+      continue;
+    }
+    totalConsumers += 1;
+    if (!isHumanViewerConsumer(c)) {
+      continue;
+    }
+    if (!humanConsumers) {
+      humanConsumers = [];
+    }
+    humanConsumers.push(
+      Object.freeze({
+        id: typeof c.id === 'string' || typeof c.id === 'number' ? c.id : '',
+        user_agent: typeof c.user_agent === 'string' ? c.user_agent : '',
+        format_name: typeof c.format_name === 'string' ? c.format_name : '',
+        protocol: typeof c.protocol === 'string' ? c.protocol : '',
+        remote_addr: typeof c.remote_addr === 'string' ? c.remote_addr : '',
+      })
+    );
+  }
+  if (!humanConsumers) {
+    return totalConsumers <= MAX_RECORDER_ONLY_SENTINEL_COUNT
+      ? RECORDER_ONLY_STREAM_INFOS[totalConsumers]
+      : Object.freeze({consumers: EMPTY_CONSUMERS, totalConsumers});
+  }
+  return Object.freeze({consumers: Object.freeze(humanConsumers), totalConsumers});
 }
 
 /**
  * Parses and narrows a raw go2rtc `/api/streams` JSON payload into a frozen stream table mapping
- * stream names to normalized consumer lists, or returns `{ok: false, streams: null, error}`.
+ * stream names to normalized human consumer lists, or returns `{ok: false, streams: null, error}`.
  *
  * @param {unknown} json - Parsed JSON body from `GET /api/streams`.
+ * @param {ReadonlySet<string>} [allowedStreamNames] - Optional set of managed camera stream names to retain.
  * @returns {Readonly<{
  *   ok: false,
  *   streams: null,
@@ -208,48 +280,86 @@ function isHumanViewerConsumer(consumer) {
  *   error: '',
  * }>}
  */
-function parseGo2rtcStreamTable(json) {
+function parseGo2rtcStreamTable(json, allowedStreamNames = undefined) {
   if (!isPlainStreamObject(json)) {
     return INVALID_GO2RTC_STREAM_TABLE;
   }
   /** @type {Record<string, Go2rtcStreamInfo>} */
   const streams = {};
-  for (const [streamName, rawInfo] of Object.entries(json)) {
-    if (rawInfo === null || rawInfo === undefined) {
-      streams[streamName] = NO_STREAM_INFO;
+  if (allowedStreamNames) {
+    for (const streamName of allowedStreamNames) {
+      if (!Object.hasOwn(json, streamName)) {
+        continue;
+      }
+      const entry = parseSingleStreamEntry(streamName, json[streamName]);
+      if (typeof entry === 'string') {
+        return Object.freeze({ok: false, streams: null, error: entry});
+      }
+      streams[streamName] = entry;
+    }
+    return Object.freeze({ok: true, streams: Object.freeze(streams), error: ''});
+  }
+  for (const streamName in json) {
+    if (!Object.hasOwn(json, streamName)) {
       continue;
     }
-    if (!isPlainStreamObject(rawInfo)) {
-      return Object.freeze({ok: false, streams: null, error: 'invalid stream entry for ' + streamName});
+    const entry = parseSingleStreamEntry(streamName, json[streamName]);
+    if (typeof entry === 'string') {
+      return Object.freeze({ok: false, streams: null, error: entry});
     }
-    if (rawInfo.consumers !== undefined && rawInfo.consumers !== null && !Array.isArray(rawInfo.consumers)) {
-      return Object.freeze({ok: false, streams: null, error: 'invalid consumers list for ' + streamName});
-    }
-    const rawConsumers = Array.isArray(rawInfo.consumers) ? rawInfo.consumers : [];
-    const consumers = Object.freeze(
-      rawConsumers.filter(isPlainStreamObject).map((c) =>
-        Object.freeze({
-          id: typeof c.id === 'string' || typeof c.id === 'number' ? c.id : '',
-          user_agent: typeof c.user_agent === 'string' ? c.user_agent : '',
-          format_name: typeof c.format_name === 'string' ? c.format_name : '',
-          protocol: typeof c.protocol === 'string' ? c.protocol : '',
-          remote_addr: typeof c.remote_addr === 'string' ? c.remote_addr : '',
-        })
-      )
-    );
-    streams[streamName] = consumers.length > 0 ? Object.freeze({consumers}) : NO_STREAM_INFO;
+    streams[streamName] = entry;
   }
   return Object.freeze({ok: true, streams: Object.freeze(streams), error: ''});
 }
 
 /**
- * Fetches the go2rtc stream table (stream name -> info with `consumers`) for all streams in one request. Never
+ * Returns true when `cams` still holds the exact same Camera instances as `snapshot`.
+ *
+ * @param {Camera[]} cams - Current Camera array passed to `pollViewers`.
+ * @param {readonly Camera[]} snapshot - Previously cached Camera array snapshot.
+ * @returns {boolean}
+ */
+function matchesCachedCameraList(cams, snapshot) {
+  if (snapshot.length !== cams.length) {
+    return false;
+  }
+  for (let i = 0; i < cams.length; i++) {
+    if (snapshot[i] !== cams[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Resolves (and caches per camera list instance) the set of managed camera stream names.
+ *
+ * @param {Camera[]} cams - Configured Camera instances.
+ * @returns {ReadonlySet<string>}
+ */
+function resolveAllowedStreamNames(cams) {
+  const cached = streamNamesByCamList.get(cams);
+  if (cached && matchesCachedCameraList(cams, cached.cams)) {
+    return cached.names;
+  }
+  /** @type {Set<string>} */
+  const names = new Set();
+  for (let i = 0; i < cams.length; i++) {
+    names.add(cams[i].getName());
+  }
+  streamNamesByCamList.set(cams, Object.freeze({cams: Object.freeze([...cams]), names}));
+  return names;
+}
+
+/**
+ * Fetches the go2rtc stream table (stream name -> info with `consumers`) for managed streams in one request. Never
  * throws: HTTP failures and network errors are reported through `error` with `reachable: false`, and an unreadable
  * body through `error` with `reachable: true`.
  *
+ * @param {ReadonlySet<string>} allowedStreamNames - Managed camera stream names.
  * @returns {Promise<{ reachable: boolean, streams: Readonly<Record<string, Go2rtcStreamInfo>>|null, error: string }>}
  */
-async function fetchGo2rtcStreams() {
+async function fetchGo2rtcStreams(allowedStreamNames) {
   let response;
   try {
     response = await fetch(cfg.go2rtc_url + '/api/streams', {
@@ -263,7 +373,7 @@ async function fetchGo2rtcStreams() {
     return {reachable: false, streams: null, error: formatErrorMessage(err)};
   }
   try {
-    const parsed = parseGo2rtcStreamTable(await response.json());
+    const parsed = parseGo2rtcStreamTable(await response.json(), allowedStreamNames);
     return {
       reachable: true,
       streams: parsed.ok ? parsed.streams : null,
@@ -283,14 +393,15 @@ async function fetchGo2rtcStreams() {
  * @param {Array<{ cam: Camera, id: string|number, clientInfo: string, now: number }>} newConnections - New viewer sink.
  */
 function applyStreamConsumers(cam, streamInfo, newConnections) {
-  const consumers = streamInfo.consumers;
+  const activeViewers = streamInfo.consumers;
   const pollTimestamp = Date.now();
-  if (cam.notifyEncoderConsumersObserved(consumers.length, OFFLINE_SNAPSHOT_SEED_MS, pollTimestamp)) {
+  if (cam.notifyEncoderConsumersObserved(streamInfo.totalConsumers, OFFLINE_SNAPSHOT_SEED_MS, pollTimestamp)) {
     pushFrameToEncoder(cam, pollTimestamp);
   }
-  const activeViewers = consumers.filter(isHumanViewerConsumer);
-  /** @type {Set<string|number>} */
-  const activeConsumerIds = new Set();
+  if (activeViewers.length === 0 && !cam.hasConnectedViewers()) {
+    return;
+  }
+  const activeConsumerIds = activeViewers.length > 0 ? new Set() : EMPTY_CONSUMER_ID_SET;
 
   for (let i = 0; i < activeViewers.length; i++) {
     const consumer = activeViewers[i];
@@ -427,13 +538,74 @@ function flushNewViewerKeyframes(distinctNewCams, isDashboardGrid) {
 }
 
 /**
+ * Processes newly connected viewers observed on a poll tick: dashboard-grid detection, keyframe
+ * bursts, offline battery-swap recovery refreshes, and same-station P2P viewer preemption.
+ *
+ * @param {Camera[]} cams - Configured Camera instances.
+ * @param {Array<{ cam: Camera, id: string|number, clientInfo: string, now: number }>} newConnections - New viewers.
+ * @param {PollViewersHooks} hooks - Orchestrator/telemetry callbacks.
+ */
+function handleNewViewerConnections(cams, newConnections, hooks) {
+  let activeViewerCamCount = 0;
+  for (let i = 0; i < cams.length; i++) {
+    if (cams[i].hasConnectedViewers()) {
+      activeViewerCamCount += 1;
+    }
+  }
+  /** @type {Set<Camera>} */
+  const distinctNewCams = new Set();
+  for (let i = 0; i < newConnections.length; i++) {
+    distinctNewCams.add(newConnections[i].cam);
+  }
+  const isDashboardGrid = distinctNewCams.size > SINGLE_RECORDER_COUNT && activeViewerCamCount > SINGLE_RECORDER_COUNT;
+  flushNewViewerKeyframes(distinctNewCams, isDashboardGrid);
+
+  if (!isDashboardGrid) {
+    const pollNow = Date.now();
+    let refreshedAnyOffline = false;
+    for (const candidateCam of distinctNewCams) {
+      if (candidateCam.usesEufyWs() && candidateCam.shouldRefreshOfflineOnView(pollNow)) {
+        candidateCam.markOfflineRefreshedOnView(pollNow);
+        refreshedAnyOffline = true;
+        log.info(
+          candidateCam,
+          'viewer activity detected while camera is offline (' +
+            (candidateCam.getOfflineReason() || 'offline') +
+            '), polling HomeBase for battery swap/recovery'
+        );
+      }
+    }
+    if (refreshedAnyOffline) {
+      void hooks.fetchAllCameraTelemetry(true);
+    }
+  }
+
+  const newestViewerCam = evaluateNewViewerConnections(cams, newConnections, isDashboardGrid);
+  if (newestViewerCam) {
+    const switchNow = Date.now();
+    const targetCamName = newestViewerCam.getName();
+    for (const other of cams) {
+      if (other.shouldYieldToNewStationViewer(newestViewerCam, switchNow)) {
+        other.clearViewerQueue('viewer switched to ' + targetCamName);
+        if (other.isSessionActive()) {
+          hooks.stopCam(other, 'preempted by live view opened on ' + targetCamName, {
+            preemptedByViewer: true,
+            initiator: 'viewer-preempt',
+          });
+        }
+      }
+    }
+  }
+}
+
+/**
  * Polls go2rtc once every 750ms (bulk `/api/streams`) for the active stream consumers of every camera.
  *
  * @param {Camera[]} cams - Array of Camera instances.
  * @param {PollViewersHooks} hooks - Orchestrator/telemetry callbacks.
  */
 async function pollViewers(cams, hooks) {
-  const {isShuttingDown, fetchAllCameraTelemetry, stopCam, triggerCam} = hooks;
+  const {isShuttingDown, triggerCam} = hooks;
   if (isPollingViewers || isShuttingDown()) {
     return;
   }
@@ -443,13 +615,15 @@ async function pollViewers(cams, hooks) {
     const newConnections = [];
 
     // One bulk request per tick; a stream go2rtc does not list yet simply has no consumers.
-    const poll = cams.length > 0 ? await fetchGo2rtcStreams() : NO_GO2RTC_POLL;
+    const poll = cams.length > 0 ? await fetchGo2rtcStreams(resolveAllowedStreamNames(cams)) : NO_GO2RTC_POLL;
     let lastPollError = poll.error;
     if (poll.streams) {
-      for (const cam of cams) {
+      for (let i = 0; i < cams.length; i++) {
+        const cam = cams[i];
         try {
-          const hasStream = Object.hasOwn(poll.streams, cam.getName());
-          applyStreamConsumers(cam, hasStream ? poll.streams[cam.getName()] : NO_STREAM_INFO, newConnections);
+          const camName = cam.getName();
+          const hasStream = Object.hasOwn(poll.streams, camName);
+          applyStreamConsumers(cam, hasStream ? poll.streams[camName] : NO_STREAM_INFO, newConnections);
         } catch (err) {
           lastPollError = formatErrorMessage(err);
         }
@@ -457,47 +631,11 @@ async function pollViewers(cams, hooks) {
     }
     updateGo2rtcHealthFromPoll(cams, poll, lastPollError);
 
-    const activeViewerCams = cams.filter((c) => c.hasConnectedViewers());
-    const distinctNewCams = new Set(newConnections.map((x) => x.cam));
-    const isDashboardGrid = distinctNewCams.size > 1 && activeViewerCams.length > 1;
-    flushNewViewerKeyframes(distinctNewCams, isDashboardGrid);
-
-    if (newConnections.length > 0 && !isDashboardGrid) {
-      const pollNow = Date.now();
-      const shouldRefreshOfflineViewer = (/** @type {Camera} */ cam) =>
-        cam.usesEufyWs() ? cam.shouldRefreshOfflineOnView(pollNow) : false;
-      const offlineRefreshCams = [...distinctNewCams].filter(shouldRefreshOfflineViewer);
-      if (offlineRefreshCams.length > 0) {
-        for (const offlineCam of offlineRefreshCams) {
-          offlineCam.markOfflineRefreshedOnView(pollNow);
-          log.info(
-            offlineCam,
-            'viewer activity detected while camera is offline (' +
-              (offlineCam.getOfflineReason() || 'offline') +
-              '), polling HomeBase for battery swap/recovery'
-          );
-        }
-        void fetchAllCameraTelemetry(true);
-      }
+    if (newConnections.length > 0) {
+      handleNewViewerConnections(cams, newConnections, hooks);
     }
-
-    const newestViewerCam = evaluateNewViewerConnections(cams, newConnections, isDashboardGrid);
-    if (newestViewerCam) {
-      const switchNow = Date.now();
-      const targetCamName = newestViewerCam.getName();
-      for (const other of cams) {
-        if (other.shouldYieldToNewStationViewer(newestViewerCam, switchNow)) {
-          other.clearViewerQueue('viewer switched to ' + targetCamName);
-          if (other.isSessionActive()) {
-            stopCam(other, 'preempted by live view opened on ' + targetCamName, {
-              preemptedByViewer: true,
-              initiator: 'viewer-preempt',
-            });
-          }
-        }
-      }
-    }
-    for (const cam of cams) {
+    for (let i = 0; i < cams.length; i++) {
+      const cam = cams[i];
       if (!cam.promoteStartupProbeToViewerWake()) {
         continue;
       }

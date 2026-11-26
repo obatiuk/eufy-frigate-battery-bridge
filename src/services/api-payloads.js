@@ -22,25 +22,6 @@ const startedAtMs = Date.now();
 /** @type {readonly never[]} */
 const EMPTY_FROZEN_ARRAY = Object.freeze([]);
 
-const EUFY_BRIDGE_CONFIG_KEYS = Object.freeze([
-  'use_rtsp',
-  'backfill_enabled',
-  'backfill_delay_secs',
-  'view_has_priority',
-  'instant_event_snapshot',
-  'snapshot_capture_delay_secs',
-  'view_cooldown_secs',
-  'telemetry_poll_secs',
-  'low_battery_threshold',
-  'critical_battery_threshold',
-  'power_mode',
-  'streaming_quality',
-  'track_stuck_spotlight',
-  'forward_face_names',
-]);
-
-const NULL_EUFY_BRIDGE_SLICE = Object.freeze(Object.fromEntries(EUFY_BRIDGE_CONFIG_KEYS.map((key) => [key, null])));
-const DEFAULT_BUILD_SLICE = Object.freeze({version: null, commit: null, log_level: null});
 const DEFAULT_STATUS_SERVICES = Object.freeze({
   ws_connected: null,
   initial_telemetry_loaded: null,
@@ -124,6 +105,8 @@ function buildCamerasAggregateSummary(cameraSummaries) {
   });
 }
 
+const EMPTY_CAMERAS_SUMMARY = buildCamerasAggregateSummary(EMPTY_FROZEN_ARRAY);
+
 /**
  * @template [TCam=Readonly<Record<string, unknown>>]
  * @typedef {Readonly<{
@@ -157,6 +140,10 @@ function buildCamerasAggregateSummary(cameraSummaries) {
  * }> & Readonly<Record<string, unknown>>} ConfigPayload
  */
 
+const PAYLOAD_STAGE_VIDEO = 1;
+const PAYLOAD_STAGE_EUFY = 2;
+const PAYLOAD_STAGE_OVERLAY = 4;
+
 /**
  * Pure capability-gated builder assembling the 27-key GET/HEAD /api/config JSON payload from any
  * frozen BridgeConfigBuilder configuration without reading module-level singletons.
@@ -170,16 +157,51 @@ class ConfigPayloadBuilder {
   constructor(bridgeConfig) {
     /** @type {Readonly<Record<string, unknown>>} */
     this._cfg = bridgeConfig;
-    /** @type {Readonly<Record<string, unknown>>} */
-    this._buildSlice = DEFAULT_BUILD_SLICE;
-    /** @type {Readonly<Record<string, unknown>>|null} */
-    this._videoSlice = null;
-    /** @type {Readonly<Record<string, unknown>>|null} */
-    this._eufySlice = null;
-    /** @type {Readonly<Record<string, unknown>>|null} */
-    this._overlaySlice = null;
-    /** @type {readonly TCam[]} */
-    this._cameras = EMPTY_FROZEN_ARRAY;
+    this._stages = 0;
+    this._built = false;
+    /** @type {Record<string, unknown>} */
+    this._draft = {
+      version: null,
+      commit: null,
+      log_level: null,
+      width: 0,
+      height: 0,
+      live_fps: 0,
+      idle_fps: 0,
+      audio: false,
+      hwaccel: null,
+      use_rtsp: null,
+      backfill_enabled: null,
+      backfill_delay_secs: null,
+      view_has_priority: null,
+      instant_event_snapshot: null,
+      snapshot_capture_delay_secs: null,
+      view_cooldown_secs: null,
+      telemetry_poll_secs: null,
+      low_battery_threshold: null,
+      critical_battery_threshold: null,
+      power_mode: null,
+      streaming_quality: null,
+      track_stuck_spotlight: null,
+      forward_face_names: null,
+      auto_frigate_mask: false,
+      card_show_on_live: null,
+      ha_webhook_configured: false,
+      cameras: EMPTY_FROZEN_ARRAY,
+    };
+  }
+
+  /**
+   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
+   *
+   * @returns {Record<string, unknown>}
+   */
+  _mutableDraft() {
+    if (this._built) {
+      this._draft = {...this._draft};
+      this._built = false;
+    }
+    return this._draft;
   }
 
   /**
@@ -189,11 +211,10 @@ class ConfigPayloadBuilder {
    * @returns {ConfigPayloadBuilder<TCam>}
    */
   withBuildInfo(buildInfo) {
-    this._buildSlice = Object.freeze({
-      version: buildInfo.version,
-      commit: buildInfo.commit,
-      log_level: buildInfo.logLevel,
-    });
+    const d = this._mutableDraft();
+    d.version = buildInfo.version;
+    d.commit = buildInfo.commit;
+    d.log_level = buildInfo.logLevel;
     return this;
   }
 
@@ -203,14 +224,14 @@ class ConfigPayloadBuilder {
    * @returns {ConfigPayloadBuilder<TCam>}
    */
   withVideoAndAudio() {
-    this._videoSlice = Object.freeze({
-      width: this._cfg.width,
-      height: this._cfg.height,
-      live_fps: this._cfg.live_fps,
-      idle_fps: this._cfg.idle_fps,
-      audio: Boolean(this._cfg.audio),
-      hwaccel: this._cfg.activeHwaccel || null,
-    });
+    const d = this._mutableDraft();
+    this._stages |= PAYLOAD_STAGE_VIDEO;
+    d.width = this._cfg.width;
+    d.height = this._cfg.height;
+    d.live_fps = this._cfg.live_fps;
+    d.idle_fps = this._cfg.idle_fps;
+    d.audio = Boolean(this._cfg.audio);
+    d.hwaccel = this._cfg.activeHwaccel || null;
     return this;
   }
 
@@ -221,30 +242,42 @@ class ConfigPayloadBuilder {
    * @returns {ConfigPayloadBuilder<TCam>}
    */
   withEufyRuntime(caps) {
+    const d = this._mutableDraft();
+    this._stages |= PAYLOAD_STAGE_EUFY;
     if (!caps.hasEufyCameras) {
-      this._eufySlice = NULL_EUFY_BRIDGE_SLICE;
+      d.use_rtsp = null;
+      d.backfill_enabled = null;
+      d.backfill_delay_secs = null;
+      d.view_has_priority = null;
+      d.instant_event_snapshot = null;
+      d.snapshot_capture_delay_secs = null;
+      d.view_cooldown_secs = null;
+      d.telemetry_poll_secs = null;
+      d.low_battery_threshold = null;
+      d.critical_battery_threshold = null;
+      d.power_mode = null;
+      d.streaming_quality = null;
+      d.track_stuck_spotlight = null;
+      d.forward_face_names = null;
       return this;
     }
-    const effectivePowerMode =
+    d.use_rtsp = Boolean(this._cfg.use_rtsp);
+    d.backfill_enabled = Boolean(this._cfg.backfill_enabled);
+    d.backfill_delay_secs = Math.round(Number(this._cfg.backfillDelayMs) / MS_PER_SECOND);
+    d.view_has_priority = Boolean(this._cfg.view_has_priority);
+    d.instant_event_snapshot = Boolean(this._cfg.instant_event_snapshot);
+    d.snapshot_capture_delay_secs = Math.round(Number(this._cfg.snapDelayMs) / MS_PER_SECOND);
+    d.view_cooldown_secs = Math.round(Number(this._cfg.cooldownMs) / MS_PER_SECOND);
+    d.telemetry_poll_secs = Math.round(Number(this._cfg.telemetryPollMs) / MS_PER_SECOND);
+    d.low_battery_threshold = this._cfg.low_battery_threshold;
+    d.critical_battery_threshold = this._cfg.critical_battery_threshold;
+    d.power_mode =
       this._cfg.power_mode === POWER_MODES.CUSTOM && !caps.hasCustomEufyCamera
         ? POWER_MODES.KEEP
         : this._cfg.power_mode;
-    this._eufySlice = Object.freeze({
-      use_rtsp: Boolean(this._cfg.use_rtsp),
-      backfill_enabled: Boolean(this._cfg.backfill_enabled),
-      backfill_delay_secs: Math.round(Number(this._cfg.backfillDelayMs) / MS_PER_SECOND),
-      view_has_priority: Boolean(this._cfg.view_has_priority),
-      instant_event_snapshot: Boolean(this._cfg.instant_event_snapshot),
-      snapshot_capture_delay_secs: Math.round(Number(this._cfg.snapDelayMs) / MS_PER_SECOND),
-      view_cooldown_secs: Math.round(Number(this._cfg.cooldownMs) / MS_PER_SECOND),
-      telemetry_poll_secs: Math.round(Number(this._cfg.telemetryPollMs) / MS_PER_SECOND),
-      low_battery_threshold: this._cfg.low_battery_threshold,
-      critical_battery_threshold: this._cfg.critical_battery_threshold,
-      power_mode: effectivePowerMode,
-      streaming_quality: this._cfg.streaming_quality,
-      track_stuck_spotlight: Boolean(this._cfg.track_stuck_spotlight),
-      forward_face_names: Boolean(this._cfg.forward_face_names),
-    });
+    d.streaming_quality = this._cfg.streaming_quality;
+    d.track_stuck_spotlight = Boolean(this._cfg.track_stuck_spotlight);
+    d.forward_face_names = Boolean(this._cfg.forward_face_names);
     return this;
   }
 
@@ -255,11 +288,11 @@ class ConfigPayloadBuilder {
    * @returns {ConfigPayloadBuilder<TCam>}
    */
   withOverlayAndWebhook(caps) {
-    this._overlaySlice = Object.freeze({
-      auto_frigate_mask: Boolean(this._cfg.auto_frigate_mask),
-      card_show_on_live: caps.hasLiveCardTarget ? Boolean(this._cfg.card_show_on_live) : null,
-      ha_webhook_configured: Boolean(this._cfg.ha_webhook_url),
-    });
+    const d = this._mutableDraft();
+    this._stages |= PAYLOAD_STAGE_OVERLAY;
+    d.auto_frigate_mask = Boolean(this._cfg.auto_frigate_mask);
+    d.card_show_on_live = caps.hasLiveCardTarget ? Boolean(this._cfg.card_show_on_live) : null;
+    d.ha_webhook_configured = Boolean(this._cfg.ha_webhook_url);
     return this;
   }
 
@@ -270,7 +303,12 @@ class ConfigPayloadBuilder {
    * @returns {ConfigPayloadBuilder<TCam>}
    */
   withCameras(cameraSummaries) {
-    this._cameras = Object.freeze([...cameraSummaries]);
+    const d = this._mutableDraft();
+    if (cameraSummaries.length === 0) {
+      d.cameras = EMPTY_FROZEN_ARRAY;
+      return this;
+    }
+    d.cameras = Object.isFrozen(cameraSummaries) ? cameraSummaries : Object.freeze([...cameraSummaries]);
     return this;
   }
 
@@ -280,18 +318,16 @@ class ConfigPayloadBuilder {
    * @returns {ConfigPayload<TCam>}
    */
   build() {
-    if (!this._videoSlice) this.withVideoAndAudio();
-    if (!this._eufySlice) this.withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false});
-    if (!this._overlaySlice) this.withOverlayAndWebhook({hasLiveCardTarget: true});
-    return /** @type {ConfigPayload<TCam>} */ (
-      Object.freeze({
-        ...this._buildSlice,
-        ...this._videoSlice,
-        ...this._eufySlice,
-        ...this._overlaySlice,
-        cameras: this._cameras,
-      })
-    );
+    if ((this._stages & PAYLOAD_STAGE_VIDEO) === 0) this.withVideoAndAudio();
+    if ((this._stages & PAYLOAD_STAGE_EUFY) === 0) {
+      this.withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false});
+    }
+    if ((this._stages & PAYLOAD_STAGE_OVERLAY) === 0) this.withOverlayAndWebhook({hasLiveCardTarget: true});
+    if (this._built) {
+      return /** @type {ConfigPayload<TCam>} */ (Object.freeze({...this._draft}));
+    }
+    this._built = true;
+    return /** @type {ConfigPayload<TCam>} */ (Object.freeze(this._draft));
   }
 }
 
@@ -331,30 +367,34 @@ class StatusPayloadBuilder {
   constructor(now = Date.now()) {
     /** @type {number} */
     this._now = now;
-    /** @type {string|null} */
-    this._version = null;
-    /** @type {string|null} */
-    this._commit = null;
     /** @type {number} */
     this._startMs = now;
-    /** @type {boolean} */
-    this._shuttingDown = false;
-    /**
-     * @type {Readonly<{
-     *   ws_connected: boolean|null,
-     *   initial_telemetry_loaded: boolean|null,
-     *   frigate_connected: boolean,
-     *   go2rtc_connected: boolean,
-     *   ha_webhook_configured: boolean,
-     * }>}
-     */
-    this._services = DEFAULT_STATUS_SERVICES;
-    /** @type {readonly TStation[]} */
-    this._stations = EMPTY_FROZEN_ARRAY;
-    /** @type {readonly TCam[]} */
-    this._cameras = EMPTY_FROZEN_ARRAY;
-    /** @type {ReturnType<typeof buildCamerasAggregateSummary>} */
-    this._summary = buildCamerasAggregateSummary(EMPTY_FROZEN_ARRAY);
+    this._built = false;
+    /** @type {Record<string, unknown>} */
+    this._draft = {
+      ok: true,
+      shutting_down: false,
+      version: null,
+      commit: null,
+      uptime_secs: 0,
+      services: DEFAULT_STATUS_SERVICES,
+      stations: EMPTY_FROZEN_ARRAY,
+      summary: EMPTY_CAMERAS_SUMMARY,
+      cameras: EMPTY_FROZEN_ARRAY,
+    };
+  }
+
+  /**
+   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
+   *
+   * @returns {Record<string, unknown>}
+   */
+  _mutableDraft() {
+    if (this._built) {
+      this._draft = {...this._draft};
+      this._built = false;
+    }
+    return this._draft;
   }
 
   /**
@@ -364,10 +404,13 @@ class StatusPayloadBuilder {
    * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withRuntimeMeta(meta) {
-    this._version = meta.version;
-    this._commit = meta.commit;
+    const shuttingDown = Boolean(meta.shuttingDown);
+    const d = this._mutableDraft();
     this._startMs = meta.startMs;
-    this._shuttingDown = Boolean(meta.shuttingDown);
+    d.ok = !shuttingDown;
+    d.shutting_down = shuttingDown;
+    d.version = meta.version;
+    d.commit = meta.commit;
     return this;
   }
 
@@ -385,7 +428,8 @@ class StatusPayloadBuilder {
    * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withServices(svc) {
-    this._services = Object.freeze({
+    const d = this._mutableDraft();
+    d.services = Object.freeze({
       ws_connected: svc.hasEufyCameras ? Boolean(svc.wsConnected) : null,
       initial_telemetry_loaded: svc.hasEufyCameras ? Boolean(svc.initialTelemetryLoaded) : null,
       frigate_connected: Boolean(svc.frigateConnected),
@@ -403,7 +447,12 @@ class StatusPayloadBuilder {
    * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withStations(hasEufyCameras, stationsSummary) {
-    this._stations = hasEufyCameras ? Object.freeze([...stationsSummary]) : EMPTY_FROZEN_ARRAY;
+    const d = this._mutableDraft();
+    if (!hasEufyCameras || stationsSummary.length === 0) {
+      d.stations = EMPTY_FROZEN_ARRAY;
+      return this;
+    }
+    d.stations = Object.isFrozen(stationsSummary) ? stationsSummary : Object.freeze([...stationsSummary]);
     return this;
   }
 
@@ -414,9 +463,15 @@ class StatusPayloadBuilder {
    * @returns {StatusPayloadBuilder<TCam, TStation>}
    */
   withCameras(cameraSummaries) {
-    const frozenCameras = Object.freeze([...cameraSummaries]);
-    this._cameras = frozenCameras;
-    this._summary = buildCamerasAggregateSummary(frozenCameras);
+    const d = this._mutableDraft();
+    if (cameraSummaries.length === 0) {
+      d.cameras = EMPTY_FROZEN_ARRAY;
+      d.summary = EMPTY_CAMERAS_SUMMARY;
+      return this;
+    }
+    const frozenCameras = Object.isFrozen(cameraSummaries) ? cameraSummaries : Object.freeze([...cameraSummaries]);
+    d.cameras = frozenCameras;
+    d.summary = buildCamerasAggregateSummary(frozenCameras);
     return this;
   }
 
@@ -426,17 +481,10 @@ class StatusPayloadBuilder {
    * @returns {StatusPayload<TCam, TStation>}
    */
   build() {
-    return Object.freeze({
-      ok: !this._shuttingDown,
-      shutting_down: this._shuttingDown,
-      version: this._version,
-      commit: this._commit,
-      uptime_secs: Math.max(0, Math.round((this._now - this._startMs) / MS_PER_SECOND)),
-      services: this._services,
-      stations: this._stations,
-      summary: this._summary,
-      cameras: this._cameras,
-    });
+    const d = this._mutableDraft();
+    d.uptime_secs = Math.max(0, Math.round((this._now - this._startMs) / MS_PER_SECOND));
+    this._built = true;
+    return /** @type {StatusPayload<TCam, TStation>} */ (Object.freeze(d));
   }
 }
 
@@ -455,10 +503,27 @@ class StatusPayloadBuilder {
  */
 function buildConfigPayload(cams, opts = {}) {
   const bridgeConfig = opts.bridgeConfig || cfg;
-  const hasEufyCameras = cams.length === 0 || cams.some((c) => c.usesEufyWs());
-  const hasCustomEufyCamera =
-    cams.length === 0 || cams.some((c) => c.usesEufyWs() && c.getConfiguredMode() === CAMERA_MODES.CUSTOM);
-  const hasLiveCardTarget = cams.length === 0 || cams.some((c) => c.supportsLiveCardOverlay());
+  let hasEufyCameras = cams.length === 0;
+  let hasCustomEufyCamera = cams.length === 0;
+  let hasLiveCardTarget = cams.length === 0;
+  /** @type {Array<ReturnType<Camera['toConfigSummary']>>|null} */
+  const summaries = cams.length > 0 ? new Array(cams.length) : null;
+  for (let i = 0; i < cams.length; i++) {
+    const cam = cams[i];
+    if (cam.usesEufyWs()) {
+      hasEufyCameras = true;
+      if (cam.getConfiguredMode() === CAMERA_MODES.CUSTOM) {
+        hasCustomEufyCamera = true;
+      }
+    }
+    if (cam.supportsLiveCardOverlay()) {
+      hasLiveCardTarget = true;
+    }
+    if (summaries) {
+      summaries[i] = cam.toConfigSummary();
+    }
+  }
+  const frozenSummaries = summaries ? Object.freeze(summaries) : EMPTY_FROZEN_ARRAY;
   /** @type {ConfigPayloadBuilder<ReturnType<Camera['toConfigSummary']>>} */
   const builder = new ConfigPayloadBuilder(bridgeConfig);
   return builder
@@ -470,7 +535,7 @@ function buildConfigPayload(cams, opts = {}) {
     .withVideoAndAudio()
     .withEufyRuntime({hasEufyCameras, hasCustomEufyCamera})
     .withOverlayAndWebhook({hasLiveCardTarget})
-    .withCameras(cams.map((c) => c.toConfigSummary()))
+    .withCameras(frozenSummaries)
     .build();
 }
 
@@ -499,7 +564,26 @@ function buildStatusPayload(cams, opts = {}) {
   const shuttingDown = Boolean(opts.shuttingDown);
   const startMs = opts.startMs !== undefined ? opts.startMs : startedAtMs;
   const now = opts.now !== undefined ? opts.now : Date.now();
-  const hasEufyCameras = cams.length === 0 || cams.some((c) => c.usesEufyWs());
+  let hasEufyCameras = cams.length === 0;
+  let allFrigateOk = true;
+  let allGo2rtcOk = true;
+  /** @type {Array<import('../domain/camera/camera-summaries').CameraStatusSummary>|null} */
+  const summaries = cams.length > 0 ? new Array(cams.length) : null;
+  for (let i = 0; i < cams.length; i++) {
+    const cam = cams[i];
+    if (cam.usesEufyWs()) {
+      hasEufyCameras = true;
+    }
+    if (!cam.isFrigateConnected()) {
+      allFrigateOk = false;
+    }
+    if (!cam.isGo2rtcConnected()) {
+      allGo2rtcOk = false;
+    }
+    if (summaries) {
+      summaries[i] = cam.toStatusSummary(now);
+    }
+  }
   const wsConnected = opts.wsConnected !== undefined ? Boolean(opts.wsConnected) : isWsReady();
   const initialLoaded =
     opts.initialTelemetryLoaded !== undefined ? Boolean(opts.initialTelemetryLoaded) : isInitialTelemetryLoaded();
@@ -507,17 +591,18 @@ function buildStatusPayload(cams, opts = {}) {
     opts.frigateConnected !== undefined
       ? Boolean(opts.frigateConnected)
       : cams.length > 0
-        ? cams.every((c) => c.isFrigateConnected())
+        ? allFrigateOk
         : isFrigateConnected();
   const go2rtcOk =
     opts.go2rtcConnected !== undefined
       ? Boolean(opts.go2rtcConnected)
       : cams.length > 0
-        ? cams.every((c) => c.isGo2rtcConnected())
+        ? allGo2rtcOk
         : isGo2rtcConnected();
   const haWebhookConfigured =
     opts.haWebhookConfigured !== undefined ? Boolean(opts.haWebhookConfigured) : Boolean(cfg.ha_webhook_url);
   const stationItems = hasEufyCameras ? stations.buildSummaries(cams, wsConnected) : EMPTY_FROZEN_ARRAY;
+  const frozenSummaries = summaries ? Object.freeze(summaries) : EMPTY_FROZEN_ARRAY;
 
   /**
    * @type {StatusPayloadBuilder<
@@ -542,7 +627,7 @@ function buildStatusPayload(cams, opts = {}) {
       haWebhookConfigured,
     })
     .withStations(hasEufyCameras, stationItems)
-    .withCameras(cams.map((c) => c.toStatusSummary(now)))
+    .withCameras(frozenSummaries)
     .build();
 }
 

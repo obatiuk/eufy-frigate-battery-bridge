@@ -129,6 +129,17 @@ const {SESSION_STATES, FRIGATE_EVENT_STATES, DECODER_STATES} = require('./states
 const DEBUG_HUD_ROW_CHARS = 110;
 const MS_PER_SECOND = 1000;
 const DECIMAL_BASE = 10;
+const MAX_SINGLE_DIGIT = 9;
+const MAX_TWO_DIGIT = 99;
+const MAX_THREE_DIGIT = 999;
+const MAX_FOUR_DIGIT = 9999;
+const SINGLE_DIGIT_COUNT = 10;
+const TWO_DIGIT_COUNT = 100;
+const THREE_DIGIT_COUNT = 1000;
+const SERVICE_MASK_WS = 8;
+const SERVICE_MASK_HB = 4;
+const SERVICE_MASK_FRG = 2;
+const SERVICE_MASK_COUNT = 16;
 
 const HUD_MAX_SECONDS_DISPLAY = 999;
 const SECS_PER_MINUTE = 60;
@@ -162,7 +173,8 @@ const HUD_COL4_WIDTH = 10;
 const HUD_COL5_WIDTH = 9;
 const HUD_COL6_WIDTH = 25;
 const HUD_COL7_WIDTH = 13;
-const HUD_COL_SPAN_2 = 2;
+const HUD_SPAN_1_2_WIDTH = HUD_COL1_WIDTH + HUD_COL_SEP.length + HUD_COL2_WIDTH;
+const HUD_SPAN_3_4_WIDTH = HUD_COL3_WIDTH + HUD_COL_SEP.length + HUD_COL4_WIDTH;
 
 const HUD_COL_WIDTHS = Object.freeze([
   HUD_COL1_WIDTH,
@@ -175,7 +187,6 @@ const HUD_COL_WIDTHS = Object.freeze([
 ]);
 
 const DEBUG_HUD_MAX_SESSION_DISPLAY = 99;
-const DEBUG_HUD_SESSION_PAD_LEN = 2;
 const DEBUG_HUD_MODE_TAG_LEN = 4;
 const DEBUG_HUD_DIRECT_RTSP_TAG = 'DIR ';
 const FIRST_BACKFILL_PLAYED_FRAME_COUNT = 1;
@@ -215,6 +226,33 @@ const HUD_UNKNOWN_CLIP_SECS = '---s';
 const HUD_QUALITY_ULTRA_LABEL = 'U';
 const HUD_DEFAULT_INITIATOR = 'none';
 
+/** @type {ReadonlyArray<string>} */
+const SINGLE_DIGIT_STRINGS = Object.freeze(Array.from({length: SINGLE_DIGIT_COUNT}, (_, i) => String(i)));
+/** @type {ReadonlyArray<string>} */
+const TWO_DIGIT_STRINGS = Object.freeze(
+  Array.from({length: TWO_DIGIT_COUNT}, (_, i) => String(i).padStart(HUD_FPS_PAD_WIDTH, '0'))
+);
+/** @type {ReadonlyArray<string>} */
+const THREE_DIGIT_STRINGS = Object.freeze(
+  Array.from({length: THREE_DIGIT_COUNT}, (_, i) => String(i).padStart(HUD_SECS_PAD_WIDTH, '0'))
+);
+/** @type {ReadonlyArray<string>} */
+const SESSION_TAG_STRINGS = Object.freeze(
+  Array.from({length: TWO_DIGIT_COUNT}, (_, i) => '#' + TWO_DIGIT_STRINGS[i] + ' ')
+);
+/** @type {ReadonlyArray<string>} */
+const SERVICE_STATUS_STRINGS = Object.freeze(
+  Array.from({length: SERVICE_MASK_COUNT}, (_, mask) => {
+    const ws = (mask & SERVICE_MASK_WS) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
+    const hb = (mask & SERVICE_MASK_HB) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
+    const frg = (mask & SERVICE_MASK_FRG) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
+    const rtc = (mask & 1) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
+    return 'WS:' + ws + ' HB:' + hb + ' FRG:' + frg + ' RTC:' + rtc;
+  })
+);
+const HUD_CLIP_M0 = THREE_DIGIT_STRINGS[OPTIMAL_BATTERY_MAX_CLIP_SECS] + 's';
+const HUD_CLIP_M1 = THREE_DIGIT_STRINGS[SURVEILLANCE_HOLD_SECS] + 's';
+
 /**
  * Pads or truncates a value to an exact fixed character width so diagnostic HUD columns never shift.
  *
@@ -224,8 +262,26 @@ const HUD_DEFAULT_INITIATOR = 'none';
  * @returns {string}
  */
 function padFixedWidth(val, width, alignRight = false) {
-  const s = String(val ?? '').slice(0, width);
+  const raw = typeof val === 'string' ? val : String(val ?? '');
+  if (raw.length === width) {
+    return raw;
+  }
+  const s = raw.length > width ? raw.slice(0, width) : raw;
   return alignRight ? s.padStart(width, ' ') : s.padEnd(width, ' ');
+}
+
+/**
+ * Formats a split cell with a left-aligned prefix and right-aligned suffix across `width` characters.
+ *
+ * @param {string} leftText - Left-aligned prefix.
+ * @param {string} rightText - Right-aligned suffix.
+ * @param {number} width - Total cell width in characters.
+ * @returns {string}
+ */
+function formatHudSplitCell(leftText, rightText, width) {
+  const right = rightText.length > width ? rightText.slice(0, width) : rightText;
+  const leftWidth = Math.max(0, width - right.length);
+  return padFixedWidth(leftText, leftWidth) + right;
 }
 
 /**
@@ -236,7 +292,21 @@ function padFixedWidth(val, width, alignRight = false) {
  * @returns {string}
  */
 function formatZeroPaddedInt(num, width) {
-  const clamped = Math.max(0, Math.min(Math.pow(DECIMAL_BASE, width) - 1, Math.round(Number(num) || 0)));
+  const rounded = Math.max(0, Math.round(Number(num) || 0));
+  if (width === HUD_SINGLE_DIGIT_WIDTH) {
+    return SINGLE_DIGIT_STRINGS[Math.min(MAX_SINGLE_DIGIT, rounded)];
+  }
+  if (width === HUD_FPS_PAD_WIDTH) {
+    return TWO_DIGIT_STRINGS[Math.min(MAX_TWO_DIGIT, rounded)];
+  }
+  if (width === HUD_SECS_PAD_WIDTH) {
+    return THREE_DIGIT_STRINGS[Math.min(MAX_THREE_DIGIT, rounded)];
+  }
+  if (width === HUD_FRAME_COUNT_PAD_WIDTH) {
+    const clamped4 = Math.min(MAX_FOUR_DIGIT, rounded);
+    return clamped4 < THREE_DIGIT_COUNT ? '0' + THREE_DIGIT_STRINGS[clamped4] : String(clamped4);
+  }
+  const clamped = Math.min(Math.pow(DECIMAL_BASE, width) - 1, rounded);
   return String(clamped).padStart(width, '0');
 }
 
@@ -315,6 +385,9 @@ const SHORT_FRIGATE_EVENT_STATE_LABELS = Object.freeze({
  * @returns {string}
  */
 function formatShortSessionState(state) {
+  if (SHORT_SESSION_STATE_LABELS[state]) {
+    return SHORT_SESSION_STATE_LABELS[state];
+  }
   const key = String(state || '').toLowerCase();
   return (
     SHORT_SESSION_STATE_LABELS[key] ||
@@ -331,6 +404,9 @@ function formatShortSessionState(state) {
  * @returns {string}
  */
 function formatShortDecoderState(state) {
+  if (SHORT_DECODER_STATE_LABELS[state]) {
+    return SHORT_DECODER_STATE_LABELS[state];
+  }
   const key = String(state || '').toLowerCase();
   return (
     SHORT_DECODER_STATE_LABELS[key] ||
@@ -350,6 +426,9 @@ function formatShortBackfillState(state) {
   if (!state) {
     return SHORT_SESSION_STATE_LABELS[SESSION_STATES.IDLE];
   }
+  if (SHORT_BACKFILL_STATE_LABELS[state]) {
+    return SHORT_BACKFILL_STATE_LABELS[state];
+  }
   const key = String(state).toLowerCase();
   return SHORT_BACKFILL_STATE_LABELS[key] || String(state).toUpperCase().slice(0, HUD_STATE_PAD_WIDTH);
 }
@@ -361,6 +440,9 @@ function formatShortBackfillState(state) {
  * @returns {string}
  */
 function formatShortEvState(state) {
+  if (SHORT_FRIGATE_EVENT_STATE_LABELS[state]) {
+    return SHORT_FRIGATE_EVENT_STATE_LABELS[state];
+  }
   const key = String(state || '').toLowerCase();
   return (
     SHORT_FRIGATE_EVENT_STATE_LABELS[key] ||
@@ -371,13 +453,18 @@ function formatShortEvState(state) {
 }
 
 /**
- * Formats a service connectivity flag as the 2-character HUD label.
+ * Formats the 4-service connectivity cell from boolean flags via a pre-built 16-entry lookup table.
  *
- * @param {boolean} ok - Whether the service is connected.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @returns {string}
  */
-function formatServiceStatus(ok) {
-  return ok ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
+function formatServicesCell(b) {
+  const mask =
+    (b._wsOk ? SERVICE_MASK_WS : 0) |
+    (b._stationOk ? SERVICE_MASK_HB : 0) |
+    (b._frigateOk ? SERVICE_MASK_FRG : 0) |
+    (b._go2rtcOk ? 1 : 0);
+  return SERVICE_STATUS_STRINGS[mask];
 }
 
 /**
@@ -393,14 +480,15 @@ function formatBatteryPercent(battery) {
 /**
  * Returns the 3-character power tag (charging, low battery, or on battery).
  *
- * @param {{ charging: boolean, lowBattery: boolean }} state - Charging and low-battery flags.
+ * @param {boolean} charging - Charging flag.
+ * @param {boolean} lowBattery - Low-battery economy flag.
  * @returns {string}
  */
-function formatPowerModeTag(state) {
-  if (state.charging) {
+function formatPowerModeTag(charging, lowBattery) {
+  if (charging) {
     return HUD_POWER_CHARGING_LABEL;
   }
-  return state.lowBattery ? HUD_POWER_LOW_LABEL : HUD_POWER_BATTERY_LABEL;
+  return lowBattery ? HUD_POWER_LOW_LABEL : HUD_POWER_BATTERY_LABEL;
 }
 
 /**
@@ -466,65 +554,50 @@ function formatHudQuality(hwQuality) {
 }
 
 /**
- * Resolves effective clip-length and early-end tokens for the HUD `HW:` column so preset modes
- * (`M0` -> `020s/EE:Y`, `M1` -> `060s/EE:Y`, `M3+` -> `---s/EE:-`) never display leftover `M2` values.
+ * Formats the hardware recording settings summary (power mode, clip length, end-early, quality, RTSP flag)
+ * without intermediate object allocations, mapping preset modes (`M0` -> `020s/EE:Y`, `M1` -> `060s/EE:Y`,
+ * `M3+` -> `---s/EE:-`) cleanly.
  *
- * @param {{ hwPowerMode: unknown, hwClipLength: unknown, hwEndEarly: unknown }} hw - Hardware settings slice.
- * @returns {{ clipLength: string, endEarly: string }}
- */
-function resolveHudClipAndEndEarly(hw) {
-  if (hw.hwPowerMode === POWER_WORKING_MODES.BATTERY_SAVER) {
-    return {clipLength: formatHudDuration(OPTIMAL_BATTERY_MAX_CLIP_SECS), endEarly: HUD_FLAG_YES};
-  }
-  if (hw.hwPowerMode === POWER_WORKING_MODES.SURVEILLANCE) {
-    return {clipLength: formatHudDuration(SURVEILLANCE_HOLD_SECS), endEarly: HUD_FLAG_YES};
-  }
-  if (isKnownHwValue(hw.hwPowerMode) && Number(hw.hwPowerMode) > POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
-    return {clipLength: HUD_UNKNOWN_CLIP_SECS, endEarly: HUD_UNKNOWN_CHAR};
-  }
-  const clipLength = isKnownHwValue(hw.hwClipLength)
-    ? formatHudDuration(Number(hw.hwClipLength))
-    : HUD_UNKNOWN_CLIP_SECS;
-  const endEarly = !isKnownHwValue(hw.hwEndEarly) ? HUD_UNKNOWN_CHAR : hw.hwEndEarly ? HUD_FLAG_YES : HUD_FLAG_NO;
-  return {clipLength, endEarly};
-}
-
-/**
- * Formats the hardware recording settings summary (power mode, clip length, end-early, quality, RTSP flag).
- *
- * @param {{
- *   hwPowerMode: unknown,
- *   hwClipLength: unknown,
- *   hwEndEarly: unknown,
- *   hwQuality: unknown,
- *   rtspEnabled: boolean,
- * }} hw - Hardware slice.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @returns {string}
  */
-function formatHardwareSummary(hw) {
-  const powerMode = isKnownHwValue(hw.hwPowerMode)
-    ? String(hw.hwPowerMode).slice(0, HUD_SINGLE_DIGIT_WIDTH)
+function formatHardwareSummary(b) {
+  const hwPowerMode = b._hwPowerMode;
+  const powerMode = isKnownHwValue(hwPowerMode)
+    ? String(hwPowerMode).slice(0, HUD_SINGLE_DIGIT_WIDTH)
     : HUD_UNKNOWN_CHAR;
-  const {clipLength, endEarly} = resolveHudClipAndEndEarly(hw);
-  const quality = formatHudQuality(hw.hwQuality);
-  const rtspFlag = hw.rtspEnabled ? HUD_FLAG_YES : HUD_FLAG_NO;
+  let clipLength = HUD_UNKNOWN_CLIP_SECS;
+  let endEarly = HUD_UNKNOWN_CHAR;
+  if (hwPowerMode === POWER_WORKING_MODES.BATTERY_SAVER) {
+    clipLength = HUD_CLIP_M0;
+    endEarly = HUD_FLAG_YES;
+  } else if (hwPowerMode === POWER_WORKING_MODES.SURVEILLANCE) {
+    clipLength = HUD_CLIP_M1;
+    endEarly = HUD_FLAG_YES;
+  } else if (!isKnownHwValue(hwPowerMode) || Number(hwPowerMode) <= POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
+    clipLength = isKnownHwValue(b._hwClipLength) ? formatHudDuration(Number(b._hwClipLength)) : HUD_UNKNOWN_CLIP_SECS;
+    endEarly = !isKnownHwValue(b._hwEndEarly) ? HUD_UNKNOWN_CHAR : b._hwEndEarly ? HUD_FLAG_YES : HUD_FLAG_NO;
+  }
+  const quality = formatHudQuality(b._hwQuality);
+  const rtspFlag = b._rtspEnabled ? HUD_FLAG_YES : HUD_FLAG_NO;
   return 'M' + powerMode + '/' + clipLength + '/EE:' + endEarly + '/Q' + quality + '/RTSP:' + rtspFlag;
 }
 
 /**
  * Formats the session mode column ('NONE' when idle, 'BF' for backfill downloads, otherwise the stream mode).
  *
- * @param {{ active: boolean, activeMode: string|null }} state - Active session flags.
+ * @param {boolean} active - Whether a stream session is active.
+ * @param {string|null} activeMode - Active stream mode.
  * @returns {string}
  */
-function formatSessionMode(state) {
-  if (!state.active) {
+function formatSessionMode(active, activeMode) {
+  if (!active) {
     return HUD_SESSION_NONE_LABEL;
   }
-  if (state.activeMode === STREAM_MODES.DOWNLOAD) {
+  if (activeMode === STREAM_MODES.DOWNLOAD) {
     return HUD_SESSION_BACKFILL_LABEL;
   }
-  return String(state.activeMode || HUD_SESSION_P2P_FALLBACK).toUpperCase();
+  return String(activeMode || HUD_SESSION_P2P_FALLBACK).toUpperCase();
 }
 
 /**
@@ -537,6 +610,9 @@ function formatSessionMode(state) {
 function formatHudModeTag(mode, directRtsp) {
   if (directRtsp) {
     return DEBUG_HUD_DIRECT_RTSP_TAG;
+  }
+  if (DEBUG_HUD_MODE_TAGS[mode]) {
+    return DEBUG_HUD_MODE_TAGS[mode];
   }
   const modeKey = mode ? String(mode).toLowerCase() : CAMERA_MODES.AUTO;
   return (
@@ -553,38 +629,29 @@ function formatHudModeTag(mode, directRtsp) {
  */
 function formatHudSessionTag(sessionId) {
   const clamped = Math.max(0, Math.min(DEBUG_HUD_MAX_SESSION_DISPLAY, Math.trunc(Number(sessionId) || 0)));
-  return '#' + String(clamped).padStart(DEBUG_HUD_SESSION_PAD_LEN, '0') + ' ';
+  return SESSION_TAG_STRINGS[clamped];
 }
 
 /**
  * Resolves the left-rail frame stage marker ('S', 'FB', 'B', or 'L').
  *
- * @param {{
- *   frameMarkerOverride: string|null,
- *   active: boolean,
- *   activeMode: string|null,
- *   streamingLive: boolean,
- *   gotVideo: boolean,
- *   downloadPlayedFrames: number,
- *   backfillContinuation: boolean,
- *   hasPendingBackfill: boolean
- * }} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @returns {string}
  */
-function resolveHudFrameMarker(state) {
-  if (state.frameMarkerOverride) {
-    return state.frameMarkerOverride;
+function resolveHudFrameMarker(b) {
+  if (b._frameMarkerOverride) {
+    return b._frameMarkerOverride;
   }
-  if (!state.active) {
-    return state.backfillContinuation && state.hasPendingBackfill
+  if (!b._active) {
+    return b._backfillContinuation && b._hasPendingBackfill
       ? FRAME_STAGE_MARKERS.BACKFILL
       : FRAME_STAGE_MARKERS.SNAPSHOT;
   }
-  if (!state.streamingLive && !state.gotVideo) {
+  if (!b._streamingLive && !b._gotVideo) {
     return FRAME_STAGE_MARKERS.SNAPSHOT;
   }
-  if (state.activeMode === STREAM_MODES.DOWNLOAD) {
-    return state.downloadPlayedFrames > FIRST_BACKFILL_PLAYED_FRAME_COUNT || state.backfillContinuation
+  if (b._activeMode === STREAM_MODES.DOWNLOAD) {
+    return b._downloadPlayedFrames > FIRST_BACKFILL_PLAYED_FRAME_COUNT || b._backfillContinuation
       ? FRAME_STAGE_MARKERS.BACKFILL
       : FRAME_STAGE_MARKERS.FIRST_BACKFILL;
   }
@@ -594,51 +661,39 @@ function resolveHudFrameMarker(state) {
 /**
  * Resolves the status card title driving the left-rail semantic status kind when no override is supplied.
  *
- * @param {{
- *   statusTitleOverride: string|null,
- *   streamingLive: boolean,
- *   active: boolean,
- *   activeMode: string|null,
- *   passiveProbe: boolean,
- *   waiting: boolean,
- *   wsOk: boolean,
- *   stationOk: boolean,
- *   frigateOk: boolean,
- *   go2rtcOk: boolean,
- *   lowBattery: boolean
- * }} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @returns {string}
  */
-function resolveHudStatusTitle(state) {
-  if (state.statusTitleOverride) {
-    return state.statusTitleOverride;
+function resolveHudStatusTitle(b) {
+  if (b._statusTitleOverride) {
+    return b._statusTitleOverride;
   }
-  if (state.streamingLive) {
-    return state.activeMode === STREAM_MODES.DOWNLOAD ? CARD_STATUS_TITLES.BACKFILL : CARD_STATUS_TITLES.LIVE;
+  if (b._streamingLive) {
+    return b._activeMode === STREAM_MODES.DOWNLOAD ? CARD_STATUS_TITLES.BACKFILL : CARD_STATUS_TITLES.LIVE;
   }
-  if (state.active && state.activeMode !== STREAM_MODES.DOWNLOAD && !state.passiveProbe) {
+  if (b._active && b._activeMode !== STREAM_MODES.DOWNLOAD && !b._passiveProbe) {
     return CARD_STATUS_TITLES.WAKING_UP;
   }
-  if (state.waiting) {
+  if (b._waiting) {
     return CARD_STATUS_TITLES.WAITING;
   }
-  if (!state.wsOk || !state.stationOk || !state.frigateOk || !state.go2rtcOk) {
+  if (!b._wsOk || !b._stationOk || !b._frigateOk || !b._go2rtcOk) {
     return CARD_STATUS_TITLES.DISCONNECTED;
   }
-  return state.lowBattery ? CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY : CARD_STATUS_TITLES.ASLEEP;
+  return b._lowBattery ? CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY : CARD_STATUS_TITLES.ASLEEP;
 }
 
 /**
  * Resolves the frozen left-rail descriptor (`{ frameMarker, statusKind, badgeRgb, modeTag, sessionTag }`).
  *
- * @param {DebugHudState} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @returns {DebugHudRail}
  */
-function buildHudRail(state) {
-  const frameMarker = resolveHudFrameMarker(state);
-  const serviceDisrupted = Boolean(!state.wsOk || !state.stationOk || !state.frigateOk || !state.go2rtcOk);
-  const titleText = resolveHudStatusTitle(state);
-  const {statusKind, statusRgb} = resolveStatusVisual(titleText, Boolean(state.lowBattery), serviceDisrupted);
+function buildHudRail(b) {
+  const frameMarker = resolveHudFrameMarker(b);
+  const serviceDisrupted = Boolean(!b._wsOk || !b._stationOk || !b._frigateOk || !b._go2rtcOk);
+  const titleText = resolveHudStatusTitle(b);
+  const {statusKind, statusRgb} = resolveStatusVisual(titleText, Boolean(b._lowBattery), serviceDisrupted);
 
   let badgeRgb = statusRgb;
   if (frameMarker === FRAME_STAGE_MARKERS.FIRST_BACKFILL) {
@@ -653,8 +708,8 @@ function buildHudRail(state) {
     frameMarker,
     statusKind,
     badgeRgb,
-    modeTag: formatHudModeTag(state.mode, Boolean(state.directRtsp)),
-    sessionTag: formatHudSessionTag(state.sessionId),
+    modeTag: formatHudModeTag(b._mode, Boolean(b._directRtsp)),
+    sessionTag: formatHudSessionTag(b._sessionId),
   });
 }
 
@@ -671,8 +726,8 @@ class HudRowBuilder {
     this._colWidths = colWidths;
     /** @type {number} */
     this._colIndex = 0;
-    /** @type {string[]} */
-    this._parts = [];
+    /** @type {string} */
+    this._line = '';
   }
 
   /**
@@ -707,8 +762,9 @@ class HudRowBuilder {
    * @returns {HudRowBuilder}
    */
   cell(text, span = 1) {
+    const sep = this._colIndex > 0 ? HUD_COL_SEP : '';
     const width = this._takeWidth(span);
-    this._parts.push(padFixedWidth(text, width));
+    this._line += sep + padFixedWidth(text, width);
     return this;
   }
 
@@ -721,15 +777,14 @@ class HudRowBuilder {
    * @returns {HudRowBuilder}
    */
   splitCell(leftText, rightText, span = 1) {
+    const sep = this._colIndex > 0 ? HUD_COL_SEP : '';
     const width = this._takeWidth(span);
-    const right = String(rightText ?? '').slice(0, width);
-    const leftWidth = Math.max(0, width - right.length);
-    this._parts.push(padFixedWidth(leftText, leftWidth) + right);
+    this._line += sep + formatHudSplitCell(String(leftText ?? ''), String(rightText ?? ''), width);
     return this;
   }
 
   /**
-   * Joins all spanned cells with `' | '`, throwing if fewer than all columns were populated.
+   * Returns all spanned cells joined with `' | '`, throwing if fewer than all columns were populated.
    *
    * @returns {string}
    */
@@ -737,183 +792,203 @@ class HudRowBuilder {
     if (this._colIndex !== this._colWidths.length) {
       throw new Error('HUD row consumed ' + this._colIndex + ' of ' + this._colWidths.length + ' columns');
     }
-    return this._parts.join(HUD_COL_SEP);
+    return this._line;
   }
 }
 
 /**
  * Builds Row 1 (FSM states, transition age, decoder/backfill states, FPS, upstream services, drops & restarts).
  *
- * @param {DebugHudState} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @param {number} now - Current epoch timestamp in milliseconds.
  * @returns {string}
  */
-function buildHudRow1(state, now) {
-  const curState = formatShortSessionState(state.sessionState);
-  const prevState = formatShortSessionState(state.prevSessionState);
-  const stateAgeSecs = Math.max(0, Math.round((now - (state.sessionStateChangedAt || now)) / MS_PER_SECOND));
-  const targetFps = state.live ? LIVE_FPS : IDLE_FPS;
-  const rawFps = state.measuredFps > 0 ? state.measuredFps : targetFps;
+function buildHudRow1(b, now) {
+  const curState = formatShortSessionState(b._sessionState);
+  const prevState = formatShortSessionState(b._prevSessionState);
+  const stateAgeSecs = Math.max(0, Math.round((now - (b._sessionStateChangedAt || now)) / MS_PER_SECOND));
+  const targetFps = b._live ? LIVE_FPS : IDLE_FPS;
+  const rawFps = b._measuredFps > 0 ? b._measuredFps : targetFps;
   const fpsStr =
     formatZeroPaddedInt(Math.round(rawFps), HUD_FPS_PAD_WIDTH) +
     '/' +
     formatZeroPaddedInt(targetFps, HUD_FPS_PAD_WIDTH);
-  const svcStr =
-    'WS:' +
-    formatServiceStatus(state.wsOk) +
-    ' HB:' +
-    formatServiceStatus(state.stationOk) +
-    ' FRG:' +
-    formatServiceStatus(state.frigateOk) +
-    ' RTC:' +
-    formatServiceStatus(state.go2rtcOk);
   const dropRstStr =
     'DROP:' +
-    formatZeroPaddedInt(state.droppedFrames, HUD_SINGLE_DIGIT_WIDTH) +
+    formatZeroPaddedInt(b._droppedFrames, HUD_SINGLE_DIGIT_WIDTH) +
     ' RST:' +
-    formatZeroPaddedInt(state.restarts, HUD_SINGLE_DIGIT_WIDTH);
+    formatZeroPaddedInt(b._restarts, HUD_SINGLE_DIGIT_WIDTH);
 
-  return new HudRowBuilder()
-    .splitCell('ST:' + prevState + ' -> ' + curState, '+' + formatHudDuration(stateAgeSecs), HUD_COL_SPAN_2)
-    .cell('DEC:' + padFixedWidth(formatShortDecoderState(state.decoderState), HUD_DEC_PAD_WIDTH))
-    .cell('BF:' + padFixedWidth(formatShortBackfillState(state.backfillState), HUD_STATE_PAD_WIDTH))
-    .cell('FPS:' + fpsStr)
-    .cell(svcStr)
-    .cell(dropRstStr)
-    .build();
+  return (
+    formatHudSplitCell(
+      'ST:' + prevState + ' -> ' + curState,
+      '+' + formatHudDuration(stateAgeSecs),
+      HUD_SPAN_1_2_WIDTH
+    ) +
+    HUD_COL_SEP +
+    padFixedWidth('DEC:' + padFixedWidth(formatShortDecoderState(b._decoderState), HUD_DEC_PAD_WIDTH), HUD_COL3_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth(
+      'BF:' + padFixedWidth(formatShortBackfillState(b._backfillState), HUD_STATE_PAD_WIDTH),
+      HUD_COL4_WIDTH
+    ) +
+    HUD_COL_SEP +
+    padFixedWidth('FPS:' + fpsStr, HUD_COL5_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth(formatServicesCell(b), HUD_COL6_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth(dropRstStr, HUD_COL7_WIDTH)
+  );
 }
 
 /**
  * Builds Row 2 (spotlight, battery & power mode, Wi-Fi bars/RSSI/idle churn, temperature, hardware settings, seen).
  *
- * @param {DebugHudState} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @returns {string}
  */
-function buildHudRow2(state) {
+function buildHudRow2(b) {
   const wifiStr =
     'WIFI:' +
-    formatWifiBars(state.wifi) +
+    formatWifiBars(b._wifi) +
     '/' +
     WIFI_SIGNAL_LEVELS.FULL +
     ' ' +
-    formatRssi(state.rssi) +
+    formatRssi(b._rssi) +
     ' IDLE:' +
-    formatZeroPaddedInt(state.idleRssiChangeCount, HUD_SINGLE_DIGIT_WIDTH);
+    formatZeroPaddedInt(b._idleRssiChangeCount, HUD_SINGLE_DIGIT_WIDTH);
 
-  return new HudRowBuilder()
-    .cell('LIGHT:' + (state.lightOn ? HUD_LIGHT_ON_LABEL : HUD_LIGHT_OFF_LABEL))
-    .cell('BAT:' + formatBatteryPercent(state.battery) + ' ' + formatPowerModeTag(state))
-    .cell(wifiStr, HUD_COL_SPAN_2)
-    .cell('TMP:' + padFixedWidth(formatTemperature(state.temp), HUD_TEMP_PAD_WIDTH))
-    .cell('HW:' + formatHardwareSummary(state))
-    .cell('SEEN:' + padFixedWidth(state.lastSeen || HUD_EMPTY_SEEN_4, HUD_SEEN_PAD_WIDTH))
-    .build();
+  return (
+    padFixedWidth('LIGHT:' + (b._lightOn ? HUD_LIGHT_ON_LABEL : HUD_LIGHT_OFF_LABEL), HUD_COL1_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth(
+      'BAT:' + formatBatteryPercent(b._battery) + ' ' + formatPowerModeTag(b._charging, b._lowBattery),
+      HUD_COL2_WIDTH
+    ) +
+    HUD_COL_SEP +
+    padFixedWidth(wifiStr, HUD_SPAN_3_4_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('TMP:' + padFixedWidth(formatTemperature(b._temp), HUD_TEMP_PAD_WIDTH), HUD_COL5_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('HW:' + formatHardwareSummary(b), HUD_COL6_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('SEEN:' + padFixedWidth(b._lastSeen || HUD_EMPTY_SEEN_4, HUD_SEEN_PAD_WIDTH), HUD_COL7_WIDTH)
+  );
 }
 
 /**
  * Builds Row 3 (session mode & retries, hold/idle/video ages, viewer counts, hardware triggers & queues, P2P stop).
  *
- * @param {DebugHudState} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @param {number} now - Current epoch timestamp in milliseconds.
  * @returns {string}
  */
-function buildHudRow3(state, now) {
-  const holdUntilMs = state.holdUntilMs;
+function buildHudRow3(b, now) {
+  const holdUntilMs = b._holdUntilMs;
   const hasFiniteHold = holdUntilMs !== null;
   const holdRemSecs = hasFiniteHold ? Math.max(0, Math.round((holdUntilMs - now) / MS_PER_SECOND)) : 0;
   const holdRemStr = hasFiniteHold ? formatHudDuration(holdRemSecs) : HUD_EMPTY_DURATION_4;
   const idleAgeStr =
-    !state.active && state.lastMotionAt > 0
-      ? formatHudDuration(Math.round((now - state.lastMotionAt) / MS_PER_SECOND))
+    !b._active && b._lastMotionAt > 0
+      ? formatHudDuration(Math.round((now - b._lastMotionAt) / MS_PER_SECOND))
       : HUD_EMPTY_DURATION_4;
   const vidAgeStr =
-    state.active && state.lastVideoAt > 0
-      ? Math.min(HUD_MAX_VIDEO_AGE_SECS_DISPLAY, Math.max(0, (now - state.lastVideoAt) / MS_PER_SECOND)).toFixed(1) +
-        's'
+    b._active && b._lastVideoAt > 0
+      ? Math.min(HUD_MAX_VIDEO_AGE_SECS_DISPLAY, Math.max(0, (now - b._lastVideoAt) / MS_PER_SECOND)).toFixed(1) + 's'
       : HUD_EMPTY_DURATION_4;
   const vwStr =
-    formatZeroPaddedInt(state.wakingViewers, HUD_SINGLE_DIGIT_WIDTH) +
+    formatZeroPaddedInt(b._wakingViewers, HUD_SINGLE_DIGIT_WIDTH) +
     '/' +
-    formatZeroPaddedInt(state.viewers, HUD_SINGLE_DIGIT_WIDTH);
-  const trigRefAt = state.triggersActive ? state.lastMotionAt : state.motionClearedAt || state.lastMotionAt;
+    formatZeroPaddedInt(b._viewers, HUD_SINGLE_DIGIT_WIDTH);
+  const trigRefAt = b._triggersActive ? b._lastMotionAt : b._motionClearedAt || b._lastMotionAt;
   const trigAgeStr =
     trigRefAt > 0 ? formatHudDuration(Math.round((now - trigRefAt) / MS_PER_SECOND)) : HUD_EMPTY_DURATION_4;
-  const trigStr = (state.triggersActive ? HUD_TRIGGER_ACTIVE_LABEL : HUD_TRIGGER_CLEAR_LABEL) + trigAgeStr;
+  const trigStr = (b._triggersActive ? HUD_TRIGGER_ACTIVE_LABEL : HUD_TRIGGER_CLEAR_LABEL) + trigAgeStr;
   const qShortStr =
-    formatZeroPaddedInt(state.liveQueueLength, HUD_QUEUE_PAD_WIDTH) +
+    formatZeroPaddedInt(b._liveQueueLength, HUD_QUEUE_PAD_WIDTH) +
     '/' +
-    formatZeroPaddedInt(state.downloadQueueLength, HUD_QUEUE_PAD_WIDTH);
-  const stopStr = padFixedWidth(state.stoppingP2p ? HUD_SESSION_P2P_FALLBACK : HUD_FLAG_NO, HUD_STOP_PAD_WIDTH);
+    formatZeroPaddedInt(b._downloadQueueLength, HUD_QUEUE_PAD_WIDTH);
+  const stopStr = padFixedWidth(b._stoppingP2p ? HUD_SESSION_P2P_FALLBACK : HUD_FLAG_NO, HUD_STOP_PAD_WIDTH);
+  const sesStr =
+    'SES:' +
+    padFixedWidth(formatSessionMode(b._active, b._activeMode), HUD_SESSION_MODE_PAD_WIDTH) +
+    ' R:' +
+    formatZeroPaddedInt(b._restarts, HUD_RESTARTS_PAD_WIDTH);
 
-  return new HudRowBuilder()
-    .cell(
-      'SES:' +
-        padFixedWidth(formatSessionMode(state), HUD_SESSION_MODE_PAD_WIDTH) +
-        ' R:' +
-        formatZeroPaddedInt(state.restarts, HUD_RESTARTS_PAD_WIDTH)
-    )
-    .cell('HOLD:' + holdRemStr)
-    .cell('IDLE:' + idleAgeStr)
-    .cell('VID:' + vidAgeStr)
-    .cell('VW:' + vwStr)
-    .splitCell('TRIG:' + trigStr, 'Q:' + qShortStr)
-    .cell('STOP:' + stopStr)
-    .build();
+  return (
+    padFixedWidth(sesStr, HUD_COL1_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('HOLD:' + holdRemStr, HUD_COL2_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('IDLE:' + idleAgeStr, HUD_COL3_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('VID:' + vidAgeStr, HUD_COL4_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('VW:' + vwStr, HUD_COL5_WIDTH) +
+    HUD_COL_SEP +
+    formatHudSplitCell('TRIG:' + trigStr, 'Q:' + qShortStr, HUD_COL6_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('STOP:' + stopStr, HUD_COL7_WIDTH)
+  );
 }
 
 /**
  * Builds Row 4 (Frigate event state/window/ID, backfill query wait/tries/queue, continuation, clip frames, initiator).
  *
- * @param {DebugHudState} state - HUD builder state.
+ * @param {DebugHudBuilder} b - HUD builder instance.
  * @param {number} now - Current epoch timestamp in milliseconds.
  * @returns {string}
  */
-function buildHudRow4(state, now) {
+function buildHudRow4(b, now) {
   const evRemStr =
-    state.eventUntil > now && Number.isFinite(state.eventUntil)
-      ? formatHudDuration(Math.round((state.eventUntil - now) / MS_PER_SECOND))
+    b._eventUntil > now && Number.isFinite(b._eventUntil)
+      ? formatHudDuration(Math.round((b._eventUntil - now) / MS_PER_SECOND))
       : HUD_EMPTY_DURATION_4;
   const evIdStr = padFixedWidth(
-    state.lastCreatedEventId ? String(state.lastCreatedEventId).slice(-HUD_EVENT_ID_SLICE_LEN) : HUD_EMPTY_EVENT_ID_6,
+    b._lastCreatedEventId ? String(b._lastCreatedEventId).slice(-HUD_EVENT_ID_SLICE_LEN) : HUD_EMPTY_EVENT_ID_6,
     HUD_EVENT_ID_SLICE_LEN
   );
   const bfqWaitStr =
-    state.backfillWaitSince !== null
-      ? formatHudDuration(Math.max(0, Math.round((now - (state.backfillWaitSince || now)) / MS_PER_SECOND)))
+    b._backfillWaitSince !== null
+      ? formatHudDuration(Math.max(0, Math.round((now - (b._backfillWaitSince || now)) / MS_PER_SECOND)))
       : HUD_EMPTY_DURATION_4;
   const bfqStr =
     bfqWaitStr +
     ' TRY:' +
-    formatZeroPaddedInt(state.backfillAttempts, HUD_SINGLE_DIGIT_WIDTH) +
+    formatZeroPaddedInt(b._backfillAttempts, HUD_SINGLE_DIGIT_WIDTH) +
     '/' +
     formatZeroPaddedInt(BACKFILL_MAX_QUERY_ATTEMPTS, HUD_FPS_PAD_WIDTH) +
     ' Q:' +
-    formatZeroPaddedInt(state.backfillClipQueueLength, HUD_SINGLE_DIGIT_WIDTH);
+    formatZeroPaddedInt(b._backfillClipQueueLength, HUD_SINGLE_DIGIT_WIDTH);
   const clipStr =
-    formatZeroPaddedInt(state.downloadPlayedFrames, HUD_FRAME_COUNT_PAD_WIDTH) +
+    formatZeroPaddedInt(b._downloadPlayedFrames, HUD_FRAME_COUNT_PAD_WIDTH) +
     '/' +
-    formatZeroPaddedInt(state.downloadDecodedFrames, HUD_FRAME_COUNT_PAD_WIDTH) +
+    formatZeroPaddedInt(b._downloadDecodedFrames, HUD_FRAME_COUNT_PAD_WIDTH) +
     'f';
+  const rawInit = String(b._wakeInitiator || HUD_DEFAULT_INITIATOR);
   const initStr = padFixedWidth(
-    String(state.wakeInitiator || HUD_DEFAULT_INITIATOR).replace('bridge-backfill', 'backfill'),
+    rawInit === 'bridge-backfill' ? 'backfill' : rawInit.replace('bridge-backfill', 'backfill'),
     HUD_INITIATOR_PAD_WIDTH
   );
+  const evStr =
+    'EV:' +
+    padFixedWidth(formatShortEvState(b._eventState), HUD_EVENT_STATE_PAD_WIDTH) +
+    ' ' +
+    evRemStr +
+    '/' +
+    evIdStr;
 
-  return new HudRowBuilder()
-    .cell(
-      'EV:' +
-        padFixedWidth(formatShortEvState(state.eventState), HUD_EVENT_STATE_PAD_WIDTH) +
-        ' ' +
-        evRemStr +
-        '/' +
-        evIdStr,
-      HUD_COL_SPAN_2
-    )
-    .cell('BFQ:' + bfqStr, HUD_COL_SPAN_2)
-    .cell('CONT:' + (state.backfillContinuation ? HUD_FLAG_YES : HUD_FLAG_NO))
-    .cell('CLIP:' + clipStr)
-    .cell('INIT:' + initStr)
-    .build();
+  return (
+    padFixedWidth(evStr, HUD_SPAN_1_2_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('BFQ:' + bfqStr, HUD_SPAN_3_4_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('CONT:' + (b._backfillContinuation ? HUD_FLAG_YES : HUD_FLAG_NO), HUD_COL5_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('CLIP:' + clipStr, HUD_COL6_WIDTH) +
+    HUD_COL_SEP +
+    padFixedWidth('INIT:' + initStr, HUD_COL7_WIDTH)
+  );
 }
 
 /**
@@ -1284,80 +1359,361 @@ class DebugHudBuilder {
   }
 
   /**
+   * Resets all builder fields to clean idle defaults anchored at `now` for zero-allocation per-frame reuse.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {DebugHudBuilder}
+   */
+  reset(now = Date.now()) {
+    this._now = Number.isFinite(now) ? now : Date.now();
+    this._mode = CAMERA_MODES.AUTO;
+    this._directRtsp = false;
+    this._sessionId = 0;
+    this._frameMarkerOverride = null;
+    this._statusTitleOverride = null;
+    this._sessionState = SESSION_STATES.IDLE;
+    this._prevSessionState = SESSION_STATES.IDLE;
+    this._sessionStateChangedAt = 0;
+    this._live = false;
+    this._streamingLive = false;
+    this._waiting = false;
+    this._measuredFps = 0;
+    this._liveQueueLength = 0;
+    this._stoppingP2p = false;
+    this._active = false;
+    this._activeMode = null;
+    this._gotVideo = false;
+    this._passiveProbe = false;
+    this._decoderState = DECODER_STATES.DETACHED;
+    this._holdUntilMs = null;
+    this._lastMotionAt = 0;
+    this._lastVideoAt = 0;
+    this._motionClearedAt = 0;
+    this._droppedFrames = 0;
+    this._restarts = 0;
+    this._wakeInitiator = HUD_DEFAULT_INITIATOR;
+    this._wakingViewers = 0;
+    this._viewers = 0;
+    this._triggersActive = false;
+    this._wsOk = true;
+    this._stationOk = true;
+    this._frigateOk = true;
+    this._go2rtcOk = true;
+    this._lightOn = false;
+    this._battery = null;
+    this._charging = false;
+    this._lowBattery = false;
+    this._wifi = null;
+    this._rssi = null;
+    this._idleRssiChangeCount = 0;
+    this._temp = null;
+    this._lastSeen = null;
+    this._hwPowerMode = null;
+    this._hwClipLength = null;
+    this._hwEndEarly = null;
+    this._hwQuality = null;
+    this._rtspEnabled = false;
+    this._backfillState = '';
+    this._backfillAttempts = 0;
+    this._backfillWaitSince = null;
+    this._backfillClipQueueLength = 0;
+    this._downloadQueueLength = 0;
+    this._downloadPlayedFrames = 0;
+    this._downloadDecodedFrames = 0;
+    this._backfillContinuation = false;
+    this._hasPendingBackfill = false;
+    this._eventState = FRIGATE_EVENT_STATES.IDLE;
+    this._eventUntil = 0;
+    this._lastCreatedEventId = '';
+    return this;
+  }
+
+  /**
+   * @param {string} mode - Configured camera mode.
+   * @param {boolean} directRtsp - Direct rtsp_url flag.
+   * @returns {DebugHudBuilder}
+   */
+  setIdentity(mode, directRtsp) {
+    this._mode = mode || CAMERA_MODES.AUTO;
+    this._directRtsp = Boolean(directRtsp);
+    return this;
+  }
+
+  /**
+   * @param {string|null} frameMarker - Optional left-rail frame marker override.
+   * @param {string|null} statusTitle - Optional status card title override.
+   * @returns {DebugHudBuilder}
+   */
+  setRailOverrides(frameMarker, statusTitle) {
+    this._frameMarkerOverride = frameMarker || null;
+    this._statusTitleOverride = statusTitle || null;
+    return this;
+  }
+
+  /**
+   * @param {string} sessionState - Current session FSM state.
+   * @param {string} prevSessionState - Previous session FSM state.
+   * @param {number} sessionStateChangedAt - Epoch ms of last transition.
+   * @returns {DebugHudBuilder}
+   */
+  setLifecycleStates(sessionState, prevSessionState, sessionStateChangedAt) {
+    this._sessionState = sessionState;
+    this._prevSessionState = prevSessionState;
+    this._sessionStateChangedAt = sessionStateChangedAt;
+    return this;
+  }
+
+  /**
+   * @param {boolean} live - Target live FPS flag.
+   * @param {boolean} streamingLive - Fresh live frame flag.
+   * @param {boolean} waiting - Waiting for slot or backfill flag.
+   * @returns {DebugHudBuilder}
+   */
+  setPacing(live, streamingLive, waiting) {
+    this._live = Boolean(live);
+    this._streamingLive = Boolean(streamingLive);
+    this._waiting = Boolean(waiting);
+    return this;
+  }
+
+  /**
+   * @param {number} measuredFps - Rolling measured FPS.
+   * @param {number} liveQueueLength - Queued live burst frames.
+   * @param {boolean} stoppingP2p - In-flight P2P stop flag.
+   * @returns {DebugHudBuilder}
+   */
+  setFrameQueues(measuredFps, liveQueueLength, stoppingP2p) {
+    this._measuredFps = measuredFps;
+    this._liveQueueLength = liveQueueLength;
+    this._stoppingP2p = Boolean(stoppingP2p);
+    return this;
+  }
+
+  /**
+   * @param {number} sessionId - Monotonic session counter.
+   * @param {boolean} active - Active session flag.
+   * @param {string|null} activeMode - Active stream mode.
+   * @returns {DebugHudBuilder}
+   */
+  setSessionIdentity(sessionId, active, activeMode) {
+    this._sessionId = Number(sessionId) || 0;
+    this._active = Boolean(active);
+    this._activeMode = activeMode;
+    return this;
+  }
+
+  /**
+   * @param {boolean} gotVideo - Video received flag.
+   * @param {boolean} passiveProbe - Direct RTSP passive probe flag.
+   * @param {string} decoderState - Decoder FSM state.
+   * @returns {DebugHudBuilder}
+   */
+  setSessionProgress(gotVideo, passiveProbe, decoderState) {
+    this._gotVideo = Boolean(gotVideo);
+    this._passiveProbe = Boolean(passiveProbe);
+    this._decoderState = decoderState;
+    return this;
+  }
+
+  /**
+   * @param {number|null} holdUntilMs - Active hold expiry ms or null.
+   * @param {number} lastMotionAt - Latest motion timestamp ms.
+   * @param {number} lastVideoAt - Latest video timestamp ms.
+   * @returns {DebugHudBuilder}
+   */
+  setSessionTimestamps(holdUntilMs, lastMotionAt, lastVideoAt) {
+    this._holdUntilMs = holdUntilMs;
+    this._lastMotionAt = lastMotionAt;
+    this._lastVideoAt = lastVideoAt;
+    return this;
+  }
+
+  /**
+   * @param {number} motionClearedAt - Motion cleared timestamp ms.
+   * @param {number} droppedFrames - Dropped frame counter.
+   * @param {number} restarts - Session restart counter.
+   * @returns {DebugHudBuilder}
+   */
+  setSessionCounters(motionClearedAt, droppedFrames, restarts) {
+    this._motionClearedAt = motionClearedAt;
+    this._droppedFrames = droppedFrames;
+    this._restarts = restarts;
+    return this;
+  }
+
+  /**
+   * @param {unknown} wakeInitiator - Session wake initiator tag.
+   * @returns {DebugHudBuilder}
+   */
+  setWakeInitiator(wakeInitiator) {
+    this._wakeInitiator = wakeInitiator;
+    return this;
+  }
+
+  /**
+   * @param {number} wakingViewers - Waking go2rtc viewer count.
+   * @param {number} viewers - Total go2rtc viewer count.
+   * @param {boolean} triggersActive - Unexpired Eufy trigger flag.
+   * @returns {DebugHudBuilder}
+   */
+  setViewersAndTriggers(wakingViewers, viewers, triggersActive) {
+    this._wakingViewers = wakingViewers;
+    this._viewers = viewers;
+    this._triggersActive = Boolean(triggersActive);
+    return this;
+  }
+
+  /**
+   * @param {boolean} wsOk - eufy-security-ws connectivity.
+   * @param {boolean} stationOk - HomeBase/camera connectivity.
+   * @returns {DebugHudBuilder}
+   */
+  setUpstreamServices(wsOk, stationOk) {
+    this._wsOk = Boolean(wsOk);
+    this._stationOk = Boolean(stationOk);
+    return this;
+  }
+
+  /**
+   * @param {boolean} frigateOk - Frigate API connectivity.
+   * @param {boolean} go2rtcOk - go2rtc API connectivity.
+   * @returns {DebugHudBuilder}
+   */
+  setMediaServices(frigateOk, go2rtcOk) {
+    this._frigateOk = Boolean(frigateOk);
+    this._go2rtcOk = Boolean(go2rtcOk);
+    return this;
+  }
+
+  /**
+   * @param {boolean} lightOn - Spotlight on flag.
+   * @param {number|null} battery - Battery percentage.
+   * @param {boolean} charging - Charging flag.
+   * @returns {DebugHudBuilder}
+   */
+  setBatteryAndLight(lightOn, battery, charging) {
+    this._lightOn = Boolean(lightOn);
+    this._battery = battery;
+    this._charging = Boolean(charging);
+    return this;
+  }
+
+  /**
+   * @param {boolean} lowBattery - Low-battery economy flag.
+   * @param {number|null} temp - Temperature in Celsius.
+   * @param {string|null} lastSeen - Formatted HH:MM timestamp.
+   * @returns {DebugHudBuilder}
+   */
+  setEconomyAndTemp(lowBattery, temp, lastSeen) {
+    this._lowBattery = Boolean(lowBattery);
+    this._temp = temp;
+    this._lastSeen = lastSeen;
+    return this;
+  }
+
+  /**
+   * @param {number|null} wifi - Wi-Fi bars.
+   * @param {number|null} rssi - Wi-Fi RSSI in dBm.
+   * @param {number} idleRssiChangeCount - Idle RSSI change counter.
+   * @returns {DebugHudBuilder}
+   */
+  setWifiReadings(wifi, rssi, idleRssiChangeCount) {
+    this._wifi = wifi;
+    this._rssi = rssi;
+    this._idleRssiChangeCount = idleRssiChangeCount;
+    return this;
+  }
+
+  /**
+   * @param {unknown} powerMode - Reported powerWorkingMode.
+   * @param {unknown} clipLength - Reported recordingClipLength.
+   * @param {unknown} endEarly - Reported recordingEndClipMotionStops.
+   * @returns {DebugHudBuilder}
+   */
+  setHardwareMode(powerMode, clipLength, endEarly) {
+    this._hwPowerMode = powerMode;
+    this._hwClipLength = clipLength;
+    this._hwEndEarly = endEarly;
+    return this;
+  }
+
+  /**
+   * @param {unknown} quality - Reported videoStreamingQuality.
+   * @param {boolean} rtspEnabled - RTSP capability/URL flag.
+   * @returns {DebugHudBuilder}
+   */
+  setHardwareStream(quality, rtspEnabled) {
+    this._hwQuality = quality;
+    this._rtspEnabled = Boolean(rtspEnabled);
+    return this;
+  }
+
+  /**
+   * @param {string} state - BackfillJob FSM state.
+   * @param {number} attempts - Backfill DB query attempts.
+   * @param {number|null} waitSince - Pending backfill wait start ms or null.
+   * @returns {DebugHudBuilder}
+   */
+  setBackfillJob(state, attempts, waitSince) {
+    this._backfillState = state;
+    this._backfillAttempts = attempts;
+    this._backfillWaitSince = waitSince;
+    return this;
+  }
+
+  /**
+   * @param {number} clipQueueLength - Queued matched clips.
+   * @param {number} downloadQueueLength - Buffered decoded download frames.
+   * @param {boolean} continuation - Multi-clip continuation flag.
+   * @returns {DebugHudBuilder}
+   */
+  setBackfillQueues(clipQueueLength, downloadQueueLength, continuation) {
+    this._backfillClipQueueLength = clipQueueLength;
+    this._downloadQueueLength = downloadQueueLength;
+    this._backfillContinuation = Boolean(continuation);
+    return this;
+  }
+
+  /**
+   * @param {number} playedFrames - Played backfill frames.
+   * @param {number} decodedFrames - Decoded backfill frames.
+   * @param {boolean} hasPending - Pending backfill flag.
+   * @returns {DebugHudBuilder}
+   */
+  setBackfillFrames(playedFrames, decodedFrames, hasPending) {
+    this._downloadPlayedFrames = playedFrames;
+    this._downloadDecodedFrames = decodedFrames;
+    this._hasPendingBackfill = Boolean(hasPending);
+    return this;
+  }
+
+  /**
+   * @param {string} state - FrigateEventFiling FSM state.
+   * @param {number} until - Filed Frigate event window end ms.
+   * @param {unknown} lastCreatedId - Last created Frigate event ID.
+   * @returns {DebugHudBuilder}
+   */
+  setFrigateEvent(state, until, lastCreatedId) {
+    this._eventState = state;
+    this._eventUntil = until;
+    this._lastCreatedEventId = lastCreatedId;
+    return this;
+  }
+
+  /**
    * Builds and deeply freezes `{ rail, rows }` for the diagnostic HUD.
    *
    * @returns {DebugHudModel}
    */
   build() {
-    const state = {
-      mode: this._mode,
-      directRtsp: this._directRtsp,
-      sessionId: this._sessionId,
-      frameMarkerOverride: this._frameMarkerOverride,
-      statusTitleOverride: this._statusTitleOverride,
-      sessionState: this._sessionState,
-      prevSessionState: this._prevSessionState,
-      sessionStateChangedAt: this._sessionStateChangedAt,
-      live: this._live,
-      streamingLive: this._streamingLive,
-      waiting: this._waiting,
-      measuredFps: this._measuredFps,
-      liveQueueLength: this._liveQueueLength,
-      stoppingP2p: this._stoppingP2p,
-      active: this._active,
-      activeMode: this._activeMode,
-      gotVideo: this._gotVideo,
-      passiveProbe: this._passiveProbe,
-      decoderState: this._decoderState,
-      holdUntilMs: this._holdUntilMs,
-      lastMotionAt: this._lastMotionAt,
-      lastVideoAt: this._lastVideoAt,
-      motionClearedAt: this._motionClearedAt,
-      droppedFrames: this._droppedFrames,
-      restarts: this._restarts,
-      wakeInitiator: this._wakeInitiator,
-      wakingViewers: this._wakingViewers,
-      viewers: this._viewers,
-      triggersActive: this._triggersActive,
-      wsOk: this._wsOk,
-      stationOk: this._stationOk,
-      frigateOk: this._frigateOk,
-      go2rtcOk: this._go2rtcOk,
-      lightOn: this._lightOn,
-      battery: this._battery,
-      charging: this._charging,
-      lowBattery: this._lowBattery,
-      wifi: this._wifi,
-      rssi: this._rssi,
-      idleRssiChangeCount: this._idleRssiChangeCount,
-      temp: this._temp,
-      lastSeen: this._lastSeen,
-      hwPowerMode: this._hwPowerMode,
-      hwClipLength: this._hwClipLength,
-      hwEndEarly: this._hwEndEarly,
-      hwQuality: this._hwQuality,
-      rtspEnabled: this._rtspEnabled,
-      backfillState: this._backfillState,
-      backfillAttempts: this._backfillAttempts,
-      backfillWaitSince: this._backfillWaitSince,
-      backfillClipQueueLength: this._backfillClipQueueLength,
-      downloadQueueLength: this._downloadQueueLength,
-      downloadPlayedFrames: this._downloadPlayedFrames,
-      downloadDecodedFrames: this._downloadDecodedFrames,
-      backfillContinuation: this._backfillContinuation,
-      hasPendingBackfill: this._hasPendingBackfill,
-      eventState: this._eventState,
-      eventUntil: this._eventUntil,
-      lastCreatedEventId: this._lastCreatedEventId,
-    };
     const now = this._now;
     return Object.freeze({
-      rail: buildHudRail(state),
+      rail: buildHudRail(this),
       rows: Object.freeze([
-        buildHudRow1(state, now),
-        buildHudRow2(state),
-        buildHudRow3(state, now),
-        buildHudRow4(state, now),
+        buildHudRow1(this, now),
+        buildHudRow2(this),
+        buildHudRow3(this, now),
+        buildHudRow4(this, now),
       ]),
     });
   }

@@ -101,10 +101,11 @@ function handleStationEvent(e) {
       if (stationCams.length === 0) {
         return;
       }
+      const recycling = isStationRecycling(stationSn);
       noteStationActivity(stationId);
       for (const c of stationCams) {
         c.resetStationSyncFlags();
-        if (c.isCurrentSession(c.getSessionId(), STREAM_MODES.RTSP) && !c.hasGotVideo()) {
+        if (!recycling && c.isCurrentSession(c.getSessionId(), STREAM_MODES.RTSP) && !c.isEstablishedRtspStream()) {
           void startRtspStream(c);
         }
       }
@@ -559,20 +560,26 @@ function handleRtspLivestreamStarted(cam) {
   const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
   const sessionId = attempt.id;
   const serial = cam.getSerial();
-  resumeOfflineCameraIfNeeded(cam, 'rtsp livestream started');
-  cam.markDeviceHeardInSession();
   if (attempt.isCurrent()) {
+    const now = Date.now();
     if (!cam.getRtspUrl()) {
       void refreshMissingRtspUrlOnStart(cam, attempt);
     }
     if (cam.canSpawnRtspDecoder()) {
       startRtspDecoder(cam);
     }
-    if (!cam.isEstablishedRtspStream() || cam.isMidStreamRetrigger(Date.now(), MID_STREAM_RETRIGGER_GRACE_MS)) {
+    const retriggered = cam.isMidStreamRetrigger(now, MID_STREAM_RETRIGGER_GRACE_MS);
+    if (retriggered || !cam.isLikelyRtspRpcEcho(now)) {
+      resumeOfflineCameraIfNeeded(cam, 'rtsp livestream started');
+      cam.markDeviceHeardInSession();
+    }
+    if (!cam.isEstablishedRtspStream() || retriggered) {
       handleStreamStartedOrRetriggered(cam, 'eufy RTSP livestream');
     }
     return;
   }
+  resumeOfflineCameraIfNeeded(cam, 'rtsp livestream started');
+  cam.markDeviceHeardInSession();
   if (!cam.isActiveLiveSession() && handleNonLiveRtspStreamStarted(cam, Date.now())) {
     return;
   }
@@ -657,6 +664,8 @@ function handleLivestreamStarted(cam) {
   handleStreamStartedOrRetriggered(cam, 'eufy livestream');
 }
 
+const PARTIAL_PROPERTY_SYNC_OPTIONS = Object.freeze({allowCardRebuild: false, fullSync: false});
+
 /**
  * @param {Camera} cam - Camera domain instance.
  * @param {EufyWsEventPayload} e - Event payload.
@@ -667,7 +676,7 @@ function handlePropertyChanged(cam, e) {
   const prevRssi = cam.getRssi();
   const propName = typeof e.name === 'string' ? e.name : '';
   if (propName && isTrackedPropertyEvent(propName)) {
-    applyDeviceProperties(cam, {[propName]: e.value}, {allowCardRebuild: false, fullSync: false});
+    applyDeviceProperties(cam, {[propName]: e.value}, PARTIAL_PROPERTY_SYNC_OPTIONS);
   }
   if (propName === 'wifiRssi' && cam.getRssi() !== prevRssi && cam.recordIdleRssiChange(Date.now())) {
     forceStopWedgedP2pRadio(cam);

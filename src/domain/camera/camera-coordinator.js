@@ -32,7 +32,12 @@ const {AudioQueue} = require('./audio-queue');
 const {SessionLifecycle} = require('./session-lifecycle');
 const {FrigateEventFiling} = require('./frigate-event-filing');
 const {OfflineState} = require('./offline-state');
-const {SESSION_STATES, FRIGATE_EVENT_STATES} = require('./states');
+const {
+  SESSION_STATES,
+  FRIGATE_EVENT_STATES,
+  ERROR_RTSP_WAKE_TIMEOUT_INITIATOR,
+  ERROR_WATCHDOG_TIMEOUT_INITIATOR,
+} = require('./states');
 const {WAKE_KINDS, WakeRequest, WakeScheduler} = require('./wake-scheduler');
 const {DOWNLOAD_EVENT_DURATION_MARGIN_SECS, isCompletedDownloadStop, BackfillState} = require('./backfill-state');
 const {MAX_LIVE_BURST_FRAMES, DEFAULT_LIVE_FRAME_PACE_MS, FramePipeline} = require('./frame-pipeline');
@@ -51,8 +56,10 @@ const {StreamSession} = require('./stream-session');
 const {
   FIRST_BACKFILL_PLAYED_FRAME_COUNT,
   shouldProbeStartupSnapshot,
-  buildCameraConfigSummary,
   buildCameraStatusSummary,
+  createCameraConfigSummaryMemo,
+  createCameraStatusSummaryContext,
+  createCameraDebugHudContext,
   buildCameraDebugHud,
   prepareCardRenderContext,
   buildApiWakeResponse,
@@ -62,6 +69,7 @@ const {
   formatStartupSummary,
   resolveApiWakeDurationSecs,
   resolveFrameMarker,
+  CameraSummaries,
 } = require('./camera-summaries');
 
 const MS_PER_SECOND = 1000;
@@ -162,6 +170,24 @@ class CameraCoordinator {
 
     this.stationSerial = resolvedCfg.station_serial || '';
     this.rtspUrl = resolvedCfg.rtsp_url || '';
+    this.maskedRtspUrl = maskSecrets(this.rtspUrl);
+    this._configSummaryMemo = createCameraConfigSummaryMemo(resolvedCfg, spec);
+    this._statusSummaryCtx = createCameraStatusSummaryContext(resolvedCfg, spec);
+    this._debugHudCtx = createCameraDebugHudContext(resolvedCfg, spec);
+    /**
+     * @type {Readonly<{
+     *   out: Uint8Array,
+     *   st: import('../telemetry-visuals').EvaluatedTelemetryVisualState,
+     * }>|null}
+     */
+    this._liveOverlaySpec0 = null;
+    /**
+     * @type {Readonly<{
+     *   out: Uint8Array,
+     *   st: import('../telemetry-visuals').EvaluatedTelemetryVisualState,
+     * }>|null}
+     */
+    this._liveOverlaySpec1 = null;
     this.rtspSupported = Boolean(
       this.directRtsp ||
       (this.capabilities.supportsRtspPull &&
@@ -227,6 +253,7 @@ class CameraCoordinator {
   /** @param {string} url - Candidate RTSP URL string. */
   setRtspUrl(url) {
     this.rtspUrl = String(url || '');
+    this.maskedRtspUrl = maskSecrets(this.rtspUrl);
   }
 
   /** @param {boolean} supported - True when native RTSP is supported. */
@@ -443,101 +470,75 @@ class CameraCoordinator {
 
   /** @returns {Readonly<Record<string, unknown>>} */
   toConfigSummary() {
-    return buildCameraConfigSummary({
-      name: this.name,
-      serial: this.serial,
-      explicitSerial: this.explicitSerial,
+    return this._configSummaryMemo.resolve({
       displayTitle: this.getDisplayTitle(),
       stationSerial: this.stationSerial,
-      capabilities: this.capabilities,
-      mode: this.mode,
-      priority: this.priority,
-      useRtsp: this.useRtsp,
       rtspCapable: this.isRtspCapable(),
-      maskedRtspUrl: maskSecrets(this.rtspUrl || ''),
+      maskedRtspUrl: this.maskedRtspUrl,
       baseHoldMs: this.getBaseHoldMs(),
       configuredEventSecs: this.getConfiguredEventSecs(),
       endEarly: this.shouldLetEufyDecideEnd(),
-      timers: this.timers,
-      startupSnapshot: this.startupSnapshot,
-      preserveAspect: this.preserveAspect,
-      card: this.card,
-      telemetry: this.telemetry,
-      radioGuard: this.radioGuard,
     });
   }
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{
+   * @param {import('../camera').Camera|{
    *   sessionState: string,
    *   eventState: string,
    *   streamingLive: boolean,
    *   waitingForSlotOrBackfill: boolean,
    *   activeTriggers: boolean,
-   * }} flags - Pre-evaluated pure camera state flags.
+   * }} camOrFlags - Owning Camera instance or pre-evaluated pure camera state flags.
    * @returns {import('./camera-summaries').CameraStatusSummary}
    */
-  toStatusSummary(now, flags) {
-    return buildCameraStatusSummary(
-      {
-        name: this.name,
-        serial: this.serial,
-        explicitSerial: this.explicitSerial,
-        displayTitle: this.getDisplayTitle(),
-        stationSerial: this.stationSerial,
-        capabilities: this.capabilities,
-        mode: this.mode,
-        useRtsp: this.useRtsp,
-        rtspCapable: this.isRtspCapable(),
-        maskedRtspUrl: maskSecrets(this.rtspUrl || ''),
-        sessionState: flags.sessionState,
-        eventState: flags.eventState,
-        streamingLive: flags.streamingLive,
-        waitingForSlotOrBackfill: flags.waitingForSlotOrBackfill,
-        activeTriggers: flags.activeTriggers,
-        card: this.card,
-        telemetry: this.telemetry,
-        session: this.session,
-        sessionLifecycle: this.sessionLifecycle,
-        frames: this.frames,
-        viewerSet: this.viewerSet,
-        eventFiling: this.eventFiling,
-        backfill: this.backfill,
-        hardwareTriggers: this.hardwareTriggers,
-        offline: this.offline,
-      },
-      now
-    );
+  toStatusSummary(now, camOrFlags) {
+    const ctx = this._statusSummaryCtx;
+    ctx.displayTitle = this.getDisplayTitle();
+    ctx.stationSerial = this.stationSerial;
+    ctx.rtspCapable = this.isRtspCapable();
+    ctx.maskedRtspUrl = this.maskedRtspUrl;
+    if ('sessionState' in camOrFlags) {
+      ctx.sessionState = camOrFlags.sessionState;
+      ctx.eventState = camOrFlags.eventState;
+      ctx.streamingLive = camOrFlags.streamingLive;
+      ctx.waitingForSlotOrBackfill = camOrFlags.waitingForSlotOrBackfill;
+      ctx.activeTriggers = camOrFlags.activeTriggers;
+    } else {
+      const freshMs = CameraSummaries.DEFAULT_FRESH_FRAME_MAX_AGE_MS;
+      ctx.sessionState = camOrFlags.getSessionState(now);
+      ctx.eventState = camOrFlags.getFrigateEventState(now);
+      ctx.streamingLive = camOrFlags.isStreamingLive(now, freshMs);
+      ctx.waitingForSlotOrBackfill = camOrFlags.isWaitingForSlotOrBackfill(now, freshMs);
+      ctx.activeTriggers = camOrFlags.hasActiveHardwareTriggers(now);
+    }
+    return buildCameraStatusSummary(ctx, now);
   }
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{ frameMarker?: string|null, statusTitle?: string|null }} opts - Optional HUD overrides.
-   * @param {{ streamingLive: boolean, waiting: boolean, activeTriggers: boolean }} flags - Current camera flags.
+   * @param {{ frameMarker?: string|null, statusTitle?: string|null }|undefined} opts - Optional HUD overrides.
+   * @param {import('../camera').Camera|{
+   *   streamingLive: boolean,
+   *   waiting: boolean,
+   *   activeTriggers: boolean
+   * }} camOrFlags - Owning Camera instance or pre-evaluated camera flags.
    * @returns {import('./debug-hud').DebugHudModel}
    */
-  buildDebugHud(now, opts, flags) {
-    return buildCameraDebugHud(
-      {
-        mode: this.mode,
-        directRtsp: this.directRtsp,
-        streamingLive: flags.streamingLive,
-        waitingForSlotOrBackfill: flags.waiting,
-        activeTriggers: flags.activeTriggers,
-        rtspEnabledFlag: Boolean(this.capabilities.supportsRtspPull && (this.rtspUrl || this.rtspSupported)),
-        sessionLifecycle: this.sessionLifecycle,
-        session: this.session,
-        frames: this.frames,
-        radioGuard: this.radioGuard,
-        viewerSet: this.viewerSet,
-        telemetry: this.telemetry,
-        backfill: this.backfill,
-        eventFiling: this.eventFiling,
-      },
-      now,
-      opts
-    );
+  buildDebugHud(now, opts, camOrFlags) {
+    const ctx = this._debugHudCtx;
+    ctx.rtspEnabledFlag = Boolean(this.capabilities.supportsRtspPull && (this.rtspUrl || this.rtspSupported));
+    if ('waiting' in camOrFlags) {
+      ctx.streamingLive = camOrFlags.streamingLive;
+      ctx.waitingForSlotOrBackfill = camOrFlags.waiting;
+      ctx.activeTriggers = camOrFlags.activeTriggers;
+    } else {
+      const freshMs = CameraSummaries.DEFAULT_FRESH_FRAME_MAX_AGE_MS;
+      ctx.streamingLive = camOrFlags.isStreamingLive(now, freshMs);
+      ctx.waitingForSlotOrBackfill = camOrFlags.isWaitingForSlotOrBackfill(now, freshMs);
+      ctx.activeTriggers = camOrFlags.hasActiveHardwareTriggers(now);
+    }
+    return buildCameraDebugHud(ctx, now, opts);
   }
 
   /**
@@ -633,7 +634,7 @@ class CameraCoordinator {
       typeof rtspUrlProp === 'string' &&
       this.rtspUrl !== rtspUrlProp
     ) {
-      this.rtspUrl = rtspUrlProp;
+      this.setRtspUrl(rtspUrlProp);
       this.rtspSupported = true;
       return true;
     }
@@ -719,6 +720,9 @@ class CameraCoordinator {
    * @returns {boolean}
    */
   canTurnOffStuckIdleLight(now = Date.now(), idleGraceMs = STUCK_LIGHT_GRACE_MS) {
+    if (!this.radioGuard.hasStuckSpotlightTracking() || !this.telemetry.isLightOn()) {
+      return false;
+    }
     const lastActiveAt = Math.max(
       this.sessionLifecycle.getSleptAt() || 0,
       this.session.getLastStoppedAt() || 0,
@@ -731,11 +735,7 @@ class CameraCoordinator {
       !this.hasActiveHardwareTriggers(now) &&
       !this.backfill.hasPending() &&
       !this.session.isBackfillPlayback();
-    return this.radioGuard.canTurnOffStuckLight(
-      now,
-      {lightOn: this.telemetry.isLightOn(), isIdle, lastActiveAt},
-      idleGraceMs
-    );
+    return this.radioGuard.canTurnOffStuckLight(now, {lightOn: true, isIdle, lastActiveAt}, idleGraceMs);
   }
 
   /**
@@ -744,11 +744,14 @@ class CameraCoordinator {
    */
   recordIdleRssiChange(now = Date.now()) {
     const stoppedRef = Math.max(this.sessionLifecycle.getSleptAt() || 0, this.session.getLastStoppedAt() || 0);
-    const hasStuckIdleLight = this.radioGuard.hasStuckLightPastGrace(
-      now,
-      {lightOn: this.telemetry.isLightOn(), lightOnAt: this.telemetry.getLightOnAt()},
-      STUCK_LIGHT_GRACE_MS
-    );
+    const hasStuckIdleLight =
+      this.radioGuard.hasStuckSpotlightTracking() && this.telemetry.isLightOn()
+        ? this.radioGuard.hasStuckLightPastGrace(
+            now,
+            {lightOn: true, lightOnAt: this.telemetry.getLightOnAt()},
+            STUCK_LIGHT_GRACE_MS
+          )
+        : false;
     return this.radioGuard.recordIdleRssiChange(now, {
       rtspCapable: this.isRtspCapable(),
       isSessionActive: this.session.isActive(),
@@ -964,7 +967,8 @@ class CameraCoordinator {
       initiator,
       prevMotionUntil,
     });
-    const isWakeTimeout = initiator === 'error/watchdog-timeout' || initiator === 'error/rtsp-wake-timeout';
+    const isWakeTimeout =
+      initiator === ERROR_WATCHDOG_TIMEOUT_INITIATOR || initiator === ERROR_RTSP_WAKE_TIMEOUT_INITIATOR;
     const wokeWithoutDeviceReply = Boolean(!this.directRtsp && !hadVideo && !hadHeardFromDevice && isWakeTimeout);
     if (wokeWithoutDeviceReply && !wasEventActive) {
       this.telemetry.markWakeTimedOut();
@@ -1000,7 +1004,8 @@ class CameraCoordinator {
       return false;
     }
     const videoStartRef = this.session.getVideoStartRef();
-    const hasSustainedLiveVideo = videoStartRef > 0 && now - videoStartRef >= minVideoMs;
+    const effectiveVideoEnd = this.session.isRtspRewaking() ? this.session.getLastVideoAt() : now;
+    const hasSustainedLiveVideo = videoStartRef > 0 && effectiveVideoEnd - videoStartRef >= minVideoMs;
     if (this.session.isRuntimeExtended() || this.frigateActivity.hasSawObject() || hasSustainedLiveVideo) {
       this.backfill.clearPending();
       if (!this.session.isActive()) {
@@ -1468,7 +1473,7 @@ class CameraCoordinator {
       baseHoldMs: this.getEventHoldMs(),
     });
     if (extended) {
-      this.backfill.clearPending();
+      this.cancelBackfillIfLiveConfirmed(now, this.getSustainedLiveVideoCutoffMs());
     }
     return remainingSecs;
   }
@@ -1523,6 +1528,7 @@ class CameraCoordinator {
    * @returns {boolean}
    */
   queueOrUpgradeApiWakeBackfill(now, reason, evPriorityOrOpts = DEFAULT_EVENT_PRIORITY) {
+    this.hardwareTriggers.expireStale(now);
     const opts = typeof evPriorityOrOpts === 'object' && evPriorityOrOpts !== null ? evPriorityOrOpts : null;
     const evPriority = opts ? Number(opts.evPriority ?? DEFAULT_EVENT_PRIORITY) : Number(evPriorityOrOpts);
     return this.backfill.queueOrUpgradeApiWake(now, reason, {
@@ -1931,10 +1937,21 @@ class CameraCoordinator {
   prepareLiveCardOverlay(baseCanvas) {
     const isBackfill = this.session.isBackfillPlayback() || this.backfill.hasContinuation();
     const statusTitle = isBackfill ? CARD_STATUS_TITLES.BACKFILL : CARD_STATUS_TITLES.LIVE;
-    return Object.freeze({
-      out: this.card.prepareLiveOverlayBuffer(baseCanvas),
-      st: this.telemetry.evaluateVisualState(statusTitle),
-    });
+    const out = this.card.prepareLiveOverlayBuffer(baseCanvas);
+    const st = this.telemetry.evaluateVisualState(statusTitle);
+    if (this._liveOverlaySpec0 && this._liveOverlaySpec0.out === out && this._liveOverlaySpec0.st === st) {
+      return this._liveOverlaySpec0;
+    }
+    if (this._liveOverlaySpec1 && this._liveOverlaySpec1.out === out && this._liveOverlaySpec1.st === st) {
+      return this._liveOverlaySpec1;
+    }
+    const spec = Object.freeze({out, st});
+    if (!this._liveOverlaySpec0 || this._liveOverlaySpec0.out === out) {
+      this._liveOverlaySpec0 = spec;
+    } else {
+      this._liveOverlaySpec1 = spec;
+    }
+    return spec;
   }
 
   /**

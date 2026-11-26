@@ -407,4 +407,43 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     assert.equal(updatedStatus.summary.sleeping_cameras, 0);
     assert.equal(updatedStatus.summary.connected_viewers, 5);
   });
+
+  it('stages ConfigPayloadBuilder and StatusPayloadBuilder without slice freezes or redundant empty rollups', (t) => {
+    // Verify R-11 Slice 1: ConfigPayloadBuilder stages store fields without intermediate Object.freeze() slices,
+    // empty station/camera lists reuse shared frozen arrays, and new StatusPayloadBuilder() reuses an empty summary.
+    const syntheticCfg = new BridgeConfigBuilder(
+      {
+        width: 1280,
+        height: 720,
+        cameras: [{serial: 'SN0000000620', mode: 'auto'}],
+      },
+      {}
+    ).build();
+
+    const freezeSpy = t.mock.method(Object, 'freeze');
+    const cfgBuilder = new ConfigPayloadBuilder(syntheticCfg)
+      .withBuildInfo({version: '1.0.0', commit: 'abc1234', logLevel: 'info'})
+      .withVideoAndAudio()
+      .withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false})
+      .withOverlayAndWebhook({hasLiveCardTarget: true})
+      .withCameras([]);
+    assert.equal(freezeSpy.mock.callCount(), 0, 'ConfigPayloadBuilder stages must not freeze intermediate slices');
+    const cfgPayload = cfgBuilder.build();
+    assert.equal(freezeSpy.mock.callCount(), 1, 'ConfigPayloadBuilder.build() freezes only the final root payload');
+    assert.equal(Object.isFrozen(cfgPayload), true);
+    assert.equal(Object.isFrozen(cfgPayload.cameras), true);
+    assert.equal(Object.keys(cfgPayload).length, 27);
+
+    freezeSpy.mock.resetCalls();
+    const statusBuilder = new StatusPayloadBuilder(50_000);
+    assert.equal(freezeSpy.mock.callCount(), 0, 'StatusPayloadBuilder constructor must reuse pre-frozen empty summary');
+    statusBuilder.withStations(true, []).withCameras([]);
+    assert.equal(freezeSpy.mock.callCount(), 0, 'Empty stations and cameras must reuse shared frozen sentinels');
+    const emptyStatusA = statusBuilder.build();
+    const emptyStatusB = new StatusPayloadBuilder(60_000).build();
+    assert.equal(Object.isFrozen(emptyStatusA), true);
+    assert.equal(emptyStatusA.summary, emptyStatusB.summary);
+    assert.equal(emptyStatusA.cameras, emptyStatusB.cameras);
+    assert.equal(emptyStatusA.stations, emptyStatusB.stations);
+  });
 });

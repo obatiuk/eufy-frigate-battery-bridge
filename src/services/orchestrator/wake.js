@@ -21,6 +21,8 @@ const {frigateEvent} = require('../frigate-client');
 const {
   formatRpcError,
   call,
+  refreshCameraRtspProperties,
+  setCameraProperty,
   isWsReady,
   applyDeviceProperties,
   fetchAllCameraTelemetry,
@@ -34,6 +36,7 @@ const {
   STATION_WAKE_PACING_MS,
   P2P_STOP_SETTLE_MS,
   DEFAULT_EXTERNAL_WAKE_EVENT,
+  STOP_INITIATORS,
   invokeArbitrate,
   getCams,
   isShuttingDown,
@@ -360,6 +363,7 @@ async function startRtspStream(cam, now = Date.now()) {
   if (!cam.canStartRtspStream()) {
     return;
   }
+  cam.clearRtspRetryTimer();
   cam.markRtspAttemptStart(now);
   const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
   if (cam.shouldFileInitialRtspEvent()) {
@@ -379,7 +383,14 @@ async function startRtspStream(cam, now = Date.now()) {
   if (!attempt.isCurrent()) {
     return;
   }
-  const r = await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
+  cam.markRtspStartCommandSent(Date.now());
+  /** @type {import("../eufy/ws-transport").RpcResponse} */
+  let r;
+  try {
+    r = await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
+  } finally {
+    cam.markRtspStartCommandSettled(Date.now());
+  }
   if (!r.success && r.errorCode && !ALREADY_RUNNING_ERROR_REGEX.test(r.errorCode)) {
     maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_rtsp_livestream', r.errorCode);
     log.debug(
@@ -522,6 +533,34 @@ async function startLivestream(targetCam) {
 }
 
 /**
+ * Runs serialized HomeBase RTSP wake-timeout recovery: records station wake timeout first (so any
+ * station recycle settles before property writes), cycles `rtspStream` (`false -> true`) via per-camera
+ * serialized `setCameraProperty`, and refreshes `device.get_properties` for the next wake.
+ *
+ * @param {Camera} cam - Stopped Camera instance.
+ * @param {{
+ *   initiator: string,
+ *   wokeWithoutDeviceReply: boolean,
+ *   stationSerial: string,
+ * }} opts - Timeout teardown options.
+ */
+async function runRtspStopTeardown(cam, opts) {
+  const {initiator, wokeWithoutDeviceReply, stationSerial} = opts;
+  if (wokeWithoutDeviceReply) {
+    await recordStationWakeTimeout(stationSerial, initiator);
+  }
+  if (initiator === STOP_INITIATORS.RTSP_WAKE_TIMEOUT && isWsReady() && !isShuttingDown()) {
+    const hadRtspUrl = Boolean(cam.getRtspUrl());
+    await setCameraProperty(cam, 'rtspStream', false);
+    await setCameraProperty(cam, 'rtspStream', true);
+    if ((hadRtspUrl || !cam.getRtspUrl()) && isWsReady() && !isShuttingDown()) {
+      await refreshCameraRtspProperties(cam);
+    }
+  }
+  await sleep(RTSP_STOP_SETTLE_MS);
+}
+
+/**
  * Enqueues serialized HomeBase RPC teardown for a stopped non-direct camera session.
  *
  * @param {Camera} cam - Stopped Camera instance.
@@ -530,10 +569,21 @@ async function startLivestream(targetCam) {
  *   closedMode: string,
  *   hadDownloadFinished: boolean,
  *   hadUnexpectedRtsp: boolean,
+ *   wokeWithoutDeviceReply: boolean,
+ *   stationSerial: string,
+ *   initiator: string,
  * }} teardown - Terminated session snapshot.
  */
 function enqueueStopStationTeardown(cam, teardown) {
-  const {inFlightStart, closedMode, hadDownloadFinished, hadUnexpectedRtsp} = teardown;
+  const {
+    inFlightStart,
+    closedMode,
+    hadDownloadFinished,
+    hadUnexpectedRtsp,
+    wokeWithoutDeviceReply,
+    stationSerial,
+    initiator,
+  } = teardown;
   const serial = cam.getSerial();
   setStationTransition(
     cam,
@@ -546,7 +596,7 @@ function enqueueStopStationTeardown(cam, teardown) {
         }
         switch (closedMode) {
           case STREAM_MODES.RTSP:
-            await sleep(RTSP_STOP_SETTLE_MS);
+            await runRtspStopTeardown(cam, {initiator, wokeWithoutDeviceReply, stationSerial});
             break;
           case STREAM_MODES.DOWNLOAD:
             if (!hadDownloadFinished) {
@@ -607,7 +657,7 @@ function resolveStopLogFn(initiator) {
   if (initiator.startsWith('error/')) {
     return log.error;
   }
-  if (initiator === 'bridge-max-limit' || initiator === 'bridge-view-limit') {
+  if (initiator === STOP_INITIATORS.MAX_LIMIT || initiator === STOP_INITIATORS.VIEW_LIMIT) {
     return log.warn;
   }
   return initiator === 'rtsp-direct-probe' ? log.debug : log.info;
@@ -636,7 +686,11 @@ function stop(cam, why, opts = {}) {
     sleepMsg,
   } = cam.terminateSession(Date.now(), why, {preemptedByViewer, initiator});
   const serial = cam.getSerial();
-  if (wokeWithoutDeviceReply) void recordStationWakeTimeout(cam.resolveHomeBaseStationSerial(cams), initiator);
+  const stationSerial = cam.resolveHomeBaseStationSerial(cams);
+  const isRtspTimeout = closedMode === STREAM_MODES.RTSP && initiator === STOP_INITIATORS.RTSP_WAKE_TIMEOUT;
+  if (wokeWithoutDeviceReply && !isRtspTimeout) {
+    void recordStationWakeTimeout(stationSerial, initiator);
+  }
 
   // Clear station wake pacing when a P2P/download session ends so back-to-back switching starts immediately.
   if (closedMode !== STREAM_MODES.RTSP) stations.get(cam.getStationKey()).releaseWakeSlot();
@@ -649,7 +703,15 @@ function stop(cam, why, opts = {}) {
   stopDecoder(cam);
 
   if (cam.usesEufyWs()) {
-    enqueueStopStationTeardown(cam, {inFlightStart, closedMode, hadDownloadFinished, hadUnexpectedRtsp});
+    enqueueStopStationTeardown(cam, {
+      inFlightStart,
+      closedMode,
+      hadDownloadFinished,
+      hadUnexpectedRtsp,
+      wokeWithoutDeviceReply: Boolean(wokeWithoutDeviceReply && isRtspTimeout),
+      stationSerial,
+      initiator,
+    });
   }
 
   if (shouldPersistSnapshot) void saveCachedFrame(cam);
@@ -663,7 +725,13 @@ function stop(cam, why, opts = {}) {
     pushFrameToEncoder(cam);
   }
 
-  if (!isShuttingDown() && closedMode !== STREAM_MODES.DOWNLOAD && !cam.isDeviceOffline() && cam.usesEufyWs()) {
+  if (
+    !isShuttingDown() &&
+    closedMode !== STREAM_MODES.DOWNLOAD &&
+    !isRtspTimeout &&
+    !cam.isDeviceOffline() &&
+    cam.usesEufyWs()
+  ) {
     void Promise.resolve(call({command: 'device.get_properties', serialNumber: serial}))
       .then((res) => {
         const props = res && res.success && res.result ? res.result.properties : null;

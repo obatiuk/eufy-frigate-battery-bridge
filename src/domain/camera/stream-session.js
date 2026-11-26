@@ -18,6 +18,35 @@ const MS_PER_MINUTE = 60000;
 const TENTHS_ROUNDING_FACTOR = 10;
 const DECODER_AUDIO_PIPE_INDEX = 3;
 
+/**
+ * Rounds a floating-point value to one decimal place.
+ *
+ * @param {number} val - Raw value.
+ * @returns {number}
+ */
+function roundTenths(val) {
+  return Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
+}
+
+const INITIAL_IDLE_SESSION_SUMMARY = Object.freeze({
+  id: 0,
+  active_mode: null,
+  initiator: null,
+  reason: null,
+  got_video: false,
+  video_codec: null,
+  resolution: null,
+  uptime_secs: null,
+  hold_remaining_secs: null,
+  last_video_ago_secs: null,
+  decoder_running: false,
+  decoder_state: DECODER_STATES.DETACHED,
+  restarts: 0,
+  dropped_frames: 0,
+  queued_live_frames: 0,
+  queued_download_frames: 0,
+});
+
 const MAX_LIVE_PENDING_VIDEO_PACKETS = 150;
 const MAX_DOWNLOAD_PENDING_VIDEO_PACKETS = 2400;
 const MAX_LIVE_PENDING_AUDIO_PACKETS = 200;
@@ -34,6 +63,7 @@ const DEFAULT_RTSP_DIRECT_TIMEOUT_MS = 8000;
 const DEFAULT_RTSP_DIRECT_PROBE_INTERVAL_MS = 5000;
 const DEFAULT_RTSP_DIRECT_LIVE_RECONNECT_MS = 1000;
 const DEFAULT_RTSP_START_DEDUP_WINDOW_MS = 2000;
+const DEFAULT_RTSP_RPC_ECHO_GRACE_MS = 1000;
 const DEFAULT_MIN_RTSP_REWAKE_HOLD_MS = 10000;
 
 const DEFAULT_P2P_INITIAL_RETRY_MS = 5500;
@@ -50,7 +80,7 @@ const RTSP_DIRECT_PROBE_INITIATOR = 'rtsp-direct-probe';
 const RTSP_DIRECT_STREAM_REASON = 'rtsp direct stream';
 const RTSP_DIRECT_VIEWER_INITIATOR = 'viewer';
 const RTSP_DIRECT_VIEWER_REASON = 'live view opened';
-const RTSP_STANDBY_404_REGEX = /\b404\b|not found/i;
+const RTSP_STANDBY_404_REGEX = /\b404(?:\b|[a-z])|not found/i;
 const RTSP_NETWORK_UNREACHABLE_REGEX = new RegExp(
   '\\b(?:connection refused|timed out|timeout|no route to host|host is down|network is unreachable|' +
     'name or service not known|temporary failure in name resolution|yielded no video)\\b',
@@ -178,6 +208,8 @@ class StreamSession {
     this.p2pReady = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
+    this.rtspStartRpcInFlight = false;
+    this.lastRtspStartRpcSettledAt = 0;
     /** @type {ManagedTimer} */
     this.rtspRetryTimer = new ManagedTimer();
     this.startedAt = 0;
@@ -247,6 +279,8 @@ class StreamSession {
     this.runtimeExtended = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
+    this.rtspStartRpcInFlight = false;
+    this.lastRtspStartRpcSettledAt = 0;
     this.restarts = 0;
     this.droppedFrames = 0;
     this.lastVideoAt = 0;
@@ -284,6 +318,8 @@ class StreamSession {
     this.p2pReady = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
+    this.rtspStartRpcInFlight = false;
+    this.lastRtspStartRpcSettledAt = 0;
     this.motionClearedAt = 0;
     this.lastStartAt = 0;
     this.id++;
@@ -373,6 +409,15 @@ class StreamSession {
    */
   isEstablishedRtsp() {
     return Boolean(this.gotVideo && !this.rtspRewaking);
+  }
+
+  /**
+   * Returns true when the session is actively streaming decoded video (excluding stalled RTSP re-wakes).
+   *
+   * @returns {boolean}
+   */
+  hasActiveVideoFlow() {
+    return this.active && this.gotVideo ? !this.rtspRewaking : false;
   }
 
   /**
@@ -476,6 +521,41 @@ class StreamSession {
   markRtspAttemptStart(now) {
     this.lastStartAt = now;
     return this.id;
+  }
+
+  /**
+   * Marks that a `device.start_rtsp_livestream` RPC is being dispatched to HomeBase.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  markRtspStartCommandSent(now) {
+    this.rtspStartRpcInFlight = true;
+    this.lastStartAt = now;
+  }
+
+  /**
+   * Marks that a `device.start_rtsp_livestream` RPC has settled on HomeBase.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  markRtspStartCommandSettled(now) {
+    this.rtspStartRpcInFlight = false;
+    this.lastRtspStartRpcSettledAt = now;
+    this.lastStartAt = now;
+  }
+
+  /**
+   * Returns true when an incoming `'rtsp livestream started'` event arrives while `start_rtsp_livestream`
+   * is in flight or within the immediate HomeBase RPC acknowledgement echo window.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [echoGraceMs=DEFAULT_RTSP_RPC_ECHO_GRACE_MS] - Post-RPC echo grace window in ms.
+   * @returns {boolean}
+   */
+  isLikelyRtspRpcEcho(now, echoGraceMs = DEFAULT_RTSP_RPC_ECHO_GRACE_MS) {
+    return this.rtspStartRpcInFlight
+      ? true
+      : Boolean(this.lastRtspStartRpcSettledAt > 0 && now - this.lastRtspStartRpcSettledAt <= echoGraceMs);
   }
 
   /**
@@ -610,7 +690,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isMidStreamRetrigger(now, graceMs = DEFAULT_MID_STREAM_GRACE_MS) {
-    return Boolean(this.gotVideo && now - (this.lastStartAt || 0) > graceMs);
+    return this.gotVideo && !this.rtspRewaking ? now - (this.lastStartAt || 0) > graceMs : false;
   }
 
   /**
@@ -768,6 +848,7 @@ class StreamSession {
    *   minExtendMs?: number,
    *   capAtFullHold?: boolean,
    *   hasActiveTriggers?: boolean,
+   *   markRuntimeExtended?: boolean,
    * }} opts - Active hold extension parameters.
    * @returns {Readonly<{ extended: boolean, extendMs: number, holdSecs: number }>}
    */
@@ -791,7 +872,7 @@ class StreamSession {
     }
     const extendMs = Math.max(0, this.wantUntil() - Math.max(prevUntil, now));
     const extended = extendMs > 0;
-    if (extended) {
+    if (extended && opts.markRuntimeExtended !== false) {
       this.runtimeExtended = true;
     }
     return Object.freeze({
@@ -836,11 +917,18 @@ class StreamSession {
     const minHoldMs = opts.minHoldMs ?? DEFAULT_MIN_RTSP_REWAKE_HOLD_MS;
     this.rtspRewaking = true;
     this.rtspRewakeStartedAt = now;
+    this.rtspStartRpcInFlight = false;
+    this.lastRtspStartRpcSettledAt = 0;
+    this.heardFromDevice = false;
     this.restarts = 0;
     this.lastStartAt = now;
     let extended = false;
     if (opts.canExtendHold) {
-      const ext = this.extendActiveHold(now, {baseHoldMs: opts.baseHoldMs, hasActiveTriggers: true});
+      const ext = this.extendActiveHold(now, {
+        baseHoldMs: opts.baseHoldMs,
+        hasActiveTriggers: true,
+        markRuntimeExtended: false,
+      });
       extended = ext.extended;
     }
     if (this.viewUntil > now && this.viewUntil - now < minHoldMs) {
@@ -1543,6 +1631,7 @@ class StreamSession {
       if (clearSpawnedAt) {
         this.decSpawnedAt = 0;
       }
+      this.transitionDecoderTo(DECODER_STATES.DETACHED, 'decoder exited');
       return true;
     }
     return false;
@@ -1789,20 +1878,16 @@ class StreamSession {
    */
   applyHud(hud) {
     const wantUntilMs = this.wantUntil();
-    hud.withIdentity({sessionId: this.id}).withSession({
-      active: this.active,
-      activeMode: this.mode,
-      gotVideo: this.gotVideo,
-      passiveProbe: this.isPassiveRtspDirectProbe(),
-      decoderState: this.decoderState,
-      holdUntilMs: this.active && Number.isFinite(wantUntilMs) ? wantUntilMs : null,
-      lastMotionAt: this.lastMotionAt,
-      lastVideoAt: this.lastVideoAt,
-      motionClearedAt: this.motionClearedAt,
-      droppedFrames: this.droppedFrames || 0,
-      restarts: this.restarts || 0,
-      wakeInitiator: this.initiator,
-    });
+    hud
+      .setSessionIdentity(this.id, this.active, this.mode)
+      .setSessionProgress(this.gotVideo, this.isPassiveRtspDirectProbe(), this.decoderState)
+      .setSessionTimestamps(
+        this.active && Number.isFinite(wantUntilMs) ? wantUntilMs : null,
+        this.lastMotionAt,
+        this.lastVideoAt
+      )
+      .setSessionCounters(this.motionClearedAt, this.droppedFrames || 0, this.restarts || 0)
+      .setWakeInitiator(this.initiator);
   }
 
   /**
@@ -2310,15 +2395,37 @@ class StreamSession {
   }
 
   /**
+   * Returns true when this session has never woken and matches `INITIAL_IDLE_SESSION_SUMMARY`.
+   *
+   * @param {number} queuedLiveFrames - Queued decoded live burst frames.
+   * @param {number} queuedDownloadFrames - Queued decoded backfill frames.
+   * @returns {boolean}
+   */
+  _isInitialIdleSummary(queuedLiveFrames, queuedDownloadFrames) {
+    return (
+      !this.active &&
+      this.id === 0 &&
+      !this.gotVideo &&
+      this.lastVideoAt <= 0 &&
+      !this.hasDecoderProcess() &&
+      this.decoderState === DECODER_STATES.DETACHED &&
+      !this.restarts &&
+      !this.droppedFrames &&
+      queuedLiveFrames === 0 &&
+      queuedDownloadFrames === 0
+    );
+  }
+
+  /**
    * Builds the frozen active stream session and decoder status sub-object for GET /api/status.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {{
-   *   isRtspDirect: boolean,
-   *   isBackfillPlayback: boolean,
+   *   isRtspDirect?: boolean,
+   *   isBackfillPlayback?: boolean,
    *   queuedLiveFrames: number,
    *   queuedDownloadFrames: number,
-   * }} opts - Mode flags and frame queue counts.
+   * }} [opts] - Optional mode flags and frame queue counts.
    * @returns {Readonly<{
    *   id: number,
    *   active_mode: string|null,
@@ -2338,13 +2445,13 @@ class StreamSession {
    *   queued_download_frames: number,
    * }>}
    */
-  toStatusSummary(now, opts) {
-    const wantUntilMs = this.wantUntil();
-    const hasFiniteHold =
-      this.active && !opts.isRtspDirect && !opts.isBackfillPlayback && wantUntilMs > 0 && Number.isFinite(wantUntilMs);
+  toStatusSummary(now, opts = undefined) {
+    const queuedLiveFrames = opts ? opts.queuedLiveFrames : 0;
+    const queuedDownloadFrames = opts ? opts.queuedDownloadFrames : 0;
+    if (this._isInitialIdleSummary(queuedLiveFrames, queuedDownloadFrames)) {
+      return INITIAL_IDLE_SESSION_SUMMARY;
+    }
     const hasDimensions = this.active && this.videoWidth > 0 && this.videoHeight > 0;
-    const roundTenths = (/** @type {number} */ val) =>
-      Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
     return Object.freeze({
       id: this.id,
       active_mode: this.active ? this.mode || null : null,
@@ -2353,19 +2460,59 @@ class StreamSession {
       got_video: Boolean(this.gotVideo),
       video_codec: this.active && this.videoCodec ? this.videoCodec : null,
       resolution: hasDimensions ? this.getDimensionsSummary() : null,
-      uptime_secs:
-        this.active && this.startedAt > 0 ? Math.max(0, Math.round((now - this.startedAt) / MS_PER_SECOND)) : null,
-      hold_remaining_secs: hasFiniteHold ? Math.max(0, Math.round((wantUntilMs - now) / MS_PER_SECOND)) : null,
+      uptime_secs: computeSessionUptimeSecs(this, now),
+      hold_remaining_secs: computeSessionHoldRemainingSecs(this, now, opts),
       last_video_ago_secs:
         this.lastVideoAt > 0 ? Math.max(0, roundTenths((now - this.lastVideoAt) / MS_PER_SECOND)) : null,
       decoder_running: this.hasDecoderProcess(),
       decoder_state: this.decoderState,
       restarts: this.restarts || 0,
       dropped_frames: this.droppedFrames || 0,
-      queued_live_frames: opts.queuedLiveFrames,
-      queued_download_frames: opts.queuedDownloadFrames,
+      queued_live_frames: queuedLiveFrames,
+      queued_download_frames: queuedDownloadFrames,
     });
   }
+}
+
+/**
+ * Computes rounded session uptime in seconds when active, otherwise `null`.
+ *
+ * @param {StreamSession} session - StreamSession instance.
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @returns {number|null}
+ */
+function computeSessionUptimeSecs(session, now) {
+  if (!session.active || session.startedAt <= 0) {
+    return null;
+  }
+  return Math.max(0, Math.round((now - session.startedAt) / MS_PER_SECOND));
+}
+
+/**
+ * Computes remaining finite session hold window in seconds when active, otherwise `null`.
+ *
+ * @param {StreamSession} session - StreamSession instance.
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @param {{
+ *   queuedLiveFrames: number,
+ *   queuedDownloadFrames: number,
+ *   isRtspDirect?: boolean,
+ *   isBackfillPlayback?: boolean
+ * }|undefined} opts - Optional queue and mode overrides.
+ * @returns {number|null}
+ */
+function computeSessionHoldRemainingSecs(session, now, opts) {
+  if (!session.active) {
+    return null;
+  }
+  const isRtspDirect = opts && opts.isRtspDirect !== undefined ? Boolean(opts.isRtspDirect) : session.directRtsp;
+  const isBackfill =
+    opts && opts.isBackfillPlayback !== undefined ? Boolean(opts.isBackfillPlayback) : session.isBackfillPlayback();
+  const wantUntilMs = session.wantUntil();
+  if (isRtspDirect || isBackfill || wantUntilMs <= 0 || !Number.isFinite(wantUntilMs)) {
+    return null;
+  }
+  return Math.max(0, Math.round((wantUntilMs - now) / MS_PER_SECOND));
 }
 
 module.exports = {

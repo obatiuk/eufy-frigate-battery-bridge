@@ -136,8 +136,11 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   dropped property writes and missing `rtspStreamUrl` values are re-synchronized. If `driver.poll_refresh` fails or
   times out, the bridge skips stale cached property reads and recycles `driver.connect` and
   `station.disconnect -> station.connect` (`60s` cooldown when no station video is active). On `'rtsp livestream
-started'` or `RTSP` wake retry 1, the bridge ensures the station is connected and immediately toggles
-  `rtspStream: false -> true` when `rtspStreamUrl` is empty so `HomeBase` regenerates the URL; on `P2P` wake retries or
-  unresponsive wake timeouts, it recycles zombie station `P2P` sessions (`60s` cooldown) while suppressing
-  self-inflicted station disconnect events, and ignores spurious `'rtsp livestream started'` events on cameras already
-  streaming `P2P` video.
+started'`, the bridge ensures the station is connected and toggles `rtspStream: false -> true` when `rtspStreamUrl` is
+  empty without treating `HomeBase`'s immediate `'rtsp livestream started'` RPC echo on the current wake attempt as a
+  camera reply; on `RTSP` wake or re-wake retry 1 and `error/rtsp-wake-timeout` teardown, it cycles
+  `rtspStream: false -> true` even when `rtspStreamUrl` is already populated, refreshes `device.get_properties`, and
+  restarts any handshaking decoder if the URL changes so wedged `HomeBase` `/liveN` mounts reset cleanly; on `RTSP` wake
+  retry 2+, `P2P` wake retries, or unresponsive wake timeouts, it recycles zombie station `P2P` sessions (`60s`
+  cooldown) while suppressing self-inflicted station disconnect events, and ignores spurious `'rtsp livestream started'`
+  events on cameras already streaming `P2P` video.

@@ -23,7 +23,8 @@ Read when: you need a build, test, publish, health check, or signal-driven diagn
   `test/regression/*.test.js`)
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Build Image Locally:** `make docker-build` (runs `make check` and executes `node --test` with `test/reporter.js`
-  inside the `node:22-alpine3.23` builder stage before building the minimal `alpine:3.23` Node 22 runtime image)
+  inside the `node:22-alpine3.23` builder stage before building the minimal `alpine:3.23` Node 22 runtime image, which
+  sets a default `NODE_OPTIONS="--max-old-space-size=128"` V8 heap ceiling overridable at container runtime)
 - **Publish Locally:** `make publish` (builds and tags `localhost/eufy-frigate-battery-bridge:latest`; skips remote push
   when `REGISTRY` is empty)
 - **Publish Dev Image (`:dev`):**

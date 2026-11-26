@@ -28,6 +28,7 @@ const {
 const {
   isTrackedPropertyEvent,
   resolvePropertyTriggerEvent,
+  refreshCameraRtspProperties,
   setCameraProperty,
   applyDeviceProperties,
   fetchAllCameraTelemetry,
@@ -73,6 +74,7 @@ module.exports = {
   parseInboundWsMessage,
   formatRpcError,
   call,
+  refreshCameraRtspProperties,
   setCameraProperty,
   applyDeviceProperties,
   fetchAllCameraTelemetry,

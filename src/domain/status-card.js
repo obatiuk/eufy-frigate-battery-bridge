@@ -668,6 +668,12 @@ class StatusCard {
 
     this.autoFrigateMask = typeof rec.autoFrigateMask === 'boolean' ? rec.autoFrigateMask : GLOBAL_AUTO_FRIGATE_MASK;
     this.showOnLive = typeof rec.cardShowOnLive === 'boolean' ? rec.cardShowOnLive : GLOBAL_CARD_SHOW_ON_LIVE;
+    this._configSummary = Object.freeze({
+      card_theme: this.theme,
+      card_position: this.layout.isVisible ? this.position : null,
+      sleep_screen: this.sleepScreen,
+      card_show_on_live: this.supportsLiveCardOverlay() ? Boolean(this.showOnLive) : null,
+    });
     this.lastSyncedMaskPoly = '';
     this.suppressLiveCard = false;
 
@@ -919,12 +925,7 @@ class StatusCard {
    * }>}
    */
   toConfigSummary() {
-    return Object.freeze({
-      card_theme: this.theme,
-      card_position: this.layout.isVisible ? this.position : null,
-      sleep_screen: this.sleepScreen,
-      card_show_on_live: this.supportsLiveCardOverlay() ? Boolean(this.showOnLive) : null,
-    });
+    return this._configSummary;
   }
 
   /**

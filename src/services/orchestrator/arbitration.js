@@ -123,14 +123,30 @@ function arbitrate(now = Date.now()) {
     return;
   }
   const cams = getCams();
-  for (const rCam of cams.filter((c) => c.isActiveRtspSession())) {
-    if (rCam.hasExpiredLiveHold(now) && !rCam.isExtendCheckInFlight()) {
+  for (let i = 0; i < cams.length; i++) {
+    const rCam = cams[i];
+    if (rCam.isActiveRtspSession() && rCam.hasExpiredLiveHold(now) && !rCam.isExtendCheckInFlight()) {
       stop(rCam, 'RTSP hold/view timer expired', {preemptedByViewer: false, initiator: STOP_INITIATORS.TIMER});
     }
   }
 
-  for (const rCam of cams.filter((c) => c.wantsRtspWake(now))) {
-    activateRtspCamera(rCam, now);
+  for (let i = 0; i < cams.length; i++) {
+    const rCam = cams[i];
+    if (rCam.wantsRtspWake(now)) {
+      activateRtspCamera(rCam, now);
+    }
+  }
+
+  let hasP2pWork = false;
+  for (let i = 0; i < cams.length; i++) {
+    const c = cams[i];
+    if (!c.isRtspCapable() && (c.isOccupyingStationP2pChannel() || c.wantsWake(now))) {
+      hasP2pWork = true;
+      break;
+    }
+  }
+  if (!hasP2pWork) {
+    return;
   }
 
   const stationKeys = new Set(cams.filter((c) => !c.isRtspCapable()).map((c) => c.getStationKey()));

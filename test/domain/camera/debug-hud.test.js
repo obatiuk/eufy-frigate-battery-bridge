@@ -715,4 +715,48 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     assert.equal(camHud.rail.modeTag, 'P2P ');
     assert.deepEqual(camHud.rows, cam.buildDebugHudLines(now));
   });
+
+  it('slims HUD allocations via DebugHudBuilder.reset(), scalar slices, and string mono text', (t) => {
+    // Verify F-02: DebugHudBuilder.reset(now) restores clean idle defaults, Camera.buildDebugHud(now) avoids
+    // intermediate HudRowBuilder and .with*({...}) option-bag churn, and drawMonospaceText accepts plain strings
+    // with byte-identical rendering to legacy {text, syntaxHighlight} options.
+    const {HudRowBuilder, DebugHudBuilder} = require('../../../src/domain/camera/debug-hud');
+    const {drawMonospaceText} = require('../../../src/overlay/yuv-canvas');
+    const now = 9_000_000;
+
+    const reusable = DebugHudBuilder.at(now)
+      .withIdentity({mode: 'backfill', sessionId: 12, frameMarker: 'B', statusTitle: 'Backfill'})
+      .withLifecycle({sessionState: 'PLAYING_BACKFILL', prevSessionState: 'HANDSHAKING_BACKFILL', live: true})
+      .withSession({active: true, activeMode: 'download', gotVideo: true, restarts: 4, droppedFrames: 2})
+      .withServices({wsOk: false, frigateOk: false})
+      .withTelemetry({lightOn: true, battery: 19, lowBattery: true, wifi: 1, rssi: -88, temp: 41, lastSeen: '23:59'})
+      .withHardware({powerMode: 2, clipLength: 45, endEarly: false, quality: 10, rtspEnabled: true})
+      .withBackfill({state: 'DOWNLOADING', attempts: 4, playedFrames: 50, decodedFrames: 120, continuation: true})
+      .withFrigateEvent({state: 'COOLDOWN', until: now + 20_000, lastCreatedId: 'evt-reset1'});
+    assert.equal(reusable.build().rail.frameMarker, 'B');
+
+    const resetBuilt = reusable.reset(now + 5_000).build();
+    assert.deepEqual(resetBuilt, DebugHudBuilder.at(now + 5_000).build());
+    assert.equal(Object.isFrozen(resetBuilt), true);
+    assert.equal(Object.isFrozen(resetBuilt.rail), true);
+    assert.equal(Object.isFrozen(resetBuilt.rows), true);
+
+    const hudCam = new Camera({serial: 'T8161T0000000091', name: 'slim_hud_cam', mode: 'rtsp', card_theme: 'hud'});
+    hudCam.applyTelemetryProperties({state: 1, battery: 82, wifiRssi: -64, batteryTemperature: 21}, false, now);
+    const rowBuilderSpy = t.mock.method(HudRowBuilder.prototype, 'build');
+    const withSessionSpy = t.mock.method(DebugHudBuilder.prototype, 'withSession');
+    const builtA = hudCam.buildDebugHud(now);
+    const builtB = hudCam.buildDebugHud(now + 1000);
+    assert.equal(rowBuilderSpy.mock.callCount(), 0, 'Hot-path Camera.buildDebugHud must skip HudRowBuilder instances');
+    assert.equal(withSessionSpy.mock.callCount(), 0, 'Hot-path applyHud() must avoid .withSession({...}) option bags');
+    assert.equal(builtA.rows.length, 4);
+    assert.equal(builtB.rows[0].length, 110);
+
+    const canvasLegacy = Buffer.alloc(FRAME, 0x22);
+    const canvasDirect = Buffer.alloc(FRAME, 0x22);
+    const sampleRow = builtA.rows[0];
+    drawMonospaceText(canvasLegacy, {x: 52, y: 24}, {text: sampleRow, syntaxHighlight: true});
+    drawMonospaceText(canvasDirect, {x: 52, y: 24, syntaxHighlight: true}, sampleRow);
+    assert.equal(canvasDirect.equals(canvasLegacy), true, 'Direct string drawMonospaceText must be byte-identical');
+  });
 });

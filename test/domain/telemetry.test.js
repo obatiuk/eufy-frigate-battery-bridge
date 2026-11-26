@@ -32,8 +32,11 @@ const {
   EUFY_CHARGING_STATUS,
   EUFY_POWER_SOURCES,
   WIFI_SIGNAL_LEVELS,
+  DETECTION_CHANNEL_SPECS,
+  MOTION_DETECTION_PROP_SET,
   Telemetry,
   unwrapProperty,
+  hasMotionDetectionProperty,
   parseTelemetryProperties,
   detectTelemetryChanges,
   evaluateTelemetryState,
@@ -1091,4 +1094,89 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       });
     }
   );
+
+  it('caches frozen motion_detection status summaries and invalidates only on detection changes or reset', () => {
+    // Verify R-11 Slice 1: Telemetry.toStatusSummary() reuses the cached frozen motion_detection summary across
+    // repeated polls and non-detection updates, invalidating only when motion-detection state changes or resets.
+    const tel = new Telemetry({serial: SERIAL});
+    tel.applyProperties({
+      battery: 85,
+      wifiRssi: -60,
+      motionDetection: true,
+      motionDetectionTypeHuman: true,
+      motionDetectionTypeVehicle: false,
+    });
+
+    const first = tel.toStatusSummary()?.motion_detection;
+    const second = tel.toStatusSummary()?.motion_detection;
+    assert.ok(first && Object.isFrozen(first));
+    assert.equal(first, second, 'Repeated toStatusSummary() calls must reuse cached motion_detection object');
+
+    tel.applyProperties({battery: 84, wifiRssi: -64, batteryTemperature: 23, light: true});
+    assert.equal(
+      tel.toStatusSummary()?.motion_detection,
+      first,
+      'Unrelated sensor updates must not invalidate cached motion_detection summary'
+    );
+
+    tel.applyProperties({motionDetectionTypeHuman: true});
+    assert.equal(
+      tel.toStatusSummary()?.motion_detection,
+      first,
+      'Unchanged motion-detection readings must keep cached motion_detection summary'
+    );
+
+    tel.applyProperties({motionDetectionTypeVehicle: true});
+    const updated = tel.toStatusSummary()?.motion_detection;
+    assert.notEqual(updated, first, 'Changed motion-detection property must invalidate cached summary');
+    assert.equal(updated?.vehicle, true);
+    assert.equal(tel.toStatusSummary()?.motion_detection, updated);
+
+    tel.resetSyncChecks();
+    const afterReset = tel.toStatusSummary()?.motion_detection;
+    assert.notEqual(afterReset, updated, 'resetSyncChecks() must invalidate cached motion_detection summary');
+    assert.deepEqual(afterReset, updated);
+    assert.equal(tel.toStatusSummary()?.motion_detection, afterReset);
+  });
+
+  it('short-circuits non-detection property parsing via MOTION_DETECTION_PROP_SET and skips Array.from', (t) => {
+    // Verify R-11 Slice 2: parseTelemetryProperties reuses a shared frozen empty hwDetection sentinel when no key
+    // in MOTION_DETECTION_PROP_SET is present, and consumeTriggerDetectionWarning iterates Set without Array.from.
+    assert.equal(MOTION_DETECTION_PROP_SET instanceof Set, true);
+    for (const spec of DETECTION_CHANNEL_SPECS) {
+      for (const propName of spec.props) {
+        assert.equal(
+          MOTION_DETECTION_PROP_SET.has(propName),
+          true,
+          'MOTION_DETECTION_PROP_SET must include ' + propName
+        );
+      }
+    }
+    assert.equal(hasMotionDetectionProperty({wifiRssi: -63, battery: 82, light: false}), false);
+    assert.equal(hasMotionDetectionProperty({motionDetectionTypeVehicle: false}), true);
+
+    const parsedRssi = parseTelemetryProperties({wifiRssi: -63});
+    const parsedBat = parseTelemetryProperties({battery: 82, batteryTemperature: 21, light: false});
+    assert.equal(Object.isFrozen(parsedRssi.hwDetection), true);
+    assert.equal(
+      parsedRssi.hwDetection,
+      parsedBat.hwDetection,
+      'Partial sensor updates without motion-detection keys must reuse the shared frozen hwDetection sentinel'
+    );
+
+    const parsedDet = parseTelemetryProperties({motionDetection: false});
+    assert.notEqual(parsedDet.hwDetection, parsedRssi.hwDetection);
+    assert.equal(parsedDet.hwDetection.enabled, false);
+
+    const tel = new Telemetry({serial: SERIAL, trigger_events: ['person']});
+    tel.applyProperties({battery: 80, motionDetection: false});
+    const arrayFromSpy = t.mock.method(Array, 'from');
+    const warn = tel.consumeTriggerDetectionWarning();
+    assert.equal(warn?.kind, 'master_off');
+    assert.equal(
+      arrayFromSpy.mock.callCount(),
+      0,
+      'consumeTriggerDetectionWarning must iterate Set without Array.from'
+    );
+  });
 });

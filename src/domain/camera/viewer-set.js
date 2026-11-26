@@ -138,11 +138,7 @@ class ViewerSet {
    * @param {boolean} [triggersActive=false] - Whether unexpired Eufy hardware triggers are active.
    */
   applyHud(hud, triggersActive = false) {
-    hud.withTriggersAndViewers({
-      wakingViewers: this.wakingCount(),
-      viewers: this.count(),
-      triggersActive,
-    });
+    hud.setViewersAndTriggers(this.wakingCount(), this.count(), Boolean(triggersActive));
   }
 }
 

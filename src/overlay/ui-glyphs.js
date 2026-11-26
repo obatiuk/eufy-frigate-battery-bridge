@@ -638,7 +638,7 @@ const LUCIDE_ICON_SPRITES = Object.freeze({
   }),
 });
 
-/** @type {Map<string, Uint8Array>} */
+/** @type {Map<string, Readonly<{ width: number, height: number, mask: Uint8Array }>>} */
 const clockHandsCache = new Map();
 
 /**
@@ -660,14 +660,14 @@ function distToSegment(pt, seg) {
 }
 
 /**
- * Returns a cached 4x4-SSAA alpha mask for the 24x24 analog clock hour/minute hands and center pivot
+ * Returns a cached frozen 4x4-SSAA sprite for the 24x24 analog clock hour/minute hands and center pivot
  * matching an HH:MM timestamp.
  *
  * @param {string} hmText - Formatted HH:MM string.
  * @param {number} [size=DEFAULT_CLOCK_SIZE] - Square icon pixel dimension.
- * @returns {Uint8Array}
+ * @returns {Readonly<{ width: number, height: number, mask: Uint8Array }>}
  */
-function getClockHandsMask(hmText, size = DEFAULT_CLOCK_SIZE) {
+function getClockHandsSprite(hmText, size = DEFAULT_CLOCK_SIZE) {
   const match = CLOCK_HM_REGEX.exec(String(hmText || ''));
   const hours = match ? Number(match[1]) % HOURS_PER_DIAL : DEFAULT_CLOCK_HOURS;
   const mins = match ? Number(match[2]) % MINS_PER_HOUR : DEFAULT_CLOCK_MINS;
@@ -727,8 +727,9 @@ function getClockHandsMask(hmText, size = DEFAULT_CLOCK_SIZE) {
       clockHandsCache.delete(oldestKey);
     }
   }
-  clockHandsCache.set(cacheKey, mask);
-  return mask;
+  const sprite = Object.freeze({width: size, height: size, mask});
+  clockHandsCache.set(cacheKey, sprite);
+  return sprite;
 }
 
 /**
@@ -738,17 +739,21 @@ function getClockHandsMask(hmText, size = DEFAULT_CLOCK_SIZE) {
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
  * @param {{
- *   baseX: number,
- *   baseY: number,
- *   width: number,
- *   height: number,
- *   mask: Uint8Array,
- *   opacity: number
- * }} layer - Sprite layer geometry.
+ *   x: number,
+ *   y: number,
+ *   sprite: { width: number, height: number, mask: Uint8Array }
+ * }} pos - Top-left coordinates and sprite.
+ * @param {number} opacity - Sprite opacity (0..1).
  */
-function renderOuterOpticalHalo(canvas, layer) {
-  const {baseX, baseY, width, height, mask, opacity} = layer;
-  for (const [ox, oy, weight] of OPTICAL_HALO_OFFSETS) {
+function renderOuterOpticalHalo(canvas, pos, opacity) {
+  const baseX = Math.round(pos.x);
+  const baseY = Math.round(pos.y);
+  const {width, height, mask} = pos.sprite;
+  for (let i = 0; i < OPTICAL_HALO_OFFSETS.length; i++) {
+    const offset = OPTICAL_HALO_OFFSETS[i];
+    const ox = offset[0];
+    const oy = offset[1];
+    const weight = offset[2];
     const sScale = (weight * opacity) / MAX_ALPHA_BYTE;
     for (let row = 0; row < height; row++) {
       const py = baseY + row + oy;
@@ -809,10 +814,13 @@ function blitAlphaSprite(canvas, pos, style) {
   const {width, height, mask} = sprite;
 
   if (style.shadow !== false) {
-    renderOuterOpticalHalo(canvas, {baseX, baseY, width, height, mask, opacity});
+    renderOuterOpticalHalo(canvas, pos, opacity);
   }
 
-  const [r, g, b] = style.rgb;
+  const {rgb} = style;
+  const r = rgb[0];
+  const g = rgb[1];
+  const b = rgb[2];
   const fgScale = opacity / MAX_ALPHA_BYTE;
   for (let row = 0; row < height; row++) {
     const py = baseY + row;
@@ -832,5 +840,5 @@ function blitAlphaSprite(canvas, pos, style) {
 module.exports = {
   LUCIDE_ICON_SPRITES,
   blitAlphaSprite,
-  getClockHandsMask,
+  getClockHandsSprite,
 };

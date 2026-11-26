@@ -985,7 +985,7 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       assert.equal(okStreams.ok, true);
       if (okStreams.ok) {
         assert.equal(okStreams.error, '');
-        assert.equal(okStreams.streams.porch.consumers.length, 2);
+        assert.equal(okStreams.streams.porch.consumers.length, 1);
         assert.equal(okStreams.streams.porch.consumers[0].id, 101);
         assert.equal(okStreams.streams.porch.consumers[0].format_name, 'webrtc');
         assert.deepEqual(okStreams.streams.idle_null.consumers, []);
@@ -1001,4 +1001,200 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       }
     }
   );
+
+  it('skips unmanaged streams, filters recorder consumers before allocation, and fast-paths idle polls', async (t) => {
+    // Verify R-11 Slice 3: parseGo2rtcStreamTable(json, allowedStreamNames) skips unmanaged streams and non-human
+    // consumers before allocating objects, and idle pollViewers ticks avoid Array.prototype.filter churn.
+    const allowed = new Set(['porch', 'driveway', 'idle_cam']);
+    const parsed = parseGo2rtcStreamTable(
+      {
+        porch: {
+          consumers: [
+            {id: 101, user_agent: 'Mozilla/5.0', format_name: 'webrtc', remote_addr: '198.51.100.4'},
+            {id: 'rec-1', user_agent: 'FFmpeg Frigate'},
+          ],
+        },
+        driveway: {
+          consumers: [
+            {id: 'rec-2', user_agent: 'FFmpeg Frigate'},
+            {id: 'rec-3', user_agent: 'go2rtc/1.9.4'},
+          ],
+        },
+        idle_cam: {consumers: []},
+        unmanaged_sub: {
+          consumers: [{id: 999, user_agent: 'Mozilla/5.0', format_name: 'mse'}],
+        },
+      },
+      allowed
+    );
+    assert.equal(parsed.ok, true);
+    if (parsed.ok) {
+      assert.equal('unmanaged_sub' in parsed.streams, false, 'Unmanaged streams must be skipped');
+      assert.equal(parsed.streams.porch.consumers.length, 1);
+      assert.equal(parsed.streams.porch.consumers[0].id, 101);
+      assert.equal(parsed.streams.driveway.consumers.length, 0);
+      assert.equal(
+        parsed.streams.driveway.consumers,
+        parsed.streams.idle_cam.consumers,
+        'Empty human consumer lists must reuse a shared frozen empty array'
+      );
+    }
+
+    const camA = new Camera({serial: 'SN0000000711', name: 'idle_poll_a', mode: 'rtsp'});
+    const camB = new Camera({serial: 'SN0000000712', name: 'idle_poll_b', mode: 'p2p'});
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                idle_poll_a: {consumers: [{id: 'rec-a', user_agent: 'FFmpeg Frigate'}]},
+                idle_poll_b: {consumers: [{id: 'rec-b', user_agent: 'go2rtc/1.9.4'}]},
+                extra_frigate_stream: {consumers: [{id: 'v-extra', user_agent: 'Mozilla/5.0'}]},
+              };
+            },
+          })
+        )
+    );
+    const pruneA = t.mock.method(camA, 'pruneDisconnectedViewers');
+    const pruneB = t.mock.method(camB, 'pruneDisconnectedViewers');
+    try {
+      await pollViewers([camA, camB], {
+        isShuttingDown: () => false,
+        fetchAllCameraTelemetry: () => {},
+        stopCam: () => {},
+        triggerCam: () => {},
+      });
+      assert.equal(pruneA.mock.callCount(), 0, 'Idle zero-viewer pollViewers tick must skip pruneDisconnectedViewers');
+      assert.equal(pruneB.mock.callCount(), 0, 'Idle zero-viewer pollViewers tick must skip pruneDisconnectedViewers');
+
+      // Recorder-only stream must still report totalConsumers > 0 to notifyEncoderConsumersObserved, and replacing a
+      // camera in-place inside the same cams array (same length) must invalidate streamNamesByCamList.
+      const camC = new Camera({serial: 'SN0000000713', name: 'replaced_cam_c', mode: 'rtsp'});
+      const mutableCams = [camA];
+      /** @type {string[]} */
+      const triggeredNames = [];
+      const observedCounts = /** @type {number[]} */ ([]);
+      t.mock.method(camA, 'notifyEncoderConsumersObserved', (/** @type {number} */ count) => {
+        observedCounts.push(count);
+        return false;
+      });
+      global.fetch = /** @type {typeof fetch} */ (
+        async () =>
+          /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  idle_poll_a: {consumers: [{id: 'rec-a', user_agent: 'FFmpeg Frigate'}]},
+                  replaced_cam_c: {
+                    consumers: [{id: 501, user_agent: 'Mozilla/5.0', format_name: 'webrtc', remote_addr: '192.0.2.9'}],
+                  },
+                };
+              },
+            })
+          )
+      );
+      await pollViewers(mutableCams, {
+        isShuttingDown: () => false,
+        fetchAllCameraTelemetry: () => {},
+        stopCam: () => {},
+        triggerCam: (c) => triggeredNames.push(c.getName()),
+      });
+      assert.deepEqual(observedCounts, [1], 'Internal recorder must still notify encoder consumer count > 0');
+
+      mutableCams.splice(0, 1, camC);
+      await pollViewers(mutableCams, {
+        isShuttingDown: () => false,
+        fetchAllCameraTelemetry: () => {},
+        stopCam: () => {},
+        triggerCam: (c) => triggeredNames.push(c.getName()),
+      });
+      assert.deepEqual(
+        triggeredNames,
+        ['replaced_cam_c'],
+        'In-place camera replacement of equal length must refresh allowed stream names and wake replaced_cam_c'
+      );
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('preserves exact totalConsumers on multi-recorder streams via 1..4 sentinels and >4 fallback', async (t) => {
+    // Verify F-05: parseGo2rtcStreamTable reuses pre-frozen recorder-only sentinels for counts 1..4 and returns exact
+    // frozen {consumers: EMPTY_CONSUMERS, totalConsumers} above 4 without clamping multi-recorder streams to 1.
+    const makeRecorders = (/** @type {number} */ count) =>
+      Array.from({length: count}, (_, idx) => ({
+        id: 'rec-' + idx,
+        user_agent: idx % 2 === 0 ? 'FFmpeg Frigate' : 'go2rtc/1.9.4',
+      }));
+    const payload = {
+      rec0: {consumers: []},
+      rec1: {consumers: makeRecorders(1)},
+      rec2: {consumers: makeRecorders(2)},
+      rec3: {consumers: makeRecorders(3)},
+      rec4: {consumers: makeRecorders(4)},
+      rec5: {consumers: makeRecorders(5)},
+    };
+    const first = parseGo2rtcStreamTable(payload);
+    const second = parseGo2rtcStreamTable(payload);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    if (first.ok && second.ok) {
+      assert.equal(first.streams.rec0.totalConsumers, 0);
+      assert.equal(first.streams.rec1.totalConsumers, 1);
+      assert.equal(first.streams.rec2.totalConsumers, 2);
+      assert.equal(first.streams.rec3.totalConsumers, 3);
+      assert.equal(first.streams.rec4.totalConsumers, 4);
+      assert.equal(first.streams.rec5.totalConsumers, 5);
+
+      for (const key of ['rec0', 'rec1', 'rec2', 'rec3', 'rec4', 'rec5']) {
+        assert.equal(Object.isFrozen(first.streams[key]), true, key + ' stream info must be frozen');
+        assert.equal(first.streams[key].consumers, first.streams.rec0.consumers, key + ' must share EMPTY_CONSUMERS');
+      }
+      for (const sentinelKey of ['rec0', 'rec1', 'rec2', 'rec3', 'rec4']) {
+        assert.equal(
+          first.streams[sentinelKey],
+          second.streams[sentinelKey],
+          sentinelKey + ' must reuse pre-frozen recorder-only sentinel identity'
+        );
+      }
+    }
+
+    const multiRecCam = new Camera({serial: 'SN0000000719', name: 'multi_rec_cam', mode: 'rtsp'});
+    /** @type {number[]} */
+    const observedTotals = [];
+    t.mock.method(multiRecCam, 'notifyEncoderConsumersObserved', (/** @type {number} */ total) => {
+      observedTotals.push(total);
+      return false;
+    });
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return {multi_rec_cam: {consumers: makeRecorders(3)}};
+            },
+          })
+        )
+    );
+    try {
+      await pollViewers([multiRecCam], {
+        isShuttingDown: () => false,
+        fetchAllCameraTelemetry: () => {},
+        stopCam: () => {},
+        triggerCam: () => {},
+      });
+      assert.deepEqual(observedTotals, [3], 'pollViewers must pass exact multi-recorder totalConsumers to camera');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
 });

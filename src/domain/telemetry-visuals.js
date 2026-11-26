@@ -104,6 +104,23 @@ const WAITING_TITLE_REGEX = /Waiting/i;
 const DISCONNECTED_TITLE_REGEX = /Disconnected/i;
 const LOW_BATTERY_TITLE_REGEX = /Low Battery/i;
 
+const STATUS_VISUAL_BACKFILL = Object.freeze({statusKind: STATUS_KINDS.BACKFILL, statusRgb: COLOR_RED});
+const STATUS_VISUAL_LIVE = Object.freeze({statusKind: STATUS_KINDS.LIVE, statusRgb: COLOR_RED});
+const STATUS_VISUAL_WAKING = Object.freeze({statusKind: STATUS_KINDS.WAKING, statusRgb: COLOR_BLUE});
+const STATUS_VISUAL_WAITING = Object.freeze({statusKind: STATUS_KINDS.WAITING, statusRgb: COLOR_YELLOW});
+const STATUS_VISUAL_DISCONNECTED = Object.freeze({statusKind: STATUS_KINDS.DISCONNECTED, statusRgb: COLOR_GREY});
+const STATUS_VISUAL_LOW_BATTERY = Object.freeze({statusKind: STATUS_KINDS.LOW_BATTERY, statusRgb: COLOR_WHITE});
+const STATUS_VISUAL_ASLEEP = Object.freeze({statusKind: STATUS_KINDS.ASLEEP, statusRgb: COLOR_WHITE});
+const WIFI_UNAVAILABLE_VISUAL = Object.freeze({
+  hasWifi: false,
+  wifiBars: WIFI_SIGNAL_LEVELS.NONE,
+  hasRssi: false,
+  rssiNum: null,
+  wifiRgb: COLOR_GREY,
+});
+const TEMP_UNAVAILABLE_VISUAL = Object.freeze({hasTemp: false, tempNum: null, tempRgb: COLOR_GREY});
+const DISABLED_TEL_CFG = Object.freeze({enabled: false});
+
 /**
  * Parses Eufy chargingStatus (1=CHARGING, 2=UNPLUGGED, 3=PLUGGED, 4=SOLAR_CHARGING),
  * batteryIsCharging boolean, and powerSource into { charging, powerLabel }.
@@ -188,24 +205,24 @@ function rssiToWifiSignalLevel(dbm) {
  */
 function resolveStatusVisual(titleText, economyMode, serviceDisrupted = false) {
   if (titleText === CARD_STATUS_TITLES.BACKFILL || BACKFILL_TITLE_REGEX.test(titleText)) {
-    return Object.freeze({statusKind: STATUS_KINDS.BACKFILL, statusRgb: COLOR_RED});
+    return STATUS_VISUAL_BACKFILL;
   }
   if (titleText === CARD_STATUS_TITLES.LIVE || LIVE_TITLE_REGEX.test(titleText)) {
-    return Object.freeze({statusKind: STATUS_KINDS.LIVE, statusRgb: COLOR_RED});
+    return STATUS_VISUAL_LIVE;
   }
   if (titleText === CARD_STATUS_TITLES.WAKING_UP || WAKING_TITLE_REGEX.test(titleText)) {
-    return Object.freeze({statusKind: STATUS_KINDS.WAKING, statusRgb: COLOR_BLUE});
+    return STATUS_VISUAL_WAKING;
   }
   if (titleText === CARD_STATUS_TITLES.WAITING || WAITING_TITLE_REGEX.test(titleText)) {
-    return Object.freeze({statusKind: STATUS_KINDS.WAITING, statusRgb: COLOR_YELLOW});
+    return STATUS_VISUAL_WAITING;
   }
   if (serviceDisrupted || titleText === CARD_STATUS_TITLES.DISCONNECTED || DISCONNECTED_TITLE_REGEX.test(titleText)) {
-    return Object.freeze({statusKind: STATUS_KINDS.DISCONNECTED, statusRgb: COLOR_GREY});
+    return STATUS_VISUAL_DISCONNECTED;
   }
   if (economyMode || titleText === CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY || LOW_BATTERY_TITLE_REGEX.test(titleText)) {
-    return Object.freeze({statusKind: STATUS_KINDS.LOW_BATTERY, statusRgb: COLOR_WHITE});
+    return STATUS_VISUAL_LOW_BATTERY;
   }
-  return Object.freeze({statusKind: STATUS_KINDS.ASLEEP, statusRgb: COLOR_WHITE});
+  return STATUS_VISUAL_ASLEEP;
 }
 
 /**
@@ -308,13 +325,7 @@ function resolveWifiVisual(wifiRaw, rssiRaw) {
   const rssiNum = hasRssi ? Math.round(Number(rssiRaw)) : null;
 
   if (!hasWifi && !hasRssi) {
-    return Object.freeze({
-      hasWifi: false,
-      wifiBars: WIFI_SIGNAL_LEVELS.NONE,
-      hasRssi: false,
-      rssiNum: null,
-      wifiRgb: COLOR_GREY,
-    });
+    return WIFI_UNAVAILABLE_VISUAL;
   }
 
   const rawBars = hasWifi
@@ -339,7 +350,7 @@ function resolveTempVisual(tempRaw) {
   const tempNum = hasTemp ? Math.round(Number(tempRaw)) : null;
 
   if (tempNum === null) {
-    return Object.freeze({hasTemp: false, tempNum: null, tempRgb: COLOR_GREY});
+    return TEMP_UNAVAILABLE_VISUAL;
   }
   if (tempNum <= TEMP_COLD_MAX_C) {
     return Object.freeze({hasTemp, tempNum, tempRgb: COLOR_BLUE});
@@ -362,7 +373,7 @@ function resolveTempVisual(tempRaw) {
  * @returns {EvaluatedTelemetryVisualState} Evaluated values and RGB colors for status and sensors.
  */
 function evaluateTelemetryState(titleText, status) {
-  const telCfg = status && status.telCfg ? status.telCfg : {enabled: false};
+  const telCfg = status && status.telCfg ? status.telCfg : DISABLED_TEL_CFG;
   const charging = Boolean(status && status.charging);
   const economyMode = Boolean(status && status.economyMode);
   const serviceDisrupted = Boolean(status && status.serviceDisrupted);

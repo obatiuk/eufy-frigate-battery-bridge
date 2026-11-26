@@ -14,7 +14,7 @@ const {stations} = require('../../domain/station');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../media/encoder');
 const {isWsReady, getCams, isShuttingDown, call} = require('./ws-transport');
-const {applyDeviceProperties} = require('./telemetry-sync');
+const {applyDeviceProperties, refreshCameraRtspProperties, setCameraProperty} = require('./telemetry-sync');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
 /** @typedef {import("../../domain/camera/stream-session").SessionAttempt} SessionAttempt */
@@ -86,7 +86,7 @@ function noteStationActivity(stationSn) {
  * @returns {boolean}
  */
 function hasActiveVideoOnStation(cam, stationSn) {
-  return cam.isOnStation(stationSn) && cam.isSessionActive() && cam.hasGotVideo();
+  return cam.isOnStation(stationSn) ? cam.hasActiveVideoFlow() : false;
 }
 
 /**
@@ -221,6 +221,23 @@ async function ensureStationReadyForP2pRetry(cam, attempt) {
 }
 
 /**
+ * Refreshes camera properties from HomeBase during RTSP wake/retry without clearing `wakeTimedOutOffline`
+ * when a camera is already marked offline.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ */
+async function syncRtspWakeDeviceProperties(cam) {
+  if (cam.isDeviceOffline()) {
+    await refreshCameraRtspProperties(cam);
+    return;
+  }
+  const propsRes = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
+  if (propsRes.success && propsRes.result && isPlainStationRecord(propsRes.result.properties)) {
+    applyDeviceProperties(cam, propsRes.result.properties, false);
+  }
+}
+
+/**
  * Ensures rtspStream is enabled on initial wake and recovers disconnected stations or missing
  * rtspStreamUrl values on subsequent RTSP wake retries.
  *
@@ -231,60 +248,63 @@ async function prepareRtspWakeAttempt(cam, attempt) {
   if (!attempt.isCurrent()) {
     return;
   }
-  const serial = cam.getSerial();
   if (cam.isFirstWakeAttempt()) {
     if (!cam.hasRtspPropertyChecked() || !cam.getRtspUrl()) {
-      await call({
-        command: 'device.set_property',
-        serialNumber: serial,
-        name: 'rtspStream',
-        value: true,
-      });
+      await setCameraProperty(cam, 'rtspStream', true);
     }
     return;
   }
-  if (cam.hasGotVideo()) {
+  if (cam.isEstablishedRtspStream()) {
     return;
   }
   await ensureStationConnected(resolveAttemptStationSerial(cam, attempt));
-  if (cam.getRestartCount() === 1 && !cam.getRtspUrl() && attempt.isCurrent()) {
-    log.debug(
-      cam,
-      'RTSP URL still empty on retry, toggling rtspStream (false -> true) to refresh HomeBase URL (session=' +
-        attempt.id +
-        ')'
-    );
-    await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: false});
-    await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: true});
+  if (cam.getRestartCount() === 1 && attempt.isCurrent()) {
+    const hadRtspUrl = Boolean(cam.getRtspUrl());
+    const toggleReason = hadRtspUrl
+      ? 'RTSP stream stalled without video on retry, toggling rtspStream (false -> true) to reset HomeBase stream'
+      : 'RTSP URL still empty on retry, toggling rtspStream (false -> true) to refresh HomeBase URL';
+    log.debug(cam, toggleReason + ' (session=' + attempt.id + ')');
+    await setCameraProperty(cam, 'rtspStream', false);
+    await setCameraProperty(cam, 'rtspStream', true);
+    if (attempt.isCurrent() && (hadRtspUrl || !cam.getRtspUrl())) {
+      await syncRtspWakeDeviceProperties(cam);
+    }
   }
 }
 
 /**
  * Queries device.get_properties when rtspStreamUrl is still empty after start_rtsp_livestream,
- * and recycles a wedged HomeBase station if a retry toggle still yielded no URL and no device activity.
+ * and recycles a wedged HomeBase station when retries receive zero device replies.
  *
  * @param {Camera} cam - Camera domain instance.
  * @param {SessionAttempt} attempt - Captured RTSP session attempt token.
  */
 async function ensureRtspUrlAfterWakeStart(cam, attempt) {
   const serial = cam.getSerial();
+  const restartCount = cam.getRestartCount();
   if (!cam.getRtspUrl() && attempt.isCurrent()) {
-    const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
-    if (propsRes.success && propsRes.result && isPlainStationRecord(propsRes.result.properties)) {
-      applyDeviceProperties(cam, propsRes.result.properties, false);
-    }
+    await syncRtspWakeDeviceProperties(cam);
   }
-  if (cam.getRestartCount() < 1 || cam.getRtspUrl() || cam.hasHeardFromDeviceInSession() || !attempt.isCurrent()) {
+  const needsStationRecycle = restartCount >= 2 || (restartCount === 1 && !cam.getRtspUrl());
+  if (!needsStationRecycle || cam.hasHeardFromDeviceInSession() || !attempt.isCurrent()) {
     return;
   }
   const stationSn = resolveAttemptStationSerial(cam, attempt);
-  const recycled = await recoverUnresponsiveStation(stationSn, 'rtspStreamUrl empty after retry toggle', true);
+  const recycleReason = cam.getRtspUrl()
+    ? 'rtsp wake stalled (retry=' + restartCount + ')'
+    : 'rtspStreamUrl empty after retry toggle';
+  const recycled = await recoverUnresponsiveStation(stationSn, recycleReason, true);
   if (recycled && attempt.isCurrent()) {
-    await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: true});
-    await call({command: 'device.start_rtsp_livestream', serialNumber: serial});
-    const retryProps = await call({command: 'device.get_properties', serialNumber: serial});
-    if (retryProps.success && retryProps.result && isPlainStationRecord(retryProps.result.properties)) {
-      applyDeviceProperties(cam, retryProps.result.properties, false);
+    const hadRtspUrl = Boolean(cam.getRtspUrl());
+    await setCameraProperty(cam, 'rtspStream', true);
+    cam.markRtspStartCommandSent(Date.now());
+    try {
+      await call({command: 'device.start_rtsp_livestream', serialNumber: serial});
+    } finally {
+      cam.markRtspStartCommandSettled(Date.now());
+    }
+    if (attempt.isCurrent() && (hadRtspUrl || !cam.getRtspUrl())) {
+      await syncRtspWakeDeviceProperties(cam);
     }
   }
 }
@@ -297,11 +317,7 @@ async function ensureRtspUrlAfterWakeStart(cam, attempt) {
  * @param {SessionAttempt} attempt - Captured RTSP session attempt token.
  */
 async function refreshMissingRtspUrlOnStart(cam, attempt) {
-  const serial = cam.getSerial();
-  const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
-  if (propsRes.success && propsRes.result && isPlainStationRecord(propsRes.result.properties)) {
-    applyDeviceProperties(cam, propsRes.result.properties, false);
-  }
+  await syncRtspWakeDeviceProperties(cam);
   if (cam.getRtspUrl() || !attempt.isCurrent()) {
     return;
   }
@@ -312,15 +328,12 @@ async function refreshMissingRtspUrlOnStart(cam, attempt) {
       attempt.id +
       ')'
   );
-  await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: false});
-  await call({command: 'device.set_property', serialNumber: serial, name: 'rtspStream', value: true});
-  if (!attempt.isCurrent()) {
+  await setCameraProperty(cam, 'rtspStream', false);
+  await setCameraProperty(cam, 'rtspStream', true);
+  if (cam.getRtspUrl() || !attempt.isCurrent()) {
     return;
   }
-  const retryProps = await call({command: 'device.get_properties', serialNumber: serial});
-  if (retryProps.success && retryProps.result && isPlainStationRecord(retryProps.result.properties)) {
-    applyDeviceProperties(cam, retryProps.result.properties, false);
-  }
+  await syncRtspWakeDeviceProperties(cam);
 }
 
 /**

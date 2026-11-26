@@ -74,6 +74,7 @@ const DEBUG_HUD_SESSION_ROW_INDEX = 3;
 const DEBUG_HUD_TEXT_LEFT_OFFSET_X = 52;
 const DEBUG_HUD_TEXT_TOP_OFFSET_Y = 9;
 const DEBUG_HUD_LINE_STEP_Y = 15;
+const DEBUG_HUD_ROW_COUNT = 4;
 
 /**
  * Draws a bold 11x14 block letter 'B' at (pos.x, pos.top) using the given RGB color.
@@ -83,7 +84,9 @@ const DEBUG_HUD_LINE_STEP_Y = 15;
  * @param {readonly number[]} rgb - RGB color array [r, g, b].
  */
 function drawBlockLetterB(canvas, pos, rgb) {
-  const [r, g, b] = rgb;
+  const r = rgb[0];
+  const g = rgb[1];
+  const b = rgb[2];
   fillYuvRect(canvas, pos.x, pos.top, BLOCK_B_STEM_W, BLOCK_B_H, r, g, b, DEBUG_STAGE_GLYPH_OPACITY);
   fillYuvRect(canvas, pos.x, pos.top, BLOCK_B_BAR_W, BLOCK_B_BAR_H, r, g, b, DEBUG_STAGE_GLYPH_OPACITY);
   fillYuvRect(canvas, pos.x, pos.top + BLOCK_B_MID_Y, BLOCK_B_BAR_W, 2, r, g, b, DEBUG_STAGE_GLYPH_OPACITY);
@@ -117,14 +120,27 @@ function drawBlockLetterB(canvas, pos, rgb) {
  * inside the left status slot of the 'hud' diagnostic card using the pre-resolved rail model.
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
- * @param {{ boxX: number, cy: number, rail: import("../../domain/camera/debug-hud").DebugHudRail }} slot - Stage slot.
+ * @param {{
+ *   boxX: number,
+ *   cy: number,
+ *   fbBPos: Readonly<{ x: number, top: number }>,
+ *   singleBPos: Readonly<{ x: number, top: number }>
+ * }} stageSlots - Pre-computed stage slot coordinates.
+ * @param {import("../../domain/camera/debug-hud").DebugHudRail} rail - Pre-resolved rail model.
  */
-function drawDebugStageSquare(canvas, slot) {
-  const {boxX, cy, rail} = slot;
+function drawDebugStageSquare(canvas, stageSlots, rail) {
+  const {boxX, cy} = stageSlots;
   const top = cy - STAGE_TOP_OFFSET;
-  const [br, bg, bb] = rail.badgeRgb;
-  const [dr, dg, db] = DEBUG_STAGE_DARK_TEXT_RGB;
-  const [lr, lg, lb] = DEBUG_STAGE_LIGHT_TEXT_RGB;
+  const {badgeRgb} = rail;
+  const br = badgeRgb[0];
+  const bg = badgeRgb[1];
+  const bb = badgeRgb[2];
+  const dr = DEBUG_STAGE_DARK_TEXT_RGB[0];
+  const dg = DEBUG_STAGE_DARK_TEXT_RGB[1];
+  const db = DEBUG_STAGE_DARK_TEXT_RGB[2];
+  const lr = DEBUG_STAGE_LIGHT_TEXT_RGB[0];
+  const lg = DEBUG_STAGE_LIGHT_TEXT_RGB[1];
+  const lb = DEBUG_STAGE_LIGHT_TEXT_RGB[2];
   switch (rail.frameMarker) {
     case FRAME_STAGE_MARKERS.FIRST_BACKFILL: {
       fillYuvRect(
@@ -142,7 +158,7 @@ function drawDebugStageSquare(canvas, slot) {
       fillYuvRect(canvas, fx, top, BLOCK_B_STEM_W, BLOCK_B_H, dr, dg, db, DEBUG_STAGE_GLYPH_OPACITY);
       fillYuvRect(canvas, fx, top, BLOCK_B_BAR_W, BLOCK_B_BAR_H, dr, dg, db, DEBUG_STAGE_GLYPH_OPACITY);
       fillYuvRect(canvas, fx, top + BLOCK_B_MID_Y, STAGE_F_MID_W, BLOCK_B_BAR_H, dr, dg, db, DEBUG_STAGE_GLYPH_OPACITY);
-      drawBlockLetterB(canvas, {x: boxX + STAGE_FB_B_X, top}, DEBUG_STAGE_DARK_TEXT_RGB);
+      drawBlockLetterB(canvas, stageSlots.fbBPos, DEBUG_STAGE_DARK_TEXT_RGB);
       return;
     }
     case FRAME_STAGE_MARKERS.BACKFILL:
@@ -157,7 +173,7 @@ function drawDebugStageSquare(canvas, slot) {
         bb,
         DEBUG_STAGE_BOX_OPACITY
       );
-      drawBlockLetterB(canvas, {x: boxX + STAGE_SINGLE_X, top}, DEBUG_STAGE_LIGHT_TEXT_RGB);
+      drawBlockLetterB(canvas, stageSlots.singleBPos, DEBUG_STAGE_LIGHT_TEXT_RGB);
       return;
     case FRAME_STAGE_MARKERS.LIVE: {
       fillYuvRect(
@@ -218,6 +234,40 @@ class HudCardRenderer {
   constructor(layout) {
     this.layout = layout;
     this.needsHud = true;
+    const {boxX, boxY, boxW, boxH} = layout.surfaces[0];
+    this._surface = Object.freeze({boxX, boxY, boxW, boxH});
+    const stageBoxX = boxX + DEBUG_HUD_STAGE_SQUARE_OFFSET_X;
+    const stageCy = boxY + DEBUG_HUD_STAGE_SQUARE_CENTER_Y;
+    const stageTop = stageCy - STAGE_TOP_OFFSET;
+    this._stageSlots = Object.freeze({
+      boxX: stageBoxX,
+      cy: stageCy,
+      fbBPos: Object.freeze({x: stageBoxX + STAGE_FB_B_X, top: stageTop}),
+      singleBPos: Object.freeze({x: stageBoxX + STAGE_SINGLE_X, top: stageTop}),
+    });
+    const leftColX = boxX + DEBUG_HUD_LEFT_COL_OFFSET_X;
+    this._modePos = Object.freeze({
+      x: leftColX,
+      y: boxY + DEBUG_HUD_TEXT_TOP_OFFSET_Y + DEBUG_HUD_MODE_ROW_INDEX * DEBUG_HUD_LINE_STEP_Y,
+      syntaxHighlight: false,
+    });
+    this._sessionPos = Object.freeze({
+      x: leftColX,
+      y: boxY + DEBUG_HUD_TEXT_TOP_OFFSET_Y + DEBUG_HUD_SESSION_ROW_INDEX * DEBUG_HUD_LINE_STEP_Y,
+      syntaxHighlight: false,
+    });
+    const textX = boxX + DEBUG_HUD_TEXT_LEFT_OFFSET_X;
+    const rowPositions = [];
+    for (let i = 0; i < DEBUG_HUD_ROW_COUNT; i++) {
+      rowPositions.push(
+        Object.freeze({
+          x: textX,
+          y: boxY + DEBUG_HUD_TEXT_TOP_OFFSET_Y + i * DEBUG_HUD_LINE_STEP_Y,
+          syntaxHighlight: true,
+        })
+      );
+    }
+    this._rowPositions = Object.freeze(rowPositions);
   }
 
   /**
@@ -225,42 +275,15 @@ class HudCardRenderer {
    * @param {CardStatus} status - Carries the DebugHudModel and whether a real backdrop exists to blur.
    */
   draw(canvas, status) {
-    const {boxX, boxY, boxW, boxH} = this.layout.surfaces[0];
     // needsHud guarantees callers supply the model.
     const {rail, rows} = /** @type {import("../../domain/camera/debug-hud").DebugHudModel} */ (status.hud);
-    drawHudSurface(canvas, {boxX, boxY, boxW, boxH}, status.backdrop);
+    drawHudSurface(canvas, this._surface, status.backdrop);
+    drawDebugStageSquare(canvas, this._stageSlots, rail);
+    drawMonospaceText(canvas, this._modePos, rail.modeTag);
+    drawMonospaceText(canvas, this._sessionPos, rail.sessionTag);
 
-    drawDebugStageSquare(canvas, {
-      boxX: boxX + DEBUG_HUD_STAGE_SQUARE_OFFSET_X,
-      cy: boxY + DEBUG_HUD_STAGE_SQUARE_CENTER_Y,
-      rail,
-    });
-
-    const leftColX = boxX + DEBUG_HUD_LEFT_COL_OFFSET_X;
-    drawMonospaceText(
-      canvas,
-      {
-        x: leftColX,
-        y: boxY + DEBUG_HUD_TEXT_TOP_OFFSET_Y + DEBUG_HUD_MODE_ROW_INDEX * DEBUG_HUD_LINE_STEP_Y,
-      },
-      {text: rail.modeTag, syntaxHighlight: false}
-    );
-    drawMonospaceText(
-      canvas,
-      {
-        x: leftColX,
-        y: boxY + DEBUG_HUD_TEXT_TOP_OFFSET_Y + DEBUG_HUD_SESSION_ROW_INDEX * DEBUG_HUD_LINE_STEP_Y,
-      },
-      {text: rail.sessionTag, syntaxHighlight: false}
-    );
-
-    const textX = boxX + DEBUG_HUD_TEXT_LEFT_OFFSET_X;
     for (let i = 0; i < rows.length; i++) {
-      drawMonospaceText(
-        canvas,
-        {x: textX, y: boxY + DEBUG_HUD_TEXT_TOP_OFFSET_Y + i * DEBUG_HUD_LINE_STEP_Y},
-        {text: rows[i], syntaxHighlight: true}
-      );
+      drawMonospaceText(canvas, this._rowPositions[i], rows[i]);
     }
   }
 }

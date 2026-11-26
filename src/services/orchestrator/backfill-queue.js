@@ -184,6 +184,22 @@ function scheduleStationBackfill(stationKey, now) {
 }
 
 /**
+ * Returns true when at least one Eufy-managed camera has pending, queued, or matched backfill work.
+ *
+ * @param {Camera[]} cams - Configured Camera instances.
+ * @returns {boolean}
+ */
+function hasPendingBackfillWork(cams) {
+  for (let i = 0; i < cams.length; i++) {
+    const cam = cams[i];
+    if (cam.usesEufyWs() && cam.hasPendingBackfill()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Queries HomeBase local databases and starts downloading missed event clips when station P2P slots are idle.
  *
  * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
@@ -192,8 +208,12 @@ async function processBackfillQueue(now = Date.now()) {
   if (!isWsReady() || isShuttingDown()) {
     return;
   }
+  const cams = getCams();
+  if (!hasPendingBackfillWork(cams)) {
+    return;
+  }
   try {
-    const stationKeys = Camera.collectStationBackfillKeys(getCams());
+    const stationKeys = Camera.collectStationBackfillKeys(cams);
     await Promise.all(stationKeys.map((stationKey) => scheduleStationBackfill(stationKey, now)));
   } catch (err) {
     log.error('bridge', 'backfill queue processing failed: ' + formatErrorMessage(err, true));
@@ -231,6 +251,7 @@ function handleDownloadFinishedEvent(cam) {
 
 module.exports = {
   handleDatabaseQueryResult,
+  hasPendingBackfillWork,
   processBackfillQueue,
   handleDownloadFinishedEvent,
 };

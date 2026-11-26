@@ -682,7 +682,7 @@ function startRtspDecoder(cam) {
     }
     settled = true;
     if (cam.detachDecoderIfMatch(rtspProcess, true) && cam.isCurrentSession(mySession, STREAM_MODES.RTSP)) {
-      const lastLine = getLastStderrLine(!cam.hasGotVideo());
+      const lastLine = getLastStderrLine(!cam.isEstablishedRtspStream());
       if ((cam.isEstablishedRtspStream() || cam.isRtspDirect()) && rtspDropCallback) {
         rtspDropCallback(cam, exitCode, lastLine);
         return;

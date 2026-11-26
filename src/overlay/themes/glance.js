@@ -14,6 +14,9 @@ const {drawCrystalSurface} = require('../yuv-canvas');
 /** @typedef {import("../../domain/status-card").CardLayout} CardLayout */
 /** @typedef {import("./index").CardStatus} CardStatus */
 
+const GLANCE_SURFACE_BLUR_ON = Object.freeze({blurBackdrop: true});
+const GLANCE_SURFACE_BLUR_OFF = Object.freeze({blurBackdrop: false});
+
 /** Paints the single capsule surface, then every glyph slot in the calm-white palette. */
 class GlanceCardRenderer {
   /**
@@ -30,10 +33,11 @@ class GlanceCardRenderer {
    */
   draw(canvas, status) {
     const {layout} = this;
+    const surfaceOpts = status.backdrop ? GLANCE_SURFACE_BLUR_ON : GLANCE_SURFACE_BLUR_OFF;
     for (let i = 0; i < layout.surfaces.length; i++) {
-      drawCrystalSurface(canvas, layout.surfaces[i], {blurBackdrop: status.backdrop});
+      drawCrystalSurface(canvas, layout.surfaces[i], surfaceOpts);
     }
-    drawGlyphSlots(canvas, layout, {st: status.visual, statusRgbOverride: null});
+    drawGlyphSlots(canvas, layout, status.visual);
   }
 }
 

@@ -15,8 +15,17 @@ const {prepareBackgroundCanvas} = require('./yuv-canvas');
 const {rendererFor} = require('./themes');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
+/** @typedef {import("../domain/telemetry-visuals").EvaluatedTelemetryVisualState} EvaluatedTelemetryVisualState */
+/** @typedef {import("../domain/camera/debug-hud").DebugHudModel} DebugHudModel */
+/** @typedef {import("./themes").CardStatus} CardStatus */
 
 const DEFAULT_LIVE_OVERLAY_MAX_AGE_MS = 2000;
+/** @type {WeakMap<EvaluatedTelemetryVisualState, Readonly<CardStatus>>} */
+const liveCardStatusByVisual = new WeakMap();
+/** @type {{ canvas: Uint8Array|null, backdrop: boolean }} */
+const dynamicBackdropScratch = {canvas: null, backdrop: true};
+/** @type {{ visual: EvaluatedTelemetryVisualState|null, backdrop: boolean, hud: DebugHudModel|null }} */
+const dynamicHudStatusScratch = {visual: null, backdrop: true, hud: null};
 
 /**
  * Snapshots everything one render pass needs from a camera: its card context and the prepared sleeping background.
@@ -87,10 +96,14 @@ function renderCameraCards(cam) {
  */
 function resolveDynamicBackdrop(cam, rawFrame, now) {
   if (cam.isStreamingLive(now, DEFAULT_LIVE_OVERLAY_MAX_AGE_MS)) {
-    return {canvas: rawFrame, backdrop: true};
+    dynamicBackdropScratch.canvas = rawFrame;
+    dynamicBackdropScratch.backdrop = true;
+    return /** @type {{ canvas: Uint8Array, backdrop: boolean }} */ (dynamicBackdropScratch);
   }
   const {baseCanvas, hasBackground} = prepareBackgroundCanvas(cam.getCardConfig(), cam.getLastFrameBuffer());
-  return {canvas: baseCanvas, backdrop: hasBackground};
+  dynamicBackdropScratch.canvas = baseCanvas;
+  dynamicBackdropScratch.backdrop = hasBackground;
+  return /** @type {{ canvas: Uint8Array, backdrop: boolean }} */ (dynamicBackdropScratch);
 }
 
 /**
@@ -108,9 +121,24 @@ function renderLiveFrameWithCard(cam, rawFrame, now = Date.now()) {
   }
   const layout = cam.getCardLayout();
   const renderer = rendererFor(layout);
-  const base = layout.isDynamic ? resolveDynamicBackdrop(cam, rawFrame, now) : {canvas: rawFrame, backdrop: true};
-  const {out, st} = cam.prepareLiveCardOverlay(base.canvas);
-  renderer.draw(out, {visual: st, backdrop: base.backdrop, hud: renderer.needsHud ? cam.buildDebugHud(now) : null});
+  if (!layout.isDynamic && !renderer.needsHud) {
+    const {out, st} = cam.prepareLiveCardOverlay(rawFrame);
+    let cardStatus = liveCardStatusByVisual.get(st);
+    if (!cardStatus) {
+      cardStatus = Object.freeze({visual: st, backdrop: true, hud: null});
+      liveCardStatusByVisual.set(st, cardStatus);
+    }
+    renderer.draw(out, cardStatus);
+    return out;
+  }
+  const base = layout.isDynamic ? resolveDynamicBackdrop(cam, rawFrame, now) : null;
+  const baseCanvas = base ? base.canvas : rawFrame;
+  const backdrop = base ? base.backdrop : true;
+  const {out, st} = cam.prepareLiveCardOverlay(baseCanvas);
+  dynamicHudStatusScratch.visual = st;
+  dynamicHudStatusScratch.backdrop = backdrop;
+  dynamicHudStatusScratch.hud = renderer.needsHud ? cam.buildDebugHud(now) : null;
+  renderer.draw(out, /** @type {import('./themes').CardStatus} */ (dynamicHudStatusScratch));
   return out;
 }
 

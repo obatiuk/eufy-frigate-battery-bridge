@@ -11,6 +11,7 @@
 'use strict';
 
 const {log} = require('../../logger');
+const {ERROR_RTSP_WAKE_TIMEOUT_INITIATOR, ERROR_WATCHDOG_TIMEOUT_INITIATOR} = require('../../domain/camera/states');
 const {stations} = require('../../domain/station');
 const {ManagedTimer} = require('../../domain/timers');
 const {renderCameraCards} = require('../../overlay/card-renderer');
@@ -33,6 +34,8 @@ const STOP_INITIATORS = Object.freeze({
   TIMER: 'bridge-timer',
   MAX_LIMIT: 'bridge-max-limit',
   VIEW_LIMIT: 'bridge-view-limit',
+  RTSP_WAKE_TIMEOUT: ERROR_RTSP_WAKE_TIMEOUT_INITIATOR,
+  WATCHDOG_TIMEOUT: ERROR_WATCHDOG_TIMEOUT_INITIATOR,
 });
 
 const DEFAULT_SHUTTING_DOWN_FN = () => false;

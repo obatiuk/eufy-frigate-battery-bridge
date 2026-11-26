@@ -137,11 +137,7 @@ class SessionLifecycle {
    * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
    */
   applyHud(hud) {
-    hud.withLifecycle({
-      sessionState: this.state,
-      prevSessionState: this.prevState,
-      sessionStateChangedAt: this.changedAt,
-    });
+    hud.setLifecycleStates(this.state, this.prevState, this.changedAt);
   }
 }
 

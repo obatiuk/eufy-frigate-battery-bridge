@@ -20,6 +20,7 @@ FROM docker.io/library/alpine:3.23
 LABEL org.opencontainers.image.source="https://github.com/obatiuk/eufy-frigate-battery-bridge"
 
 ENV NODE_ENV=production \
+    NODE_OPTIONS="--max-old-space-size=128" \
     MESA_SHADER_CACHE_DISABLE=true
 
 RUN addgroup -g 1000 node \

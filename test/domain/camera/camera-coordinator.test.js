@@ -185,4 +185,23 @@ describe('CameraCoordinator', () => {
     );
     assert.ok(cmp > 0, 'Motion entry must sort ahead of viewer-only entry');
   });
+
+  it('short-circuits canTurnOffStuckIdleLight before activity checks when tracking or light is off', (t) => {
+    // Verify idle 500ms spotlight check returns false before trigger/backfill inspection unless tracking and light on.
+    const disabled = createCoordinatorHarness({track_stuck_spotlight: false});
+    disabled.coordinator.applyTelemetryProperties({light: true}, false, 10_000);
+    const disabledTriggerSpy = t.mock.method(disabled.coordinator, 'hasActiveHardwareTriggers');
+    assert.equal(disabled.coordinator.canTurnOffStuckIdleLight(200_000), false);
+    assert.equal(disabledTriggerSpy.mock.callCount(), 0);
+
+    const enabled = createCoordinatorHarness({track_stuck_spotlight: true});
+    const enabledTriggerSpy = t.mock.method(enabled.coordinator, 'hasActiveHardwareTriggers');
+    assert.equal(enabled.coordinator.canTurnOffStuckIdleLight(200_000), false);
+    assert.equal(enabledTriggerSpy.mock.callCount(), 0);
+
+    enabled.coordinator.applyTelemetryProperties({light: true}, false, 10_000);
+    assert.equal(enabled.coordinator.canTurnOffStuckIdleLight(50_000), false);
+    assert.equal(enabled.coordinator.canTurnOffStuckIdleLight(141_000), true);
+    assert.equal(enabledTriggerSpy.mock.callCount() >= 2, true);
+  });
 });

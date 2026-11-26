@@ -561,4 +561,84 @@ describe('src/services/orchestrator split modules', () => {
       );
     }
   );
+
+  it('fast-paths idle 500ms housekeeping backfill scheduling and sets container V8 heap ceiling', async (t) => {
+    // Verify idle housekeeping skips station backfill collection until work exists and Dockerfile caps V8 old_space.
+    class ReadyBackfillWs extends EventEmitter {
+      constructor() {
+        super();
+        this.readyState = 1;
+        ReadyBackfillWs.last = this;
+      }
+      send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
+        const msg = JSON.parse(raw);
+        if (cb) cb(null);
+        setImmediate(() => {
+          const result =
+            msg.command === 'start_listening' ? {state: {driver: {connected: true}, stations: [], devices: []}} : {};
+          this.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+        });
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    /** @type {ReadyBackfillWs|null} */
+    ReadyBackfillWs.last = null;
+
+    const cam = new Camera({
+      serial: 'SN0000000901',
+      name: 'idle_bf_cam',
+      mode: 'backfill',
+      station_serial: 'T8030P0000000091',
+      startup_snapshot: false,
+    });
+    const cams = [cam];
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+    const collectSpy = t.mock.method(Camera, 'collectStationBackfillKeys');
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+      configureEufyClientHooks({
+        cams,
+        bySerial,
+        WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (ReadyBackfillWs)
+        ),
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      const ws = /** @type {ReadyBackfillWs|null} */ (ReadyBackfillWs.last);
+      assert.ok(ws);
+      await ws.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      await flushAsync(6);
+
+      collectSpy.mock.resetCalls();
+      runHousekeepingTick(2_000_000);
+      await flushAsync(4);
+      await processBackfillQueue(2_000_500);
+      assert.equal(collectSpy.mock.callCount(), 0, 'Idle ticks without pending backfill must skip station Set/filter');
+
+      cam.queueEventBackfill(2_001_000, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 100,
+        recordingActive: false,
+      });
+      runHousekeepingTick(2_006_000);
+      await flushAsync(4);
+      assert.equal(collectSpy.mock.callCount() >= 1, true, 'Pending BackfillJob must schedule station backfill drain');
+    } finally {
+      cam.clearPendingBackfill();
+      stopWsClient();
+    }
+
+    const dockerfile = fs.readFileSync(path.resolve(__dirname, '../../../deploy/Dockerfile'), 'utf8');
+    assert.equal(
+      dockerfile.includes('NODE_OPTIONS="--max-old-space-size=128"'),
+      true,
+      'deploy/Dockerfile runtime stage must set conservative default NODE_OPTIONS="--max-old-space-size=128"'
+    );
+  });
 });

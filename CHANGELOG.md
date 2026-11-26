@@ -4,6 +4,14 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Reset wedged `HomeBase` `RTSP` mounts and refresh stream URLs on wake retries and wake timeouts, recycle unresponsive
+  station sessions when a camera stays silent behind echoed `RTSP` start acknowledgments, clear stuck waking session
+  states when a mid-stream `RTSP` re-wake times out into cooldown, and restore missing spaces in `FFmpeg` `RTSP` status
+  error logs while filtering secondary end-of-file filter noise
+- Reduce runtime memory churn across status and configuration endpoints, partial camera sensor updates, stream viewer
+  polling, inbound WebSocket events, idle background checks, and live status card and diagnostic HUD overlays, preserve
+  exact stream consumer counts when multiple internal recorders are attached, and cap the default container JavaScript
+  heap at 128 MB to bound heap growth on multi-GB hosts
 - Parse inbound WebSocket messages, Frigate event and camera-mask responses, stream consumer tables, and YAML
   configuration mappings into validated shapes at external boundaries, and enable strict static type checking across
   source, tooling, and unit and regression test suites

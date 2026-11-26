@@ -38,6 +38,7 @@ const {
   isTrackedPropertyEvent,
   resolvePropertyTriggerEvent,
   runEpochGuardedSync,
+  applyDeviceProperties,
   fetchAllCameraTelemetry,
   stopTelemetryPoller,
   extractRecognizedPerson,
@@ -840,5 +841,73 @@ describe('src/services/eufy split modules', () => {
     } finally {
       log.warn = origWarn;
     }
+  });
+
+  it('skips trigger warning scans on partial sensor updates while checking fullSync and toggles', (t) => {
+    // Verify R-11 Slice 2: applyDeviceProperties skips consumeTriggerDetectionWarning() on partial wifiRssi, battery,
+    // temperature, and light updates unless motion-detection keys are present or fullSync is true.
+    const cam = new Camera({
+      serial: 'SN0000000830',
+      name: 'partial_sync_cam',
+      station_serial: 'SN0000000810',
+      trigger_events: ['person'],
+    });
+    cam.applyTelemetryProperties({state: 1, battery: 90, motionDetection: true, motionDetectionTypeHuman: true}, false);
+
+    /** @type {string[]} */
+    const warnings = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+    const warnCheckSpy = t.mock.method(cam, 'consumeTriggerDetectionWarning');
+    try {
+      applyDeviceProperties(cam, {wifiRssi: -64}, {allowCardRebuild: false, fullSync: false});
+      applyDeviceProperties(cam, {battery: 89}, {allowCardRebuild: false, fullSync: false});
+      applyDeviceProperties(cam, {batteryTemperature: 22}, {allowCardRebuild: false, fullSync: false});
+      applyDeviceProperties(cam, {light: false}, {allowCardRebuild: false, fullSync: false});
+      assert.equal(
+        warnCheckSpy.mock.callCount(),
+        0,
+        'Partial sensor updates must not invoke consumeTriggerDetectionWarning()'
+      );
+
+      applyDeviceProperties(cam, {motionDetection: false}, {allowCardRebuild: false, fullSync: false});
+      assert.equal(warnCheckSpy.mock.callCount(), 1, 'Partial motion-detection updates must evaluate warnings');
+      assert.equal(
+        warnings.some((w) => w.includes('motionDetection=false')),
+        true
+      );
+
+      applyDeviceProperties(cam, {battery: 88, wifiRssi: -63});
+      assert.equal(warnCheckSpy.mock.callCount(), 2, 'fullSync=true must evaluate trigger detection warnings');
+    } finally {
+      log.warn = origWarn;
+    }
+  });
+
+  it('dispatches inbound WebSocket event and result frames synchronously without per-packet Promises', () => {
+    // Verify R-11 Slice 3: EufyWsSession attaches a synchronous 'message' listener so high-rate P2P and backfill
+    // event frames do not allocate a Promise per packet.
+    /** @type {Array<Record<string, unknown>>} */
+    const received = [];
+    configureEufyClientHooks({
+      cams: [],
+      bySerial: new Map(),
+      WebSocket: FakeWebSocket,
+      isShuttingDown: () => false,
+      onEvent: (ev) => received.push(ev),
+    });
+    connectWs();
+    const sock = FakeWebSocket.lastInstance;
+    assert.ok(sock);
+    const msgListeners = sock.listeners('message');
+    assert.equal(msgListeners.length, 1);
+    assert.equal(msgListeners[0].constructor.name, 'Function', 'WebSocket message listener must be synchronous');
+
+    const ret = msgListeners[0](
+      JSON.stringify({type: 'event', event: {source: 'device', event: 'livestream video data'}})
+    );
+    assert.equal(ret, undefined, 'Synchronous message listener must not allocate or return a Promise');
+    assert.equal(received.length, 1);
+    assert.equal(received[0].event, 'livestream video data');
   });
 });

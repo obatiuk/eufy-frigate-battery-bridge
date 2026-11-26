@@ -632,6 +632,11 @@ class Camera {
     return this.session.isEstablishedRtsp();
   }
 
+  /** @returns {boolean} */
+  hasActiveVideoFlow() {
+    return this.session.hasActiveVideoFlow();
+  }
+
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {boolean}
@@ -1745,6 +1750,25 @@ class Camera {
     return this.session.markRtspAttemptStart(now);
   }
 
+  /** @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds. */
+  markRtspStartCommandSent(now = Date.now()) {
+    this.session.markRtspStartCommandSent(now);
+  }
+
+  /** @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds. */
+  markRtspStartCommandSettled(now = Date.now()) {
+    this.session.markRtspStartCommandSettled(now);
+  }
+
+  /**
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [echoGraceMs] - Post-RPC echo grace window in milliseconds.
+   * @returns {boolean}
+   */
+  isLikelyRtspRpcEcho(now = Date.now(), echoGraceMs = undefined) {
+    return this.session.isLikelyRtspRpcEcho(now, echoGraceMs);
+  }
+
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @param {number} [windowMs] - Recency window in milliseconds.
@@ -2528,11 +2552,11 @@ class Camera {
 
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {{ frameMarker?: string|null, statusTitle?: string|null }} [opts={}] - Optional left-rail overrides.
+   * @param {{ frameMarker?: string|null, statusTitle?: string|null }} [opts] - Optional left-rail overrides.
    * @returns {import("./camera/debug-hud").DebugHudModel}
    */
-  buildDebugHud(now = Date.now(), opts = {}) {
-    return CameraSummaries.buildDebugHudFromCamera(this, this.coordinator, {now, opts});
+  buildDebugHud(now = Date.now(), opts = undefined) {
+    return CameraSummaries.buildDebugHudFromCamera(this, this.coordinator, opts ? {now, opts} : now);
   }
 
   /**

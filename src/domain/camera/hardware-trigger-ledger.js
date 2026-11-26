@@ -94,12 +94,25 @@ class HardwareTriggerLedger {
   }
 
   /**
-   * Returns a copy of the active event names.
+   * Returns a copy of the active event names, omitting entries older than `maxAgeMs` when `now` is provided.
    *
+   * @param {number} [now] - Optional epoch timestamp in milliseconds to filter expired triggers.
+   * @param {number} [maxAgeMs=HARDWARE_TRIGGER_MAX_AGE_MS] - Maximum event age in milliseconds.
    * @returns {string[]}
    */
-  activeEvents() {
-    return [...this.events];
+  activeEvents(now = undefined, maxAgeMs = HARDWARE_TRIGGER_MAX_AGE_MS) {
+    if (now === undefined) {
+      return [...this.events];
+    }
+    /** @type {string[]} */
+    const active = [];
+    for (const key of this.events) {
+      const startedAt = this.startedAt.get(key) || 0;
+      if (startedAt <= 0 || now - startedAt <= maxAgeMs) {
+        active.push(key);
+      }
+    }
+    return active;
   }
 
   /**

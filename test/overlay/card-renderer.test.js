@@ -253,7 +253,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       // zero-FFmpeg card rendering
       const fs = require('node:fs');
       const path = require('node:path');
-      const {LUCIDE_ICON_SPRITES, getClockHandsMask} = require('../../src/overlay/ui-glyphs');
+      const {LUCIDE_ICON_SPRITES, getClockHandsSprite} = require('../../src/overlay/ui-glyphs');
 
       // Verify bare Lucide contour sprites (crescent moon standby, 3-dot waiting ellipsis, wifi-off
       // disconnected, 15x15 power badges)
@@ -302,12 +302,12 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Status icons must have no solid filled glare disc in outer corners'
       );
 
-      const handsA = getClockHandsMask('09:15', 24);
-      const handsB = getClockHandsMask('03:45', 24);
+      const handsA = getClockHandsSprite('09:15', 24).mask;
+      const handsB = getClockHandsSprite('03:45', 24).mask;
       assert.equal(
         handsA,
-        getClockHandsMask('09:15', 24),
-        'Clock hands mask must be cached for identical HH:MM and size'
+        getClockHandsSprite('09:15', 24).mask,
+        'Clock hands sprite must be cached for identical HH:MM and size'
       );
       assert.equal(Buffer.from(handsA).equals(Buffer.from(handsB)), false);
 
@@ -834,4 +834,111 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(rendererSrc.includes('status.cam'), false, 'card-renderer.js must not read status.cam');
     }
   );
+
+  it('eliminates per-frame crystal, blur, background, visual, and sprite option allocations across overlays', () => {
+    // Verify F-04: extractBlurredRegion and prepareBackgroundCanvas reuse scratch/frozen descriptors, Telemetry caches
+    // evaluated visual states until mutated, getClockHandsSprite caches frozen sprites, and minimal/glance/pebbles
+    // render byte-identical live overlay frames using cached slot/style descriptors and ring buffers.
+    const {COLOR_WHITE} = require('../../src/config');
+    const {extractBlurredRegion, prepareBackgroundCanvas, drawCrystalSurface} = require('../../src/overlay/yuv-canvas');
+    const {getClockHandsSprite} = require('../../src/overlay/ui-glyphs');
+    const {drawGlyphSlots, drawWhiteStatusGlyphSlots} = require('../../src/overlay/card-glyphs');
+    const {Telemetry} = require('../../src/domain/telemetry');
+
+    const rawFrame = Buffer.alloc(FRAME, 0x48);
+    rawFrame.fill(0x80, 1280 * 720);
+
+    const blurA = extractBlurredRegion(rawFrame, 24, 24, 140, 44);
+    const blurB = extractBlurredRegion(rawFrame, 24, 24, 140, 44);
+    assert.equal(blurA, blurB, 'extractBlurredRegion must reuse its module-level scratch descriptor');
+
+    const bgSnapA = prepareBackgroundCanvas(
+      {theme: 'glance', position: 'bottom-left', sleepScreen: 'snapshot'},
+      rawFrame
+    );
+    const bgSnapB = prepareBackgroundCanvas(
+      {theme: 'glance', position: 'bottom-left', sleepScreen: 'snapshot'},
+      rawFrame
+    );
+    assert.equal(Object.isFrozen(bgSnapA), true);
+    assert.equal(bgSnapA, bgSnapB, 'prepareBackgroundCanvas must return pre-frozen shared result descriptors');
+
+    const clockSpriteA = getClockHandsSprite('14:35', 24);
+    const clockSpriteB = getClockHandsSprite('14:35', 24);
+    assert.equal(Object.isFrozen(clockSpriteA), true);
+    assert.equal(clockSpriteA, clockSpriteB, 'getClockHandsSprite must cache frozen {width, height, mask} sprites');
+
+    const tel = new Telemetry({serial: 'T8161T0000000095'}, '14:35');
+    tel.applyProperties({state: 1, battery: 75, wifiRssi: -62, batteryTemperature: 20}, 1000);
+    const liveVisA = tel.evaluateVisualState('Live');
+    const liveVisB = tel.evaluateVisualState('Live');
+    assert.equal(liveVisA, liveVisB, 'Telemetry.evaluateVisualState must return cached frozen visual state');
+    tel.updateLastSeen('14:35');
+    assert.equal(tel.evaluateVisualState('Live'), liveVisA, 'Unchanged HH:MM must keep cached visual state');
+    tel.updateLastSeen('14:36');
+    assert.notEqual(tel.evaluateVisualState('Live'), liveVisA, 'Changed HH:MM must invalidate cached visual state');
+
+    const crystalDefaultBuf = Buffer.from(rawFrame);
+    const crystalEmptyOptsBuf = Buffer.from(rawFrame);
+    drawCrystalSurface(crystalDefaultBuf, {boxX: 24, boxY: 24, boxW: 140, boxH: 44});
+    drawCrystalSurface(crystalEmptyOptsBuf, {boxX: 24, boxY: 24, boxW: 140, boxH: 44}, {});
+    assert.equal(crystalDefaultBuf.equals(crystalEmptyOptsBuf), true);
+
+    const cams = [
+      new Camera(
+        {serial: 'SN0000000096', card_theme: 'minimal', card_position: 'bottom-left', card_show_on_live: true},
+        {frame: rawFrame, lastSeen: '14:35'},
+        renderCameraCards
+      ),
+      new Camera(
+        {
+          serial: 'SN0000000097',
+          card_theme: 'glance',
+          card_position: 'bottom-left',
+          card_show_on_live: true,
+          telemetry: {temperature: true, last_seen: true},
+        },
+        {frame: rawFrame, lastSeen: '14:35'},
+        renderCameraCards
+      ),
+      new Camera(
+        {
+          serial: 'SN0000000098',
+          card_theme: 'pebbles',
+          card_position: 'bottom-left',
+          card_show_on_live: true,
+          telemetry: {temperature: true, last_seen: true},
+        },
+        {frame: rawFrame, lastSeen: '14:35'},
+        renderCameraCards
+      ),
+    ];
+    for (const c of cams) {
+      c.applyTelemetryProperties({state: 1, battery: 64, chargingStatus: 4, wifiRssi: -65, temperature: 22});
+      c.setSessionActive(true);
+      c.setActiveMode('p2p');
+
+      const out1 = renderLiveFrameWithCard(c, rawFrame, 5000);
+      const snap1 = Buffer.from(out1);
+      const out2 = renderLiveFrameWithCard(c, rawFrame, 5066);
+      const snap2 = Buffer.from(out2);
+      const out3 = renderLiveFrameWithCard(c, rawFrame, 5133);
+      assert.notEqual(out1, out2, 'Consecutive live overlay frames must alternate 2 ring slots');
+      assert.equal(out3, out1, 'Third live overlay frame must reuse first ring slot without reallocating');
+      assert.equal(snap1.equals(snap2), true, 'Cached live overlay descriptors must render byte-identical frames');
+    }
+
+    const pebblesLayout = cams[2].getCardLayout();
+    const directStBuf = Buffer.from(rawFrame);
+    const legacyOptsBuf = Buffer.from(rawFrame);
+    drawGlyphSlots(directStBuf, pebblesLayout, liveVisA);
+    drawGlyphSlots(legacyOptsBuf, pebblesLayout, {st: liveVisA, statusRgbOverride: null});
+    assert.equal(directStBuf.equals(legacyOptsBuf), true);
+
+    const whiteFastBuf = Buffer.from(rawFrame);
+    const whiteLegacyBuf = Buffer.from(rawFrame);
+    drawWhiteStatusGlyphSlots(whiteFastBuf, pebblesLayout, liveVisA);
+    drawGlyphSlots(whiteLegacyBuf, pebblesLayout, {st: liveVisA, statusRgbOverride: COLOR_WHITE});
+    assert.equal(whiteFastBuf.equals(whiteLegacyBuf), true);
+  });
 });

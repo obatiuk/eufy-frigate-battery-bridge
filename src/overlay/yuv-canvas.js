@@ -85,11 +85,19 @@ const HUD_PLAIN_HALO_ALPHA = 0.8;
 const HUD_PIPE_RGB = Object.freeze([105, 110, 120]);
 const HUD_KEY_RGB = Object.freeze([176, 182, 192]);
 const HUD_VAL_RGB = Object.freeze([255, 255, 255]);
+const ASCII_TABLE_LEN = 128;
+const SPACE_CHAR_CODE = 32;
+const COLON_CHAR_CODE = 58;
+const PIPE_CHAR_CODE = 124;
+const YUV_FLOAT_CHANNELS = 3;
 
 // Reusable scratch buffers for separable box-blur passes, blurred sub-regions, and base backdrop canvas.
 let blurScratch = Buffer.allocUnsafe(0);
 let regionScratch = Buffer.allocUnsafe(0);
+const blurredRegionScratch = {buf: regionScratch, lumaSize: 0, chromaSize: 0, cw: 0};
 const bgCanvasScratch = Buffer.allocUnsafe(FRAME);
+const BG_CANVAS_SNAPSHOT = Object.freeze({baseCanvas: bgCanvasScratch, hasBackground: true});
+const BG_CANVAS_SOLID = Object.freeze({baseCanvas: bgCanvasScratch, hasBackground: false});
 
 /**
  * Blends an RGB pixel with opacity alpha (0..1) into a raw YUV420p frame buffer at (x, y).
@@ -213,12 +221,16 @@ function extractBlurredRegion(canvas, rx0, ry0, rw, rh) {
   const totalBytes = lumaSize + chromaSize * 2;
   if (regionScratch.length < totalBytes) {
     regionScratch = Buffer.allocUnsafe(totalBytes);
+    blurredRegionScratch.buf = regionScratch;
   }
-  const regionBuf = regionScratch.subarray(0, totalBytes);
+  const regionBuf = regionScratch;
 
   for (let y = 0; y < rh; y++) {
     const srcOff = (ry0 + y) * W + rx0;
-    regionBuf.set(canvas.subarray(srcOff, srcOff + rw), y * rw);
+    const dstOff = y * rw;
+    for (let x = 0; x < rw; x++) {
+      regionBuf[dstOff + x] = canvas[srcOff + x];
+    }
   }
 
   const fullCw = W >> 1;
@@ -226,8 +238,12 @@ function extractBlurredRegion(canvas, rx0, ry0, rw, rh) {
   for (let cy = 0; cy < ch; cy++) {
     const srcU = W * H + ((ry0 >> 1) + cy) * fullCw + (rx0 >> 1);
     const srcV = srcU + fullChromaSize;
-    regionBuf.set(canvas.subarray(srcU, srcU + cw), lumaSize + cy * cw);
-    regionBuf.set(canvas.subarray(srcV, srcV + cw), lumaSize + chromaSize + cy * cw);
+    const dstU = lumaSize + cy * cw;
+    const dstV = dstU + chromaSize;
+    for (let cx = 0; cx < cw; cx++) {
+      regionBuf[dstU + cx] = canvas[srcU + cx];
+      regionBuf[dstV + cx] = canvas[srcV + cx];
+    }
   }
 
   for (let pass = 0; pass < FROSTED_BLUR_PASSES; pass++) {
@@ -236,7 +252,10 @@ function extractBlurredRegion(canvas, rx0, ry0, rw, rh) {
     boxBlurPlane(regionBuf, lumaSize + chromaSize, cw, ch, FROSTED_CHROMA_BLUR_RADIUS);
   }
 
-  return {buf: regionBuf, lumaSize, chromaSize, cw};
+  blurredRegionScratch.lumaSize = lumaSize;
+  blurredRegionScratch.chromaSize = chromaSize;
+  blurredRegionScratch.cw = cw;
+  return blurredRegionScratch;
 }
 
 /**
@@ -280,8 +299,12 @@ function computeSmoothCapsuleCov(px, py, geom) {
   const {hx, hy, innerHalfW, innerHalfH, rSafe} = geom;
   const qxCenter = Math.abs(px + HALF_PIXEL - hx) - innerHalfW;
   const qyCenter = Math.abs(py + HALF_PIXEL - hy) - innerHalfH;
+  const qxCenterPos = Math.max(qxCenter, 0);
+  const qyCenterPos = Math.max(qyCenter, 0);
   const sdfCenter =
-    Math.hypot(Math.max(qxCenter, 0), Math.max(qyCenter, 0)) + Math.min(Math.max(qxCenter, qyCenter), 0) - rSafe;
+    Math.sqrt(qxCenterPos * qxCenterPos + qyCenterPos * qyCenterPos) +
+    Math.min(Math.max(qxCenter, qyCenter), 0) -
+    rSafe;
 
   const fastMargin = CRYSTAL_AA_RADIUS + HALF_PIXEL;
   if (sdfCenter <= -fastMargin) {
@@ -297,55 +320,25 @@ function computeSmoothCapsuleCov(px, py, geom) {
     const yf = py + (sy + HALF_PIXEL) * invGrid;
     const qy = Math.abs(yf - hy) - innerHalfH;
     const qyPos = Math.max(qy, 0);
+    const qyPosSq = qyPos * qyPos;
     for (let sx = 0; sx < CRYSTAL_SSAA_GRID; sx++) {
       const xf = px + (sx + HALF_PIXEL) * invGrid;
       const qx = Math.abs(xf - hx) - innerHalfW;
       const qxPos = Math.max(qx, 0);
-      const d = Math.hypot(qxPos, qyPos) + Math.min(Math.max(qx, qy), 0) - rSafe;
+      const d = Math.sqrt(qxPos * qxPos + qyPosSq) + Math.min(Math.max(qx, qy), 0) - rSafe;
       sum += smoothstep(CRYSTAL_AA_RADIUS, -CRYSTAL_AA_RADIUS, d);
     }
   }
   return sum / CRYSTAL_SSAA_SAMPLES;
 }
 
-/**
- * Normalizes optional crystal surface style overrides to concrete numeric thresholds.
- *
- * @param {{
- *   radius?: number,
- *   blurBackdrop?: boolean,
- *   jewelRgb?: readonly number[]|null,
- *   jewelAlpha?: number,
- *   whiteFrostAlpha?: number
- * }} opts - Raw options.
- * @param {number} defaultRadius - Default pill radius (hy).
- * @returns {{
- *   radius: number,
- *   blurBackdrop: boolean,
- *   jewelRgb: readonly number[]|null,
- *   jewelAlpha: number,
- *   frostAlpha: number
- * }}
- */
-function resolveCrystalStyle(opts, defaultRadius) {
-  return {
-    radius: opts.radius === undefined ? defaultRadius : opts.radius,
-    blurBackdrop: opts.blurBackdrop !== false,
-    jewelRgb: opts.jewelRgb || null,
-    jewelAlpha: opts.jewelAlpha || 0,
-    frostAlpha: opts.whiteFrostAlpha === undefined ? CRYSTAL_FROST_ALPHA : opts.whiteFrostAlpha,
-  };
-}
-
 const OBSIDIAN_YUV = rgbToYuvFloat(SMOKED_OBSIDIAN_R, SMOKED_OBSIDIAN_G, SMOKED_OBSIDIAN_B);
 const WHITE_YUV = rgbToYuvFloat(MAX_CHANNEL_BYTE, MAX_CHANNEL_BYTE, MAX_CHANNEL_BYTE);
-
+const DEFAULT_CRYSTAL_OPTS = Object.freeze({});
+const crystalGeomScratch = {hx: 0, hy: 0, innerHalfW: 0, innerHalfH: 0, rSafe: 0};
+const crystalJewelYuvScratch = new Float64Array(YUV_FLOAT_CHANNELS);
 /**
- * Evaluates the composite YUV target color at one pixel (gx, gy) for single-pass crystal compositing.
- *
- * @param {number} gx - Frame X coordinate.
- * @param {number} gy - Frame Y coordinate.
- * @param {{
+ * @type {{
  *   canvas: Uint8Array,
  *   boxX: number,
  *   boxY: number,
@@ -357,13 +350,41 @@ const WHITE_YUV = rgbToYuvFloat(MAX_CHANNEL_BYTE, MAX_CHANNEL_BYTE, MAX_CHANNEL_
  *   blurred: { buf: Uint8Array, lumaSize: number, chromaSize: number, cw: number }|null,
  *   geom: { hx: number, hy: number, innerHalfW: number, innerHalfH: number, rSafe: number },
  *   hasJewel: boolean,
- *   jewelYuv: readonly [number, number, number],
+ *   jewelYuv: ArrayLike<number>,
  *   jewelAlpha: number,
  *   frostAlpha: number
- * }} ctx - Crystal context.
- * @returns {{ y: number, u: number, v: number }}
+ * }}
  */
-function evalCrystalPixelTarget(gx, gy, ctx) {
+const crystalCtxScratch = {
+  canvas: bgCanvasScratch,
+  boxX: 0,
+  boxY: 0,
+  boxH: 0,
+  rx0: 0,
+  ry0: 0,
+  rw: 0,
+  rh: 0,
+  blurred: null,
+  geom: crystalGeomScratch,
+  hasJewel: false,
+  jewelYuv: OBSIDIAN_YUV,
+  jewelAlpha: 0,
+  frostAlpha: CRYSTAL_FROST_ALPHA,
+};
+const crystalP00 = new Float64Array(YUV_FLOAT_CHANNELS);
+const crystalP10 = new Float64Array(YUV_FLOAT_CHANNELS);
+const crystalP01 = new Float64Array(YUV_FLOAT_CHANNELS);
+const crystalP11 = new Float64Array(YUV_FLOAT_CHANNELS);
+
+/**
+ * Evaluates the composite YUV target color at one pixel (gx, gy) into `out` using `crystalCtxScratch`.
+ *
+ * @param {number} gx - Frame X coordinate.
+ * @param {number} gy - Frame Y coordinate.
+ * @param {Float64Array} out - Pre-allocated 3-element YUV scratch pixel slot.
+ */
+function evalCrystalPixelTarget(gx, gy, out) {
+  const ctx = crystalCtxScratch;
   const {canvas} = ctx;
   const halfW = W >> 1;
   const uOff = W * H;
@@ -376,11 +397,17 @@ function evalCrystalPixelTarget(gx, gy, ctx) {
   const px = gx - ctx.boxX;
   const py = gy - ctx.boxY;
   if (px < 0 || px >= ctx.geom.hx * 2 || py < 0 || py >= ctx.boxH) {
-    return {y: bgY, u: bgU, v: bgV};
+    out[0] = bgY;
+    out[1] = bgU;
+    out[2] = bgV;
+    return;
   }
   const cov = computeSmoothCapsuleCov(px, py, ctx.geom);
   if (cov <= 0) {
-    return {y: bgY, u: bgU, v: bgV};
+    out[0] = bgY;
+    out[1] = bgU;
+    out[2] = bgV;
+    return;
   }
 
   let intY = bgY;
@@ -415,11 +442,73 @@ function evalCrystalPixelTarget(gx, gy, ctx) {
     intV = intV * (1 - fAlpha) + NEUTRAL_CHROMA * fAlpha;
   }
 
-  return {
-    y: bgY * (1 - cov) + intY * cov,
-    u: bgU * (1 - cov) + intU * cov,
-    v: bgV * (1 - cov) + intV * cov,
-  };
+  out[0] = bgY * (1 - cov) + intY * cov;
+  out[1] = bgU * (1 - cov) + intU * cov;
+  out[2] = bgV * (1 - cov) + intV * cov;
+}
+
+/**
+ * Populates module-level `crystalCtxScratch` and `crystalGeomScratch` in place for one crystal surface draw.
+ *
+ * @param {Uint8Array} canvas - Target YUV420p frame buffer.
+ * @param {{ boxX: number, boxY: number, boxW: number, boxH: number }} bounds - Card bounds.
+ * @param {{
+ *   radius?: number,
+ *   blurBackdrop?: boolean,
+ *   jewelRgb?: readonly number[]|null,
+ *   jewelAlpha?: number,
+ *   whiteFrostAlpha?: number
+ * }} opts - Surface options.
+ */
+function populateCrystalContext(canvas, bounds, opts) {
+  const {boxX, boxY, boxW, boxH} = bounds;
+  const hx = boxW / 2;
+  const hy = boxH / 2;
+  const radius = opts.radius === undefined ? hy : opts.radius;
+  const blurBackdrop = opts.blurBackdrop !== false;
+  const jewelRgb = opts.jewelRgb || null;
+  const jewelAlpha = opts.jewelAlpha || 0;
+  const frostAlpha = opts.whiteFrostAlpha === undefined ? CRYSTAL_FROST_ALPHA : opts.whiteFrostAlpha;
+
+  const pad = ROUNDED_BOX_BLUR_PAD_PX;
+  const rx0 = Math.max(0, (boxX - pad) & ~1);
+  const ry0 = Math.max(0, (boxY - pad) & ~1);
+  const rx1 = Math.min(W, (boxX + boxW + pad + 1) & ~1);
+  const ry1 = Math.min(H, (boxY + boxH + pad + 1) & ~1);
+  const rw = rx1 - rx0;
+  const rh = ry1 - ry0;
+  const blurred = blurBackdrop ? extractBlurredRegion(canvas, rx0, ry0, rw, rh) : null;
+
+  const rSafe = Math.max(1, Math.min(radius, hx, hy) - CRYSTAL_TANGENT_INSET);
+  crystalGeomScratch.hx = hx;
+  crystalGeomScratch.hy = hy;
+  crystalGeomScratch.innerHalfW = Math.max(0, hx - CRYSTAL_TANGENT_INSET - rSafe);
+  crystalGeomScratch.innerHalfH = Math.max(0, hy - CRYSTAL_TANGENT_INSET - rSafe);
+  crystalGeomScratch.rSafe = rSafe;
+
+  const hasJewel = Boolean(jewelRgb && jewelAlpha > 0);
+  if (hasJewel && jewelRgb) {
+    const r = jewelRgb[0];
+    const g = jewelRgb[1];
+    const b = jewelRgb[2];
+    crystalJewelYuvScratch[0] = LUMA_COEFF_R * r + LUMA_COEFF_G * g + LUMA_COEFF_B * b + LUMA_OFFSET;
+    crystalJewelYuvScratch[1] = CHROMA_U_R * r + CHROMA_U_G * g + CHROMA_U_B * b + CHROMA_OFFSET;
+    crystalJewelYuvScratch[2] = CHROMA_V_R * r + CHROMA_V_G * g + CHROMA_V_B * b + CHROMA_OFFSET;
+  }
+
+  crystalCtxScratch.canvas = canvas;
+  crystalCtxScratch.boxX = boxX;
+  crystalCtxScratch.boxY = boxY;
+  crystalCtxScratch.boxH = boxH;
+  crystalCtxScratch.rx0 = rx0;
+  crystalCtxScratch.ry0 = ry0;
+  crystalCtxScratch.rw = rw;
+  crystalCtxScratch.rh = rh;
+  crystalCtxScratch.blurred = blurred;
+  crystalCtxScratch.hasJewel = hasJewel;
+  crystalCtxScratch.jewelYuv = hasJewel && jewelRgb ? crystalJewelYuvScratch : OBSIDIAN_YUV;
+  crystalCtxScratch.jewelAlpha = jewelAlpha;
+  crystalCtxScratch.frostAlpha = frostAlpha;
 }
 
 /**
@@ -438,50 +527,11 @@ function evalCrystalPixelTarget(gx, gy, ctx) {
  *   jewelRgb?: readonly number[]|null,
  *   jewelAlpha?: number,
  *   whiteFrostAlpha?: number
- * }} [opts={}] - Surface options.
+ * }} [opts=DEFAULT_CRYSTAL_OPTS] - Surface options.
  */
-function drawCrystalSurface(canvas, bounds, opts = {}) {
+function drawCrystalSurface(canvas, bounds, opts = DEFAULT_CRYSTAL_OPTS) {
+  populateCrystalContext(canvas, bounds, opts);
   const {boxX, boxY, boxW, boxH} = bounds;
-  const hx = boxW / 2;
-  const hy = boxH / 2;
-  const style = resolveCrystalStyle(opts, hy);
-  const pad = ROUNDED_BOX_BLUR_PAD_PX;
-  const rx0 = Math.max(0, (boxX - pad) & ~1);
-  const ry0 = Math.max(0, (boxY - pad) & ~1);
-  const rx1 = Math.min(W, (boxX + boxW + pad + 1) & ~1);
-  const ry1 = Math.min(H, (boxY + boxH + pad + 1) & ~1);
-  const rw = rx1 - rx0;
-  const rh = ry1 - ry0;
-  const blurred = style.blurBackdrop ? extractBlurredRegion(canvas, rx0, ry0, rw, rh) : null;
-
-  const rSafe = Math.max(1, Math.min(style.radius, hx, hy) - CRYSTAL_TANGENT_INSET);
-  const geom = {
-    hx,
-    hy,
-    innerHalfW: Math.max(0, hx - CRYSTAL_TANGENT_INSET - rSafe),
-    innerHalfH: Math.max(0, hy - CRYSTAL_TANGENT_INSET - rSafe),
-    rSafe,
-  };
-  const hasJewel = Boolean(style.jewelRgb && style.jewelAlpha > 0);
-  const jewelYuv =
-    hasJewel && style.jewelRgb ? rgbToYuvFloat(style.jewelRgb[0], style.jewelRgb[1], style.jewelRgb[2]) : OBSIDIAN_YUV;
-  const ctx = {
-    canvas,
-    boxX,
-    boxY,
-    boxH,
-    rx0,
-    ry0,
-    rw,
-    rh,
-    blurred,
-    geom,
-    hasJewel,
-    jewelYuv,
-    jewelAlpha: style.jewelAlpha,
-    frostAlpha: style.frostAlpha,
-  };
-
   const xStart = Math.max(0, boxX & ~1);
   const yStart = Math.max(0, boxY & ~1);
   const xEnd = Math.min(W, (boxX + boxW + 1) & ~1);
@@ -492,19 +542,21 @@ function drawCrystalSurface(canvas, bounds, opts = {}) {
 
   for (let gy = yStart; gy < yEnd; gy += 2) {
     for (let gx = xStart; gx < xEnd; gx += 2) {
-      const p00 = evalCrystalPixelTarget(gx, gy, ctx);
-      const p10 = evalCrystalPixelTarget(gx + 1, gy, ctx);
-      const p01 = evalCrystalPixelTarget(gx, gy + 1, ctx);
-      const p11 = evalCrystalPixelTarget(gx + 1, gy + 1, ctx);
+      evalCrystalPixelTarget(gx, gy, crystalP00);
+      evalCrystalPixelTarget(gx + 1, gy, crystalP10);
+      evalCrystalPixelTarget(gx, gy + 1, crystalP01);
+      evalCrystalPixelTarget(gx + 1, gy + 1, crystalP11);
 
-      canvas[gy * W + gx] = (p00.y + HALF_PIXEL) | 0;
-      canvas[gy * W + gx + 1] = (p10.y + HALF_PIXEL) | 0;
-      canvas[(gy + 1) * W + gx] = (p01.y + HALF_PIXEL) | 0;
-      canvas[(gy + 1) * W + gx + 1] = (p11.y + HALF_PIXEL) | 0;
+      canvas[gy * W + gx] = (crystalP00[0] + HALF_PIXEL) | 0;
+      canvas[gy * W + gx + 1] = (crystalP10[0] + HALF_PIXEL) | 0;
+      canvas[(gy + 1) * W + gx] = (crystalP01[0] + HALF_PIXEL) | 0;
+      canvas[(gy + 1) * W + gx + 1] = (crystalP11[0] + HALF_PIXEL) | 0;
 
       const cIdx = (gy >> 1) * halfW + (gx >> 1);
-      canvas[uOff + cIdx] = ((p00.u + p10.u + p01.u + p11.u) * CHROMA_QUAD_AVG + HALF_PIXEL) | 0;
-      canvas[vOff + cIdx] = ((p00.v + p10.v + p01.v + p11.v) * CHROMA_QUAD_AVG + HALF_PIXEL) | 0;
+      canvas[uOff + cIdx] =
+        ((crystalP00[1] + crystalP10[1] + crystalP01[1] + crystalP11[1]) * CHROMA_QUAD_AVG + HALF_PIXEL) | 0;
+      canvas[vOff + cIdx] =
+        ((crystalP00[2] + crystalP10[2] + crystalP01[2] + crystalP11[2]) * CHROMA_QUAD_AVG + HALF_PIXEL) | 0;
     }
   }
 }
@@ -537,6 +589,8 @@ function drawHudSurface(canvas, bounds, blurBackdrop = true) {
 
   for (let py = 0; py < boxH; py++) {
     const qy = Math.abs(py + HALF_PIXEL - hy) - innerHalfH;
+    const qyPos = Math.max(qy, 0);
+    const qyPosSq = qyPos * qyPos;
     for (let px = 0; px < boxW; px++) {
       const gx = boxX + px;
       const gy = boxY + py;
@@ -544,7 +598,8 @@ function drawHudSurface(canvas, bounds, blurBackdrop = true) {
         continue;
       }
       const qx = Math.abs(px + HALF_PIXEL - hx) - innerHalfW;
-      const sdf = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - rSafe;
+      const qxPos = Math.max(qx, 0);
+      const sdf = Math.sqrt(qxPos * qxPos + qyPosSq) + Math.min(Math.max(qx, qy), 0) - rSafe;
       const cov = Math.min(1, Math.max(0, HALF_PIXEL - sdf));
       if (cov <= 0) {
         continue;
@@ -631,12 +686,11 @@ function prepareBackgroundCanvas(cardCfg, bgFrame) {
 
   if (hasBackground) {
     bgFrame.copy(baseCanvas);
-  } else {
-    baseCanvas.fill(NEUTRAL_CHROMA, W * H);
-    baseCanvas.fill(cardCfg.sleepScreen === SLEEP_SCREENS.BLACK ? BLACK_BG_LUMA : SLATE_BG_LUMA, 0, W * H);
+    return BG_CANVAS_SNAPSHOT;
   }
-
-  return {baseCanvas, hasBackground};
+  baseCanvas.fill(NEUTRAL_CHROMA, W * H);
+  baseCanvas.fill(cardCfg.sleepScreen === SLEEP_SCREENS.BLACK ? BLACK_BG_LUMA : SLATE_BG_LUMA, 0, W * H);
+  return BG_CANVAS_SOLID;
 }
 
 /**
@@ -695,15 +749,44 @@ const MONO_FONT_5X9 = Object.freeze({
 });
 
 /**
+ * Builds a 128-entry ASCII lookup table mapping uppercase and lowercase codes to 5x9 glyphs.
+ *
+ * @returns {ReadonlyArray<ReadonlyArray<number>|null>}
+ */
+function buildMonoGlyphByCode() {
+  /** @type {Array<ReadonlyArray<number>|null>} */
+  const table = new Array(ASCII_TABLE_LEN).fill(null);
+  for (const [ch, rows] of Object.entries(MONO_FONT_5X9)) {
+    const upperCode = ch.charCodeAt(0);
+    if (upperCode < ASCII_TABLE_LEN) {
+      table[upperCode] = rows;
+    }
+    const lowerCode = ch.toLowerCase().charCodeAt(0);
+    if (lowerCode < ASCII_TABLE_LEN) {
+      table[lowerCode] = rows;
+    }
+  }
+  return Object.freeze(table);
+}
+
+const MONO_GLYPH_BY_CODE = buildMonoGlyphByCode();
+const HUD_PLAIN_STYLE = Object.freeze({rgb: HUD_VAL_RGB, haloAlpha: HUD_PLAIN_HALO_ALPHA});
+const HUD_PIPE_STYLE = Object.freeze({rgb: HUD_PIPE_RGB, haloAlpha: HUD_PIPE_HALO_ALPHA});
+const HUD_KEY_STYLE = Object.freeze({rgb: HUD_KEY_RGB, haloAlpha: HUD_KEY_HALO_ALPHA});
+const HUD_VAL_STYLE = Object.freeze({rgb: HUD_VAL_RGB, haloAlpha: HUD_VAL_HALO_ALPHA});
+/** @type {{ x: number, y: number, glyph: ReadonlyArray<number>|null }} */
+const monoGlyphScratch = {x: 0, y: 0, glyph: null};
+
+/**
  * Draws a single 5x9 monospace glyph with a 5-sample dark luma halo so H.264 4:2:0 subsampling
  * never washes out 1px strokes over bright live video.
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
- * @param {{ x: number, y: number, ch: string }} cell - Character position and character.
+ * @param {{ x: number, y: number, glyph: ReadonlyArray<number>|null }} cell - Character position and resolved glyph.
  * @param {{ rgb: readonly number[], haloAlpha: number }} style - Foreground RGB and halo alpha.
  */
 function drawHaloMonoChar(canvas, cell, style) {
-  const glyph = MONO_FONT_5X9[cell.ch] || MONO_FONT_5X9[cell.ch.toUpperCase()];
+  const {glyph} = cell;
   if (!glyph || cell.x + MONO_GLYPH_W >= W) {
     return;
   }
@@ -725,7 +808,10 @@ function drawHaloMonoChar(canvas, cell, style) {
       }
     }
   }
-  const [r, g, b] = style.rgb;
+  const {rgb} = style;
+  const r = rgb[0];
+  const g = rgb[1];
+  const b = rgb[2];
   for (let row = 0; row < MONO_GLYPH_H; row++) {
     const bits = glyph[row];
     if (!bits) {
@@ -741,24 +827,41 @@ function drawHaloMonoChar(canvas, cell, style) {
 }
 
 /**
+ * Resolves the 5x9 bitmap glyph for character `i` of `text`.
+ *
+ * @param {string} text - Source string.
+ * @param {number} index - Character index.
+ * @param {number} code - UTF-16 code unit at `index`.
+ * @returns {ReadonlyArray<number>|null}
+ */
+function resolveMonoGlyph(text, index, code) {
+  if (code < ASCII_TABLE_LEN) {
+    return MONO_GLYPH_BY_CODE[code];
+  }
+  return MONO_FONT_5X9[text[index].toUpperCase()] || null;
+}
+
+/**
  * Renders fixed-width 5x9 monospace text onto a YUV420p canvas using neutral-luma
  * hierarchy (muted '|' pipes, silver 'KEY:' labels, crisp white values) or uniform white.
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
- * @param {{ x: number, y: number }} pos - Top-left cell coordinates.
- * @param {{ text: string, syntaxHighlight?: boolean }} opts - Text string and optional KEY:VALUE hierarchy flag.
+ * @param {{ x: number, y: number, syntaxHighlight?: boolean }} pos - Top-left cell coordinates.
+ * @param {string|{ text: string, syntaxHighlight?: boolean }} textOrOpts - Text string or options bag.
  */
-function drawMonospaceText(canvas, pos, opts) {
-  const {text} = opts;
+function drawMonospaceText(canvas, pos, textOrOpts) {
+  const isStr = typeof textOrOpts === 'string';
+  const text = isStr ? textOrOpts : textOrOpts.text;
+  const syntaxHighlight = isStr ? Boolean(pos.syntaxHighlight) : Boolean(textOrOpts.syntaxHighlight);
   const len = text.length;
-  if (!opts.syntaxHighlight) {
+  monoGlyphScratch.y = pos.y;
+  if (!syntaxHighlight) {
     for (let i = 0; i < len; i++) {
-      if (text[i] !== ' ') {
-        drawHaloMonoChar(
-          canvas,
-          {x: pos.x + i * MONO_CHAR_ADVANCE_PX, y: pos.y, ch: text[i]},
-          {rgb: HUD_VAL_RGB, haloAlpha: HUD_PLAIN_HALO_ALPHA}
-        );
+      const code = text.charCodeAt(i);
+      if (code !== SPACE_CHAR_CODE) {
+        monoGlyphScratch.x = pos.x + i * MONO_CHAR_ADVANCE_PX;
+        monoGlyphScratch.glyph = resolveMonoGlyph(text, i, code);
+        drawHaloMonoChar(canvas, monoGlyphScratch, HUD_PLAIN_STYLE);
       }
     }
     return;
@@ -766,38 +869,27 @@ function drawMonospaceText(canvas, pos, opts) {
 
   let inKey = true;
   for (let i = 0; i < len; i++) {
-    const ch = text[i];
-    if (ch === ' ') {
-      const rest = text.slice(i + 1);
-      const nextSpace = rest.indexOf(' ');
-      const nextColon = rest.indexOf(':');
+    const code = text.charCodeAt(i);
+    if (code === SPACE_CHAR_CODE) {
+      const nextSpace = text.indexOf(' ', i + 1);
+      const nextColon = text.indexOf(':', i + 1);
       inKey = nextColon !== -1 && (nextSpace === -1 || nextColon < nextSpace);
       continue;
     }
-    if (ch === '|') {
-      drawHaloMonoChar(
-        canvas,
-        {x: pos.x + i * MONO_CHAR_ADVANCE_PX, y: pos.y, ch},
-        {rgb: HUD_PIPE_RGB, haloAlpha: HUD_PIPE_HALO_ALPHA}
-      );
+    monoGlyphScratch.x = pos.x + i * MONO_CHAR_ADVANCE_PX;
+    monoGlyphScratch.glyph = resolveMonoGlyph(text, i, code);
+    if (code === PIPE_CHAR_CODE) {
+      drawHaloMonoChar(canvas, monoGlyphScratch, HUD_PIPE_STYLE);
       inKey = true;
       continue;
     }
     if (inKey) {
-      drawHaloMonoChar(
-        canvas,
-        {x: pos.x + i * MONO_CHAR_ADVANCE_PX, y: pos.y, ch},
-        {rgb: HUD_KEY_RGB, haloAlpha: HUD_KEY_HALO_ALPHA}
-      );
-      if (ch === ':') {
+      drawHaloMonoChar(canvas, monoGlyphScratch, HUD_KEY_STYLE);
+      if (code === COLON_CHAR_CODE) {
         inKey = false;
       }
     } else {
-      drawHaloMonoChar(
-        canvas,
-        {x: pos.x + i * MONO_CHAR_ADVANCE_PX, y: pos.y, ch},
-        {rgb: HUD_VAL_RGB, haloAlpha: HUD_VAL_HALO_ALPHA}
-      );
+      drawHaloMonoChar(canvas, monoGlyphScratch, HUD_VAL_STYLE);
     }
   }
 }

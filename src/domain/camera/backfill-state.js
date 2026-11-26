@@ -17,6 +17,7 @@ const {
   BACKFILL_MAX_QUERY_ATTEMPTS,
   BackfillJob,
 } = require('../backfill-job');
+const {SESSION_STATES} = require('./states');
 
 const MS_PER_SECOND = 1000;
 const ISO_TIME_START_INDEX = 11;
@@ -33,6 +34,17 @@ const DEFAULT_DOWNLOAD_MIN_PLAYBACK_MS = 4500;
 const DEFAULT_MOTION_LABEL = 'motion';
 const DEFAULT_MOTION_EVENT = 'motion detected';
 const DOWNLOAD_COMPLETED_INITIATOR = 'eufy/download-finished';
+
+const IDLE_BACKFILL_STATUS_SUMMARY = Object.freeze({
+  state: SESSION_STATES.IDLE,
+  pending: false,
+  playing: false,
+  label: null,
+  query_attempts: 0,
+  queued_clips: 0,
+  played_frames: 0,
+  decoded_frames: 0,
+});
 
 /**
  * Formats an epoch millisecond timestamp as local 'HH:MM:SS' (or 'n/a' when <= 0).
@@ -337,9 +349,13 @@ class BackfillState {
    */
   toStatusSummary(playing, idleState) {
     const bfJob = this.pending || this.active;
+    const hasPending = this.hasPending();
+    if (!playing && !bfJob && !hasPending && idleState === SESSION_STATES.IDLE) {
+      return IDLE_BACKFILL_STATUS_SUMMARY;
+    }
     return Object.freeze({
       state: bfJob && bfJob.getState() ? bfJob.getState() : idleState,
-      pending: this.hasPending(),
+      pending: hasPending,
       playing,
       label: bfJob && bfJob.getEvent() ? bfJob.getEvent() : null,
       query_attempts: bfJob ? bfJob.getQueryAttempts() || 0 : 0,
@@ -1371,17 +1387,14 @@ class BackfillState {
    */
   applyHud(hud) {
     const bfJob = this.pending || this.active;
-    hud.withBackfill({
-      state: bfJob && bfJob.getState() ? bfJob.getState() : '',
-      attempts: bfJob ? bfJob.getQueryAttempts() || 0 : 0,
-      waitSince: this.pending && !this.clip ? this.pending.getTriggerAt() || 0 : null,
-      clipQueueLength: this.clipQueue.length,
-      downloadQueueLength: this.frames.length,
-      playedFrames: this.playedFrames || 0,
-      decodedFrames: this.decodedFrames || 0,
-      continuation: Boolean(this.continuation),
-      hasPending: this.hasPending(),
-    });
+    hud
+      .setBackfillJob(
+        bfJob && bfJob.getState() ? bfJob.getState() : '',
+        bfJob ? bfJob.getQueryAttempts() || 0 : 0,
+        this.pending && !this.clip ? this.pending.getTriggerAt() || 0 : null
+      )
+      .setBackfillQueues(this.clipQueue.length, this.frames.length, Boolean(this.continuation))
+      .setBackfillFrames(this.playedFrames || 0, this.decodedFrames || 0, this.hasPending());
   }
 }
 

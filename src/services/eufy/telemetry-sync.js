@@ -11,11 +11,11 @@
 
 const {FORWARD_FACE_NAMES, TELEMETRY_POLL_MS, sleep} = require('../../config');
 const {log, formatErrorMessage} = require('../../logger');
-const {unwrapProperty} = require('../../domain/telemetry');
+const {unwrapProperty, hasMotionDetectionProperty} = require('../../domain/telemetry');
 const {stations} = require('../../domain/station');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder, stopEncoder, seedOfflineCameraSnapshot} = require('../../media/encoder');
-const {startRtspDecoder} = require('../../media/decoder');
+const {startRtspDecoder, stopDecoder} = require('../../media/decoder');
 const {
   PROPERTY_SYNC_KINDS,
   eufySession,
@@ -152,6 +152,25 @@ function isPlainPropBag(value) {
 }
 
 /**
+ * Queries `device.get_properties` for `cam` and synchronizes only its discovered station serial,
+ * `rtspStreamUrl`, and `rtspStream` flag without feeding cached battery/state fields into
+ * `applyTelemetryProperties` (preserving `wakeTimedOutOffline` on dead cameras).
+ *
+ * @param {Camera} cam - Camera domain instance.
+ */
+async function refreshCameraRtspProperties(cam) {
+  const propsRes = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
+  if (propsRes.success && propsRes.result && isPlainPropBag(propsRes.result.properties)) {
+    const p = propsRes.result.properties;
+    syncCameraRtspProperties(cam, {
+      stationSn: unwrapProperty(p.stationSerialNumber),
+      rtspUrlProp: unwrapProperty(p.rtspStreamUrl),
+      rtspStreamProp: unwrapProperty(p.rtspStream),
+    });
+  }
+}
+
+/**
  * Sends a serialized `device.set_property` RPC command for `cam`, distinguishing confirmed writes
  * (`ok: true`) from permanent device rejections (`permanentRejection: true`) vs transient RPC failures.
  *
@@ -184,15 +203,7 @@ function setCameraPropertyDetailed(cam, name, value) {
         return Object.freeze({ok: false, permanentRejection});
       }
       if (name === 'rtspStream' && value === true && !cam.getRtspUrl()) {
-        const propsRes = await call({command: 'device.get_properties', serialNumber: serial});
-        if (propsRes.success && propsRes.result && isPlainPropBag(propsRes.result.properties)) {
-          const p = propsRes.result.properties;
-          syncCameraRtspProperties(cam, {
-            stationSn: unwrapProperty(p.stationSerialNumber),
-            rtspUrlProp: unwrapProperty(p.rtspStreamUrl),
-            rtspStreamProp: unwrapProperty(p.rtspStream),
-          });
-        }
+        await refreshCameraRtspProperties(cam);
       }
       return Object.freeze({ok: true, permanentRejection: false});
     } catch (err) {
@@ -487,6 +498,9 @@ function syncCameraRtspProperties(cam, rtspProps) {
   stations.registerKnown(stationSn);
   if (cam.updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp)) {
     log.info(cam, 'discovered HomeBase RTSP URL (' + cam.getMaskedRtspUrl() + ')');
+    if (cam.isActiveRtspSession() && !cam.isEstablishedRtspStream() && cam.hasDecoderProcess()) {
+      stopDecoder(cam);
+    }
     if (cam.canSpawnRtspDecoder()) {
       startRtspDecoder(cam);
     }
@@ -501,16 +515,21 @@ function syncCameraRtspProperties(cam, rtspProps) {
   }
 }
 
+const PARTIAL_NO_REBUILD_OPTS = Object.freeze({allowCardRebuild: false, fullSync: false});
+const PARTIAL_REBUILD_OPTS = Object.freeze({allowCardRebuild: true, fullSync: false});
+const FULL_NO_REBUILD_OPTS = Object.freeze({allowCardRebuild: false, fullSync: true});
+const FULL_REBUILD_OPTS = Object.freeze({allowCardRebuild: true, fullSync: true});
+
 /**
  * Resolves card-rebuild and full-sync flags for applyDeviceProperties while preserving 2-arg and 3-arg callers.
  *
  * @param {Camera} cam - Camera domain instance.
  * @param {boolean|{allowCardRebuild?: boolean, fullSync?: boolean}} [options] - Card-rebuild flag or sync options.
- * @returns {{allowCardRebuild: boolean, fullSync: boolean}}
+ * @returns {Readonly<{allowCardRebuild: boolean, fullSync: boolean}>}
  */
 function resolveApplyDeviceOptions(cam, options) {
   if (typeof options === 'boolean') {
-    return {allowCardRebuild: options, fullSync: true};
+    return options ? FULL_REBUILD_OPTS : FULL_NO_REBUILD_OPTS;
   }
   const isObj = options !== null && typeof options === 'object';
   const fullSync = !isObj || options.fullSync !== false;
@@ -520,7 +539,32 @@ function resolveApplyDeviceOptions(cam, options) {
       : fullSync
         ? !cam.hasBatteryReading()
         : false;
-  return {allowCardRebuild, fullSync};
+  if (fullSync) {
+    return allowCardRebuild ? FULL_REBUILD_OPTS : FULL_NO_REBUILD_OPTS;
+  }
+  return allowCardRebuild ? PARTIAL_REBUILD_OPTS : PARTIAL_NO_REBUILD_OPTS;
+}
+
+/**
+ * Emits any info/warn/debug log message produced by `cam.applyTelemetryProperties()`.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {{ logLevel: string, logMsg: string }} outcome - Telemetry application outcome.
+ */
+function emitTelemetryOutcomeLog(cam, outcome) {
+  switch (outcome.logLevel) {
+    case 'warn':
+      log.warn(cam, outcome.logMsg);
+      break;
+    case 'info':
+      log.info(cam, outcome.logMsg);
+      break;
+    case 'debug':
+      log.debug(cam, outcome.logMsg);
+      break;
+    default:
+      break;
+  }
 }
 
 /**
@@ -550,20 +594,10 @@ function applyDeviceProperties(cam, props, options) {
     checkStreamingQuality(cam, props);
   }
   const outcome = cam.applyTelemetryProperties(props, allowCardRebuild);
-  logTriggerDetectionWarningIfNeeded(cam);
-  switch (outcome.logLevel) {
-    case 'warn':
-      log.warn(cam, outcome.logMsg);
-      break;
-    case 'info':
-      log.info(cam, outcome.logMsg);
-      break;
-    case 'debug':
-      log.debug(cam, outcome.logMsg);
-      break;
-    default:
-      break;
+  if (fullSync || hasMotionDetectionProperty(props)) {
+    logTriggerDetectionWarningIfNeeded(cam);
   }
+  emitTelemetryOutcomeLog(cam, outcome);
 
   const onOfflineStop = getOfflineStopCallback();
   const onOnlineResume = getOnlineResumeCallback();
@@ -738,6 +772,7 @@ module.exports = {
   isTrackedPropertyEvent,
   resolvePropertyTriggerEvent,
   runEpochGuardedSync,
+  refreshCameraRtspProperties,
   setCameraProperty,
   applyDeviceProperties,
   fetchAllCameraTelemetry,

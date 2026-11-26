@@ -35,6 +35,14 @@ const DEFAULT_LIVE_HEARTBEAT_WRITE_MS = 500;
 const ENCODER_AUDIO_PIPE_INDEX = 3;
 const SOFTWARE_VIDEO_CODEC = 'libx264';
 const HW_VIDEO_CODEC_PREFIX = 'h264_';
+/** @type {Readonly<Record<string, string>>} */
+const HW_VIDEO_CODECS = Object.freeze({
+  vaapi: 'h264_vaapi',
+  qsv: 'h264_qsv',
+  nvenc: 'h264_nvenc',
+  v4l2m2m: 'h264_v4l2m2m',
+});
+const DEFAULT_ENCODER_STATUS_OPTS = Object.freeze({pausedForOffline: false, sessionActive: false});
 const LIVE_FRAME_NOT_BUFFERED = Object.freeze({buffered: false, dropped: false});
 const LIVE_FRAME_BUFFERED = Object.freeze({buffered: true, dropped: false});
 const LIVE_FRAME_DROPPED = Object.freeze({buffered: true, dropped: true});
@@ -907,7 +915,7 @@ class FramePipeline {
    */
   resolveEncoderCodec(globalHwaccel = ACTIVE_HWACCEL) {
     const hwMode = this.resolveActiveHwaccel(globalHwaccel);
-    return hwMode ? HW_VIDEO_CODEC_PREFIX + hwMode : SOFTWARE_VIDEO_CODEC;
+    return hwMode ? HW_VIDEO_CODECS[hwMode] || HW_VIDEO_CODEC_PREFIX + hwMode : SOFTWARE_VIDEO_CODEC;
   }
 
   /**
@@ -934,7 +942,7 @@ class FramePipeline {
    *   pausedForOffline: boolean,
    *   sessionActive: boolean,
    *   globalHwaccel?: string,
-   * }} opts - Offline pause, active session, and global hwaccel state.
+   * }} [opts=DEFAULT_ENCODER_STATUS_OPTS] - Offline pause, active session, and global hwaccel state.
    * @returns {Readonly<{
    *   running: boolean,
    *   paused_for_offline: boolean,
@@ -948,7 +956,7 @@ class FramePipeline {
    *   has_cached_snapshot: boolean,
    * }>}
    */
-  toEncoderStatusSummary(now, opts) {
+  toEncoderStatusSummary(now, opts = DEFAULT_ENCODER_STATUS_OPTS) {
     const globalHwaccel = opts.globalHwaccel ?? ACTIVE_HWACCEL;
     return Object.freeze({
       running: this.hasEncoderProcess(),

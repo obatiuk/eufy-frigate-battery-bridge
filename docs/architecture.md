@@ -155,8 +155,9 @@ Every state change across all four state machines logs `[DEBUG] - [camera] [NEXT
 
 - **Camera Session FSM (`SESSION_STATES`, `ALLOWED_SESSION_TRANSITIONS`, `canTransitionSession`, `transitionTo`):**
   Governs `getSessionState()` across `IDLE | COOLDOWN -> WAKING_RTSP | WAKING_P2P -> STREAMING_LIVE (<-> WAKING_RTSP) ->
-COOLDOWN | IDLE` (plus `WAKING_* | COOLDOWN -> IDLE`) for live sessions and `IDLE | COOLDOWN -> HANDSHAKING_BACKFILL
--> PLAYING_BACKFILL (-> DRAINING_BACKFILL_TAIL) -> IDLE` for backfill downloads in `SessionLifecycle.transitionTo()`.
+COOLDOWN | IDLE` (plus `WAKING_* -> COOLDOWN | IDLE` and `COOLDOWN -> IDLE`) for live sessions and
+  `IDLE | COOLDOWN -> HANDSHAKING_BACKFILL -> PLAYING_BACKFILL (-> DRAINING_BACKFILL_TAIL) -> IDLE` for backfill
+  downloads in `SessionLifecycle.transitionTo()`.
 - **BackfillJob Lifecycle FSM (`BACKFILL_STATES`, `ALLOWED_BACKFILL_TRANSITIONS`, `canTransitionBackfill`):**
   Encapsulates `matchedClips` and validates `RECORDING -> SETTLING | READY_TO_QUERY -> MATCHED -> DOWNLOADING ->
 COMPLETED | EXPIRED` (plus `SETTLING -> RECORDING`, `DOWNLOADING -> MATCHED | READY_TO_QUERY`, and `* -> EXPIRED`).
@@ -181,9 +182,9 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
 - **Pure Wire-Boundary Narrowers & Strict Static Typing (`scripts/tsconfig.json`):** Untrusted `unknown` YAML, HTTP
   JSON, and WebSocket payloads narrow once at I/O boundaries via pure type guards and discriminated result parsers
   (`isConfigRootMapping`, `isCameraConfigEntry`, `parseTelemetryProperties`, `parseWakeParams`,
-  `parseInboundWsMessage`, `parseFrigateEventsResponse`, `parseFrigateCameraMasks`, `parseGo2rtcStreamTable`), enabling
-  `tsc` with `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`, `scripts/`, and unlocked
-  `test/**/*.js` (`test/acceptance/*.test.js` stays excluded as locked specification suites).
+  `decodeWsJsonObject` / `parseInboundWsMessage`, `parseFrigateEventsResponse`, `parseFrigateCameraMasks`,
+  `parseGo2rtcStreamTable`), enabling `tsc` with `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`,
+  `scripts/`, and unlocked `test/**/*.js` (`test/acceptance/*.test.js` stays excluded as locked specification suites).
 
 ### Tested Hardware Stack
 
@@ -192,5 +193,6 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
 - **Cameras:** Eufy Video Doorbell E340 Dual (`T8214`, fw `3.2.7.2`, hw `P2`) and two eufyCam S300 (eufyCam 3C)
   (`T8161`, fw `3.4.3.0`, hw `P1`)
 - **Runtime:** Multi-stage `node:22-alpine3.23` container under `Podman` Quadlet, using `Mesa 25.2+`
-  (`mesa-va-gallium`), `tini` as `PID 1`, non-root `node` user (`UID 1000`), `ffmpeg`, `go2rtc`, `Frigate 0.18`, and
-  `eufy-security-ws` (API schema `21`).
+  (`mesa-va-gallium`), `tini` as `PID 1`, non-root `node` user (`UID 1000`), default `128 MB` V8 `old_space` ceiling
+  (`NODE_OPTIONS="--max-old-space-size=128"`), `ffmpeg`, `go2rtc`, `Frigate 0.18`, and `eufy-security-ws` (API schema
+  `21`).

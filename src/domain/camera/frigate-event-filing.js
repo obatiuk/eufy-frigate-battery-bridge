@@ -16,6 +16,30 @@ const MOTION_LABEL = 'motion';
 const MOTION_EVENT = 'motion detected';
 const MS_PER_SECOND = 1000;
 
+const IDLE_EVENT_SUMMARY_MASK_NULL = Object.freeze({
+  state: FRIGATE_EVENT_STATES.IDLE,
+  label: null,
+  remaining_secs: null,
+  last_event_id: null,
+  mask_synced: null,
+});
+
+const IDLE_EVENT_SUMMARY_MASK_FALSE = Object.freeze({
+  state: FRIGATE_EVENT_STATES.IDLE,
+  label: null,
+  remaining_secs: null,
+  last_event_id: null,
+  mask_synced: false,
+});
+
+const IDLE_EVENT_SUMMARY_MASK_TRUE = Object.freeze({
+  state: FRIGATE_EVENT_STATES.IDLE,
+  label: null,
+  remaining_secs: null,
+  last_event_id: null,
+  mask_synced: true,
+});
+
 /**
  * @typedef {Readonly<{ status: 'upgraded'|'cooldown'|'queued', upgradedLabel: boolean, attachedPerson: boolean }>}
  *   FilingRequestResult
@@ -395,6 +419,7 @@ class FrigateEventFiling {
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {boolean|null} maskSynced - Synced Frigate mask status (or null when auto_frigate_mask is off).
+   * @param {string} [stateOverride] - Optional pre-evaluated effective event state.
    * @returns {Readonly<{
    *   state: string,
    *   label: string|null,
@@ -403,10 +428,15 @@ class FrigateEventFiling {
    *   mask_synced: boolean|null,
    * }>}
    */
-  toStatusSummary(now, maskSynced) {
+  toStatusSummary(now, maskSynced, stateOverride = undefined) {
+    const state = stateOverride !== undefined ? stateOverride : this.peekEffectiveState(now);
     const hasRemaining = this.until > now && Number.isFinite(this.until);
+    if (state === FRIGATE_EVENT_STATES.IDLE && !this.label && !hasRemaining && !this.lastCreatedId) {
+      if (maskSynced === null) return IDLE_EVENT_SUMMARY_MASK_NULL;
+      return maskSynced ? IDLE_EVENT_SUMMARY_MASK_TRUE : IDLE_EVENT_SUMMARY_MASK_FALSE;
+    }
     return Object.freeze({
-      state: this.peekEffectiveState(now),
+      state,
       label: this.label || null,
       remaining_secs: hasRemaining ? Math.max(0, Math.round((this.until - now) / MS_PER_SECOND)) : null,
       last_event_id: this.lastCreatedId || null,
@@ -442,11 +472,7 @@ class FrigateEventFiling {
    * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
    */
   applyHud(hud) {
-    hud.withFrigateEvent({
-      state: this.state,
-      until: this.until,
-      lastCreatedId: this.lastCreatedId,
-    });
+    hud.setFrigateEvent(this.state, this.until, this.lastCreatedId);
   }
 }
 

@@ -200,6 +200,93 @@ function isPlainWsObject(value) {
   return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
 }
 
+const EMPTY_WS_FRAME_ERROR = 'empty WebSocket frame';
+const NON_OBJECT_WS_FRAME_ERROR = 'expected JSON object frame';
+const EMPTY_WS_FRAME_RESULT = Object.freeze({
+  kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+  error: EMPTY_WS_FRAME_ERROR,
+  malformedJson: true,
+});
+const NON_OBJECT_WS_FRAME_RESULT = Object.freeze({
+  kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+  error: NON_OBJECT_WS_FRAME_ERROR,
+  malformedJson: true,
+});
+const MISSING_RPC_ID_WS_RESULT = Object.freeze({
+  kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+  error: 'missing result messageId',
+  malformedJson: false,
+});
+const UNSUPPORTED_TYPE_WS_RESULT = Object.freeze({
+  kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
+  error: 'unsupported message type',
+  malformedJson: false,
+});
+/** @type {EufyWsEventPayload} */
+const EMPTY_WS_EVENT_PAYLOAD = Object.freeze({});
+
+/**
+ * Decodes and validates a raw WebSocket frame as a plain JSON object, returning an error string when malformed.
+ *
+ * @param {unknown} rawFrame - Raw UTF-8 string or Buffer frame from `ws`.
+ * @returns {Record<string, unknown>|string}
+ */
+function decodeWsJsonObject(rawFrame) {
+  if (rawFrame === null || rawFrame === undefined) {
+    return EMPTY_WS_FRAME_ERROR;
+  }
+  /** @type {unknown} */
+  let parsed;
+  try {
+    const rawText =
+      typeof rawFrame === 'string'
+        ? rawFrame
+        : Buffer.isBuffer(rawFrame)
+          ? rawFrame.toString('utf8')
+          : String(rawFrame);
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    return formatErrorMessage(err);
+  }
+  return isPlainWsObject(parsed) ? parsed : NON_OBJECT_WS_FRAME_ERROR;
+}
+
+/**
+ * Narrows an already-decoded WebSocket JSON object into a frozen discriminated `InboundWsMessage`.
+ *
+ * @param {Record<string, unknown>} decoded - Plain JSON object decoded from an inbound WS frame.
+ * @returns {InboundWsMessage}
+ */
+function narrowDecodedWsMessage(decoded) {
+  switch (decoded.type) {
+    case INBOUND_WS_MESSAGE_KINDS.VERSION:
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.VERSION,
+        message: decoded,
+        serverVersion: typeof decoded.serverVersion === 'string' ? decoded.serverVersion : '',
+        maxSchemaVersion: decoded.maxSchemaVersion,
+      });
+    case INBOUND_WS_MESSAGE_KINDS.RESULT:
+      if (typeof decoded.messageId !== 'string' || !decoded.messageId) {
+        return MISSING_RPC_ID_WS_RESULT;
+      }
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.RESULT,
+        messageId: decoded.messageId,
+        response: /** @type {RpcResponse} */ (decoded),
+      });
+    case INBOUND_WS_MESSAGE_KINDS.EVENT:
+      return Object.freeze({
+        kind: INBOUND_WS_MESSAGE_KINDS.EVENT,
+        event: /** @type {EufyWsEventPayload} */ (
+          isPlainWsObject(decoded.event) ? decoded.event : EMPTY_WS_EVENT_PAYLOAD
+        ),
+      });
+    default:
+      return UNSUPPORTED_TYPE_WS_RESULT;
+  }
+}
+
 /**
  * Parses and narrows a raw inbound WebSocket frame from eufy-security-ws into a frozen
  * discriminated union (`version`, `result`, `event`, or `invalid`).
@@ -208,65 +295,21 @@ function isPlainWsObject(value) {
  * @returns {InboundWsMessage}
  */
 function parseInboundWsMessage(rawFrame) {
-  if (rawFrame === null || rawFrame === undefined) {
+  const decoded = decodeWsJsonObject(rawFrame);
+  if (typeof decoded === 'string') {
+    if (decoded === EMPTY_WS_FRAME_ERROR) {
+      return EMPTY_WS_FRAME_RESULT;
+    }
+    if (decoded === NON_OBJECT_WS_FRAME_ERROR) {
+      return NON_OBJECT_WS_FRAME_RESULT;
+    }
     return Object.freeze({
       kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
-      error: 'empty WebSocket frame',
+      error: decoded,
       malformedJson: true,
     });
   }
-  /** @type {unknown} */
-  let parsed;
-  try {
-    const rawText = Buffer.isBuffer(rawFrame) ? rawFrame.toString('utf8') : String(rawFrame);
-    parsed = JSON.parse(rawText);
-  } catch (err) {
-    return Object.freeze({
-      kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
-      error: formatErrorMessage(err),
-      malformedJson: true,
-    });
-  }
-  if (!isPlainWsObject(parsed)) {
-    return Object.freeze({
-      kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
-      error: 'expected JSON object frame',
-      malformedJson: true,
-    });
-  }
-  switch (parsed.type) {
-    case INBOUND_WS_MESSAGE_KINDS.VERSION:
-      return Object.freeze({
-        kind: INBOUND_WS_MESSAGE_KINDS.VERSION,
-        message: parsed,
-        serverVersion: typeof parsed.serverVersion === 'string' ? parsed.serverVersion : '',
-        maxSchemaVersion: parsed.maxSchemaVersion,
-      });
-    case INBOUND_WS_MESSAGE_KINDS.RESULT:
-      if (typeof parsed.messageId !== 'string' || !parsed.messageId) {
-        return Object.freeze({
-          kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
-          error: 'missing result messageId',
-          malformedJson: false,
-        });
-      }
-      return Object.freeze({
-        kind: INBOUND_WS_MESSAGE_KINDS.RESULT,
-        messageId: parsed.messageId,
-        response: /** @type {RpcResponse} */ (parsed),
-      });
-    case INBOUND_WS_MESSAGE_KINDS.EVENT:
-      return Object.freeze({
-        kind: INBOUND_WS_MESSAGE_KINDS.EVENT,
-        event: /** @type {EufyWsEventPayload} */ (isPlainWsObject(parsed.event) ? parsed.event : {}),
-      });
-    default:
-      return Object.freeze({
-        kind: INBOUND_WS_MESSAGE_KINDS.INVALID,
-        error: 'unsupported message type',
-        malformedJson: false,
-      });
-  }
+  return narrowDecodedWsMessage(decoded);
 }
 
 /**
@@ -949,6 +992,55 @@ class EufyWsSession {
   }
 
   /**
+   * Synchronously narrows and dispatches an inbound WebSocket frame, returning a Promise only for
+   * the initial 'version' handshake so high-rate event and result frames never allocate a Promise.
+   *
+   * @param {WsSocketLike} socket - Active socket instance.
+   * @param {unknown} rawFrame - Raw UTF-8 string or Buffer frame from `ws`.
+   * @returns {Promise<void>|undefined}
+   */
+  handleSocketMessage(socket, rawFrame) {
+    this.noteSocketInbound(socket);
+    const decoded = decodeWsJsonObject(rawFrame);
+    if (typeof decoded === 'string') {
+      log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + decoded + ')');
+      return undefined;
+    }
+    switch (decoded.type) {
+      case INBOUND_WS_MESSAGE_KINDS.EVENT:
+        if (this.onEventCallback) {
+          const eventPayload = /** @type {EufyWsEventPayload} */ (
+            isPlainWsObject(decoded.event) ? decoded.event : EMPTY_WS_EVENT_PAYLOAD
+          );
+          try {
+            this.onEventCallback(eventPayload);
+          } catch (err) {
+            log.error('bridge', 'unhandled error in onEvent: ' + formatErrorMessage(err, true));
+          }
+        }
+        return undefined;
+      case INBOUND_WS_MESSAGE_KINDS.RESULT:
+        if (typeof decoded.messageId === 'string' && decoded.messageId) {
+          const resolvePending = this.pendingRpcMap.get(decoded.messageId);
+          if (resolvePending) {
+            this.pendingRpcMap.delete(decoded.messageId);
+            resolvePending(/** @type {RpcResponse} */ (decoded));
+          }
+        }
+        return undefined;
+      case INBOUND_WS_MESSAGE_KINDS.VERSION: {
+        const narrowed = narrowDecodedWsMessage(decoded);
+        return narrowed.kind === INBOUND_WS_MESSAGE_KINDS.VERSION
+          ? this.handleVersionMessage(narrowed.message).catch((err) => {
+              log.error('bridge', 'unhandled error in version handshake: ' + formatErrorMessage(err, true));
+            })
+          : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+  /**
    * Rejects all in-flight RPC requests with ws_closed when the WebSocket disconnects or resets.
    */
   failPendingRpcRequests() {
@@ -1047,41 +1139,7 @@ class EufyWsSession {
       }
     });
 
-    socket.on('message', async (rawFrame) => {
-      this.noteSocketInbound(socket);
-      const inbound = parseInboundWsMessage(rawFrame);
-      switch (inbound.kind) {
-        case INBOUND_WS_MESSAGE_KINDS.VERSION:
-          try {
-            await this.handleVersionMessage(inbound.message);
-          } catch (err) {
-            log.error('bridge', 'unhandled error in version handshake: ' + formatErrorMessage(err, true));
-          }
-          break;
-        case INBOUND_WS_MESSAGE_KINDS.RESULT: {
-          const resolvePending = this.pendingRpcMap.get(inbound.messageId);
-          if (resolvePending) {
-            this.pendingRpcMap.delete(inbound.messageId);
-            resolvePending(inbound.response);
-          }
-          break;
-        }
-        case INBOUND_WS_MESSAGE_KINDS.EVENT:
-          if (this.onEventCallback) {
-            try {
-              this.onEventCallback(inbound.event);
-            } catch (err) {
-              log.error('bridge', 'unhandled error in onEvent: ' + formatErrorMessage(err, true));
-            }
-          }
-          break;
-        case INBOUND_WS_MESSAGE_KINDS.INVALID:
-          if (inbound.malformedJson) {
-            log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + inbound.error + ')');
-          }
-          break;
-      }
-    });
+    socket.on('message', (rawFrame) => this.handleSocketMessage(socket, rawFrame));
   }
 
   /**

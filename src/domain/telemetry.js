@@ -77,6 +77,7 @@ const PAREN_FALSE_PREFIX = ' (';
 const PAREN_FALSE_SUFFIX = '=false)';
 const QUOTE_CHAR = '"';
 const WARN_SIG_SEP = '|';
+const MAX_CACHED_VISUAL_TITLES = 16;
 
 const MOTION_DETECTION_PROPS = Object.freeze({
   ENABLED: 'motionDetection',
@@ -309,6 +310,9 @@ const DETECTION_CHANNEL_SPECS = Object.freeze([
     explicitOnly: false,
   }),
 ]);
+
+/** @type {ReadonlySet<string>} */
+const MOTION_DETECTION_PROP_SET = new Set(DETECTION_CHANNEL_SPECS.flatMap((spec) => spec.props));
 
 const DETECTION_SPEC_BY_ID = Object.freeze(Object.fromEntries(DETECTION_CHANNEL_SPECS.map((spec) => [spec.id, spec])));
 
@@ -567,6 +571,39 @@ function createMotionDetectionState() {
   return state;
 }
 
+/** @type {Readonly<Record<string, boolean|null>>} */
+const EMPTY_HW_DETECTION = Object.freeze(createMotionDetectionState());
+
+/**
+ * Returns true when `props` contains at least one Eufy Motion Detection property key.
+ *
+ * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
+ * @returns {boolean}
+ */
+function hasMotionDetectionProperty(props) {
+  for (const key in props) {
+    if (Object.hasOwn(props, key) && MOTION_DETECTION_PROP_SET.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when `triggers` contains at least one category controlled by master `motionDetection`.
+ *
+ * @param {ReadonlySet<string>} triggers - Active camera trigger names.
+ * @returns {boolean}
+ */
+function hasMotionDependentTrigger(triggers) {
+  for (const trigger of triggers) {
+    if (!NON_MOTION_ONLY_TRIGGERS.has(trigger)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Combines an incoming channel boolean into an existing status summary slot per `statusMode`.
  *
@@ -666,7 +703,7 @@ function parseTelemetryProperties(props = {}) {
     hwClipLength: parseValidNumber(unwrapProperty(props.recordingClipLength)),
     hwEndEarly: typeof hwEndEarly === 'boolean' ? hwEndEarly : null,
     hwQuality: parseValidNumber(hwQual),
-    hwDetection: parseMotionDetectionConfig(props),
+    hwDetection: hasMotionDetectionProperty(props) ? parseMotionDetectionConfig(props) : EMPTY_HW_DETECTION,
   });
 }
 
@@ -833,6 +870,24 @@ class Telemetry {
           : new Set();
     /** @type {Record<string, boolean|null>} */
     this.hwDetection = createMotionDetectionState();
+    /** @type {Readonly<{ isVisible: boolean, hasExtendedTelemetry: boolean }>|null} */
+    this.configSummaryLayout = null;
+    /** @type {Readonly<Record<string, boolean>>|null} */
+    this.configSummaryCache = null;
+    /**
+     * @type {Readonly<{
+     *   power_working_mode: number|null,
+     *   recording_clip_length: number|null,
+     *   recording_end_early: boolean|null,
+     *   streaming_quality: number|null,
+     * }>|null}
+     */
+    this.hardwareSettingsSummaryCache = null;
+    /** @type {Readonly<Record<string, boolean|null>>|null} */
+    this.motionDetectionSummaryCache = null;
+    this.motionDetectionSummaryValid = true;
+    /** @type {Map<string, import('./telemetry-visuals').EvaluatedTelemetryVisualState>} */
+    this.visualStateByTitle = new Map();
     this.lastDetectionWarnSignature = '';
   }
 
@@ -960,6 +1015,9 @@ class Telemetry {
     this.qualityChecked = false;
     this.qualityStatesLoaded = false;
     this.recordingModeChecked = false;
+    this.hardwareSettingsSummaryCache = null;
+    this.motionDetectionSummaryCache = null;
+    this.motionDetectionSummaryValid = false;
   }
 
   /**
@@ -990,7 +1048,11 @@ class Telemetry {
    * @param {number} quality - Confirmed numeric streaming quality code.
    */
   applyConfirmedStreamingQuality(quality) {
-    this.hwQuality = Number(quality);
+    const nextQuality = Number(quality);
+    if (this.hwQuality !== nextQuality) {
+      this.hwQuality = nextQuality;
+      this.hardwareSettingsSummaryCache = null;
+    }
   }
 
   /**
@@ -1002,10 +1064,13 @@ class Telemetry {
   applyConfirmedRecordingProperty(name, value) {
     if (name === POWER_WORKING_MODE_PROP) {
       this.hwPowerMode = Number(value);
+      this.hardwareSettingsSummaryCache = null;
     } else if (name === RECORDING_CLIP_LENGTH_PROP) {
       this.hwClipLength = Number(value);
+      this.hardwareSettingsSummaryCache = null;
     } else if (name === RECORDING_END_EARLY_PROP) {
       this.hwEndEarly = Boolean(value);
+      this.hardwareSettingsSummaryCache = null;
     }
   }
 
@@ -1030,11 +1095,14 @@ class Telemetry {
     if (!this.capabilities.supportsTelemetry || !cardLayout.isVisible) {
       return null;
     }
+    if (this.configSummaryLayout === cardLayout && this.configSummaryCache !== null) {
+      return this.configSummaryCache;
+    }
     const enabled = Boolean(this.config.enabled);
     const hasExtended = cardLayout.hasExtendedTelemetry;
     const battery = enabled && Boolean(this.config.battery);
     const wifi = enabled && Boolean(this.config.wifi);
-    return Object.freeze({
+    const summary = Object.freeze({
       enabled,
       battery,
       power_source: battery && Boolean(this.config.powerSource),
@@ -1043,6 +1111,9 @@ class Telemetry {
       temperature: enabled && hasExtended && Boolean(this.config.temperature),
       last_seen: enabled && hasExtended && Boolean(this.config.lastSeen),
     });
+    this.configSummaryLayout = cardLayout;
+    this.configSummaryCache = summary;
+    return summary;
   }
 
   /**
@@ -1141,6 +1212,30 @@ class Telemetry {
   }
 
   /**
+   * Builds and caches the frozen `hardware_settings` status sub-object until hardware readings change.
+   *
+   * @returns {Readonly<{
+   *   power_working_mode: number|null,
+   *   recording_clip_length: number|null,
+   *   recording_end_early: boolean|null,
+   *   streaming_quality: number|null,
+   * }>}
+   */
+  _buildHardwareSettingsStatusSummary() {
+    if (this.hardwareSettingsSummaryCache !== null) {
+      return this.hardwareSettingsSummaryCache;
+    }
+    const summary = Object.freeze({
+      power_working_mode: this.hwPowerMode,
+      recording_clip_length: this._resolveEffectiveStatusClipLength(),
+      recording_end_early: this._resolveEffectiveStatusEndEarly(),
+      streaming_quality: this.hwQuality,
+    });
+    this.hardwareSettingsSummaryCache = summary;
+    return summary;
+  }
+
+  /**
    * Returns an immutable live sensor and hardware-settings summary for GET /api/status,
    * or null on direct rtsp_url cameras where Eufy hardware telemetry does not apply.
    *
@@ -1185,12 +1280,7 @@ class Telemetry {
       temperature_c: this.temp,
       light_on: Boolean(this.lightOn),
       last_seen: this.lastSeen || null,
-      hardware_settings: Object.freeze({
-        power_working_mode: this.hwPowerMode,
-        recording_clip_length: this._resolveEffectiveStatusClipLength(),
-        recording_end_early: this._resolveEffectiveStatusEndEarly(),
-        streaming_quality: this.hwQuality,
-      }),
+      hardware_settings: this._buildHardwareSettingsStatusSummary(),
       motion_detection: this._buildMotionDetectionStatusSummary(),
     });
   }
@@ -1332,7 +1422,11 @@ class Telemetry {
       this.go2rtcConnected = flags.go2rtcConnected;
       changed = true;
     }
-    return Boolean(changed || prevDisrupted !== this.hasServiceDisruption());
+    const stateOrFlagChanged = Boolean(changed || prevDisrupted !== this.hasServiceDisruption());
+    if (stateOrFlagChanged && this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
+    return stateOrFlagChanged;
   }
 
   /**
@@ -1367,6 +1461,9 @@ class Telemetry {
    * Not used for state=0, where the dead-link RSSI is what classifies the camera as offline.
    */
   clearLinkQuality() {
+    if ((this.rssi !== null || this.wifi !== null) && this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
     this.rssi = null;
     this.wifi = null;
   }
@@ -1375,6 +1472,9 @@ class Telemetry {
    * Marks the camera as unreachable/offline after a live wake attempt times out without receiving video.
    */
   markWakeTimedOut() {
+    if (!this.wakeTimedOutOffline && this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
     this.wakeTimedOutOffline = true;
   }
 
@@ -1382,9 +1482,14 @@ class Telemetry {
    * Clears any transient wake-timeout or stale offline state once the camera emits a live event or video packet.
    */
   markDeviceOnline() {
+    const wasTimedOut = this.wakeTimedOutOffline;
+    const wasNonOnline = this.deviceState !== null && this.deviceState !== EUFY_DEVICE_STATES.ONLINE;
     this.wakeTimedOutOffline = false;
-    if (this.deviceState !== null && this.deviceState !== EUFY_DEVICE_STATES.ONLINE) {
+    if (wasNonOnline) {
       this.deviceState = EUFY_DEVICE_STATES.ONLINE;
+    }
+    if ((wasTimedOut || wasNonOnline) && this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
     }
   }
 
@@ -1403,7 +1508,12 @@ class Telemetry {
    * @param {string} hmString - Formatted local HH:MM string.
    */
   updateLastSeen(hmString) {
-    this.lastSeen = hmString;
+    if (this.lastSeen !== hmString) {
+      this.lastSeen = hmString;
+      if (this.visualStateByTitle.size > 0) {
+        this.visualStateByTitle.clear();
+      }
+    }
   }
 
   /**
@@ -1679,17 +1789,21 @@ class Telemetry {
    * @param {ReturnType<typeof parseTelemetryProperties>} parsed - Normalized property values.
    */
   _applyHardwareAndIdentity(parsed) {
-    if (parsed.hwPowerMode !== null) {
+    if (parsed.hwPowerMode !== null && this.hwPowerMode !== parsed.hwPowerMode) {
       this.hwPowerMode = parsed.hwPowerMode;
+      this.hardwareSettingsSummaryCache = null;
     }
-    if (parsed.hwClipLength !== null) {
+    if (parsed.hwClipLength !== null && this.hwClipLength !== parsed.hwClipLength) {
       this.hwClipLength = parsed.hwClipLength;
+      this.hardwareSettingsSummaryCache = null;
     }
-    if (parsed.hwEndEarly !== null) {
+    if (parsed.hwEndEarly !== null && this.hwEndEarly !== parsed.hwEndEarly) {
       this.hwEndEarly = parsed.hwEndEarly;
+      this.hardwareSettingsSummaryCache = null;
     }
-    if (parsed.hwQuality !== null) {
+    if (parsed.hwQuality !== null && this.hwQuality !== parsed.hwQuality) {
       this.hwQuality = parsed.hwQuality;
+      this.hardwareSettingsSummaryCache = null;
     }
     if (parsed.deviceName !== null) {
       this.deviceName = parsed.deviceName;
@@ -1709,13 +1823,20 @@ class Telemetry {
    * @param {ReturnType<typeof parseMotionDetectionConfig>} det - Parsed detection flags.
    */
   _applyMotionDetectionReadings(det) {
-    if (!det) {
+    if (!det || det === EMPTY_HW_DETECTION) {
       return;
     }
+    let changed = false;
     for (const spec of DETECTION_CHANNEL_SPECS) {
-      if (det[spec.id] !== null && det[spec.id] !== undefined) {
-        this.hwDetection[spec.id] = det[spec.id];
+      const nextVal = det[spec.id];
+      if (nextVal !== null && nextVal !== undefined && this.hwDetection[spec.id] !== nextVal) {
+        this.hwDetection[spec.id] = nextVal;
+        changed = true;
       }
+    }
+    if (changed) {
+      this.motionDetectionSummaryCache = null;
+      this.motionDetectionSummaryValid = false;
     }
   }
 
@@ -1734,7 +1855,12 @@ class Telemetry {
    * @returns {Readonly<Record<string, boolean|null>>|null}
    */
   _buildMotionDetectionStatusSummary() {
+    if (this.motionDetectionSummaryValid) {
+      return this.motionDetectionSummaryCache;
+    }
     if (!this._hasAnyMotionDetectionProperty()) {
+      this.motionDetectionSummaryCache = null;
+      this.motionDetectionSummaryValid = true;
       return null;
     }
     /** @type {Record<string, boolean|null>} */
@@ -1746,7 +1872,10 @@ class Telemetry {
         this.hwDetection[spec.id]
       );
     }
-    return Object.freeze(summary);
+    const frozen = Object.freeze(summary);
+    this.motionDetectionSummaryCache = frozen;
+    this.motionDetectionSummaryValid = true;
+    return frozen;
   }
 
   /**
@@ -1854,7 +1983,7 @@ class Telemetry {
       return null;
     }
     if (this.hwDetection[DETECTION_CHANNEL_IDS.ENABLED] === false) {
-      const needsMotion = Array.from(this.triggers).some((t) => !NON_MOTION_ONLY_TRIGGERS.has(t));
+      const needsMotion = hasMotionDependentTrigger(this.triggers);
       if (!needsMotion) {
         this.lastDetectionWarnSignature = '';
         return null;
@@ -2007,6 +2136,9 @@ class Telemetry {
     this._applyHardwareAndIdentity(parsed);
     this._applySensorReadings(parsed);
     this._reconcileOfflineRecovery(prev, parsed);
+    if (this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
     return detectTelemetryChanges(
       prev,
       {
@@ -2053,20 +2185,15 @@ class Telemetry {
    * @returns {import('./telemetry-visuals').EvaluatedTelemetryVisualState}
    */
   evaluateVisualState(titleText) {
-    return evaluateTelemetryState(titleText, {
-      telCfg: this.config,
-      lowBatThreshold: this.lowBatThreshold,
-      criticalBatThreshold: this.criticalBatThreshold,
-      battery: this.battery,
-      charging: this.charging,
-      powerLabel: this.powerLabel,
-      economyMode: this.isLowBattery(),
-      serviceDisrupted: this.hasServiceDisruption(),
-      wifi: this.wifi,
-      rssi: this.rssi,
-      temp: this.temp,
-      lastSeen: this.lastSeen,
-    });
+    const cached = this.visualStateByTitle.get(titleText);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const evaluated = evaluateTelemetryState(titleText, this.toStatusSnapshot());
+    if (this.visualStateByTitle.size < MAX_CACHED_VISUAL_TITLES) {
+      this.visualStateByTitle.set(titleText, evaluated);
+    }
+    return evaluated;
   }
 
   /**
@@ -2200,34 +2327,24 @@ class Telemetry {
    * Populates service connectivity, live sensor telemetry, and synced hardware settings on a DebugHudBuilder.
    *
    * @param {import('./camera/debug-hud').DebugHudBuilder} hud - Target HUD builder.
-   * @param {{ rtspEnabled?: boolean, idleRssiChangeCount?: number }} [opts={}] - Camera RTSP capability and RSSI count.
+   * @param {boolean|{ rtspEnabled?: boolean, idleRssiChangeCount?: number }} [optsOrRtsp=false] - RTSP flag or options.
+   * @param {number} [idleRssiChangeCount=0] - Idle RSSI change counter when passing scalar args.
    */
-  applyHud(hud, opts = {}) {
+  applyHud(hud, optsOrRtsp = false, idleRssiChangeCount = 0) {
+    const hasOptsObj = optsOrRtsp !== null && typeof optsOrRtsp === 'object';
+    const rtspEnabled = hasOptsObj ? Boolean(optsOrRtsp.rtspEnabled) : Boolean(optsOrRtsp);
+    const idleRssiCount = hasOptsObj ? optsOrRtsp.idleRssiChangeCount || 0 : idleRssiChangeCount || 0;
     hud
-      .withServices({
-        wsOk: !this.capabilities.usesEufyWs || Boolean(this.wsConnected),
-        stationOk: !this.isDeviceOffline() && Boolean(this.stationConnected),
-        frigateOk: Boolean(this.frigateConnected),
-        go2rtcOk: Boolean(this.go2rtcConnected),
-      })
-      .withTelemetry({
-        lightOn: this.isLightOn(),
-        battery: this.battery,
-        charging: Boolean(this.charging),
-        lowBattery: this.isLowBattery(),
-        wifi: this.wifi,
-        rssi: this.rssi,
-        idleRssiChangeCount: opts.idleRssiChangeCount || 0,
-        temp: this.temp,
-        lastSeen: this.lastSeen,
-      })
-      .withHardware({
-        powerMode: this.hwPowerMode,
-        clipLength: this.hwClipLength,
-        endEarly: this.hwEndEarly,
-        quality: this.hwQuality,
-        rtspEnabled: Boolean(opts.rtspEnabled),
-      });
+      .setUpstreamServices(
+        !this.capabilities.usesEufyWs || Boolean(this.wsConnected),
+        !this.isDeviceOffline() && Boolean(this.stationConnected)
+      )
+      .setMediaServices(Boolean(this.frigateConnected), Boolean(this.go2rtcConnected))
+      .setBatteryAndLight(this.isLightOn(), this.battery, Boolean(this.charging))
+      .setEconomyAndTemp(this.isLowBattery(), this.temp, this.lastSeen)
+      .setWifiReadings(this.wifi, this.rssi, idleRssiCount)
+      .setHardwareMode(this.hwPowerMode, this.hwClipLength, this.hwEndEarly)
+      .setHardwareStream(this.hwQuality, rtspEnabled);
   }
 }
 
@@ -2239,8 +2356,10 @@ module.exports = {
   EUFY_POWER_SOURCES,
   WIFI_SIGNAL_LEVELS,
   DETECTION_CHANNEL_SPECS,
+  MOTION_DETECTION_PROP_SET,
   Telemetry,
   unwrapProperty,
+  hasMotionDetectionProperty,
   parseTelemetryProperties,
   detectTelemetryChanges,
   evaluateTelemetryState,

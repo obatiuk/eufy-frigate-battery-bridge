@@ -25,7 +25,7 @@ const {
 } = require('./context');
 const {trigger, startRtspStream, startLivestream, stop} = require('./wake');
 const {arbitrate} = require('./arbitration');
-const {processBackfillQueue} = require('./backfill-queue');
+const {hasPendingBackfillWork, processBackfillQueue} = require('./backfill-queue');
 const {handleRtspStreamDropped} = require('./event-router');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
@@ -163,11 +163,13 @@ function checkRtspSessionHealth(cam, now) {
       log.debug(cam, logMsg);
       if (killStalledDec) {
         stopDecoder(cam);
+      } else {
+        cam.clearRtspRetryTimer();
       }
       void startRtspStream(cam);
       break;
     case 'timeout':
-      stop(cam, logMsg, {preemptedByViewer: false, initiator: 'error/rtsp-wake-timeout'});
+      stop(cam, logMsg, {preemptedByViewer: false, initiator: STOP_INITIATORS.RTSP_WAKE_TIMEOUT});
       arbitrate();
       break;
     case 'dropped':
@@ -329,6 +331,38 @@ function inspectCameraOnTick(cam, now, clockNow) {
 }
 
 /**
+ * Returns true when at least one configured camera uses a direct `rtsp_url` stream.
+ *
+ * @param {Camera[]} cams - Configured Camera instances.
+ * @returns {boolean}
+ */
+function hasRtspDirectCamera(cams) {
+  for (let i = 0; i < cams.length; i++) {
+    if (cams[i].isRtspDirect()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the first camera ready to run its initial startup snapshot probe, or null when none qualify.
+ *
+ * @param {Camera[]} cams - Configured Camera instances.
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @returns {Camera|null}
+ */
+function findNextStartupProbeCam(cams, now) {
+  for (let i = 0; i < cams.length; i++) {
+    const cam = cams[i];
+    if (cam.canStartStartupProbe(cams, now)) {
+      return cam;
+    }
+  }
+  return null;
+}
+
+/**
  * Executes one housekeeping, arbitration, backfill, mask-sync, and session-health tick, isolating
  * errors per step and per camera so a failure on one camera never starves sibling cameras.
  *
@@ -343,12 +377,14 @@ function runHousekeepingTick(clockNow) {
   } catch (err) {
     logHousekeepingError({scope: 'bridge', step: 'arbitrate', err, now});
   }
-  void Promise.resolve()
-    .then(() => processBackfillQueue(now))
-    .catch((err) => logHousekeepingError({scope: 'bridge', step: 'backfill-queue', err}));
+  if (isWsReady() && !isShuttingDown() && hasPendingBackfillWork(cams)) {
+    void Promise.resolve()
+      .then(() => processBackfillQueue(now))
+      .catch((err) => logHousekeepingError({scope: 'bridge', step: 'backfill-queue', err}));
+  }
 
   try {
-    if (isWsReady() || cams.some((c) => c.isRtspDirect())) {
+    if (isWsReady() || hasRtspDirectCamera(cams)) {
       checkPeriodicMaskSync(cams, now, isShuttingDown());
     }
   } catch (err) {
@@ -357,7 +393,7 @@ function runHousekeepingTick(clockNow) {
 
   try {
     if (canRunStartupProbeNow(now, STARTUP_PROBE_READY_DELAY_MS)) {
-      const nextProbeCam = cams.find((c) => c.canStartStartupProbe(cams, now));
+      const nextProbeCam = findNextStartupProbeCam(cams, now);
       if (nextProbeCam) {
         nextProbeCam.startStartupProbe();
         trigger(nextProbeCam, {

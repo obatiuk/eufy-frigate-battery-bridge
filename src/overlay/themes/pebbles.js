@@ -9,18 +9,89 @@
  */
 'use strict';
 
-const {COLOR_WHITE} = require('../../config');
+const {COLOR_WHITE, COLOR_RED, COLOR_GREY, COLOR_BLUE, COLOR_YELLOW, COLOR_PURPLE} = require('../../config');
 const {STATUS_KINDS} = require('../../domain/telemetry');
 const {CARD_SURFACE_ROLES} = require('../../domain/status-card');
-const {drawGlyphSlots} = require('../card-glyphs');
+const {drawGlyphSlots, drawWhiteStatusGlyphSlots} = require('../card-glyphs');
 const {drawCrystalSurface} = require('../yuv-canvas');
 
 /** @typedef {import("../../domain/status-card").CardLayout} CardLayout */
 /** @typedef {import("./index").CardStatus} CardStatus */
+/**
+ * @typedef {Readonly<{
+ *   blurBackdrop: boolean,
+ *   jewelRgb?: readonly number[]|null,
+ *   jewelAlpha?: number,
+ *   whiteFrostAlpha?: number
+ * }>} PebblesSurfaceOptions
+ */
 
 const PEBBLES_JEWEL_ALPHA = 0.72;
 const PEBBLES_JEWEL_FROST_ALPHA = 0.06;
 const PEBBLES_CALM_FROST_ALPHA = 0.12;
+const SEMANTIC_PALETTE = [COLOR_WHITE, COLOR_RED, COLOR_GREY, COLOR_BLUE, COLOR_YELLOW, COLOR_PURPLE];
+
+const PEBBLES_SURFACE_BLUR_ON = Object.freeze({blurBackdrop: true});
+const PEBBLES_SURFACE_BLUR_OFF = Object.freeze({blurBackdrop: false});
+const PEBBLES_CALM_STATUS_BLUR_ON = Object.freeze({
+  blurBackdrop: true,
+  jewelRgb: null,
+  jewelAlpha: 0,
+  whiteFrostAlpha: PEBBLES_CALM_FROST_ALPHA,
+});
+const PEBBLES_CALM_STATUS_BLUR_OFF = Object.freeze({
+  blurBackdrop: false,
+  jewelRgb: null,
+  jewelAlpha: 0,
+  whiteFrostAlpha: PEBBLES_CALM_FROST_ALPHA,
+});
+
+/** @type {Map<readonly number[], PebblesSurfaceOptions>} */
+const PEBBLES_JEWEL_BLUR_ON = new Map();
+/** @type {Map<readonly number[], PebblesSurfaceOptions>} */
+const PEBBLES_JEWEL_BLUR_OFF = new Map();
+for (const rgb of SEMANTIC_PALETTE) {
+  PEBBLES_JEWEL_BLUR_ON.set(
+    rgb,
+    Object.freeze({
+      blurBackdrop: true,
+      jewelRgb: rgb,
+      jewelAlpha: PEBBLES_JEWEL_ALPHA,
+      whiteFrostAlpha: PEBBLES_JEWEL_FROST_ALPHA,
+    })
+  );
+  PEBBLES_JEWEL_BLUR_OFF.set(
+    rgb,
+    Object.freeze({
+      blurBackdrop: false,
+      jewelRgb: rgb,
+      jewelAlpha: PEBBLES_JEWEL_ALPHA,
+      whiteFrostAlpha: PEBBLES_JEWEL_FROST_ALPHA,
+    })
+  );
+}
+
+/**
+ * Resolves pre-frozen crystal options for a jewel-flooded status pebble.
+ *
+ * @param {readonly number[]} jewelRgb - Semantic status RGB array.
+ * @param {boolean} blurBackdrop - Whether backdrop blur is active.
+ * @returns {PebblesSurfaceOptions}
+ */
+function resolveJewelPebbleOptions(jewelRgb, blurBackdrop) {
+  const map = blurBackdrop ? PEBBLES_JEWEL_BLUR_ON : PEBBLES_JEWEL_BLUR_OFF;
+  let opts = map.get(jewelRgb);
+  if (!opts) {
+    opts = Object.freeze({
+      blurBackdrop,
+      jewelRgb,
+      jewelAlpha: PEBBLES_JEWEL_ALPHA,
+      whiteFrostAlpha: PEBBLES_JEWEL_FROST_ALPHA,
+    });
+    map.set(jewelRgb, opts);
+  }
+  return opts;
+}
 
 /** Paints one crystal pebble per surface, then every glyph slot inside its pebble. */
 class PebblesCardRenderer {
@@ -41,22 +112,23 @@ class PebblesCardRenderer {
     const st = status.visual;
     const blurBackdrop = status.backdrop;
     const useJewel = st.statusKind !== STATUS_KINDS.ASLEEP && st.statusKind !== STATUS_KINDS.LOW_BATTERY;
+    const sensorOpts = blurBackdrop ? PEBBLES_SURFACE_BLUR_ON : PEBBLES_SURFACE_BLUR_OFF;
+    const statusOpts = useJewel
+      ? resolveJewelPebbleOptions(st.statusRgb, blurBackdrop)
+      : blurBackdrop
+        ? PEBBLES_CALM_STATUS_BLUR_ON
+        : PEBBLES_CALM_STATUS_BLUR_OFF;
 
     for (let i = 0; i < layout.surfaces.length; i++) {
       const surface = layout.surfaces[i];
-      if (surface.role === CARD_SURFACE_ROLES.STATUS_PEBBLE) {
-        drawCrystalSurface(canvas, surface, {
-          blurBackdrop,
-          jewelRgb: useJewel ? st.statusRgb : null,
-          jewelAlpha: useJewel ? PEBBLES_JEWEL_ALPHA : 0,
-          whiteFrostAlpha: useJewel ? PEBBLES_JEWEL_FROST_ALPHA : PEBBLES_CALM_FROST_ALPHA,
-        });
-      } else {
-        drawCrystalSurface(canvas, surface, {blurBackdrop});
-      }
+      drawCrystalSurface(canvas, surface, surface.role === CARD_SURFACE_ROLES.STATUS_PEBBLE ? statusOpts : sensorOpts);
     }
 
-    drawGlyphSlots(canvas, layout, {st, statusRgbOverride: useJewel ? COLOR_WHITE : null});
+    if (useJewel) {
+      drawWhiteStatusGlyphSlots(canvas, layout, st);
+    } else {
+      drawGlyphSlots(canvas, layout, st);
+    }
   }
 }
 

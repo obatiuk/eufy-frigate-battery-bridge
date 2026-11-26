@@ -6,13 +6,13 @@ Work order inside each section is suggested priority. Follow strict TDD (`Red ->
 item and never weaken a locked `AT-*` test. Cite functions and classes, not line numbers (they drift); find them with
 `grep`.
 
-- [A. Domain architecture and acceptance suite](#a-domain-architecture-and-acceptance-suite) - `AT-01..AT-19` boundary
+- [Domain architecture and acceptance suite](#domain-architecture-and-acceptance-suite) - `AT-01..AT-19` boundary
   modernization, encapsulated sub-model getters, and `Camera` / `CameraCoordinator` consolidation
-- [B. Security and HTTP API](#b-security-and-http-api) - optional Bearer token auth, `POST` `Content-Type` check, and
-  port exposure docs
-- [C. Configuration](#c-configuration) - dedicated default and clamp constants in `BridgeConfigBuilder`
+- [Security and HTTP API](#security-and-http-api) - optional Bearer token auth, `POST` `Content-Type` check, and port
+  exposure docs
+- [Configuration](#configuration) - dedicated default and clamp constants in `BridgeConfigBuilder`
 
-### A. Domain architecture and acceptance suite
+### Domain architecture and acceptance suite
 
 - [ ] Eliminate `Camera` pass-through boilerplate, legacy `WakeAdapters` overloads, and `CameraCoordinator` duplication
   - After pushing/tagging the current baseline, execute in three independent TDD slices (with explicit approval before
@@ -32,7 +32,7 @@ item and never weaken a locked `AT-*` test. Cite functions and classes, not line
     fold `CameraCoordinator`'s mirrored sub-model references, scalar config copies, and bidirectional `cam <->
 coordinator` delegation (`src/domain/camera/camera-coordinator.js`) back into `Camera`.
 
-### B. Security and HTTP API
+### Security and HTTP API
 
 - [ ] Add optional `BRIDGE_HTTP_TOKEN` authentication and `POST` `Content-Type` validation
   - `http-server.js` listens on `0.0.0.0` inside the container without authentication (while
@@ -42,7 +42,7 @@ coordinator` delegation (`src/domain/camera/camera-coordinator.js`) back into `C
     container liveness probes), require `Content-Type: application/json` when `POST /api/wake` carries a body, and
     document `BRIDGE_HTTP_TOKEN` and host loopback binding in `README.md`.
 
-### C. Configuration
+### Configuration
 
 - [ ] Give global timer options dedicated default and max constants in `BridgeConfigBuilder` (low)
   - `BridgeConfigBuilder.withTimersAndArbitration()` (`src/config/builder.js`) borrows unrelated constants that happen

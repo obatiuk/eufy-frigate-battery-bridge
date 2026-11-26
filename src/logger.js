@@ -44,11 +44,15 @@ const FFMPEG_BOILERPLATE_LINE_REGEX = new RegExp(
   'i'
 );
 const FFMPEG_PLURAL_OPEN_FILES_REGEX = /^Error opening (input|output) files:\s*(.+)$/i;
+const FFMPEG_RTSP_STATUS_NOSPACE_REGEX = /(\bmethod\s+[A-Z_]+\s+failed:\s*\d{3})([A-Za-z])/g;
 const FFMPEG_SECONDARY_IO_WRAPPER_REGEX = new RegExp(
   '^(?:\\[(?:in|out)#\\d+(?:\\/[^\\s\\]]+)?\\s*@\\s*0x[0-9a-f]+\\]\\s*Error ' +
     '(?:opening (?:input|output)|muxing a packet)\\b|' +
-    '\\[(?:vost|aost|vist|aist)#[^\\]]+\\]\\s*Error ' +
-    '(?:submitting a packet to the muxer|initializing output stream|decoding\\s*frames?)\\b)',
+    '\\[vf#\\d+:\\d+\\s*@\\s*0x[0-9a-f]+\\]\\s*Cannot determine format of input \\d+:\\d+ after EOF\\b|' +
+    '\\[(?:vf|af|vost|aost|vist|aist)#[^\\]]+\\]\\s*(?:Error ' +
+    '(?:submitting a packet to the muxer|initializing output stream|decoding\\s*frames?)\\b|' +
+    'Task finished with error code:|Terminating thread with return code\\b|' +
+    '\\[enc:[^\\]]+\\]\\s*Could not open encoder before EOF\\b))',
   'i'
 );
 
@@ -361,7 +365,7 @@ function extractFfmpegStderrLines(rawStderr) {
   }
   const rawLines = masked
     .split(/\r?\n/)
-    .map((line) => line.trim())
+    .map((line) => line.trim().replace(FFMPEG_RTSP_STATUS_NOSPACE_REGEX, '$1 $2'))
     .filter(Boolean);
   if (rawLines.length === 0) {
     return [];
