@@ -14,6 +14,7 @@ const path = require('node:path');
 const {afterEach, describe, it, mock} = require('node:test');
 const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
+const jsYaml = require('js-yaml');
 
 const {REPO_ROOT} = require('../helpers/test-env');
 const {AUDIO, RATE, STREAM_MODES} = require('../../src/config');
@@ -667,10 +668,10 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
     }
   );
 
-  it('Regression 63: installs ffmpeg in the Dockerfile builder stage so real-binary pipe tests run in builds', () => {
+  it('Regression 63: installs ffmpeg in the Dockerfile builder stage and CI jobs before running tests', () => {
     // Regression 63: deploy/Dockerfile runs node --test inside the Stage 1 node:22-alpine builder before building the
-    // runtime image, so Stage 1 must install ffmpeg via apk for real-binary P2P decoder pipe tests without bloating
-    // Stage 2 (which copies only /usr/local/bin/node and /app/node_modules from builder).
+    // runtime image, and .github/workflows/release.yml runs make docker-build / make publish (which execute make test
+    // on the Ubuntu runner before podman build), so both must install ffmpeg for real-binary P2P decoder pipe tests.
     const dockerfile = fs.readFileSync(path.join(REPO_ROOT, 'deploy', 'Dockerfile'), 'utf8');
     const [builderStage = ''] = dockerfile.split(/\nFROM\s+/);
     assert.match(
@@ -678,5 +679,31 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
       /\bapk add\b[^\n]*\bffmpeg\b/,
       'deploy/Dockerfile builder stage must install ffmpeg so node --test can spawn real ffmpeg'
     );
+
+    const releaseYmlPath = path.join(REPO_ROOT, '.github', 'workflows', 'release.yml');
+    if (fs.existsSync(releaseYmlPath)) {
+      const parsed = jsYaml.load(fs.readFileSync(releaseYmlPath, 'utf8'));
+      const jobs =
+        parsed && typeof parsed === 'object' && 'jobs' in parsed && parsed.jobs && typeof parsed.jobs === 'object'
+          ? /** @type {Record<string, {steps?: Array<{run?: unknown}>}>} */ (parsed.jobs)
+          : null;
+      assert.ok(jobs, 'release.yml must define a jobs mapping');
+      const jobEntries = Object.entries(jobs);
+      assert.ok(jobEntries.length >= 2, 'release.yml must define verify and publish jobs');
+      for (const [jobName, job] of jobEntries) {
+        const steps = Array.isArray(job.steps) ? job.steps : [];
+        const makeStepIdx = steps.findIndex((s) => typeof s.run === 'string' && /\bmake\b/.test(s.run));
+        if (makeStepIdx === -1) {
+          continue;
+        }
+        const installIdx = steps.findIndex(
+          (s) => typeof s.run === 'string' && /\bapt-get\s+install\b[^\n]*\bffmpeg\b/.test(s.run)
+        );
+        assert.ok(
+          installIdx !== -1 && installIdx < makeStepIdx,
+          'release.yml job "' + jobName + '" must install ffmpeg via apt-get before running make'
+        );
+      }
+    }
   });
 });

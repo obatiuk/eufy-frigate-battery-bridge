@@ -4,6 +4,8 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## v0.0.4
 
+- Install `FFmpeg` in continuous integration jobs so real-binary media pipe tests run on hosted Linux runners before
+  building and publishing container images
 - Fix a ~2-second mid-clip video freeze during `HomeBase 3` `P2P` backfill playback by decoupling `P2P` `AAC` audio
   decoding into a dedicated lightweight `FFmpeg` child process, drain pre-keyframe queued `P2P` audio packets on attach,
   flush all queued and buffered backfill audio on end-of-file even when the video decoder exits first, and enforce

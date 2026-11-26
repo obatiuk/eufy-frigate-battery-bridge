@@ -40,6 +40,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg
+
       # Run verification suite and container build on pull requests without publishing images
       - name: Run quality checks, unit tests, and container build
         run: make docker-build
@@ -61,6 +66,11 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg
 
       # Authenticate with GHCR for branch and release tag pushes
       - name: Log in to GitHub Container Registry

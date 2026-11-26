@@ -10,4 +10,5 @@
   `attachDecoder` drains pre-keyframe packets), deferred detaching and stopping the audio child on backfill `EOF` until
   queued `AAC` packets and `PCM` `stdout` finish flushing (reaping immediately on `stopDecoder`, `error`, or unexpected
   exit), cleared `pendingAudioPackets` when no writable audio pipe is attached so `FLUSHING_EOF` never stalls, and
-  installed `ffmpeg` in the Stage 1 `deploy/Dockerfile` builder so real-binary tests run during container builds.
+  installed `ffmpeg` in the Stage 1 `deploy/Dockerfile` builder and GitHub Actions workflow jobs so real-binary tests
+  run during `CI` and container builds.
