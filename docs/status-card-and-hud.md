@@ -7,7 +7,7 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
 
 ## Status Card Themes & Overlay Pipeline (`src/domain/status-card.js` & `src/overlay/*`)
 
-- **Theme Renderer Contract:** `CardLayoutBuilder` (domain) builds one frozen `CardLayout` per camera at startup and
+- **Theme Renderer Contract:** `buildCardLayout` (domain) builds one frozen `CardLayout` per camera at startup and
   stamps it with theme capability flags (`isVisible`, `isDynamic`, `hasExtendedTelemetry`), so no caller compares theme
   names. `rendererFor(layout)` (`src/overlay/themes/index.js`) returns the renderer bound once to that layout
   (`MinimalCardRenderer`, `GlanceCardRenderer`, `PebblesCardRenderer`, `HudCardRenderer`, or the null-object

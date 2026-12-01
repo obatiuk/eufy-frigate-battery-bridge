@@ -4,8 +4,8 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Pure capability-gated builders (ConfigPayloadBuilder and StatusPayloadBuilder) and runtime
- * facades for GET/HEAD /api/config and GET/HEAD /api/status.
+ * Pure capability-gated payload assemblers (assembleConfigPayload and assembleStatusPayload) and
+ * runtime facades (buildConfigPayload and buildStatusPayload) for GET/HEAD /api/config and /api/status.
  */
 'use strict';
 
@@ -108,6 +108,20 @@ function buildCamerasAggregateSummary(cameraSummaries) {
 const EMPTY_CAMERAS_SUMMARY = buildCamerasAggregateSummary(EMPTY_FROZEN_ARRAY);
 
 /**
+ * Returns `EMPTY_FROZEN_ARRAY` when `items` is empty or omitted, or a frozen shallow array otherwise.
+ *
+ * @template TItem
+ * @param {ReadonlyArray<TItem>|undefined} items - Candidate items array.
+ * @returns {readonly TItem[]}
+ */
+function freezeArrayOrEmpty(items) {
+  if (!items || items.length === 0) {
+    return EMPTY_FROZEN_ARRAY;
+  }
+  return Object.isFrozen(items) ? items : Object.freeze([...items]);
+}
+
+/**
  * @template [TCam=Readonly<Record<string, unknown>>]
  * @typedef {Readonly<{
  *   version: string|null,
@@ -140,195 +154,77 @@ const EMPTY_CAMERAS_SUMMARY = buildCamerasAggregateSummary(EMPTY_FROZEN_ARRAY);
  * }> & Readonly<Record<string, unknown>>} ConfigPayload
  */
 
-const PAYLOAD_STAGE_VIDEO = 1;
-const PAYLOAD_STAGE_EUFY = 2;
-const PAYLOAD_STAGE_OVERLAY = 4;
-
 /**
- * Pure capability-gated builder assembling the 27-key GET/HEAD /api/config JSON payload from any
- * frozen BridgeConfigBuilder configuration without reading module-level singletons.
+ * Purely assembles and freezes the 27-key GET/HEAD /api/config JSON payload from any frozen
+ * BridgeConfigBuilder configuration without reading module-level singletons.
  *
  * @template [TCam=Readonly<Record<string, unknown>>]
+ * @param {Readonly<Record<string, unknown>>} bridgeConfig - Frozen bridge configuration object.
+ * @param {{
+ *   version?: string|null,
+ *   commit?: string|null,
+ *   logLevel?: string|null,
+ *   hasEufyCameras?: boolean,
+ *   hasCustomEufyCamera?: boolean,
+ *   hasLiveCardTarget?: boolean,
+ *   cameraSummaries?: ReadonlyArray<TCam>,
+ * }} [opts={}] - Build metadata, aggregate capability flags, and per-camera config summaries.
+ * @returns {ConfigPayload<TCam>}
  */
-class ConfigPayloadBuilder {
-  /**
-   * @param {Readonly<Record<string, unknown>>} bridgeConfig - Frozen bridge configuration object.
-   */
-  constructor(bridgeConfig) {
-    /** @type {Readonly<Record<string, unknown>>} */
-    this._cfg = bridgeConfig;
-    this._stages = 0;
-    this._built = false;
-    /** @type {Record<string, unknown>} */
-    this._draft = {
-      version: null,
-      commit: null,
-      log_level: null,
-      width: 0,
-      height: 0,
-      live_fps: 0,
-      idle_fps: 0,
-      audio: false,
-      hwaccel: null,
-      use_rtsp: null,
-      backfill_enabled: null,
-      backfill_delay_secs: null,
-      view_has_priority: null,
-      instant_event_snapshot: null,
-      snapshot_capture_delay_secs: null,
-      view_cooldown_secs: null,
-      telemetry_poll_secs: null,
-      low_battery_threshold: null,
-      critical_battery_threshold: null,
-      power_mode: null,
-      streaming_quality: null,
-      track_stuck_spotlight: null,
-      forward_face_names: null,
-      auto_frigate_mask: false,
-      card_show_on_live: null,
-      ha_webhook_configured: false,
-      cameras: EMPTY_FROZEN_ARRAY,
-    };
-  }
-
-  /**
-   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
-   *
-   * @returns {Record<string, unknown>}
-   */
-  _mutableDraft() {
-    if (this._built) {
-      this._draft = {...this._draft};
-      this._built = false;
-    }
-    return this._draft;
-  }
-
-  /**
-   * Populates build version, Git commit hash, and active log level in schema order.
-   *
-   * @param {{ version: string|null, commit: string|null, logLevel: string|null }} buildInfo - Build and log metadata.
-   * @returns {ConfigPayloadBuilder<TCam>}
-   */
-  withBuildInfo(buildInfo) {
-    const d = this._mutableDraft();
-    d.version = buildInfo.version;
-    d.commit = buildInfo.commit;
-    d.log_level = buildInfo.logLevel;
-    return this;
-  }
-
-  /**
-   * Populates output video dimensions, frame rates, audio toggle, and hardware encoder mode.
-   *
-   * @returns {ConfigPayloadBuilder<TCam>}
-   */
-  withVideoAndAudio() {
-    const d = this._mutableDraft();
-    this._stages |= PAYLOAD_STAGE_VIDEO;
-    d.width = this._cfg.width;
-    d.height = this._cfg.height;
-    d.live_fps = this._cfg.live_fps;
-    d.idle_fps = this._cfg.idle_fps;
-    d.audio = Boolean(this._cfg.audio);
-    d.hwaccel = this._cfg.activeHwaccel || null;
-    return this;
-  }
-
-  /**
-   * Populates the 14 Eufy-WS runtime keys when at least one Eufy camera is configured, or sets all 14 to `null`.
-   *
-   * @param {{ hasEufyCameras: boolean, hasCustomEufyCamera: boolean }} caps - Aggregate camera capabilities.
-   * @returns {ConfigPayloadBuilder<TCam>}
-   */
-  withEufyRuntime(caps) {
-    const d = this._mutableDraft();
-    this._stages |= PAYLOAD_STAGE_EUFY;
-    if (!caps.hasEufyCameras) {
-      d.use_rtsp = null;
-      d.backfill_enabled = null;
-      d.backfill_delay_secs = null;
-      d.view_has_priority = null;
-      d.instant_event_snapshot = null;
-      d.snapshot_capture_delay_secs = null;
-      d.view_cooldown_secs = null;
-      d.telemetry_poll_secs = null;
-      d.low_battery_threshold = null;
-      d.critical_battery_threshold = null;
-      d.power_mode = null;
-      d.streaming_quality = null;
-      d.track_stuck_spotlight = null;
-      d.forward_face_names = null;
-      return this;
-    }
-    d.use_rtsp = Boolean(this._cfg.use_rtsp);
-    d.backfill_enabled = Boolean(this._cfg.backfill_enabled);
-    d.backfill_delay_secs = Math.round(Number(this._cfg.backfillDelayMs) / MS_PER_SECOND);
-    d.view_has_priority = Boolean(this._cfg.view_has_priority);
-    d.instant_event_snapshot = Boolean(this._cfg.instant_event_snapshot);
-    d.snapshot_capture_delay_secs = Math.round(Number(this._cfg.snapDelayMs) / MS_PER_SECOND);
-    d.view_cooldown_secs = Math.round(Number(this._cfg.cooldownMs) / MS_PER_SECOND);
-    d.telemetry_poll_secs = Math.round(Number(this._cfg.telemetryPollMs) / MS_PER_SECOND);
-    d.low_battery_threshold = this._cfg.low_battery_threshold;
-    d.critical_battery_threshold = this._cfg.critical_battery_threshold;
-    d.power_mode =
-      this._cfg.power_mode === POWER_MODES.CUSTOM && !caps.hasCustomEufyCamera
+function assembleConfigPayload(bridgeConfig, opts = {}) {
+  const hasEufyCameras = opts.hasEufyCameras !== undefined ? Boolean(opts.hasEufyCameras) : true;
+  const hasCustomEufyCamera = Boolean(opts.hasCustomEufyCamera);
+  const hasLiveCardTarget = opts.hasLiveCardTarget !== undefined ? Boolean(opts.hasLiveCardTarget) : true;
+  /** @type {Record<string, unknown>} */
+  const draft = {
+    version: opts.version ?? null,
+    commit: opts.commit ?? null,
+    log_level: opts.logLevel ?? null,
+    width: bridgeConfig.width,
+    height: bridgeConfig.height,
+    live_fps: bridgeConfig.live_fps,
+    idle_fps: bridgeConfig.idle_fps,
+    audio: Boolean(bridgeConfig.audio),
+    hwaccel: bridgeConfig.activeHwaccel || null,
+    use_rtsp: null,
+    backfill_enabled: null,
+    backfill_delay_secs: null,
+    view_has_priority: null,
+    instant_event_snapshot: null,
+    snapshot_capture_delay_secs: null,
+    view_cooldown_secs: null,
+    telemetry_poll_secs: null,
+    low_battery_threshold: null,
+    critical_battery_threshold: null,
+    power_mode: null,
+    streaming_quality: null,
+    track_stuck_spotlight: null,
+    forward_face_names: null,
+    auto_frigate_mask: Boolean(bridgeConfig.auto_frigate_mask),
+    card_show_on_live: hasLiveCardTarget ? Boolean(bridgeConfig.card_show_on_live) : null,
+    ha_webhook_configured: Boolean(bridgeConfig.ha_webhook_url),
+    cameras: freezeArrayOrEmpty(opts.cameraSummaries),
+  };
+  if (hasEufyCameras) {
+    draft.use_rtsp = Boolean(bridgeConfig.use_rtsp);
+    draft.backfill_enabled = Boolean(bridgeConfig.backfill_enabled);
+    draft.backfill_delay_secs = Math.round(Number(bridgeConfig.backfillDelayMs) / MS_PER_SECOND);
+    draft.view_has_priority = Boolean(bridgeConfig.view_has_priority);
+    draft.instant_event_snapshot = Boolean(bridgeConfig.instant_event_snapshot);
+    draft.snapshot_capture_delay_secs = Math.round(Number(bridgeConfig.snapDelayMs) / MS_PER_SECOND);
+    draft.view_cooldown_secs = Math.round(Number(bridgeConfig.cooldownMs) / MS_PER_SECOND);
+    draft.telemetry_poll_secs = Math.round(Number(bridgeConfig.telemetryPollMs) / MS_PER_SECOND);
+    draft.low_battery_threshold = bridgeConfig.low_battery_threshold;
+    draft.critical_battery_threshold = bridgeConfig.critical_battery_threshold;
+    draft.power_mode =
+      bridgeConfig.power_mode === POWER_MODES.CUSTOM && !hasCustomEufyCamera
         ? POWER_MODES.KEEP
-        : this._cfg.power_mode;
-    d.streaming_quality = this._cfg.streaming_quality;
-    d.track_stuck_spotlight = Boolean(this._cfg.track_stuck_spotlight);
-    d.forward_face_names = Boolean(this._cfg.forward_face_names);
-    return this;
+        : bridgeConfig.power_mode;
+    draft.streaming_quality = bridgeConfig.streaming_quality;
+    draft.track_stuck_spotlight = Boolean(bridgeConfig.track_stuck_spotlight);
+    draft.forward_face_names = Boolean(bridgeConfig.forward_face_names);
   }
-
-  /**
-   * Populates global status card overlay, Frigate mask sync, and Home Assistant webhook flags.
-   *
-   * @param {{ hasLiveCardTarget: boolean }} caps - Overlay capability flags across configured cameras.
-   * @returns {ConfigPayloadBuilder<TCam>}
-   */
-  withOverlayAndWebhook(caps) {
-    const d = this._mutableDraft();
-    this._stages |= PAYLOAD_STAGE_OVERLAY;
-    d.auto_frigate_mask = Boolean(this._cfg.auto_frigate_mask);
-    d.card_show_on_live = caps.hasLiveCardTarget ? Boolean(this._cfg.card_show_on_live) : null;
-    d.ha_webhook_configured = Boolean(this._cfg.ha_webhook_url);
-    return this;
-  }
-
-  /**
-   * Populates the frozen array of sanitized per-camera configuration summaries.
-   *
-   * @param {ReadonlyArray<TCam>} cameraSummaries - Per-camera `toConfigSummary()` objects.
-   * @returns {ConfigPayloadBuilder<TCam>}
-   */
-  withCameras(cameraSummaries) {
-    const d = this._mutableDraft();
-    if (cameraSummaries.length === 0) {
-      d.cameras = EMPTY_FROZEN_ARRAY;
-      return this;
-    }
-    d.cameras = Object.isFrozen(cameraSummaries) ? cameraSummaries : Object.freeze([...cameraSummaries]);
-    return this;
-  }
-
-  /**
-   * Finalizes and freezes the GET/HEAD /api/config response payload in canonical 27-key order.
-   *
-   * @returns {ConfigPayload<TCam>}
-   */
-  build() {
-    if ((this._stages & PAYLOAD_STAGE_VIDEO) === 0) this.withVideoAndAudio();
-    if ((this._stages & PAYLOAD_STAGE_EUFY) === 0) {
-      this.withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false});
-    }
-    if ((this._stages & PAYLOAD_STAGE_OVERLAY) === 0) this.withOverlayAndWebhook({hasLiveCardTarget: true});
-    if (this._built) {
-      return /** @type {ConfigPayload<TCam>} */ (Object.freeze({...this._draft}));
-    }
-    this._built = true;
-    return /** @type {ConfigPayload<TCam>} */ (Object.freeze(this._draft));
-  }
+  return /** @type {ConfigPayload<TCam>} */ (Object.freeze(draft));
 }
 
 /**
@@ -354,138 +250,78 @@ class ConfigPayloadBuilder {
  */
 
 /**
- * Pure staged builder assembling the 9-key GET/HEAD /api/status JSON payload while keeping
- * `summary` aggregate counts atomically derived from `cameras`.
+ * Builds the frozen 5-key upstream connectivity sub-object for `/api/status`, or returns `DEFAULT_STATUS_SERVICES`.
+ *
+ * @param {{
+ *   hasEufyCameras: boolean,
+ *   wsConnected: boolean,
+ *   initialTelemetryLoaded: boolean,
+ *   frigateConnected: boolean,
+ *   go2rtcConnected: boolean,
+ *   haWebhookConfigured: boolean,
+ * }|undefined} svc - Upstream service connectivity flags.
+ * @returns {StatusPayload['services']}
+ */
+function buildStatusServicesSummary(svc) {
+  if (!svc) {
+    return DEFAULT_STATUS_SERVICES;
+  }
+  return Object.freeze({
+    ws_connected: svc.hasEufyCameras ? Boolean(svc.wsConnected) : null,
+    initial_telemetry_loaded: svc.hasEufyCameras ? Boolean(svc.initialTelemetryLoaded) : null,
+    frigate_connected: Boolean(svc.frigateConnected),
+    go2rtc_connected: Boolean(svc.go2rtcConnected),
+    ha_webhook_configured: Boolean(svc.haWebhookConfigured),
+  });
+}
+
+/**
+ * Purely assembles and freezes the 9-key GET/HEAD /api/status JSON payload while keeping
+ * `summary` aggregate counts atomically derived from `cameraSummaries`.
  *
  * @template {Readonly<Record<string, unknown>>} [TCam=Readonly<Record<string, unknown>>]
  * @template [TStation=Readonly<Record<string, unknown>>]
+ * @param {{
+ *   now?: number,
+ *   startMs?: number,
+ *   shuttingDown?: boolean,
+ *   version?: string|null,
+ *   commit?: string|null,
+ *   hasEufyCameras?: boolean,
+ *   services?: {
+ *     hasEufyCameras: boolean,
+ *     wsConnected: boolean,
+ *     initialTelemetryLoaded: boolean,
+ *     frigateConnected: boolean,
+ *     go2rtcConnected: boolean,
+ *     haWebhookConfigured: boolean,
+ *   },
+ *   stationsSummary?: ReadonlyArray<TStation>,
+ *   cameraSummaries?: ReadonlyArray<TCam>,
+ * }} [opts={}] - Runtime metadata, service flags, station summaries, and per-camera status summaries.
+ * @returns {StatusPayload<TCam, TStation>}
  */
-class StatusPayloadBuilder {
-  /**
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   */
-  constructor(now = Date.now()) {
-    /** @type {number} */
-    this._now = now;
-    /** @type {number} */
-    this._startMs = now;
-    this._built = false;
-    /** @type {Record<string, unknown>} */
-    this._draft = {
-      ok: true,
-      shutting_down: false,
-      version: null,
-      commit: null,
-      uptime_secs: 0,
-      services: DEFAULT_STATUS_SERVICES,
-      stations: EMPTY_FROZEN_ARRAY,
-      summary: EMPTY_CAMERAS_SUMMARY,
-      cameras: EMPTY_FROZEN_ARRAY,
-    };
-  }
-
-  /**
-   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
-   *
-   * @returns {Record<string, unknown>}
-   */
-  _mutableDraft() {
-    if (this._built) {
-      this._draft = {...this._draft};
-      this._built = false;
-    }
-    return this._draft;
-  }
-
-  /**
-   * Sets build metadata, startup timestamp, and graceful-shutdown latch state.
-   *
-   * @param {{ version: string|null, commit: string|null, startMs: number, shuttingDown: boolean }} meta - Runtime meta.
-   * @returns {StatusPayloadBuilder<TCam, TStation>}
-   */
-  withRuntimeMeta(meta) {
-    const shuttingDown = Boolean(meta.shuttingDown);
-    const d = this._mutableDraft();
-    this._startMs = meta.startMs;
-    d.ok = !shuttingDown;
-    d.shutting_down = shuttingDown;
-    d.version = meta.version;
-    d.commit = meta.commit;
-    return this;
-  }
-
-  /**
-   * Populates upstream service connectivity flags, nulling Eufy WS fields on direct-RTSP-only bridges.
-   *
-   * @param {{
-   *   hasEufyCameras: boolean,
-   *   wsConnected: boolean,
-   *   initialTelemetryLoaded: boolean,
-   *   frigateConnected: boolean,
-   *   go2rtcConnected: boolean,
-   *   haWebhookConfigured: boolean,
-   * }} svc - Upstream service connectivity flags.
-   * @returns {StatusPayloadBuilder<TCam, TStation>}
-   */
-  withServices(svc) {
-    const d = this._mutableDraft();
-    d.services = Object.freeze({
-      ws_connected: svc.hasEufyCameras ? Boolean(svc.wsConnected) : null,
-      initial_telemetry_loaded: svc.hasEufyCameras ? Boolean(svc.initialTelemetryLoaded) : null,
-      frigate_connected: Boolean(svc.frigateConnected),
-      go2rtc_connected: Boolean(svc.go2rtcConnected),
-      ha_webhook_configured: Boolean(svc.haWebhookConfigured),
-    });
-    return this;
-  }
-
-  /**
-   * Populates HomeBase station P2P slot summaries (or `[]` when no Eufy cameras are configured).
-   *
-   * @param {boolean} hasEufyCameras - Whether at least one camera uses `eufy-security-ws`.
-   * @param {ReadonlyArray<TStation>} stationsSummary - Per-station status summaries.
-   * @returns {StatusPayloadBuilder<TCam, TStation>}
-   */
-  withStations(hasEufyCameras, stationsSummary) {
-    const d = this._mutableDraft();
-    if (!hasEufyCameras || stationsSummary.length === 0) {
-      d.stations = EMPTY_FROZEN_ARRAY;
-      return this;
-    }
-    d.stations = Object.isFrozen(stationsSummary) ? stationsSummary : Object.freeze([...stationsSummary]);
-    return this;
-  }
-
-  /**
-   * Stores the per-camera status summaries and atomically derives the aggregate `summary` counters from them.
-   *
-   * @param {ReadonlyArray<TCam>} cameraSummaries - Per-camera `toStatusSummary()` objects.
-   * @returns {StatusPayloadBuilder<TCam, TStation>}
-   */
-  withCameras(cameraSummaries) {
-    const d = this._mutableDraft();
-    if (cameraSummaries.length === 0) {
-      d.cameras = EMPTY_FROZEN_ARRAY;
-      d.summary = EMPTY_CAMERAS_SUMMARY;
-      return this;
-    }
-    const frozenCameras = Object.isFrozen(cameraSummaries) ? cameraSummaries : Object.freeze([...cameraSummaries]);
-    d.cameras = frozenCameras;
-    d.summary = buildCamerasAggregateSummary(frozenCameras);
-    return this;
-  }
-
-  /**
-   * Finalizes and freezes the GET/HEAD /api/status response payload.
-   *
-   * @returns {StatusPayload<TCam, TStation>}
-   */
-  build() {
-    const d = this._mutableDraft();
-    d.uptime_secs = Math.max(0, Math.round((this._now - this._startMs) / MS_PER_SECOND));
-    this._built = true;
-    return /** @type {StatusPayload<TCam, TStation>} */ (Object.freeze(d));
-  }
+function assembleStatusPayload(opts = {}) {
+  const now = opts.now !== undefined ? opts.now : Date.now();
+  const startMs = opts.startMs !== undefined ? opts.startMs : now;
+  const shuttingDown = Boolean(opts.shuttingDown);
+  const hasEufyCameras =
+    opts.hasEufyCameras !== undefined
+      ? Boolean(opts.hasEufyCameras)
+      : Boolean(opts.services && opts.services.hasEufyCameras);
+  const frozenCameras = freezeArrayOrEmpty(opts.cameraSummaries);
+  const summary = frozenCameras.length > 0 ? buildCamerasAggregateSummary(frozenCameras) : EMPTY_CAMERAS_SUMMARY;
+  return Object.freeze({
+    ok: !shuttingDown,
+    shutting_down: shuttingDown,
+    version: opts.version ?? null,
+    commit: opts.commit ?? null,
+    uptime_secs: Math.max(0, Math.round((now - startMs) / MS_PER_SECOND)),
+    services: buildStatusServicesSummary(opts.services),
+    stations: hasEufyCameras ? freezeArrayOrEmpty(opts.stationsSummary) : EMPTY_FROZEN_ARRAY,
+    summary,
+    cameras: frozenCameras,
+  });
 }
 
 /**
@@ -516,27 +352,23 @@ function buildConfigPayload(cams, opts = {}) {
         hasCustomEufyCamera = true;
       }
     }
-    if (cam.supportsLiveCardOverlay()) {
+    const card = cam.getCard();
+    if (card.supportsLiveCardOverlay()) {
       hasLiveCardTarget = true;
     }
     if (summaries) {
       summaries[i] = cam.toConfigSummary();
     }
   }
-  const frozenSummaries = summaries ? Object.freeze(summaries) : EMPTY_FROZEN_ARRAY;
-  /** @type {ConfigPayloadBuilder<ReturnType<Camera['toConfigSummary']>>} */
-  const builder = new ConfigPayloadBuilder(bridgeConfig);
-  return builder
-    .withBuildInfo({
-      version: opts.version !== undefined ? opts.version : BRIDGE_VERSION,
-      commit: opts.commit !== undefined ? opts.commit : BRIDGE_COMMIT,
-      logLevel: opts.logLevel !== undefined ? opts.logLevel : ACTIVE_LOG_LEVEL_NAME,
-    })
-    .withVideoAndAudio()
-    .withEufyRuntime({hasEufyCameras, hasCustomEufyCamera})
-    .withOverlayAndWebhook({hasLiveCardTarget})
-    .withCameras(frozenSummaries)
-    .build();
+  return assembleConfigPayload(bridgeConfig, {
+    version: opts.version !== undefined ? opts.version : BRIDGE_VERSION,
+    commit: opts.commit !== undefined ? opts.commit : BRIDGE_COMMIT,
+    logLevel: opts.logLevel !== undefined ? opts.logLevel : ACTIVE_LOG_LEVEL_NAME,
+    hasEufyCameras,
+    hasCustomEufyCamera,
+    hasLiveCardTarget,
+    cameraSummaries: summaries ? Object.freeze(summaries) : EMPTY_FROZEN_ARRAY,
+  });
 }
 
 /**
@@ -574,10 +406,11 @@ function buildStatusPayload(cams, opts = {}) {
     if (cam.usesEufyWs()) {
       hasEufyCameras = true;
     }
-    if (!cam.isFrigateConnected()) {
+    const telemetry = cam.getTelemetry();
+    if (!telemetry.isFrigateConnected()) {
       allFrigateOk = false;
     }
-    if (!cam.isGo2rtcConnected()) {
+    if (!telemetry.isGo2rtcConnected()) {
       allGo2rtcOk = false;
     }
     if (summaries) {
@@ -604,36 +437,29 @@ function buildStatusPayload(cams, opts = {}) {
   const stationItems = hasEufyCameras ? stations.buildSummaries(cams, wsConnected) : EMPTY_FROZEN_ARRAY;
   const frozenSummaries = summaries ? Object.freeze(summaries) : EMPTY_FROZEN_ARRAY;
 
-  /**
-   * @type {StatusPayloadBuilder<
-   *   import('../domain/camera/camera-summaries').CameraStatusSummary,
-   *   ReturnType<typeof stations.buildSummaries>[number]
-   * >}
-   */
-  const builder = new StatusPayloadBuilder(now);
-  return builder
-    .withRuntimeMeta({
-      version: BRIDGE_VERSION,
-      commit: BRIDGE_COMMIT,
-      startMs,
-      shuttingDown,
-    })
-    .withServices({
+  return assembleStatusPayload({
+    now,
+    startMs,
+    shuttingDown,
+    version: BRIDGE_VERSION,
+    commit: BRIDGE_COMMIT,
+    hasEufyCameras,
+    services: {
       hasEufyCameras,
       wsConnected,
       initialTelemetryLoaded: initialLoaded,
       frigateConnected: frigateOk,
       go2rtcConnected: go2rtcOk,
       haWebhookConfigured,
-    })
-    .withStations(hasEufyCameras, stationItems)
-    .withCameras(frozenSummaries)
-    .build();
+    },
+    stationsSummary: stationItems,
+    cameraSummaries: frozenSummaries,
+  });
 }
 
 module.exports = {
-  ConfigPayloadBuilder,
-  StatusPayloadBuilder,
+  assembleConfigPayload,
+  assembleStatusPayload,
   buildConfigPayload,
   buildStatusPayload,
 };

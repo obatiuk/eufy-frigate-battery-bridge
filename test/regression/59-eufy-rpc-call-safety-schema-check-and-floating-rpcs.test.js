@@ -96,7 +96,7 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
 
       try {
         const cam = new Camera({serial: 'T8161T0000000059', name: 'front_gate', mode: 'rtsp'});
-        cam.updateServiceHealth({wsConnected: true});
+        cam.getTelemetry().updateServiceHealth({wsConnected: true});
         configureEufyClientHooks({
           cams: [cam],
           bySerial: new Map([[cam.getSerial(), cam]]),
@@ -254,7 +254,7 @@ describe('Regression 59: Harden Eufy RPC call(), Check set_api_schema & Guard Fl
 
         activeCam.applyTelemetryProperties({state: 1, battery: 88, chargingStatus: 2, wifiRssi: -62}, false);
         activeCam.beginSession('p2p', Date.now(), false);
-        activeCam.setGotVideo(true);
+        activeCam.getSession().setGotVideo(true);
         failPostStopResume = true;
         stop(activeCam, 'hold expired', {initiator: 'bridge'});
         await flushAsync(6);

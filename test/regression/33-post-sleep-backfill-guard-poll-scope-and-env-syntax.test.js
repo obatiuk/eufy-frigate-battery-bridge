@@ -72,7 +72,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       assert.equal(canTransitionBackfill(BACKFILL_STATES.MATCHED, BACKFILL_STATES.READY_TO_QUERY), false);
 
       const viewerCandidate = new Camera({serial: 'SN0000000099', name: 'viewer_only', mode: 'p2p'});
-      viewerCandidate.setViewUntil(50000);
+      viewerCandidate.getSession().setViewUntil(50000);
       assert.equal(
         cam.isUrgentBackfillProtectedFrom(viewerCandidate, 1000),
         false,
@@ -205,28 +205,30 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
 
       // 3. Frigate Event Lifecycle FSM: IDLE -> QUEUED -> WAITING_SNAPSHOT -> COOLDOWN -> IDLE
       assert.ok(Object.isFrozen(FRIGATE_EVENT_STATES));
-      assert.equal(cam.getFrigateEventState(t0), FRIGATE_EVENT_STATES.IDLE);
+      assert.equal(cam.getEventFiling().peekEffectiveState(t0), FRIGATE_EVENT_STATES.IDLE);
       assert.equal(cam.tryUpgradeOrQueueFrigateEvent('motion detected', '', t0).status, 'queued');
-      assert.equal(cam.getFrigateEventState(t0), FRIGATE_EVENT_STATES.QUEUED);
-      assert.equal(cam.beginFrigateSnapshotWait(), true);
-      assert.equal(cam.getFrigateEventState(t0 + 600), FRIGATE_EVENT_STATES.WAITING_SNAPSHOT);
+      assert.equal(cam.getEventFiling().peekEffectiveState(t0), FRIGATE_EVENT_STATES.QUEUED);
+      assert.equal(cam.getEventFiling().beginSnapshotWait(), true);
+      assert.equal(cam.getEventFiling().peekEffectiveState(t0 + 600), FRIGATE_EVENT_STATES.WAITING_SNAPSHOT);
       cam.completeFrigateEventFiling(t0 + 2000, 15);
-      assert.equal(cam.getFrigateEventState(t0 + 2500), FRIGATE_EVENT_STATES.COOLDOWN);
-      assert.equal(cam.getFrigateEventState(t0 + 120000), FRIGATE_EVENT_STATES.IDLE);
+      assert.equal(cam.getEventFiling().peekEffectiveState(t0 + 2500), FRIGATE_EVENT_STATES.COOLDOWN);
+      assert.equal(cam.getEventFiling().peekEffectiveState(t0 + 120000), FRIGATE_EVENT_STATES.IDLE);
 
       // 4. Decoder Backpressure FSM: DETACHED -> HANDSHAKING -> DECODING -> PAUSED_BACKPRESSURE ->
       // FLUSHING_EOF -> DETACHED
       assert.ok(Object.isFrozen(DECODER_STATES));
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DETACHED);
-      cam.attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
+      cam
+        .getSession()
+        .attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.HANDSHAKING);
-      cam.markDecoderDecoding();
+      cam.getSession().markDecoderDecoding();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DECODING);
-      cam.pauseDecoderStdout();
+      cam.getSession().pauseDecoderStdout();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.PAUSED_BACKPRESSURE);
-      cam.resumeDecoderStdout();
+      cam.getSession().resumeDecoderStdout();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DECODING);
-      cam.markDecoderInputEnded();
+      cam.getSession().markDecoderInputEnded();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.FLUSHING_EOF);
       cam.detachDecoder();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DETACHED);
@@ -251,7 +253,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
 
       cam.beginSession('p2p', t0, false);
       // Default thresholds on evaluateP2pHealth & shouldPollFrigateForHoldOrBackfill work without magic numbers
-      assert.equal(cam.evaluateP2pHealth(t0 + 1000, t0).action, 'none');
+      assert.equal(cam.evaluateP2pHealth(t0 + 1000, {quietSince: t0}).action, 'none');
       assert.equal(cam.shouldPollFrigateForHoldOrBackfill(t0 + 1000).shouldPoll, false);
 
       // 6. State transition logging for BackfillJob, FrigateEvent, and Decoder state machines
@@ -262,30 +264,38 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
       console.log = (line) => loggedLines.push(line);
       try {
         const logCam = new Camera({serial: 'T8214T2222222222', name: 'doorbell', mode: 'backfill'});
-        logCam.queueEventBackfill(t0, 'person detected', 'Alice', 'person detected (Alice)', 200, true);
-        logCam.recordMotionCleared(t0 + 5000, 5000, 10000, 'person detected');
+        logCam.queueEventBackfill(t0, {
+          eventName: 'person detected',
+          personName: 'Alice',
+          reason: 'person detected (Alice)',
+          evPriority: 200,
+          recordingActive: true,
+        });
+        logCam.recordMotionCleared(t0 + 5000, {settleMs: 5000, minVideoMs: 10000, eventName: 'person detected'});
         assert.equal(logCam.canQueryBackfill(t0 + 10000, 8000, 12000), true);
         logCam.beginBackfillDatabaseQuery(t0 + 10000);
-        logCam.tryMatchBackfillCandidate({
+        logCam.getBackfill().tryMatchCandidate({
           devSn: 'T8214T2222222222',
           storagePath: '/zx/clip_log.zxvideo',
           cipherId: 0,
           clipMs: t0 + 1000,
         });
-        const matchedLogClip = logCam.getBackfillClip();
+        const matchedLogClip = logCam.getBackfill().getNextClip();
         assert.ok(matchedLogClip);
         logCam.beginBackfillDownload(matchedLogClip, false, t0 + 11000);
 
         logCam.tryUpgradeOrQueueFrigateEvent('person', 'Alice', t0);
-        logCam.beginFrigateSnapshotWait();
+        logCam.getEventFiling().beginSnapshotWait();
         logCam.completeFrigateEventFiling(t0 + 2000, 15);
-        logCam.advanceFrigateEventCooldown(t0 + 120000);
+        logCam.getEventFiling().refresh(t0 + 120000);
 
-        logCam.attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
-        logCam.markDecoderDecoding();
-        logCam.pauseDecoderStdout();
-        logCam.resumeDecoderStdout();
-        logCam.markDecoderInputEnded();
+        logCam
+          .getSession()
+          .attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
+        logCam.getSession().markDecoderDecoding();
+        logCam.getSession().pauseDecoderStdout();
+        logCam.getSession().resumeDecoderStdout();
+        logCam.getSession().markDecoderInputEnded();
         logCam.detachDecoder();
       } finally {
         console.log = origConsoleLog;
@@ -472,7 +482,7 @@ describe('Regression 33. Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue
         });
       } finally {
         global.fetch = origFetch;
-        stop(directLiveCam, 'cleanup', false, 'rtsp-direct-probe');
+        stop(directLiveCam, 'cleanup', {preemptedByViewer: false, initiator: 'rtsp-direct-probe'});
       }
 
       assert.equal(

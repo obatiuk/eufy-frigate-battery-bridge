@@ -75,7 +75,13 @@ describe('Regression 16. `"backfill"` Mode `/api/wake` With No Eufy Clip, Viewer
       bfCam.clearApiWakeTimer();
 
       const t0 = Date.now();
-      bfCam.queueEventBackfill(t0, 'person detected', '', 'person detected', 200, true);
+      bfCam.queueEventBackfill(t0, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
       assert.equal(bfCam.isWaitingForSlotOrBackfill(t0), true);
       assert.equal(bfCam.isViewerBlockedByBackfill(), true);
       const activeBfWake = wakeCameraExternal(bfCam, {durationMs: 25000, reason: 'garage sensor', createEvent: false});
@@ -97,8 +103,8 @@ describe('Regression 16. `"backfill"` Mode `/api/wake` With No Eufy Clip, Viewer
       onEvent({source: 'device', event: 'livestream stopped', serialNumber: bfCam.getSerial()});
       assert.equal(bfCam.isBackfillPlayback(), true);
 
-      stop(bfCam, 'station dropped mid-transfer', false, 'error/station-disconnect');
-      assert.equal(bfCam.canStartBackfillDownloadNow([bfCam], t0 + 20000, 0), true);
+      stop(bfCam, 'station dropped mid-transfer', {preemptedByViewer: false, initiator: 'error/station-disconnect'});
+      assert.equal(bfCam.canStartBackfillDownloadNow([bfCam], t0 + 20000, {delayMs: 0}), true);
       bfCam.clearPendingBackfill();
     }
   );

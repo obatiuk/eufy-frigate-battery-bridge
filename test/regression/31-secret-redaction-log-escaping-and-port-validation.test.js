@@ -23,7 +23,7 @@ describe("Regression 31. Credential Redaction With '@' Passwords, Newline Escapi
   it('Regression 31: masks RTSP URL credentials even when the password contains @ characters', () => {
     // Regression 31: masks RTSP URL credentials even when the password contains @ characters.
     const cam = new Camera({serial: 'T8161T6666666667', name: 'masked_rtsp_cam'});
-    cam.setRtspUrl('rtsp://admin:p@ss:123@192.168.1.50:554/live0');
+    cam.updateDiscoveredRtspConfig('T8030P0000000001', 'rtsp://admin:p@ss:123@192.168.1.50:554/live0', true);
     assert.equal(cam.getMaskedRtspUrl(), 'rtsp://***@192.168.1.50:554/live0');
   });
 

@@ -95,7 +95,7 @@ describe('Regression 51. Eufy WebSocket Keepalive Pings, Handshake Timeout & Jit
           onDeviceOnlineResume: () => {},
           onWsClosedStop: (c) => {
             wsClosedStops += 1;
-            c.endSession(Date.now(), false, false, 'p2p');
+            c.endSession(Date.now(), {hadVideo: false, preemptedByViewer: false, closedMode: 'p2p'});
           },
         });
 

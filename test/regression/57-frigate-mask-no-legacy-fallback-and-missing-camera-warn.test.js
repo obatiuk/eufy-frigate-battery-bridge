@@ -97,7 +97,7 @@ describe('Regression 57: Make Frigate Mask Sync Safer & Warn Once per Missing Ca
           {motion: {mask: {user_driveway: {enabled: true, coordinates: '0.1,0.1,0.2,0.2'}}}},
           {
             section: 'motion',
-            poly: cam.computeMaskPolygon(),
+            poly: cam.getCard().computeMaskPolygon(),
             frigateUrl: 'http://127.0.0.1:5000',
           }
         );
@@ -185,7 +185,7 @@ describe('Regression 57: Make Frigate Mask Sync Safer & Warn Once per Missing Ca
           shuttingDown: false,
           frigateUrl: 'http://127.0.0.1:5000',
         });
-        assert.equal(cam.hasSyncedMaskPolygon(), true);
+        assert.equal(cam.getCard().hasSyncedMaskPolygon(), true);
 
         // 3. If camera is later removed from Frigate config again, warns once for the new episode
         includeCamera = false;

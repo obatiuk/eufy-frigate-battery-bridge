@@ -28,29 +28,67 @@ describe('Regression 19. RTSP Wake Retry Restarted a Camera Wake That Was Still 
       rtspCam.updateDiscoveredRtspConfig('T8030T0000000000', 'rtsp://10.0.0.1/live0');
       const t0 = 200000;
       rtspCam.beginSession('rtsp', t0, false);
-      rtspCam.setMotionUntil(t0 + 60000);
+      rtspCam.getSession().setMotionUntil(t0 + 60000);
 
-      assert.equal(rtspCam.evaluateRtspHealth(t0 + 2000, t0, 1200, 6000, 3500, 3, 15000, 6000).action, 'none');
       assert.equal(
-        rtspCam.evaluateRtspHealth(t0 + 4000, t0, 1200, 6000, 3500, 3, 15000, 6000).action,
+        rtspCam.getSession().evaluateRtspHealth(t0 + 2000, {
+          quietSince: t0,
+          handshakeMinMs: 1200,
+          decStallMs: 6000,
+          retryMs: 3500,
+          maxRetries: 3,
+          timeoutMs: 15000,
+          midStallMs: 6000,
+        }).action,
+        'none'
+      );
+      assert.equal(
+        rtspCam.getSession().evaluateRtspHealth(t0 + 4000, {
+          quietSince: t0,
+          handshakeMinMs: 1200,
+          decStallMs: 6000,
+          retryMs: 3500,
+          maxRetries: 3,
+          timeoutMs: 15000,
+          midStallMs: 6000,
+        }).action,
         'retry',
         'Retries start_rtsp_livestream after retryMs when no video has arrived'
       );
 
       rtspCam.markRtspFrameReceived(t0 + 4500);
-      assert.equal(rtspCam.evaluateRtspHealth(t0 + 6000, t0 + 4500, 1200, 6000, 3500, 3, 15000, 6000).action, 'none');
       assert.equal(
-        rtspCam.evaluateRtspHealth(t0 + 8200, t0 + 4500).action,
+        rtspCam.getSession().evaluateRtspHealth(t0 + 6000, {
+          quietSince: t0 + 4500,
+          handshakeMinMs: 1200,
+          decStallMs: 6000,
+          retryMs: 3500,
+          maxRetries: 3,
+          timeoutMs: 15000,
+          midStallMs: 6000,
+        }).action,
+        'none'
+      );
+      assert.equal(
+        rtspCam.getSession().evaluateRtspHealth(t0 + 8200, {quietSince: t0 + 4500}).action,
         'none',
         'Default midStallMs (5000ms) must tolerate a 3.7s Wi-Fi retransmission pause without tearing down RTSP'
       );
       assert.equal(
-        rtspCam.evaluateRtspHealth(t0 + 9800, t0 + 4500).action,
+        rtspCam.getSession().evaluateRtspHealth(t0 + 9800, {quietSince: t0 + 4500}).action,
         'dropped',
         'Default midStallMs (5000ms) must report dropped once RTSP frames stop for > 5s'
       );
       assert.equal(
-        rtspCam.evaluateRtspHealth(t0 + 12000, t0 + 4500, 1200, 6000, 3500, 3, 15000, 6000).action,
+        rtspCam.getSession().evaluateRtspHealth(t0 + 12000, {
+          quietSince: t0 + 4500,
+          handshakeMinMs: 1200,
+          decStallMs: 6000,
+          retryMs: 3500,
+          maxRetries: 3,
+          timeoutMs: 15000,
+          midStallMs: 6000,
+        }).action,
         'dropped',
         'Reports dropped if RTSP frames stop for > midStallMs'
       );
@@ -62,14 +100,14 @@ describe('Regression 19. RTSP Wake Retry Restarted a Camera Wake That Was Still 
       });
       slowWakeCam.updateDiscoveredRtspConfig('T8030T0000000000', 'rtsp://10.0.0.1/live1');
       slowWakeCam.beginSession('rtsp', t0, false);
-      slowWakeCam.setMotionUntil(t0 + 60000);
+      slowWakeCam.getSession().setMotionUntil(t0 + 60000);
       assert.equal(
-        slowWakeCam.evaluateRtspHealth(t0 + 8500, t0).action,
+        slowWakeCam.getSession().evaluateRtspHealth(t0 + 8500, {quietSince: t0}).action,
         'none',
         'Default RTSP retry interval must outlast an observed 7-8.5s HomeBase RTSP cold wake so ' +
           'a retry does not restart a wake in progress'
       );
-      assert.equal(slowWakeCam.evaluateRtspHealth(t0 + 10500, t0).action, 'retry');
+      assert.equal(slowWakeCam.getSession().evaluateRtspHealth(t0 + 10500, {quietSince: t0}).action, 'retry');
 
       // Unsolicited P2P video filtering when camera recently slept vs past delayMs
       rtspCam.endSession(t0 + 19000);
@@ -90,7 +128,15 @@ describe('Regression 19. RTSP Wake Retry Restarted a Camera Wake That Was Still 
       assert.equal(p2pCam.isSessionActive(), true);
       assert.equal(p2pCam.getActiveMode(), 'p2p');
       assert.equal(p2pCam.getWakeInitiator(), 'eufy-ws');
-      assert.equal(p2pCam.evaluateP2pHealth(t0 + 7000, t0, 6000, 8000, 3).action, 'retry');
+      assert.equal(
+        p2pCam.evaluateP2pHealth(t0 + 7000, {
+          quietSince: t0,
+          initialRetryMs: 6000,
+          subsequentRetryMs: 8000,
+          maxRetries: 3,
+        }).action,
+        'retry'
+      );
 
       // Coalesce HTTP /api/wake bursts and verify API + HA webhook payloads
       p2pCam.scheduleApiWake(
@@ -107,8 +153,8 @@ describe('Regression 19. RTSP Wake Retry Restarted a Camera Wake That Was Still 
       assert.equal(apiResp.status, 'scheduled');
       assert.equal(apiResp.hold_secs, 30);
 
-      p2pCam.setFrigateEventLabel('person');
-      p2pCam.setFrigateEventPerson('Alice');
+      p2pCam.getEventFiling().setLabel('person');
+      p2pCam.getEventFiling().setPerson('Alice');
       const haPayload = p2pCam.toHaWebhookPayload({event_id: 'evt-123'});
       assert.equal(haPayload.camera, 'T8161T1111111111');
       assert.equal(haPayload.person, 'Alice');

@@ -391,7 +391,7 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
         runHousekeepingTick(fakeNow);
         await flushAsync(6);
         assert.equal(
-          garageCam.hasHeardFromDeviceInSession(),
+          garageCam.getSession().hasHeardFromDevice(),
           false,
           'HomeBase 0ms "rtsp livestream started" echo on bridge wake must not mark camera hardware heard'
         );
@@ -498,13 +498,13 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
         // 3. Session 3: active cold wake (attempt.isCurrent() === true): 0ms RPC echo leaves heardFromDevice=false,
         // whereas a genuine delayed camera 'rtsp livestream started' (>1s post-RPC) clears offline & marks heard.
         advanceClock(70000);
-        garageCam.markDeviceOnline();
+        garageCam.getTelemetry().markDeviceOnline();
         garageCam.advanceSessionCooldown(fakeNow);
         trigger(garageCam, {reason: 'live view opened', ms: 30000, kind: 'view', initiator: 'viewer'});
         runHousekeepingTick(fakeNow);
         await flushAsync(6);
         assert.equal(garageCam.isSessionActive(), true);
-        assert.equal(garageCam.hasHeardFromDeviceInSession(), false);
+        assert.equal(garageCam.getSession().hasHeardFromDevice(), false);
 
         // Simulate stale offline state reported mid-handshake before the camera's genuine start event arrives
         garageCam.applyTelemetryProperties({state: 3, battery: 5, wifiRssi: -71}, false, fakeNow);
@@ -529,7 +529,7 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
           'Genuine asynchronous camera "rtsp livestream started" past the RPC echo window must clear offline state'
         );
         assert.equal(
-          garageCam.hasHeardFromDeviceInSession(),
+          garageCam.getSession().hasHeardFromDevice(),
           true,
           'Genuine asynchronous camera "rtsp livestream started" must mark device heard in session'
         );
@@ -754,7 +754,7 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
         );
         await flushAsync(4);
         assert.equal(patioCam.hasPendingBackfill(), true);
-        assert.equal(patioCam.hasHeardFromDeviceInSession(), true);
+        assert.equal(patioCam.getSession().hasHeardFromDevice(), true);
 
         // Decode brief video (2s < 8s 20% safety-net cutoff), then stall >5s into mid-session RTSP re-wake
         advanceClock(2000);
@@ -767,7 +767,7 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
         await flushAsync(6);
         assert.equal(patioCam.getStoredSessionState(), SESSION_STATES.WAKING_RTSP);
         assert.equal(
-          patioCam.hasHeardFromDeviceInSession(),
+          patioCam.getSession().hasHeardFromDevice(),
           false,
           'Entering mid-session RTSP re-wake must reset heardFromDevice so dead post-stall links are detected'
         );
@@ -788,7 +788,7 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
           true,
           'HomeBase 0ms echo after slow Retry 1 pre-start RPCs must not match isMidStreamRetrigger or wipe backfill'
         );
-        assert.equal(patioCam.hasHeardFromDeviceInSession(), false);
+        assert.equal(patioCam.getSession().hasHeardFromDevice(), false);
 
         // Re-Wake Retry 2 with zero post-stall device replies must recycle HomeBase without station 'connect' racing
         sentCommands.length = 0;
@@ -913,7 +913,7 @@ describe('Regression 62. Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmp
         });
         startRtspDecoder(rewakeCam);
         await new Promise((resolve) => setImmediate(resolve));
-        rewakeCam.clearRtspRetryTimer();
+        rewakeCam.getSession().clearRtspRetryTimer();
         assert.equal(
           debugLogs.some(
             (l) =>

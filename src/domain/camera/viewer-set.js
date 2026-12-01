@@ -97,13 +97,6 @@ class ViewerSet {
   }
 
   /**
-   * Clears all tracked consumer IDs completely.
-   */
-  clearAll() {
-    this.ids.clear();
-  }
-
-  /**
    * Stops every tracked consumer from waking the camera until it disconnects and reconnects.
    */
   clearWaking() {

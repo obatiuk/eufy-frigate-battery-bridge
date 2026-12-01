@@ -36,11 +36,18 @@ describe('Regression 39. Sibling HomeBase Backfill Unblocked During Tail Frame D
       const allCams = [camA, camB];
       const t0 = 900000;
 
-      camB.queueEventBackfill(t0, 'person detected', '', 'person detected', 200, true);
-      camB.recordMotionCleared(t0 + 5000, 4000, 10000, 'person detected');
+      camB.queueEventBackfill(t0, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      camB.recordMotionCleared(t0 + 5000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
 
       // Simulate camA having a recent sleptAt (< 2s ago) before starting its backfill download
-      camA.setSleptAt(t0 + 19000);
+      camA.beginSession('p2p', t0 + 18500, true);
+      camA.endSession(t0 + 19000, {hadVideo: true, closedMode: 'p2p'});
       camA.beginBackfillDownload(
         {
           storagePath: '/zx/cam_a_clip1.zxvideo',
@@ -54,21 +61,27 @@ describe('Regression 39. Sibling HomeBase Backfill Unblocked During Tail Frame D
         t0 + 19500
       );
       const frame0 = Buffer.alloc(FRAME, 0x88);
-      camA.recordDecodedFrame(frame0, frame0, t0 + 19700, '12:20');
+      camA.recordDecodedFrame(frame0, frame0, {now: t0 + 19700, lastSeenHm: '12:20'});
       camA.bufferDownloadFrame(frame0, 1800);
 
       // While camA is actively transferring over HomeBase P2P (!downloadFinished), sibling camB is blocked
-      assert.equal(camA.isBlockingStationBackfill('T8030P0000000050', t0 + 20000, 2000), true);
-      assert.equal(camB.canQueryBackfillNow(allCams, t0 + 20000, 4000, 12000, 2000), false);
+      assert.equal(camA.isBlockingStationBackfill('T8030P0000000050', t0 + 20000, {delayMs: 2000}), true);
+      assert.equal(
+        camB.canQueryBackfillNow(allCams, t0 + 20000, {minEventAgeMs: 4000, queryCooldownMs: 12000, delayMs: 2000}),
+        false
+      );
 
       // Once camA reaches DRAINING_BACKFILL_TAIL (downloadFinished=true), HomeBase P2P channel is free for camB
       camA.markDownloadFinished(t0 + 20100);
       assert.equal(camA.getStoredSessionState(), SESSION_STATES.DRAINING_BACKFILL_TAIL);
-      assert.equal(camA.isBlockingStationBackfill('T8030P0000000050', t0 + 20200, 2000), false);
-      assert.equal(camB.canQueryBackfillNow(allCams, t0 + 20200, 4000, 12000, 2000), true);
+      assert.equal(camA.isBlockingStationBackfill('T8030P0000000050', t0 + 20200, {delayMs: 2000}), false);
+      assert.equal(
+        camB.canQueryBackfillNow(allCams, t0 + 20200, {minEventAgeMs: 4000, queryCooldownMs: 12000, delayMs: 2000}),
+        true
+      );
 
       assert.equal(
-        camB.tryMatchBackfillCandidate({
+        camB.getBackfill().tryMatchCandidate({
           devSn: 'T8160T0000000102',
           storagePath: '/zx/cam_b_clip1.zxvideo',
           cipherId: 2,
@@ -76,9 +89,9 @@ describe('Regression 39. Sibling HomeBase Backfill Unblocked During Tail Frame D
         }),
         true
       );
-      assert.equal(camB.canStartBackfillDownloadNow(allCams, t0 + 20300, 2000), true);
+      assert.equal(camB.canStartBackfillDownloadNow(allCams, t0 + 20300, {delayMs: 2000}), true);
       assert.equal(
-        camA.canStartBackfillDownloadNow(allCams, t0 + 20300, 2000),
+        camA.canStartBackfillDownloadNow(allCams, t0 + 20300, {delayMs: 2000}),
         false,
         'Draining camA itself must not start a second download until its active clip finishes draining'
       );

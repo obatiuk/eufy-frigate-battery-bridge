@@ -54,8 +54,8 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
       // ha_webhook is configured.
       assert.deepEqual(new OrchestratorContext().getCams(), []);
       const cam = new Camera({serial: 'T8214T2222222222', name: 'doorbell', title: 'Front Doorbell'});
-      cam.setFrigateEventLabel('person');
-      cam.setFrigateEventPerson('Alice');
+      cam.getEventFiling().setLabel('person');
+      cam.getEventFiling().setPerson('Alice');
 
       /** @type {Array<{ url: unknown, body: unknown }>} */
       const postedBodies = [];
@@ -198,7 +198,7 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
           debugs.some((m) => m.includes('eufy livestream started')),
           true
         );
-        stop(liveCam, 'viewer hold cap reached', false, 'bridge-view-limit');
+        stop(liveCam, 'viewer hold cap reached', {preemptedByViewer: false, initiator: 'bridge-view-limit'});
         assert.equal(
           warnings.some((m) => m.includes('SLEEP') && m.includes('bridge-view-limit')),
           true,
@@ -206,7 +206,7 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         );
 
         // 3. Unchanged mask verification logs at debug, not info
-        const poly = maskCam.computeMaskPolygon();
+        const poly = maskCam.getCard().computeMaskPolygon();
         global.fetch = /** @type {typeof fetch} */ (
           async (url) => {
             const u = String(url);
@@ -268,7 +268,9 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         infos.length = 0;
         debugs.length = 0;
         liveCam.beginSession('p2p', Date.now(), true);
-        coolCam.setSleptAt(Date.now() - 500);
+        const coolSleptAt = Date.now() - 500;
+        coolCam.beginSession('p2p', coolSleptAt - 500, true);
+        coolCam.endSession(coolSleptAt, {hadVideo: true, closedMode: 'p2p'});
         await pollViewers([liveCam], {
           isShuttingDown: () => false,
           fetchAllCameraTelemetry: () => {},
@@ -302,13 +304,13 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         log.warn = origWarn;
         log.info = origInfo;
         log.debug = origDebug;
-        liveCam.clearViewerIds();
-        coolCam.clearViewerIds();
+        liveCam.pruneDisconnectedViewers(new Set(), 0);
+        coolCam.pruneDisconnectedViewers(new Set(), 0);
         liveCam.clearPendingBackfill();
         coolCam.clearPendingBackfill();
         bfCam.clearPendingBackfill();
-        stop(liveCam, 'cleanup', false, 'bridge-test');
-        stop(bfCam, 'cleanup', false, 'bridge-test');
+        stop(liveCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        stop(bfCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       }
     }
   );
@@ -423,7 +425,11 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
           name: 'battery',
           value: 50,
         });
-        assert.equal(babyCam.hasBatteryReading(), false, 'Direct rtsp_url camera must ignore WS device events');
+        assert.equal(
+          babyCam.getTelemetry().hasBatteryReading(),
+          false,
+          'Direct rtsp_url camera must ignore WS device events'
+        );
 
         // 3. Housekeeping starts passive direct rtsp_url session without sending start_rtsp_livestream WS RPCs
         runHousekeepingTick(fakeNow);
@@ -439,10 +445,10 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         // 4. First RTSP frame transitions to STREAMING_LIVE and updates lastFrame
         fakeNow += 1000;
         const liveFrame = Buffer.alloc(FRAME, 0x66);
-        handleDecodedRtspFrame(babyCam, liveFrame, {now: fakeNow, sessionId: babyCam.getSessionId()});
-        assert.equal(babyCam.getSessionState(fakeNow), 'streaming_live');
+        handleDecodedRtspFrame(babyCam, liveFrame, {now: fakeNow, sessionId: babyCam.getSession().getId()});
+        assert.equal(babyCam.getStoredSessionState(), 'streaming_live');
         assert.equal(babyCam.hasServiceDisruption(), false);
-        assert.equal(babyCam.getLastFrameBuffer()?.[0], 0x66);
+        assert.equal(babyCam.getFrames().getLastFrame()?.[0], 0x66);
 
         // 5. Camera closes RTSP stream cleanly -> returns to sleep keeping Asleep card over new snapshot
         fakeNow += 15000;
@@ -462,7 +468,7 @@ describe('Stream Orchestrator Live Wake, Arbitration & Housekeeping (src/service
         assert.equal(babyCam.hasServiceDisruption(), true);
         assert.equal(babyCam.isDeviceOffline(), false);
       } finally {
-        stop(babyCam, 'cleanup', false, 'bridge');
+        stop(babyCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});
         Date.now = origDateNow;
       }
     }
@@ -571,9 +577,10 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
       assert.equal(isWsReady(), true);
 
       mock.timers.enable({apis: ['setTimeout']});
-      cam1.setLastMotionAt(100000);
-      cam1.addActiveTriggerEvent('motion detected');
-      cam1.setMotionClearedAt(123456);
+      cam1.getSession().setLastMotionAt(100000);
+      cam1.queueEventBackfill(100000, {eventName: 'motion detected', recordingActive: true});
+      cam1.getBackfill().clearPending();
+      cam1.recordMotionCleared(123456, {eventName: 'motion detected'});
       const schedRes = wakeCameraExternal(cam1, {
         durationMs: 30000,
         reason: 'porch sensor',
@@ -629,7 +636,7 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
       });
       for (const c of testCams) {
         c.clearApiWakeTimer();
-        stop(c, 'cleanup', false, 'bridge-test');
+        stop(c, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       }
     }
   });
@@ -730,8 +737,14 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
 
     try {
       const now = Date.now();
-      bfCam.queueEventBackfill(now - 20000, 'person detected', '', 'person detected', 200, true);
-      bfCam.recordMotionCleared(now - 10000, 4000, 10000, 'person detected');
+      bfCam.queueEventBackfill(now - 20000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      bfCam.recordMotionCleared(now - 10000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
       await processBackfillQueue(now);
 
       assert.equal(
@@ -759,7 +772,10 @@ describe('Stream Orchestrator Backfill Queue & Chronological Ordering (src/servi
         false,
         now
       );
-      stop(bfCam, 'preempted download test', false, 'bridge-arbitrator/live-over-download');
+      stop(bfCam, 'preempted download test', {
+        preemptedByViewer: false,
+        initiator: 'bridge-arbitrator/live-over-download',
+      });
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(

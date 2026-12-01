@@ -184,9 +184,12 @@ function terminateWsSocket(socket) {
  * @returns {boolean}
  */
 function needsInitialTelemetryRetry(cam) {
+  const telemetry = cam.getTelemetry();
   return (
     cam.usesEufyWs() &&
-    (!cam.hasBatteryReading() || cam.hasServiceDisruption() || (cam.supportsRtspPull() && !cam.getRtspUrl()))
+    (!telemetry.hasBatteryReading() ||
+      telemetry.hasServiceDisruption() ||
+      (cam.supportsRtspPull() && !cam.getRtspUrl()))
   );
 }
 
@@ -910,11 +913,13 @@ class EufyWsSession {
       if (rtspDirectOnly && !cam.isRtspDirect()) {
         continue;
       }
-      const healthChanged = typeof wsConnected === 'boolean' && cam.updateServiceHealth({wsConnected});
+      const telemetry = cam.getTelemetry();
+      const healthChanged = typeof wsConnected === 'boolean' && telemetry.updateServiceHealth({wsConnected});
       if (healthChanged) {
         renderCameraCards(cam);
       }
-      if (!cam.isDeviceOffline() && !cam.hasEncoderProcess() && this.onDeviceOnlineResumeCallback) {
+      const frames = cam.getFrames();
+      if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && this.onDeviceOnlineResumeCallback) {
         this.onDeviceOnlineResumeCallback(cam);
       } else if (healthChanged) {
         pushFrameToEncoder(cam);
@@ -977,7 +982,12 @@ class EufyWsSession {
     for (const dev of devices) {
       if (isPlainWsObject(dev) && typeof dev.serialNumber === 'string' && dev.serialNumber) {
         const cam = this.findCameraBySerial(dev.serialNumber);
-        if (cam && cam.usesEufyWs() && !cam.hasBatteryReading() && !cam.isDeviceOffline()) {
+        if (
+          cam &&
+          cam.usesEufyWs() &&
+          !cam.getTelemetry().hasBatteryReading() &&
+          !cam.getTelemetry().isDeviceOffline()
+        ) {
           this.onApplyDevicePropertiesFn(cam, dev, true);
         }
       }
@@ -1117,10 +1127,12 @@ class EufyWsSession {
       const retrySecs = this.scheduleReconnect();
       this.wsHealth.markDown([], retrySecs);
       for (const c of this.cams) {
-        const healthChanged = c.updateServiceHealth({wsConnected: false});
+        const telemetry = c.getTelemetry();
+        const healthChanged = telemetry.updateServiceHealth({wsConnected: false});
+        const frames = c.getFrames();
         if (c.handleStationDisconnected('ws_closed') && this.onWsClosedStopCallback) {
           this.onWsClosedStopCallback(c);
-        } else if (!c.isDeviceOffline() && !c.hasEncoderProcess() && this.onDeviceOnlineResumeCallback) {
+        } else if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && this.onDeviceOnlineResumeCallback) {
           if (healthChanged) {
             renderCameraCards(c);
           }

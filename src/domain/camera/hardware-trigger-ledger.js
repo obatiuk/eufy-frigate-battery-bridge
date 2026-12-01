@@ -68,15 +68,6 @@ class HardwareTriggerLedger {
   }
 
   /**
-   * Marks an event name as currently active without updating start timestamps (used for state setup).
-   *
-   * @param {string} eventName - Raw or normalized Eufy event name.
-   */
-  addActive(eventName) {
-    this.events.add(toKey(eventName));
-  }
-
-  /**
    * Forgets every active event without recording a clear.
    */
   clearAll() {

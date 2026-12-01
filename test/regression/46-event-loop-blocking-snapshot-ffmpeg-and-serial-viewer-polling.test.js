@@ -25,12 +25,10 @@ describe('Regression 46. Event-Loop-Blocking Snapshot FFmpeg Calls & Serial go2r
     const cam = new Camera({serial: 'T8161T0000009994', name: 'snap_fail_cam'});
     const prevFile = getCacheFilePath(cam, new Date(2026, 10, 19, 9, 55, 0));
     fs.writeFileSync(prevFile, 'previous-good-snapshot');
-    cam.recordDecodedFrame(
-      Buffer.alloc(FRAME, 0x33),
-      Buffer.alloc(FRAME, 0x33),
-      new Date(2026, 10, 19, 10, 0, 0).getTime(),
-      '10:00'
-    );
+    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), {
+      now: new Date(2026, 10, 19, 10, 0, 0).getTime(),
+      lastSeenHm: '10:00',
+    });
     const finalFile = getCacheFilePath(cam);
     /**
      * @type {Array<{

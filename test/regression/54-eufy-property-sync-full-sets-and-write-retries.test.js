@@ -162,7 +162,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       await flushAsync(4);
 
       const checkRecordingUnlatched = () =>
-        cam.evaluateRecordingModeChanges({
+        cam.getTelemetry().evaluateRecordingModeChanges({
           powerWorkingMode: {value: 2},
           recordingClipLength: {value: 60},
           recordingEndClipMotionStops: {value: false},
@@ -170,7 +170,7 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         }).length > 0;
 
       assert.equal(sock.sent.filter((m) => m.command === 'device.set_property').length, 0);
-      assert.equal(cam.hasQualityChecked(), false);
+      assert.equal(cam.getTelemetry().evaluateQualityChange({videoStreamingQuality: {value: 0}}).shouldUpdate, true);
       assert.equal(checkRecordingUnlatched(), true);
 
       // 2. Single-key rtspStreamUrl and rtspStream property changed events still update RTSP discovery/enabling
@@ -259,8 +259,8 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
       // 1. First sync starts writes; duplicate applyDeviceProperties while writes are queued must not double-enqueue
       applyDeviceProperties(cam, fullProps, false);
       applyDeviceProperties(cam, fullProps, false);
-      assert.equal(cam.hasQualityChecked(), false);
-      assert.equal(cam.evaluateRecordingModeChanges(fullProps).length, 2);
+      assert.equal(cam.getTelemetry().evaluateQualityChange(fullProps).shouldUpdate, true);
+      assert.equal(cam.getTelemetry().evaluateRecordingModeChanges(fullProps).length, 2);
       assert.equal(cam.hasRtspPropertyChecked(), false);
 
       // Release gated failing replies (allowWrites = false)
@@ -280,9 +280,13 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         'rtspStream=true',
         'videoStreamingQuality=7',
       ]);
-      assert.equal(cam.hasQualityChecked(), false, 'Failed videoStreamingQuality write must stay uncommitted');
       assert.equal(
-        cam.evaluateRecordingModeChanges(fullProps).length,
+        cam.getTelemetry().evaluateQualityChange(fullProps).shouldUpdate,
+        true,
+        'Failed videoStreamingQuality write must stay uncommitted'
+      );
+      assert.equal(
+        cam.getTelemetry().evaluateRecordingModeChanges(fullProps).length,
         2,
         'Failed Power Manager writes must stay uncommitted'
       );
@@ -309,16 +313,17 @@ describe('Regression 54: Sync Eufy Hardware Properties Only from Full Property S
         'rtspStream=true',
         'videoStreamingQuality=7',
       ]);
-      assert.equal(cam.hasQualityChecked(), true);
-      assert.equal(cam.evaluateRecordingModeChanges(fullProps).length, 0);
+      assert.equal(cam.getTelemetry().evaluateQualityChange(fullProps).shouldUpdate, false);
+      assert.equal(cam.getTelemetry().evaluateRecordingModeChanges(fullProps).length, 0);
       assert.equal(cam.hasRtspPropertyChecked(), true);
 
       // 3. Stuck spotlight: failed light=false RPC keeps spotlight state active so the next housekeeping tick retries
       const t0 = 500_000;
       cam.applyTelemetryProperties({light: false}, false, t0 - 1000);
       cam.applyTelemetryProperties({light: true}, false, t0);
-      cam.setSleptAt(t0 + 2000);
-      cam.setMotionClearedAt(t0 + 2000);
+      cam.beginSession('rtsp', t0 + 1500, true);
+      cam.endSession(t0 + 2000, {hadVideo: true, closedMode: 'rtsp'});
+      cam.recordMotionCleared(t0 + 2000, {eventName: 'motion detected'});
 
       sock.sent.length = 0;
       allowWrites = false;

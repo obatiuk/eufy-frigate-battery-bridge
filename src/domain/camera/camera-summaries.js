@@ -203,229 +203,84 @@ function resolveRuntimeStatusFromContext(ctx, usesEufyWs) {
   return CAMERA_RUNTIME_STATUSES.ASLEEP;
 }
 
-const CFG_STAGE_IDENTITY = 1;
-const CFG_STAGE_TIMERS = 2;
-const CFG_STAGE_HARDWARE = 4;
-const CFG_STAGE_CARD = 8;
-
 /**
- * Capability-gated builder producing the 36-key sanitized camera slice in GET /api/config without
- * duplicating the schema across Eufy and direct-RTSP cameras.
- */
-class CameraConfigSummaryBuilder {
-  /**
-   * @param {CameraConfigSummaryContext} ctx - Camera identity, capabilities, and sub-model context.
-   */
-  constructor(ctx) {
-    /** @type {CameraConfigSummaryContext} */
-    this._ctx = ctx;
-    /** @type {import('../../config/camera-config').CameraCapabilities} */
-    this._caps = resolveSummaryCapabilities(ctx);
-    this._stages = 0;
-    this._built = false;
-    /** @type {Record<string, unknown>} */
-    this._draft = {
-      name: '',
-      serial: null,
-      title: '',
-      station_serial: null,
-      mode: '',
-      priority: null,
-      use_rtsp: false,
-      rtsp_capable: false,
-      rtsp_url: null,
-      backfill_only: null,
-      backfill_enabled: null,
-      hold_secs: null,
-      stream_max_secs: null,
-      frigate_event_secs: null,
-      end_early: null,
-      idle_timeout_secs: null,
-      view_linger_secs: null,
-      view_max_secs: null,
-      low_battery_threshold: null,
-      critical_battery_threshold: null,
-      low_battery_hold_secs: null,
-      low_battery_wake_on_view: null,
-      power_mode: null,
-      recording_clip_length: null,
-      recording_end_early: null,
-      recording_retrigger_interval: null,
-      streaming_quality: null,
-      track_stuck_spotlight: null,
-      card_theme: '',
-      card_position: '',
-      sleep_screen: '',
-      startup_snapshot: null,
-      card_show_on_live: null,
-      auto_frigate_mask: false,
-      preserve_aspect_ratio: false,
-      telemetry: null,
-    };
-  }
-
-  /**
-   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
-   *
-   * @returns {Record<string, unknown>}
-   */
-  _mutableDraft() {
-    if (this._built) {
-      this._draft = {...this._draft};
-      this._built = false;
-    }
-    return this._draft;
-  }
-
-  /**
-   * Populates camera identity, mode, priority, and RTSP routing fields in schema order.
-   *
-   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera identity and routing context.
-   * @returns {CameraConfigSummaryBuilder}
-   */
-  withIdentityAndRouting(ctx = this._ctx) {
-    const {usesEufyWs} = this._caps;
-    const d = this._mutableDraft();
-    this._stages |= CFG_STAGE_IDENTITY;
-    d.name = ctx.name;
-    d.serial = usesEufyWs ? ctx.serial : ctx.explicitSerial || null;
-    d.title = ctx.displayTitle;
-    d.station_serial = usesEufyWs ? ctx.stationSerial || null : null;
-    d.mode = ctx.mode;
-    d.priority = usesEufyWs ? ctx.priority : null;
-    d.use_rtsp = Boolean(ctx.useRtsp);
-    d.rtsp_capable = ctx.rtspCapable;
-    d.rtsp_url = !usesEufyWs || ctx.useRtsp ? ctx.maskedRtspUrl || null : null;
-    return this;
-  }
-
-  /**
-   * Populates Eufy backfill, session timer, and low-battery fields, or nulls them when `!usesEufyWs`.
-   *
-   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera timer and telemetry context.
-   * @returns {CameraConfigSummaryBuilder}
-   */
-  withEufyTimersAndBattery(ctx = this._ctx) {
-    const d = this._mutableDraft();
-    this._stages |= CFG_STAGE_TIMERS;
-    if (!this._caps.usesEufyWs) {
-      d.backfill_only = null;
-      d.backfill_enabled = null;
-      d.hold_secs = null;
-      d.stream_max_secs = null;
-      d.frigate_event_secs = null;
-      d.end_early = null;
-      d.idle_timeout_secs = null;
-      d.view_linger_secs = null;
-      d.view_max_secs = null;
-      d.low_battery_threshold = null;
-      d.critical_battery_threshold = null;
-      d.low_battery_hold_secs = null;
-      d.low_battery_wake_on_view = null;
-      return this;
-    }
-    const {backfillOnlyOnEvent, supportsBackfill} = this._caps;
-    d.backfill_only = Boolean(backfillOnlyOnEvent);
-    d.backfill_enabled = Boolean(supportsBackfill);
-    d.hold_secs = Math.round(ctx.baseHoldMs / MS_PER_SECOND);
-    d.stream_max_secs = Math.round(ctx.timers.maxMs / MS_PER_SECOND);
-    d.frigate_event_secs = ctx.configuredEventSecs;
-    d.end_early = ctx.endEarly;
-    d.idle_timeout_secs = backfillOnlyOnEvent ? null : Math.round(ctx.timers.earlySleepMs / MS_PER_SECOND);
-    d.view_linger_secs = Math.round(ctx.timers.lingerMs / MS_PER_SECOND);
-    d.view_max_secs = Math.round(ctx.timers.viewMaxMs / MS_PER_SECOND);
-    d.low_battery_threshold = ctx.telemetry.getLowBatteryThreshold();
-    d.critical_battery_threshold = ctx.telemetry.getCriticalBatteryThreshold();
-    d.low_battery_hold_secs = Math.round(ctx.timers.lowBatHoldMs / MS_PER_SECOND);
-    d.low_battery_wake_on_view = ctx.telemetry.allowsLowBatteryWakeOnView();
-    return this;
-  }
-
-  /**
-   * Populates Eufy Power Manager, streaming quality, and spotlight fields, or nulls them when `!usesEufyWs`.
-   *
-   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera telemetry and radio-guard context.
-   * @returns {CameraConfigSummaryBuilder}
-   */
-  withEufyHardware(ctx = this._ctx) {
-    const d = this._mutableDraft();
-    this._stages |= CFG_STAGE_HARDWARE;
-    if (!this._caps.usesEufyWs) {
-      d.power_mode = null;
-      d.recording_clip_length = null;
-      d.recording_end_early = null;
-      d.recording_retrigger_interval = null;
-      d.streaming_quality = null;
-      d.track_stuck_spotlight = null;
-      return this;
-    }
-    const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
-    d.power_mode = hwCfg.powerMode;
-    d.recording_clip_length = hwCfg.recordingClipLength;
-    d.recording_end_early = hwCfg.recordingEndClipMotionStops;
-    d.recording_retrigger_interval = hwCfg.recordingRetriggerInterval;
-    d.streaming_quality = hwCfg.streamingQuality;
-    d.track_stuck_spotlight = ctx.radioGuard.hasStuckSpotlightTracking();
-    return this;
-  }
-
-  /**
-   * Populates status card, sleep screen, aspect-ratio, and telemetry fields in schema order.
-   *
-   * @param {CameraConfigSummaryContext} [ctx=this._ctx] - Camera card and telemetry context.
-   * @returns {CameraConfigSummaryBuilder}
-   */
-  withCardAndTelemetry(ctx = this._ctx) {
-    const d = this._mutableDraft();
-    this._stages |= CFG_STAGE_CARD;
-    const cardCfg = ctx.card.toConfigSummary();
-    const canProbeSnapshot = this._caps.usesEufyWs && ctx.card.getSleepScreen() === SLEEP_SCREENS.SNAPSHOT;
-    d.card_theme = cardCfg.card_theme;
-    d.card_position = cardCfg.card_position;
-    d.sleep_screen = cardCfg.sleep_screen;
-    d.startup_snapshot = canProbeSnapshot ? ctx.startupSnapshot : null;
-    d.card_show_on_live = cardCfg.card_show_on_live;
-    d.auto_frigate_mask = ctx.card.hasAutoFrigateMask();
-    d.preserve_aspect_ratio = Boolean(ctx.preserveAspect);
-    d.telemetry = this._caps.supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null;
-    return this;
-  }
-
-  /**
-   * Finalizes and freezes the sanitized camera configuration summary object in canonical 36-key order.
-   *
-   * @returns {Readonly<Record<string, unknown>>}
-   */
-  build() {
-    if ((this._stages & CFG_STAGE_IDENTITY) === 0) this.withIdentityAndRouting(this._ctx);
-    if ((this._stages & CFG_STAGE_TIMERS) === 0) this.withEufyTimersAndBattery(this._ctx);
-    if ((this._stages & CFG_STAGE_HARDWARE) === 0) this.withEufyHardware(this._ctx);
-    if ((this._stages & CFG_STAGE_CARD) === 0) this.withCardAndTelemetry(this._ctx);
-    if (this._built) {
-      return Object.freeze({...this._draft});
-    }
-    this._built = true;
-    return Object.freeze(this._draft);
-  }
-}
-
-/**
- * Builds an immutable sanitized summary of one camera's effective configuration for GET /api/config.
+ * Builds an immutable 36-key sanitized summary of one camera's effective configuration for GET /api/config,
+ * nulling inapplicable capability slices on direct-RTSP and backfill-only cameras without duplicating the schema.
  *
  * @param {CameraConfigSummaryContext} ctx - Camera identity, mode/timer settings, and composed card/telemetry models.
  * @returns {Readonly<Record<string, unknown>>}
  */
 function buildCameraConfigSummary(ctx) {
-  return new CameraConfigSummaryBuilder(ctx)
-    .withIdentityAndRouting(ctx)
-    .withEufyTimersAndBattery(ctx)
-    .withEufyHardware(ctx)
-    .withCardAndTelemetry(ctx)
-    .build();
+  const caps = resolveSummaryCapabilities(ctx);
+  const {usesEufyWs, backfillOnlyOnEvent, supportsBackfill, supportsTelemetry} = caps;
+  const cardCfg = ctx.card.toConfigSummary();
+  const canProbeSnapshot = usesEufyWs && ctx.card.getSleepScreen() === SLEEP_SCREENS.SNAPSHOT;
+  /** @type {Record<string, unknown>} */
+  const draft = {
+    name: ctx.name,
+    serial: usesEufyWs ? ctx.serial : ctx.explicitSerial || null,
+    title: ctx.displayTitle,
+    station_serial: usesEufyWs ? ctx.stationSerial || null : null,
+    mode: ctx.mode,
+    priority: usesEufyWs ? ctx.priority : null,
+    use_rtsp: Boolean(ctx.useRtsp),
+    rtsp_capable: ctx.rtspCapable,
+    rtsp_url: !usesEufyWs || ctx.useRtsp ? ctx.maskedRtspUrl || null : null,
+    backfill_only: null,
+    backfill_enabled: null,
+    hold_secs: null,
+    stream_max_secs: null,
+    frigate_event_secs: null,
+    end_early: null,
+    idle_timeout_secs: null,
+    view_linger_secs: null,
+    view_max_secs: null,
+    low_battery_threshold: null,
+    critical_battery_threshold: null,
+    low_battery_hold_secs: null,
+    low_battery_wake_on_view: null,
+    power_mode: null,
+    recording_clip_length: null,
+    recording_end_early: null,
+    recording_retrigger_interval: null,
+    streaming_quality: null,
+    track_stuck_spotlight: null,
+    card_theme: cardCfg.card_theme,
+    card_position: cardCfg.card_position,
+    sleep_screen: cardCfg.sleep_screen,
+    startup_snapshot: canProbeSnapshot ? ctx.startupSnapshot : null,
+    card_show_on_live: cardCfg.card_show_on_live,
+    auto_frigate_mask: ctx.card.hasAutoFrigateMask(),
+    preserve_aspect_ratio: Boolean(ctx.preserveAspect),
+    telemetry: supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,
+  };
+  if (usesEufyWs) {
+    const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
+    draft.backfill_only = Boolean(backfillOnlyOnEvent);
+    draft.backfill_enabled = Boolean(supportsBackfill);
+    draft.hold_secs = Math.round(ctx.baseHoldMs / MS_PER_SECOND);
+    draft.stream_max_secs = Math.round(ctx.timers.maxMs / MS_PER_SECOND);
+    draft.frigate_event_secs = ctx.configuredEventSecs;
+    draft.end_early = ctx.endEarly;
+    draft.idle_timeout_secs = backfillOnlyOnEvent ? null : Math.round(ctx.timers.earlySleepMs / MS_PER_SECOND);
+    draft.view_linger_secs = Math.round(ctx.timers.lingerMs / MS_PER_SECOND);
+    draft.view_max_secs = Math.round(ctx.timers.viewMaxMs / MS_PER_SECOND);
+    draft.low_battery_threshold = ctx.telemetry.getLowBatteryThreshold();
+    draft.critical_battery_threshold = ctx.telemetry.getCriticalBatteryThreshold();
+    draft.low_battery_hold_secs = Math.round(ctx.timers.lowBatHoldMs / MS_PER_SECOND);
+    draft.low_battery_wake_on_view = ctx.telemetry.allowsLowBatteryWakeOnView();
+    draft.power_mode = hwCfg.powerMode;
+    draft.recording_clip_length = hwCfg.recordingClipLength;
+    draft.recording_end_early = hwCfg.recordingEndClipMotionStops;
+    draft.recording_retrigger_interval = hwCfg.recordingRetriggerInterval;
+    draft.streaming_quality = hwCfg.streamingQuality;
+    draft.track_stuck_spotlight = ctx.radioGuard.hasStuckSpotlightTracking();
+  }
+  return Object.freeze(draft);
 }
 
 /**
- * Creates a mutable memo slot for `CameraCoordinator.toConfigSummary()` bound to immutable camera
+ * Creates a mutable memo slot for `Camera.toConfigSummary()` bound to immutable camera
  * config/models so steady-state `/api/config` polls reuse the frozen camera summary.
  *
  * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
@@ -926,7 +781,7 @@ class CameraStatusBuilder {
 
 /**
  * Builds the deeply frozen runtime status summary for GET /api/status via `CameraStatusBuilder`,
- * reusing `ctx.statusBuilder` when bound to a `CameraCoordinator` so steady polls allocate zero wrappers.
+ * reusing `ctx.statusBuilder` when bound to a `Camera` so steady polls allocate zero wrappers.
  *
  * @param {CameraStatusSummaryContext} ctx - Camera identity, runtime flags, and composed sub-models.
  * @param {number} now - Current epoch timestamp in milliseconds.
@@ -939,7 +794,7 @@ function buildCameraStatusSummary(ctx, now) {
 }
 
 /**
- * Creates a pre-shaped reusable `CameraStatusSummaryContext` bound once per `CameraCoordinator` so
+ * Creates a pre-shaped reusable `CameraStatusSummaryContext` bound once per `Camera` so
  * `GET /api/status` polls update dynamic flags in place without allocating a 25-key wrapper object.
  *
  * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
@@ -991,7 +846,7 @@ function createCameraStatusSummaryContext(resolvedCfg, models) {
 
 /**
  * Creates a pre-shaped reusable `CameraDebugHudContext` (including a reusable `DebugHudBuilder`) bound
- * once per `CameraCoordinator` so 5/15 fps `card_theme: "hud"` renders avoid wrapper and builder churn.
+ * once per `Camera` so 5/15 fps `card_theme: "hud"` renders avoid wrapper and builder churn.
  *
  * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
  * @param {{
@@ -1303,34 +1158,6 @@ function resolveFrameMarker(state) {
 }
 
 /**
- * Builds `/api/status` camera summary by handing `cam` directly to `coordinator.toStatusSummary`.
- *
- * @param {import('../camera').Camera} cam - Target Camera instance.
- * @param {import('./camera-coordinator').CameraCoordinator} coordinator - Camera runtime coordinator.
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {CameraStatusSummary}
- */
-function buildStatusSummaryFromCamera(cam, coordinator, now) {
-  return coordinator.toStatusSummary(now, cam);
-}
-
-/**
- * Builds the `card_theme: "hud"` model by handing `cam` directly to `coordinator.buildDebugHud`.
- *
- * @param {import('../camera').Camera} cam - Target Camera instance.
- * @param {import('./camera-coordinator').CameraCoordinator} coordinator - Camera runtime coordinator.
- * @param {number|{ now: number, opts?: { frameMarker?: string|null, statusTitle?: string|null } }} nowOrCtx
- *   - Timestamp in ms or `{now, opts}` descriptor.
- * @returns {import('./debug-hud').DebugHudModel}
- */
-function buildDebugHudFromCamera(cam, coordinator, nowOrCtx) {
-  if (typeof nowOrCtx === 'number') {
-    return coordinator.buildDebugHud(nowOrCtx, undefined, cam);
-  }
-  return coordinator.buildDebugHud(nowOrCtx.now, nowOrCtx.opts, cam);
-}
-
-/**
  * Resolves the structured preemption initiator tag between `selfCam` and `curCam` at `now`.
  *
  * @param {import('../camera').Camera} selfCam - Preempting candidate camera.
@@ -1339,9 +1166,11 @@ function buildDebugHudFromCamera(cam, coordinator, nowOrCtx) {
  * @returns {string}
  */
 function resolveCameraPreemptInitiator(selfCam, curCam, now) {
+  const curCamSession = curCam.getSession();
+  const session = selfCam.getSession();
   return resolvePreemptInitiator({
-    selfMotion: selfCam.isInMotion(now),
-    curMotion: curCam.isInMotion(now),
+    selfMotion: session.isInMotion(now),
+    curMotion: curCamSession.isInMotion(now),
     selfPrio: selfCam.getEffectivePriority(now),
     curPrio: curCam.getEffectivePriority(now),
   });
@@ -1351,8 +1180,6 @@ const CameraSummaries = Object.freeze({
   DEFAULT_FRESH_FRAME_MAX_AGE_MS,
   formatBackfillQueryAttemptLog,
   matchesCameraToken,
-  buildStatusSummaryFromCamera,
-  buildDebugHudFromCamera,
   resolveCameraPreemptInitiator,
 });
 
@@ -1360,7 +1187,6 @@ module.exports = {
   FIRST_BACKFILL_PLAYED_FRAME_COUNT,
   API_WAKE_STATUSES,
   CAMERA_RUNTIME_STATUSES,
-  CameraConfigSummaryBuilder,
   CameraStatusBuilder,
   shouldProbeStartupSnapshot,
   buildCameraConfigSummary,

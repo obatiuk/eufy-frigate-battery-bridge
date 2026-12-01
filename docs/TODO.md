@@ -6,31 +6,9 @@ Work order inside each section is suggested priority. Follow strict TDD (`Red ->
 item and never weaken a locked `AT-*` test. Cite functions and classes, not line numbers (they drift); find them with
 `grep`.
 
-- [Domain architecture and acceptance suite](#domain-architecture-and-acceptance-suite) - `AT-01..AT-19` boundary
-  modernization, encapsulated sub-model getters, and `Camera` / `CameraCoordinator` consolidation
 - [Security and HTTP API](#security-and-http-api) - optional Bearer token auth, `POST` `Content-Type` check, and port
   exposure docs
 - [Configuration](#configuration) - dedicated default and clamp constants in `BridgeConfigBuilder`
-
-### Domain architecture and acceptance suite
-
-- [ ] Eliminate `Camera` pass-through boilerplate, legacy `WakeAdapters` overloads, and `CameraCoordinator` duplication
-  - After pushing/tagging the current baseline, execute in three independent TDD slices (with explicit approval before
-    editing locked `test/acceptance/AT-NN.test.js` suites while keeping `1:1` literal assertion parity with
-    `docs/acceptance/AT-NN.md`):
-  - **1. Modernize `AT-01..AT-19` boundaries & enable full `strict: true`:** Replace 4-to-8 positional calls and
-    white-box state mutators in `test/acceptance/AT-01..AT-19.test.js` with current options objects and public entry
-    points, delete the `19` legacy positional normalizers in `WakeAdapters` (`src/domain/camera/wake-scheduler.js`) and
-    `shouldWriteEncoderFrame` (`src/media/encoder.js`), prune the `55` `AT-*`-only wrappers from `Camera`, and remove
-    `"exclude": ["../test/acceptance/*.test.js"]` from `scripts/tsconfig.json`.
-  - **2. Expose encapsulated sub-model getters over 1-line `Camera` wrappers:** Expose typed sub-model getters on
-    `Camera` (`getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getSession()`, `getBackfill()`) while
-    keeping sub-model fields locked by `ENCAPSULATED_DOMAIN_MODELS` in `test/camera-coupling.test.js`, route
-    single-subsystem callers (`encoder.js`, `decoder.js`, `telemetry-sync.js`, `frigate-client.js`, `frigate-masks.js`,
-    `card-renderer.js`, `backfill-queue.js`) directly to those models, and delete `150-200` single-caller pass-throughs.
-  - **3. Consolidate `CameraCoordinator` back into `Camera`:** Once `src/domain/camera.js` sits well below `max-lines`,
-    fold `CameraCoordinator`'s mirrored sub-model references, scalar config copies, and bidirectional `cam <->
-coordinator` delegation (`src/domain/camera/camera-coordinator.js`) back into `Camera`.
 
 ### Security and HTTP API
 

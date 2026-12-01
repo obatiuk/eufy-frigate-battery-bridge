@@ -43,7 +43,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
       });
 
       // 1. Bare FFmpeg AVERROR_INVALIDDATA on RTSP open (camera accepted TCP then closed/reset before valid RTSP reply)
-      cam.beginRtspDirectProbeSession(1000);
+      cam.prepareRtspDirectStart(1000);
       const eofDrop = cam.evaluateRtspDirectDrop(
         1,
         '[in#0 @ 0x55c2] Error opening input: Invalid data found when processing input'
@@ -57,8 +57,8 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
 
       // 2. Restore connected health, then test explicit RTSP 453 / 401 protocol rejection
       cam.markRtspFrameReceived(2000);
-      cam.endSession(3000, true, false, 'rtsp');
-      cam.beginRtspDirectProbeSession(8000);
+      cam.endSession(3000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
+      cam.prepareRtspDirectStart(8000);
       const protoDrop = cam.evaluateRtspDirectDrop(
         1,
         '[rtsp @ 0x7f12] method DESCRIBE failed: 453 Not Enough Bandwidth'
@@ -73,8 +73,8 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
 
       // 3. Restore connected health, then test genuine network unreachability (Connection refused / timeout)
       cam.markRtspFrameReceived(9000);
-      cam.endSession(10000, true, false, 'rtsp');
-      cam.beginRtspDirectProbeSession(15000);
+      cam.endSession(10000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
+      cam.prepareRtspDirectStart(15000);
       const netDrop = cam.evaluateRtspDirectDrop(
         1,
         '[tcp @ 0x7f12] Connection to tcp://192.0.2.77:554 failed: Connection refused'
@@ -183,7 +183,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
           {motion: {mask: {}}},
           {
             section: 'motion',
-            poly: diagCam.computeMaskPolygon(),
+            poly: diagCam.getCard().computeMaskPolygon(),
             frigateUrl: 'http://frigate.local:5000',
           }
         );
@@ -335,9 +335,15 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         await flushAsync();
 
         const nowMs = Date.now();
-        diagCam.queueEventBackfill(nowMs - 20000, 'person detected', '', 'person detected', 200, true);
-        diagCam.recordMotionCleared(nowMs - 15000, 4000, 10000, 'person detected');
-        diagCam.tryMatchBackfillCandidate({
+        diagCam.queueEventBackfill(nowMs - 20000, {
+          eventName: 'person detected',
+          personName: '',
+          reason: 'person detected',
+          evPriority: 200,
+          recordingActive: true,
+        });
+        diagCam.recordMotionCleared(nowMs - 15000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
+        diagCam.getBackfill().tryMatchCandidate({
           devSn: diagCam.getSerial(),
           storagePath: '/zx/diag_fail.zxvideo',
           cipherId: 9,
@@ -417,7 +423,7 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         mode: 'rtsp',
         rtsp_url: 'rtsp://viewer:pw@192.0.2.55:554/live0',
       });
-      directCam.beginRtspDirectProbeSession(10000);
+      directCam.prepareRtspDirectStart(10000);
       /**
        * @type {Array<{
        *   stderr: import('node:events').EventEmitter,
@@ -509,7 +515,10 @@ describe('Regression 44. Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Er
         );
 
         capturedWarns.length = 0;
-        snapCam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), 20000, '10:00');
+        snapCam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), {
+          now: 20000,
+          lastSeenHm: '10:00',
+        });
         await saveCachedFrame(snapCam);
         assert.equal(
           capturedWarns.some(

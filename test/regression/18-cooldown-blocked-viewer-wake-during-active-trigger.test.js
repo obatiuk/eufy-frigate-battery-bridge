@@ -54,23 +54,24 @@ describe('Regression 18. Viewer Cooldown Must Not Block Wakes During Active Eufy
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.WAKING_P2P);
       const p2pFrame = Buffer.alloc(FRAME, 0x44);
       p2pCam.markP2pVideoPacketReceived(t0 + 700);
-      p2pCam.recordDecodedFrame(p2pFrame, p2pFrame, t0 + 800, '12:00', 5000);
+      p2pCam.recordDecodedFrame(p2pFrame, p2pFrame, {now: t0 + 800, lastSeenHm: '12:00', cancelBackfillMs: 5000});
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.STREAMING_LIVE);
-      p2pCam.endSession(t0 + 10000, true, false, 'p2p');
+      p2pCam.endSession(t0 + 10000, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'});
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.COOLDOWN);
       assert.equal(p2pCam.isInViewerCooldown(t0 + 10500), true);
 
       // Regression #18: isInViewerCooldown bypassed when hardware triggers active
-      p2pCam.addActiveTriggerEvent('motion');
-      p2pCam.setLastMotionAt(t0 + 12000);
-      p2pCam.setMotionUntil(t0 + 12000 + 20000);
-      p2pCam.setMotionClearedAt(0);
-      assert.equal(p2pCam.hasActiveHardwareTriggers(), true);
+      p2pCam.prepareForMotionTrigger();
+      p2pCam.queueEventBackfill(t0 + 12000, {eventName: 'motion', recordingActive: true});
+      p2pCam.getBackfill().clearPending();
+      p2pCam.getSession().setLastMotionAt(t0 + 12000);
+      p2pCam.getSession().setMotionUntil(t0 + 12000 + 20000);
+      assert.equal(p2pCam.hasActiveHardwareTriggers(t0 + 12000), true);
       assert.equal(p2pCam.isInViewerCooldown(t0 + 12000), false);
 
       // Regression #18: hasActiveHardwareTriggers returns false after motion clears
-      p2pCam.setMotionClearedAt(t0 + 35000);
-      assert.equal(p2pCam.hasActiveHardwareTriggers(), false);
+      p2pCam.recordMotionCleared(t0 + 35000, {eventName: 'motion'});
+      assert.equal(p2pCam.hasActiveHardwareTriggers(t0 + 35000), false);
 
       assert.equal(p2pCam.advanceSessionCooldown(t0 + 30000), SESSION_STATES.IDLE);
       assert.equal(p2pCam.getStoredSessionState(), SESSION_STATES.IDLE);
@@ -92,7 +93,7 @@ describe('Regression 18. Viewer Cooldown Must Not Block Wakes During Active Eufy
       assert.equal(backfillCam.getStoredSessionState(), SESSION_STATES.HANDSHAKING_BACKFILL);
 
       const bfFrame0 = Buffer.alloc(FRAME, 0x55);
-      backfillCam.recordDecodedFrame(bfFrame0, bfFrame0, t0 + 300, '12:01', 5000);
+      backfillCam.recordDecodedFrame(bfFrame0, bfFrame0, {now: t0 + 300, lastSeenHm: '12:01', cancelBackfillMs: 5000});
       assert.equal(backfillCam.getStoredSessionState(), SESSION_STATES.PLAYING_BACKFILL);
 
       backfillCam.markDownloadFinished(t0 + 4000);
@@ -115,13 +116,14 @@ describe('Regression 18. Viewer Cooldown Must Not Block Wakes During Active Eufy
     // Camera enters cooldown after session ends
     cam.beginSession('p2p', t0, false);
     cam.markP2pVideoPacketReceived(t0 + 700);
-    cam.endSession(t0 + 10000, true, false, 'p2p');
+    cam.endSession(t0 + 10000, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'});
 
     // Simulate hardware trigger arriving during cooldown
-    cam.setLastMotionAt(t0 + 11000);
-    cam.setMotionUntil(t0 + 11000 + 20000);
-    cam.setMotionClearedAt(0);
-    cam.addActiveTriggerEvent('person');
+    cam.prepareForMotionTrigger();
+    cam.queueEventBackfill(t0 + 11000, {eventName: 'person', recordingActive: true});
+    cam.getBackfill().clearPending();
+    cam.getSession().setLastMotionAt(t0 + 11000);
+    cam.getSession().setMotionUntil(t0 + 11000 + 20000);
 
     // classifyViewerAction should allow wake because hardware trigger is active
     const result = classifyViewerAction({
@@ -153,7 +155,7 @@ describe('Regression 18. Viewer Cooldown Must Not Block Wakes During Active Eufy
     // Camera enters cooldown after session ends
     cam.beginSession('rtsp', t0, false);
     cam.markRtspFrameReceived(t0 + 1000);
-    cam.endSession(t0 + 10000, true, false, 'rtsp');
+    cam.endSession(t0 + 10000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
 
     // No hardware trigger, camera is in cooldown
     assert.equal(cam.hasActiveHardwareTriggers(), false);

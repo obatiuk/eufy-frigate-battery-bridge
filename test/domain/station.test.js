@@ -147,19 +147,11 @@ describe('Station recovery state, reconnect timer, and status summary', () => {
 
   it('builds frozen /api/status summaries across configured and discovered stations', () => {
     // Verify: StationRegistry.buildSummaries merges camera and known station serials and reports P2P slot occupancy.
+    const {Camera} = require('../../src/domain/camera');
     const reg = new StationRegistry();
-    const cam1 = {
-      getName: () => 'front',
-      getStationSerial: () => 'SN_HB1',
-      isOccupyingStationP2pChannel: () => true,
-      isStationConnected: () => true,
-    };
-    const cam2 = {
-      getName: () => 'back',
-      getStationSerial: () => 'SN_HB1',
-      isOccupyingStationP2pChannel: () => false,
-      isStationConnected: () => true,
-    };
+    const cam1 = new Camera({serial: 'T8161T0000000001', name: 'front', station_serial: 'SN_HB1'});
+    cam1.beginSession('p2p', 1000, true);
+    const cam2 = new Camera({serial: 'T8161T0000000002', name: 'back', station_serial: 'SN_HB1'});
     const cams = [cam1, cam2];
     reg.bindCameras(cams);
     reg.registerKnown('SN_HB2');

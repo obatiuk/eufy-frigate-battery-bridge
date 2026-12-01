@@ -331,11 +331,7 @@ class Station {
   /**
    * Builds an immutable GET /api/status summary entry for this station.
    *
-   * @param {Array<{
-   *   getName: () => string,
-   *   isOccupyingStationP2pChannel: () => boolean,
-   *   isStationConnected: () => boolean,
-   * }>} stationCams - Cameras attached to this station.
+   * @param {ReadonlyArray<import('./camera').Camera>} stationCams - Cameras attached to this station.
    * @param {boolean} wsConnected - Whether eufy-security-ws is connected.
    * @returns {Readonly<{
    *   serial: string,
@@ -349,7 +345,14 @@ class Station {
    */
   toStatusSummary(stationCams, wsConnected) {
     const activeP2pCam = stationCams.find((c) => c.isOccupyingStationP2pChannel()) || null;
-    const allCamsStationOk = stationCams.length === 0 || stationCams.every((c) => c.isStationConnected());
+    let allCamsStationOk = true;
+    for (const c of stationCams) {
+      const telemetry = c.getTelemetry();
+      if (!telemetry.isStationConnected()) {
+        allCamsStationOk = false;
+        break;
+      }
+    }
     return Object.freeze({
       serial: this.serial,
       connected: Boolean(wsConnected && !this.disconnected && allCamsStationOk),
@@ -503,12 +506,7 @@ class StationRegistry {
   /**
    * Builds per-station P2P connectivity and slot summaries for GET /api/status.
    *
-   * @param {Array<{
-   *   getName: () => string,
-   *   getStationSerial: () => string,
-   *   isOccupyingStationP2pChannel: () => boolean,
-   *   isStationConnected: () => boolean,
-   * }>} cams - Configured Camera instances.
+   * @param {ReadonlyArray<import('./camera').Camera>} cams - Configured Camera instances.
    * @param {boolean} wsConnected - Whether eufy-security-ws is connected.
    * @returns {ReadonlyArray<ReturnType<Station['toStatusSummary']>>}
    */

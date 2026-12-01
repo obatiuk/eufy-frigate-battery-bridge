@@ -40,8 +40,8 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
         renderCameraCards
       );
       const t0 = 300_000;
-      cam.setLastWriteAt(t0);
-      cam.setFrameNew(false);
+      cam.getFrames().setLastWriteAt(t0);
+      cam.getFrames().setFrameNew(false);
 
       // 1. Sleeping keyframe burst paces at livePaceMs (62ms) instead of writing on back-to-back calls
       assert.equal(shouldWriteEncoderFrame(cam, t0 + 5, {isLive: false, stateChanged: false, inBurst: true}), false);
@@ -68,8 +68,8 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
         t0
       );
       cam.beginSession('rtsp', t0, true);
-      cam.triggerKeyframeBurst(t0, 5000);
-      const sid = cam.getSessionId();
+      cam.getFrames().triggerKeyframeBurst(t0, 5000);
+      const sid = cam.getSession().getId();
       const decodedBuf = Buffer.alloc(FRAME, 0x70);
 
       let now = t0 + 100;
@@ -91,7 +91,7 @@ describe('Regression 56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-
           'Real 66ms live frame must encode directly without queuing'
         );
       }
-      cam.endSession(now + 100, true, false, 'rtsp');
+      cam.endSession(now + 100, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
     }
   );
 

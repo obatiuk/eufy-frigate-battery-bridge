@@ -43,16 +43,13 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           ...extra,
         });
         cam.updateDiscoveredRtspConfig('T8030P0000000047', 'rtsp://127.0.0.1:8554/' + name);
-        cam.setMotionUntil(t0 + 30_000);
-        cam.setLastMotionAt(t0);
-        cam.setEventActive(true);
-        cam.setReason('motion detected');
+        cam.applyMotionTrigger(t0, {reason: 'motion detected', ms: 30_000});
         cam.beginSession('rtsp', t0, true);
-        cam.setGotVideo(true);
-        cam.setFirstVideoAt(t0 + 1_000);
-        cam.setLastVideoAt(t0 + 29_500);
+        cam.getSession().setGotVideo(true);
+        cam.getSession().setFirstVideoAt(t0 + 1_000);
+        cam.getSession().setLastVideoAt(t0 + 29_500);
         cam.tryUpgradeOrQueueFrigateEvent('motion', '', t0);
-        cam.beginFrigateSnapshotWait();
+        cam.getEventFiling().beginSnapshotWait();
         cam.completeFrigateEventFiling(t0, 15);
         return cam;
       };
@@ -62,7 +59,13 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           const cam = buildActiveRtspCam('SN0000000471', 'outage_' + failureKind, {
             mode: 'backfill',
           });
-          cam.queueEventBackfill(t0 + 25_000, 'person detected', '', 'person detected', 100, false);
+          cam.queueEventBackfill(t0 + 25_000, {
+            eventName: 'person detected',
+            personName: '',
+            reason: 'person detected',
+            evPriority: 100,
+            recordingActive: false,
+          });
           initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false);
           global.fetch = async (url) => {
             if (String(url).includes('/api/events')) {
@@ -105,7 +108,7 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           };
 
           nowMs = t0 + 27_000;
-          cam.setLastVideoAt(nowMs);
+          cam.getSession().setLastVideoAt(nowMs);
           runHousekeepingTick(nowMs);
           await flushAsync();
 
@@ -121,7 +124,7 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           );
 
           nowMs = t0 + 30_000;
-          cam.setLastVideoAt(nowMs);
+          cam.getSession().setLastVideoAt(nowMs);
           runHousekeepingTick(nowMs);
           await flushAsync();
 
@@ -138,7 +141,7 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           idle_timeout_secs: 15,
           end_early: false,
         });
-        earlyCam.recordMotionCleared(t0 + 5_000, 5_000, 10_000, 'motion detected');
+        earlyCam.recordMotionCleared(t0 + 5_000, {settleMs: 5_000, minVideoMs: 10_000, eventName: 'motion detected'});
         initOrchestrator([earlyCam], new Map([[earlyCam.getSerial(), earlyCam]]), () => false);
         global.fetch = async () =>
           /** @type {Response} */ (
@@ -152,22 +155,28 @@ describe('Regression 47. Unreachable Frigate Treated as Active Object During Hol
           );
 
         nowMs = t0 + 20_000;
-        earlyCam.setLastVideoAt(nowMs);
+        earlyCam.getSession().setLastVideoAt(nowMs);
         runHousekeepingTick(nowMs);
         await flushAsync();
         assert.equal(earlyCam.isSessionActive(), true, 'unknown Frigate state must not confirm early sleep');
 
         // Active Eufy hardware trigger must still extend the hold even when Frigate returns 500.
         const hwCam = buildActiveRtspCam('SN0000000473', 'hw_active_outage_cam');
-        hwCam.queueEventBackfill(t0 + 25_000, 'person detected', '', 'person detected', 100, true);
+        hwCam.queueEventBackfill(t0 + 25_000, {
+          eventName: 'person detected',
+          personName: '',
+          reason: 'person detected',
+          evPriority: 100,
+          recordingActive: true,
+        });
         initOrchestrator([hwCam], new Map([[hwCam.getSerial(), hwCam]]), () => false);
         nowMs = t0 + 30_000;
-        hwCam.setLastVideoAt(nowMs);
+        hwCam.getSession().setLastVideoAt(nowMs);
         runHousekeepingTick(nowMs);
         await flushAsync();
         assert.equal(hwCam.isSessionActive(), true);
         assert.equal(hwCam.getMotionUntil(), t0 + 45_000);
-        hwCam.endSession(t0 + 45_000, true, false, 'rtsp');
+        hwCam.endSession(t0 + 45_000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
       } finally {
         initOrchestrator([], new Map(), () => true);
         Date.now = origDateNow;

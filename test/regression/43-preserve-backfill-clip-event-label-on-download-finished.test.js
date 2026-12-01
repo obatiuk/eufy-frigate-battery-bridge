@@ -132,7 +132,13 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
 
         // 1. Eufy "person detected" (Alice) upgraded with /api/wake reason="driveway sensor"
         const t0 = Date.now();
-        cam.queueEventBackfill(t0 - 20000, 'person detected', 'Alice', 'person detected (Alice)', 200, true);
+        cam.queueEventBackfill(t0 - 20000, {
+          eventName: 'person detected',
+          personName: 'Alice',
+          reason: 'person detected (Alice)',
+          evPriority: 200,
+          recordingActive: true,
+        });
         const wakeRes = wakeCameraExternal(cam, {
           durationMs: 30000,
           reason: 'driveway sensor',
@@ -140,12 +146,12 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
           delayMs: 0,
         });
         assert.equal(wakeRes.status, 'backfill');
-        assert.equal(cam.getPendingBackfillJob()?.event, 'person detected');
-        assert.equal(cam.getPendingBackfillJob()?.reason, 'driveway sensor');
+        assert.equal(cam.getBackfill().getPendingJob()?.event, 'person detected');
+        assert.equal(cam.getBackfill().getPendingJob()?.reason, 'driveway sensor');
 
-        cam.recordMotionCleared(t0 - 15000, 4000, 10000, 'person detected');
+        cam.recordMotionCleared(t0 - 15000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
         assert.equal(
-          cam.tryMatchBackfillCandidate({
+          cam.getBackfill().tryMatchCandidate({
             devSn: cam.getSerial(),
             storagePath: '/zx/person_long.zxvideo',
             cipherId: 1,
@@ -156,11 +162,11 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
 
         await processBackfillQueue(Date.now());
         assert.equal(cam.getActiveMode(), 'download');
-        assert.equal(cam.getReason(), 'backfill: driveway sensor');
+        assert.equal(cam.getSession().getReason(), 'backfill: driveway sensor');
 
         const frameBuf = Buffer.alloc(FRAME, 0x77);
         cam.markP2pVideoPacketReceived(Date.now() + 100);
-        cam.recordDecodedFrame(frameBuf, frameBuf, Date.now() + 100, '13:00');
+        cam.recordDecodedFrame(frameBuf, frameBuf, {now: Date.now() + 100, lastSeenHm: '13:00'});
         await advanceFakeClock(2500);
         assert.equal(createdEvents.length, 1, 'Initial backfill Frigate event must be filed');
         assert.equal(createdEvents[0].url.endsWith('/api/events/doorbell_dl_ext/person/create'), true);
@@ -168,11 +174,11 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
 
         // Advance past initial 36s evUntil window during a long clip transfer, then emit 'download finished'
         await advanceFakeClock(40000, 1000);
-        assert.equal(cam.getFrigateEventState(Date.now()), 'idle');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'idle');
         for (let i = 0; i < 300; i++) {
           cam.bufferDownloadFrame(frameBuf, 1800);
         }
-        cam.recordDecodedFrame(frameBuf, frameBuf, Date.now(), '13:01');
+        cam.recordDecodedFrame(frameBuf, frameBuf, {now: Date.now(), lastSeenHm: '13:01'});
         onEvent({
           source: 'device',
           event: 'download finished',
@@ -188,7 +194,10 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
         );
         assert.equal(createdEvents[1].body.sub_label, 'Alice');
 
-        stop(cam, 'post-event clip download stream completed', false, 'eufy/download-finished');
+        stop(cam, 'post-event clip download stream completed', {
+          preemptedByViewer: false,
+          initiator: 'eufy/download-finished',
+        });
         await advanceFakeClock(60000, 1000);
 
         // 2. Upgraded non-motion evLabel ("car" from "vehicle detected") on a "motion detected" clip is also preserved
@@ -208,7 +217,7 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
         frigateEvent(cam, 'motion detected', '');
         frigateEvent(cam, 'vehicle detected', '');
         cam.markP2pVideoPacketReceived(Date.now() + 100);
-        cam.recordDecodedFrame(frameBuf, frameBuf, Date.now() + 100, '13:02');
+        cam.recordDecodedFrame(frameBuf, frameBuf, {now: Date.now() + 100, lastSeenHm: '13:02'});
         await advanceFakeClock(2500);
         assert.equal(createdEvents.length, 1);
         assert.equal(createdEvents[0].url.endsWith('/api/events/doorbell_dl_ext/car/create'), true);
@@ -217,7 +226,7 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
         for (let i = 0; i < 300; i++) {
           cam.bufferDownloadFrame(frameBuf, 1800);
         }
-        cam.recordDecodedFrame(frameBuf, frameBuf, Date.now(), '13:03');
+        cam.recordDecodedFrame(frameBuf, frameBuf, {now: Date.now(), lastSeenHm: '13:03'});
         onEvent({
           source: 'device',
           event: 'download finished',
@@ -233,13 +242,13 @@ describe('Regression 43. Backfill Clip Event Label on Download Finished', () => 
         );
       } finally {
         global.fetch = origFetch;
-        const timer = cam.getFrigateEventTimer();
+        const timer = cam.getEventFiling().getTimer();
         if (timer) {
           clearTimeout(timer);
-          cam.setFrigateEventTimer(null);
+          cam.getEventFiling().setTimer(null);
         }
         cam.clearPendingBackfill();
-        stop(cam, 'cleanup', false, 'bridge-test');
+        stop(cam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         await advanceFakeClock(1000);
         configureEufyClientHooks({isShuttingDown: () => true});
       }

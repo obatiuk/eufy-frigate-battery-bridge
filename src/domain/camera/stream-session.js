@@ -16,7 +16,6 @@ const {SESSION_STATES, DECODER_STATES, ALLOWED_DECODER_TRANSITIONS} = require('.
 const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60000;
 const TENTHS_ROUNDING_FACTOR = 10;
-const DECODER_AUDIO_PIPE_INDEX = 3;
 const DECODER_AUDIO_STDOUT_INDEX = 4;
 
 /**
@@ -102,19 +101,25 @@ const STEADY_P2P_PACKET = Object.freeze({isFirstVideo: false, elapsedSec: '0.0'}
  */
 /**
  * @typedef {{
+ *   readableEnded?: boolean,
+ *   closed?: boolean,
+ *   readableLength?: number,
+ *   pause?: () => unknown,
+ *   resume?: () => unknown,
+ *   once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ *   on?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ * } & object} DecoderReadablePipeLike
+ */
+/**
+ * @typedef {{
  *   pid?: number,
  *   exitCode?: number|null,
  *   signalCode?: string|null,
  *   stdin?: DecoderWritablePipeLike|null,
- *   stdout?: {
- *     readableEnded?: boolean,
- *     closed?: boolean,
- *     readableLength?: number,
- *     pause?: () => unknown,
- *     resume?: () => unknown,
- *     once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
- *     on?: (event: string, listener: (...args: unknown[]) => void) => unknown,
- *   }|null,
+ *   stdout?: DecoderReadablePipeLike|null,
+ *   audioStdin?: DecoderWritablePipeLike|null,
+ *   audioStdout?: DecoderReadablePipeLike|null,
+ *   markInputFlushing?: () => void,
  *   stdio?: ReadonlyArray<
  *     DecoderWritablePipeLike|import('node:stream').Readable|import('node:events').EventEmitter|null|undefined
  *   >,
@@ -1724,7 +1729,7 @@ class StreamSession {
   }
 
   /**
-   * Writes a compressed AAC audio packet to decoder stdio[3] or queues it while spawning/backpressured.
+   * Writes a compressed AAC audio packet to decoder audioStdin or queues it while spawning/backpressured.
    *
    * @param {Uint8Array} packetBuf - Raw compressed AAC packet.
    * @param {boolean} [audioEnabled=AUDIO] - Whether audio is enabled.
@@ -1741,11 +1746,7 @@ class StreamSession {
       this._pushBoundedPacket(this.pendingAudioPackets, packetBuf, maxAudioPkts);
       return true;
     }
-    const rawAudio =
-      this.dec && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
-        ? this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
-        : null;
-    const audioStream = rawAudio && 'writable' in rawAudio ? rawAudio : null;
+    const audioStream = this.dec && this.dec.audioStdin ? this.dec.audioStdin : null;
     if (!audioStream || !audioStream.writable || typeof audioStream.write !== 'function') {
       return false;
     }
@@ -1792,17 +1793,13 @@ class StreamSession {
   }
 
   /**
-   * Drains queued AAC audio packets into decoder stdio[3] (or clears them when no writable audio pipe is attached).
+   * Drains queued AAC audio packets into decoder audioStdin (or clears them when no writable audio pipe is attached).
    *
    * @param {boolean} audioEnabled - Whether audio pipe draining is enabled.
    * @returns {DecoderWritablePipeLike|null} Active decoder audio writable pipe, if any.
    */
   _drainPendingAudioPackets(audioEnabled) {
-    const rawAudio =
-      audioEnabled && this.dec && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
-        ? this.dec.stdio[DECODER_AUDIO_PIPE_INDEX]
-        : null;
-    const audioStream = rawAudio && 'writable' in rawAudio ? rawAudio : null;
+    const audioStream = audioEnabled && this.dec && this.dec.audioStdin ? this.dec.audioStdin : null;
     if (!audioStream || !audioStream.writable) {
       this.pendingAudioPackets.length = 0;
       return audioStream;
@@ -1824,7 +1821,7 @@ class StreamSession {
    * Closes drained FFmpeg decoder input pipes after EOF has been signaled.
    *
    * @param {DecoderWritablePipeLike|null|undefined} stdin - Decoder video stdin pipe.
-   * @param {DecoderWritablePipeLike|null|undefined} audioStream - Decoder audio pipe (stdio[3]).
+   * @param {DecoderWritablePipeLike|null|undefined} audioStream - Decoder audio stdin pipe.
    */
   _closeEndedDecoderPipes(stdin, audioStream) {
     if (this.pendingAudioPackets.length === 0) {
@@ -1857,6 +1854,9 @@ class StreamSession {
    */
   markDecoderInputEnded(audioEnabled = AUDIO) {
     this.decoderInputEnded = true;
+    if (this.dec && typeof this.dec.markInputFlushing === 'function') {
+      this.dec.markInputFlushing();
+    }
     if (!this.decoderStdoutPaused && this.pendingVideoPackets.length === 0 && this.pendingAudioPackets.length === 0) {
       this.transitionDecoderTo(DECODER_STATES.FLUSHING_EOF, 'input pipe ended');
     }
@@ -2085,30 +2085,12 @@ class StreamSession {
   }
 
   /**
-   * Sets the epoch timestamp of the latest stream start attempt.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setLastStartAt(ts) {
-    this.lastStartAt = ts;
-  }
-
-  /**
    * Returns the epoch timestamp when the camera session last stopped.
    *
    * @returns {number}
    */
   getLastStoppedAt() {
     return this.lastStoppedAt;
-  }
-
-  /**
-   * Sets the epoch timestamp when the camera session last stopped.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setLastStoppedAt(ts) {
-    this.lastStoppedAt = ts;
   }
 
   /**
@@ -2363,10 +2345,9 @@ class StreamSession {
    */
   isDecoderPipeDrained() {
     const hasUnreadStdout = Boolean(this.dec && this.dec.stdout && (this.dec.stdout.readableLength || 0) > 0);
-    const rawAudioOut =
-      this.dec && this.dec.stdio && this.dec.stdio[DECODER_AUDIO_STDOUT_INDEX]
-        ? this.dec.stdio[DECODER_AUDIO_STDOUT_INDEX]
-        : null;
+    const rawAudioOut = this.dec
+      ? this.dec.audioStdout || (this.dec.stdio ? this.dec.stdio[DECODER_AUDIO_STDOUT_INDEX] : null)
+      : null;
     const hasUnreadAudioStdout = Boolean(
       rawAudioOut &&
       'readableLength' in rawAudioOut &&

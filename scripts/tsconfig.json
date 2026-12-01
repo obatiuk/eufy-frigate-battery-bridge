@@ -20,6 +20,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["../src/**/*.js", "../scripts/**/*.js", "../scripts/**/*.d.ts", "../test/**/*.js"],
-  "exclude": ["../test/acceptance/*.test.js"]
+  "include": ["../src/**/*.js", "../scripts/**/*.js", "../scripts/**/*.d.ts", "../test/**/*.js"]
 }

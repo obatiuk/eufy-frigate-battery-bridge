@@ -79,7 +79,7 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
       });
 
       try {
-        kidsCam.beginRtspDirectProbeSession(t0);
+        kidsCam.prepareRtspDirectStart(t0);
         startRtspDecoder(kidsCam);
         assert.equal(spawnedArgs.length, 1);
         const spawnedTimeoutIdx = spawnedArgs[0].indexOf('-timeout');
@@ -90,27 +90,27 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
         );
 
         // Initial un-decoded probe still times out promptly after 8s so powered-off cameras fail fast.
-        assert.equal(kidsCam.evaluateRtspHealth(t0 + 7_500).action, 'none');
-        assert.equal(kidsCam.evaluateRtspHealth(t0 + 8_500).action, 'dropped');
+        assert.equal(kidsCam.getSession().evaluateRtspHealth(t0 + 7_500).action, 'none');
+        assert.equal(kidsCam.getSession().evaluateRtspHealth(t0 + 8_500).action, 'dropped');
         stopDecoder(kidsCam);
-        kidsCam.endSession(t0 + 8_500, false, false, 'rtsp');
+        kidsCam.endSession(t0 + 8_500, {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
 
         // Once Frame 0 decodes, an 11s Wi-Fi TCP retransmission stall must NOT drop the direct RTSP session,
         // whereas > 15s without frames triggers a drop.
         const tLive = t0 + 20_000;
-        kidsCam.beginRtspDirectProbeSession(tLive);
+        kidsCam.prepareRtspDirectStart(tLive);
         handleDecodedRtspFrame(kidsCam, Buffer.alloc(frameBytes, 0x42), {
           now: tLive + 500,
-          sessionId: kidsCam.getSessionId(),
+          sessionId: kidsCam.getSession().getId(),
         });
         assert.equal(kidsCam.getStoredSessionState(), 'streaming_live');
         assert.equal(
-          kidsCam.evaluateRtspHealth(tLive + 11_500).action,
+          kidsCam.getSession().evaluateRtspHealth(tLive + 11_500).action,
           'none',
           'Established direct rtsp_url stream must ride through an 11s Wi-Fi TCP stall without dropping'
         );
         assert.equal(
-          kidsCam.evaluateRtspHealth(tLive + 15_600).action,
+          kidsCam.getSession().evaluateRtspHealth(tLive + 15_600).action,
           'dropped',
           'Established direct rtsp_url stream must still detect stalls exceeding 15s'
         );
@@ -138,7 +138,7 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
 
           // Follow-up probe exits without video (camera turned off) -> reverts to standard 5s probe pacing.
           fakeNow += 1_000;
-          kidsCam.beginRtspDirectProbeSession(fakeNow);
+          kidsCam.prepareRtspDirectStart(fakeNow);
           fakeNow += 200;
           handleRtspStreamDropped(kidsCam, 1, 'Server returned 404 Not Found');
           assert.equal(kidsCam.shouldStartRtspDirectSession(fakeNow + 1_500), false);
@@ -161,10 +161,10 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
           rtsp_url: 'rtsp://192.0.2.53:554/live0',
         });
         const tProbe = t0 + 60_000;
-        probeViewCam.beginRtspDirectProbeSession(tProbe);
+        probeViewCam.prepareRtspDirectStart(tProbe);
         startRtspDecoder(probeViewCam);
         const spawnsBeforeViewer = spawnedArgs.length;
-        assert.equal(probeViewCam.isPassiveRtspDirectProbe(), true);
+        assert.equal(probeViewCam.toStatusSummary(tProbe).passive_probe, true);
 
         /** @type {string[]} */
         const capturedLogs = [];
@@ -220,12 +220,12 @@ describe('Regression 53. Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect 
           'Viewer joining before Frame 0 decodes must not log streaming direct RTSP'
         );
         assert.equal(probeViewCam.hasWakingViewer(), true);
-        assert.equal(probeViewCam.isPassiveRtspDirectProbe(), false);
+        assert.equal(probeViewCam.toStatusSummary(tProbe + 1_000).passive_probe, false);
         assert.equal(probeViewCam.getWakeInitiator(), 'viewer');
         assert.deepEqual(triggeredNames, [], 'In-place passive probe promotion must not re-trigger or respawn decoder');
         assert.equal(spawnedArgs.length, spawnsBeforeViewer);
         stopDecoder(probeViewCam);
-        probeViewCam.endSession(tProbe + 2_000, false, false, 'rtsp');
+        probeViewCam.endSession(tProbe + 2_000, {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
 
         // 4. SIGUSR2 synthetic test event skips direct rtsp_url cameras and safely handles empty/direct-only lists.
         assert.equal(typeof handleSigUsr2SyntheticEventTest, 'function');

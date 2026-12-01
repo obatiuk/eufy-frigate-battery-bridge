@@ -39,16 +39,16 @@ describe('Regression 38. Backfill Clip Playback Exempt from `stream_max_secs` Li
       t0
     );
     const frame0 = Buffer.alloc(FRAME, 0x77);
-    cam.recordDecodedFrame(frame0, frame0, t0 + 300, '12:10');
+    cam.recordDecodedFrame(frame0, frame0, {now: t0 + 300, lastSeenHm: '12:10'});
     assert.equal(cam.hasReachedMaxDuration(t0 + 60000), false);
     assert.equal(cam.hasReachedMaxDuration(t0 + 119000), false);
-    assert.equal(cam.expireMaxDurationHold(t0 + 119000), '');
-    cam.endSession(t0 + 122000, true, false, 'download');
+    assert.equal(cam.getSession().expireMaxDurationHold(t0 + 119000), '');
+    cam.endSession(t0 + 122000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
 
     // Live P2P/RTSP sessions on the same camera remain hard-capped at stream_max_secs (60s)
     cam.beginSession('p2p', t0 + 130000, true);
     assert.equal(cam.hasReachedMaxDuration(t0 + 189999), false);
     assert.equal(cam.hasReachedMaxDuration(t0 + 190000), true);
-    assert.equal(cam.expireMaxDurationHold(t0 + 190000), 'reached max_secs limit (1m)');
+    assert.equal(cam.getSession().expireMaxDurationHold(t0 + 190000), 'reached max_secs limit (1m)');
   });
 });

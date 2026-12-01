@@ -2,8 +2,9 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Pure unit tests for ConfigPayloadBuilder and StatusPayloadBuilder (src/services/api-payloads.js)
- * verifying synthetic BridgeConfigBuilder inputs, capability nulling, key order, and atomic summary rollups.
+ * Pure unit tests for assembleConfigPayload, assembleStatusPayload, buildConfigPayload, and
+ * buildStatusPayload (src/services/api-payloads.js) verifying synthetic BridgeConfigBuilder inputs,
+ * capability nulling, key order, and atomic summary rollups.
  */
 'use strict';
 
@@ -14,16 +15,17 @@ require('../helpers/test-env');
 
 const {BridgeConfigBuilder} = require('../../src/config');
 const {
-  ConfigPayloadBuilder,
-  StatusPayloadBuilder,
+  assembleConfigPayload,
+  assembleStatusPayload,
   buildConfigPayload,
   buildStatusPayload,
 } = require('../../src/services/api-payloads');
 
-describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads.js)', () => {
+describe('API payload helpers (src/services/api-payloads.js)', () => {
   it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 27-key order', () => {
-    // Verify: ConfigPayloadBuilder reads injected bridgeConfig without global singletons, preserves exact key order,
-    // demotes top-level power_mode="custom" when no custom Eufy camera exists, and nulls all 14 Eufy keys on direct.
+    // Verify: assembleConfigPayload reads injected bridgeConfig without global singletons,
+    // preserves exact key order, demotes top-level power_mode="custom" when no custom Eufy camera exists,
+    // and nulls all 14 Eufy keys on direct-RTSP-only bridges.
     const expectedTopKeys = [
       'version',
       'commit',
@@ -85,13 +87,15 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
       }
     ).build();
 
-    const eufyPayload = new ConfigPayloadBuilder(syntheticCfg)
-      .withBuildInfo({version: '9.9.9', commit: 'deadbeef', logLevel: 'debug'})
-      .withVideoAndAudio()
-      .withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false})
-      .withOverlayAndWebhook({hasLiveCardTarget: true})
-      .withCameras([Object.freeze({name: 'cam1'})])
-      .build();
+    const eufyPayload = assembleConfigPayload(syntheticCfg, {
+      version: '9.9.9',
+      commit: 'deadbeef',
+      logLevel: 'debug',
+      hasEufyCameras: true,
+      hasCustomEufyCamera: false,
+      hasLiveCardTarget: true,
+      cameraSummaries: [Object.freeze({name: 'cam1'})],
+    });
 
     assert.equal(Object.isFrozen(eufyPayload), true);
     assert.equal(Object.isFrozen(eufyPayload.cameras), true);
@@ -123,23 +127,27 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     assert.equal(eufyPayload.card_show_on_live, false);
     assert.equal(eufyPayload.ha_webhook_configured, true);
 
-    const customKeptPayload = new ConfigPayloadBuilder(syntheticCfg)
-      .withBuildInfo({version: '9.9.9', commit: 'deadbeef', logLevel: 'info'})
-      .withVideoAndAudio()
-      .withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: true})
-      .withOverlayAndWebhook({hasLiveCardTarget: false})
-      .withCameras([])
-      .build();
+    const customKeptPayload = assembleConfigPayload(syntheticCfg, {
+      version: '9.9.9',
+      commit: 'deadbeef',
+      logLevel: 'info',
+      hasEufyCameras: true,
+      hasCustomEufyCamera: true,
+      hasLiveCardTarget: false,
+      cameraSummaries: [],
+    });
     assert.equal(customKeptPayload.power_mode, 'custom');
     assert.equal(customKeptPayload.card_show_on_live, null);
 
-    const directOnlyPayload = new ConfigPayloadBuilder(syntheticCfg)
-      .withBuildInfo({version: '9.9.9', commit: 'deadbeef', logLevel: 'info'})
-      .withVideoAndAudio()
-      .withEufyRuntime({hasEufyCameras: false, hasCustomEufyCamera: false})
-      .withOverlayAndWebhook({hasLiveCardTarget: false})
-      .withCameras([])
-      .build();
+    const directOnlyPayload = assembleConfigPayload(syntheticCfg, {
+      version: '9.9.9',
+      commit: 'deadbeef',
+      logLevel: 'info',
+      hasEufyCameras: false,
+      hasCustomEufyCamera: false,
+      hasLiveCardTarget: false,
+      cameraSummaries: [],
+    });
     assert.deepEqual(Object.keys(directOnlyPayload), expectedTopKeys);
     for (const eufyKey of [
       'use_rtsp',
@@ -170,8 +178,8 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     assert.equal(viaFacade.version, '1.0.0');
   });
 
-  it('builds /api/status purely via StatusPayloadBuilder and keeps summary counts locked to cameras', () => {
-    // Verify: StatusPayloadBuilder computes summary counters directly from withCameras(), clamps negative uptime,
+  it('builds /api/status purely via assembleStatusPayload and keeps summary counts locked to cameras', () => {
+    // Verify: assembleStatusPayload computes summary counters directly from cameraSummaries, clamps negative uptime,
     // nulls Eufy WS fields on direct-RTSP-only bridges, and returns a deeply frozen 9-key payload.
     const expectedStatusKeys = [
       'ok',
@@ -243,19 +251,24 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     ];
 
     const stationItem = Object.freeze({serial: 'SN0000000600', connected: false});
-    const built = new StatusPayloadBuilder(50_000)
-      .withRuntimeMeta({version: '2.0.0', commit: 'cafebabe', startMs: 20_000, shuttingDown: false})
-      .withServices({
+    const built = assembleStatusPayload({
+      now: 50_000,
+      version: '2.0.0',
+      commit: 'cafebabe',
+      startMs: 20_000,
+      shuttingDown: false,
+      hasEufyCameras: true,
+      services: {
         hasEufyCameras: true,
         wsConnected: false,
         initialTelemetryLoaded: false,
         frigateConnected: true,
         go2rtcConnected: false,
         haWebhookConfigured: true,
-      })
-      .withStations(true, [stationItem])
-      .withCameras(sampleCameras)
-      .build();
+      },
+      stationsSummary: [stationItem],
+      cameraSummaries: sampleCameras,
+    });
 
     assert.equal(Object.isFrozen(built), true);
     assert.equal(Object.isFrozen(built.services), true);
@@ -287,19 +300,24 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
       connected_viewers: 3,
     });
 
-    const directShutdown = new StatusPayloadBuilder(10_000)
-      .withRuntimeMeta({version: '2.0.0', commit: 'cafebabe', startMs: 25_000, shuttingDown: true})
-      .withServices({
+    const directShutdown = assembleStatusPayload({
+      now: 10_000,
+      version: '2.0.0',
+      commit: 'cafebabe',
+      startMs: 25_000,
+      shuttingDown: true,
+      hasEufyCameras: false,
+      services: {
         hasEufyCameras: false,
         wsConnected: true,
         initialTelemetryLoaded: true,
         frigateConnected: true,
         go2rtcConnected: true,
         haWebhookConfigured: false,
-      })
-      .withStations(false, [stationItem])
-      .withCameras([])
-      .build();
+      },
+      stationsSummary: [stationItem],
+      cameraSummaries: [],
+    });
 
     assert.equal(directShutdown.ok, false);
     assert.equal(directShutdown.shutting_down, true);
@@ -319,9 +337,9 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     assert.equal(viaStatusFacade.uptime_secs, 5);
   });
 
-  it('keeps canonical key order and default sub-objects across out-of-order or partial builder calls', () => {
-    // Verify ConfigPayloadBuilder and StatusPayloadBuilder emit complete schemas in canonical key order regardless
-    // of stage call order, fill omitted stages without singletons, and recompute summary on camera updates.
+  it('keeps canonical key order and default sub-objects across minimal or updated payload inputs', () => {
+    // Verify: assembleConfigPayload and assembleStatusPayload emit complete schemas in canonical key order with
+    // omitted options defaulted without singletons, and recompute summary counts across camera arrays.
     const syntheticCfg = new BridgeConfigBuilder(
       {
         width: 1280,
@@ -331,26 +349,17 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
       {}
     ).build();
 
-    const canonicalCfg = new ConfigPayloadBuilder(syntheticCfg)
-      .withBuildInfo({version: '3.0.0', commit: 'f00dbabe', logLevel: 'info'})
-      .withVideoAndAudio()
-      .withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false})
-      .withOverlayAndWebhook({hasLiveCardTarget: true})
-      .withCameras([Object.freeze({name: 'cam_a'})])
-      .build();
+    const canonicalCfg = assembleConfigPayload(syntheticCfg, {
+      version: '3.0.0',
+      commit: 'f00dbabe',
+      logLevel: 'info',
+      hasEufyCameras: true,
+      hasCustomEufyCamera: false,
+      hasLiveCardTarget: true,
+      cameraSummaries: [Object.freeze({name: 'cam_a'})],
+    });
 
-    const reversedCfg = new ConfigPayloadBuilder(syntheticCfg)
-      .withCameras([Object.freeze({name: 'cam_a'})])
-      .withOverlayAndWebhook({hasLiveCardTarget: true})
-      .withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false})
-      .withVideoAndAudio()
-      .withBuildInfo({version: '3.0.0', commit: 'f00dbabe', logLevel: 'info'})
-      .build();
-
-    assert.deepEqual(Object.keys(reversedCfg), Object.keys(canonicalCfg));
-    assert.deepEqual(reversedCfg, canonicalCfg);
-
-    const defaultedCfg = new ConfigPayloadBuilder(syntheticCfg).build();
+    const defaultedCfg = assembleConfigPayload(syntheticCfg);
     assert.deepEqual(Object.keys(defaultedCfg), Object.keys(canonicalCfg));
     assert.equal(defaultedCfg.version, null);
     assert.equal(defaultedCfg.commit, null);
@@ -358,18 +367,20 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     assert.equal(defaultedCfg.width, 1280);
     assert.deepEqual(defaultedCfg.cameras, []);
 
-    const statusBuilder = new StatusPayloadBuilder(20_000).withCameras([
-      {
-        name: 'asleep_cam',
-        status: 'asleep',
-        disrupted: false,
-        offline: false,
-        telemetry: {low_battery: false},
-        backfill: {pending: false, playing: false},
-        viewers: {connected: 0},
-      },
-    ]);
-    const initialStatus = statusBuilder.build();
+    const initialStatus = assembleStatusPayload({
+      now: 20_000,
+      cameraSummaries: [
+        {
+          name: 'asleep_cam',
+          status: 'asleep',
+          disrupted: false,
+          offline: false,
+          telemetry: {low_battery: false},
+          backfill: {pending: false, playing: false},
+          viewers: {connected: 0},
+        },
+      ],
+    });
     assert.deepEqual(initialStatus.services, {
       ws_connected: null,
       initial_telemetry_loaded: null,
@@ -380,8 +391,9 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     assert.equal(initialStatus.summary.total_cameras, 1);
     assert.equal(initialStatus.summary.sleeping_cameras, 1);
 
-    const updatedStatus = statusBuilder
-      .withCameras([
+    const updatedStatus = assembleStatusPayload({
+      now: 20_000,
+      cameraSummaries: [
         {
           name: 'live_cam_1',
           status: 'live',
@@ -400,17 +412,17 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
           backfill: null,
           viewers: {connected: 1},
         },
-      ])
-      .build();
+      ],
+    });
     assert.equal(updatedStatus.summary.total_cameras, 2);
     assert.equal(updatedStatus.summary.streaming_cameras, 2);
     assert.equal(updatedStatus.summary.sleeping_cameras, 0);
     assert.equal(updatedStatus.summary.connected_viewers, 5);
   });
 
-  it('stages ConfigPayloadBuilder and StatusPayloadBuilder without slice freezes or redundant empty rollups', (t) => {
-    // Verify R-11 Slice 1: ConfigPayloadBuilder stages store fields without intermediate Object.freeze() slices,
-    // empty station/camera lists reuse shared frozen arrays, and new StatusPayloadBuilder() reuses an empty summary.
+  it('assembles config and status payloads without slice freezes or redundant empty rollups', (t) => {
+    // Verify R-11 Slice 1: assembleConfigPayload and assembleStatusPayload freeze only the final root payload when
+    // station/camera arrays are empty, reusing shared frozen empty arrays and empty summary sentinels.
     const syntheticCfg = new BridgeConfigBuilder(
       {
         width: 1280,
@@ -421,27 +433,31 @@ describe('ConfigPayloadBuilder & StatusPayloadBuilder (src/services/api-payloads
     ).build();
 
     const freezeSpy = t.mock.method(Object, 'freeze');
-    const cfgBuilder = new ConfigPayloadBuilder(syntheticCfg)
-      .withBuildInfo({version: '1.0.0', commit: 'abc1234', logLevel: 'info'})
-      .withVideoAndAudio()
-      .withEufyRuntime({hasEufyCameras: true, hasCustomEufyCamera: false})
-      .withOverlayAndWebhook({hasLiveCardTarget: true})
-      .withCameras([]);
-    assert.equal(freezeSpy.mock.callCount(), 0, 'ConfigPayloadBuilder stages must not freeze intermediate slices');
-    const cfgPayload = cfgBuilder.build();
-    assert.equal(freezeSpy.mock.callCount(), 1, 'ConfigPayloadBuilder.build() freezes only the final root payload');
+    const cfgPayload = assembleConfigPayload(syntheticCfg, {
+      version: '1.0.0',
+      commit: 'abc1234',
+      logLevel: 'info',
+      hasEufyCameras: true,
+      hasCustomEufyCamera: false,
+      hasLiveCardTarget: true,
+      cameraSummaries: [],
+    });
+    assert.equal(freezeSpy.mock.callCount(), 1, 'assembleConfigPayload freezes only the final root payload');
     assert.equal(Object.isFrozen(cfgPayload), true);
     assert.equal(Object.isFrozen(cfgPayload.cameras), true);
     assert.equal(Object.keys(cfgPayload).length, 27);
 
     freezeSpy.mock.resetCalls();
-    const statusBuilder = new StatusPayloadBuilder(50_000);
-    assert.equal(freezeSpy.mock.callCount(), 0, 'StatusPayloadBuilder constructor must reuse pre-frozen empty summary');
-    statusBuilder.withStations(true, []).withCameras([]);
-    assert.equal(freezeSpy.mock.callCount(), 0, 'Empty stations and cameras must reuse shared frozen sentinels');
-    const emptyStatusA = statusBuilder.build();
-    const emptyStatusB = new StatusPayloadBuilder(60_000).build();
+    const emptyStatusA = assembleStatusPayload({
+      now: 50_000,
+      hasEufyCameras: true,
+      stationsSummary: [],
+      cameraSummaries: [],
+    });
+    assert.equal(freezeSpy.mock.callCount(), 1, 'Empty assembleStatusPayload freezes only the final root payload');
+    const emptyStatusB = assembleStatusPayload({now: 60_000});
     assert.equal(Object.isFrozen(emptyStatusA), true);
+    assert.equal(emptyStatusA.services, emptyStatusB.services);
     assert.equal(emptyStatusA.summary, emptyStatusB.summary);
     assert.equal(emptyStatusA.cameras, emptyStatusB.cameras);
     assert.equal(emptyStatusA.stations, emptyStatusB.stations);

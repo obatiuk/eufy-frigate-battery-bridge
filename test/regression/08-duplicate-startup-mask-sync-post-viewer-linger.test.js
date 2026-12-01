@@ -32,7 +32,7 @@ describe('Regression 8. Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` 
         card_theme: 'glance',
         card_position: 'bottom-left',
       });
-      const poly = maskCam.computeMaskPolygon();
+      const poly = maskCam.getCard().computeMaskPolygon();
       /**
        * @type {Array<{
        *   config_data: {
@@ -82,7 +82,7 @@ describe('Regression 8. Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` 
       assert.equal(putBodies[0].config_data.cameras.mask_indep_cam.motion, undefined);
 
       const t0 = 50000;
-      maskCam.applyViewTrigger(t0, 'viewer open', 20000, 'viewer');
+      maskCam.applyViewTrigger(t0, {reason: 'viewer open', ms: 20000, initiator: 'viewer'});
       maskCam.beginSession('rtsp', t0, false);
       assert.equal(maskCam.shouldRewakeRtspOnDrop(t0 + 5000), false);
 
@@ -98,7 +98,7 @@ describe('Regression 8. Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` 
         mode: 'p2p',
         station_serial: 'T8030P0000080000',
       });
-      p2pA.applyViewTrigger(t0, 'viewer open', 20000, 'viewer');
+      p2pA.applyViewTrigger(t0, {reason: 'viewer open', ms: 20000, initiator: 'viewer'});
       p2pA.beginSession('p2p', t0, false);
       assert.equal(p2pA.shouldYieldToNewStationViewer(p2pB, t0 + 5000), true);
       assert.equal(maskCam.shouldYieldToNewStationViewer(p2pB, t0 + 5000), false);

@@ -4,7 +4,7 @@ Read when: changing `src/config/*`, `deploy/config.*.yaml`, camera modes, timers
 Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-05`, `AT-10`, `AT-12`, `AT-19`), [README.md](../README.md) configuration
 reference, [config.schema.json](../deploy/config.schema.json).
 Sync targets when adding, renaming, or changing any option default or bound: `src/config/` (`constants.js`,
-`BridgeConfigBuilder`, `CameraConfigBuilder`, and `resolveCameraConfig()`),
+`BridgeConfigBuilder`, and `resolveCameraConfig()`),
 [config.schema.json](../deploy/config.schema.json),
 [config.example.minimal.yaml](../deploy/config.example.minimal.yaml),
 [config.example.full.yaml](../deploy/config.example.full.yaml), and the configuration tables in
@@ -20,7 +20,7 @@ one pass via `validateConfig()`. External service
 endpoints (`EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and container runtime settings (`BRIDGE_LOG_LEVEL`,
 `BRIDGE_HTTP_PORT`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`, `BRIDGE_HWACCEL_DEVICE`, `BRIDGE_VERSION`, `BRIDGE_COMMIT`)
 are resolved exclusively from environment variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Each
-camera in `cameras[]` runs through `CameraConfigBuilder.fromRaw(rawCam, bridgeDefaults)` (via `resolveCameraConfig()`),
+camera in `cameras[]` runs through `resolveCameraConfig(rawCam, bridgeDefaults)`,
 which normalizes its identity via `CameraConfig.normalizeIdentity()` (`name` defaults to `serial` when omitted),
 resolves its operating mode via `resolveCameraMode(camConfig)` alongside ordered timer, trigger, card, telemetry, and
 hardware recording stages, emits deduplicated ignored-option warnings, and stamps an immutable `CameraCapabilities`

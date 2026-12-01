@@ -58,16 +58,16 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
           false,
           10000 + i
         );
-        bfCam.endSession(10001 + i, true, false, 'download');
+        bfCam.endSession(10001 + i, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
       }
       const retainedCount = Array.from({length: 505}, (_, idx) => idx).filter((idx) =>
-        bfCam.hasDownloadedClipPath('/zx/clip_' + idx + '.zxvideo')
+        bfCam.getBackfill().hasDownloadedPath('/zx/clip_' + idx + '.zxvideo')
       ).length;
       assert.equal(retainedCount, MAX_DOWNLOADED_PATHS_HISTORY);
-      assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_0.zxvideo'), false);
-      assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_4.zxvideo'), false);
-      assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_5.zxvideo'), true);
-      assert.equal(bfCam.hasDownloadedClipPath('/zx/clip_504.zxvideo'), true);
+      assert.equal(bfCam.getBackfill().hasDownloadedPath('/zx/clip_0.zxvideo'), false);
+      assert.equal(bfCam.getBackfill().hasDownloadedPath('/zx/clip_4.zxvideo'), false);
+      assert.equal(bfCam.getBackfill().hasDownloadedPath('/zx/clip_5.zxvideo'), true);
+      assert.equal(bfCam.getBackfill().hasDownloadedPath('/zx/clip_504.zxvideo'), true);
 
       // Live P2P stalled decoder caps pendingVideoPackets & pendingAudioPackets using
       // drop-oldest policy and increments HUD DROP
@@ -95,26 +95,26 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
         },
         end() {},
       };
-      liveCam.attachDecoder({
+      liveCam.getSession().attachDecoder({
         stdin: liveStdin,
-        stdio: [null, null, null, liveAudioPipe],
+        audioStdin: liveAudioPipe,
         stdout: {pause() {}, resume() {}},
       });
 
       for (let i = 0; i < MAX_LIVE_PENDING_VIDEO_PACKETS + 5; i++) {
-        liveCam.enqueueOrWriteVideoPacket(Buffer.from([i & 0xff]));
+        liveCam.getSession().enqueueOrWriteVideoPacket(Buffer.from([i & 0xff]));
       }
       assert.equal(liveCam.toStatusSummary(20500).session.dropped_frames, 5);
       assert.ok(liveCam.buildDebugHudLines(20500)[0].includes('DROP:5'));
 
       for (let i = 0; i < MAX_LIVE_PENDING_AUDIO_PACKETS + 3; i++) {
-        liveCam.enqueueOrWriteAudioPacket(Buffer.from([i & 0xff]), true);
+        liveCam.getSession().enqueueOrWriteAudioPacket(Buffer.from([i & 0xff]), true);
       }
       assert.equal(liveCam.toStatusSummary(20600).session.dropped_frames, 8);
       assert.ok(liveCam.buildDebugHudLines(20600)[0].includes('DROP:8'));
       liveStdin.writableNeedDrain = false;
       liveAudioPipe.writableNeedDrain = false;
-      liveCam.drainPendingDecoderInput(true, true);
+      liveCam.getSession().drainPendingDecoderInput(true, true);
       assert.equal(drainedVideo.length, MAX_LIVE_PENDING_VIDEO_PACKETS);
       assert.equal(drainedVideo[0][0], 5, 'Drop-oldest policy must evict oldest 5 video packets');
       assert.equal(drainedAudio.length, MAX_LIVE_PENDING_AUDIO_PACKETS);
@@ -133,14 +133,14 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
         false,
         30000
       );
-      bfCam.attachDecoder({
+      bfCam.getSession().attachDecoder({
         stdin: {writable: true, writableNeedDrain: true, write() {}},
-        stdio: [null, null, null, {writable: true, writableNeedDrain: true, write() {}}],
+        audioStdin: {writable: true, writableNeedDrain: true, write() {}},
         stdout: {pause() {}, resume() {}},
       });
-      bfCam.pauseDecoderStdout();
+      bfCam.getSession().pauseDecoderStdout();
       for (let i = 0; i < 1800; i++) {
-        bfCam.enqueueOrWriteVideoPacket(Buffer.from([1]));
+        bfCam.getSession().enqueueOrWriteVideoPacket(Buffer.from([1]));
       }
       assert.equal(bfCam.markDownloadFinished(30100), 1800);
       assert.equal(
@@ -239,7 +239,7 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
       assert.equal(getActiveStationTransitionCount(), 0);
 
       directProbeCam.beginSession('rtsp', 50000, true);
-      stop(directProbeCam, 'standby probe 404', false, 'rtsp-direct-probe');
+      stop(directProbeCam, 'standby probe 404', {preemptedByViewer: false, initiator: 'rtsp-direct-probe'});
       assert.equal(
         getActiveStationTransitionCount(),
         0,
@@ -248,7 +248,7 @@ describe('Regression 25. Multi-Camera FFmpeg Thread Footprint, Probe Buffer Chur
 
       stationCam.beginSession('rtsp', 51000, true);
       mock.timers.enable({apis: ['setTimeout']});
-      stop(stationCam, 'rtsp session ended', false, 'bridge-timer');
+      stop(stationCam, 'rtsp session ended', {preemptedByViewer: false, initiator: 'bridge-timer'});
       assert.equal(
         getActiveStationTransitionCount(),
         1,

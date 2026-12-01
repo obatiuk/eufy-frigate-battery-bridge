@@ -40,7 +40,7 @@ describe("Regression 2. Cross-Camera Residual Frame Contamination (Doorbell Show
         getCacheFilePath(driveway, snapAt),
         path.join(CACHE_DIR, 'driveway_T8161T0000000002_snapshot_2026-11-19_12-00-00.jpg')
       );
-      assert.equal(doorbell.getLastFrameBuffer(), null);
+      assert.equal(doorbell.getFrames().getLastFrame(), null);
 
       applyDeviceProperties(
         doorbell,
@@ -50,14 +50,14 @@ describe("Regression 2. Cross-Camera Residual Frame Contamination (Doorbell Show
         },
         false
       );
-      assert.equal(doorbell.getLastFrameBuffer(), null);
+      assert.equal(doorbell.getFrames().getLastFrame(), null);
 
       const cleanSnapshot = Buffer.alloc(FRAME, 0x42);
       const liveFrame = Buffer.alloc(FRAME, 0x55);
       doorbell.beginSession('rtsp', 10000, false);
       doorbell.markP2pVideoPacketReceived(10800);
-      doorbell.recordDecodedFrame(liveFrame, cleanSnapshot, 11000, '12:00');
-      assert.equal(doorbell.getLastFrameBuffer() === cleanSnapshot, true);
+      doorbell.recordDecodedFrame(liveFrame, cleanSnapshot, {now: 11000, lastSeenHm: '12:00'});
+      assert.equal(doorbell.getFrames().getLastFrame() === cleanSnapshot, true);
 
       // Simulate mid-session re-wake holding lastFrame once gotVideo is true and frame ages out
       doorbell.beginRtspRewake(18000);

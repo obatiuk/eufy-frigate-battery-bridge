@@ -35,7 +35,7 @@ describe('Regression 10. Backfill Slow-Motion Playback Under Backpressure & Low-
         false,
         20000
       );
-      cam.recordDecodedFrame(frame, frame, 20500, '12:10');
+      cam.recordDecodedFrame(frame, frame, {now: 20500, lastSeenHm: '12:10'});
 
       /** @type {Uint8Array[]} */
       const written = [];
@@ -49,28 +49,28 @@ describe('Regression 10. Backfill Slow-Motion Playback Under Backpressure & Low-
         },
         once() {},
       };
-      cam.attachDecoder({
+      cam.getSession().attachDecoder({
         stdin,
         stdout: {
           pause() {},
           resume() {},
         },
       });
-      cam.enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x65]));
-      cam.enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x41]));
-      assert.equal(cam.hasPendingVideoPackets(), true);
+      cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x65]));
+      cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x41]));
+      assert.equal(cam.getSession().hasPendingVideoPackets(), true);
 
-      cam.pauseDecoderStdout();
+      cam.getSession().pauseDecoderStdout();
       cam.markDownloadFinished(25000);
       assert.equal(cam.isDownloadComplete(30000), false);
 
       stdin.writableNeedDrain = false;
-      cam.drainPendingDecoderInput(true, true);
-      assert.equal(cam.hasPendingVideoPackets(), false);
+      cam.getSession().drainPendingDecoderInput(true, true);
+      assert.equal(cam.getSession().hasPendingVideoPackets(), false);
       assert.equal(written.length, 2);
       assert.equal(cam.isDownloadComplete(30000), false);
 
-      cam.resumeDecoderStdout();
+      cam.getSession().resumeDecoderStdout();
       assert.equal(cam.isDownloadComplete(30000), true);
 
       const onlineCam = new Camera({serial: 'T8161T0000100002', name: 'wifi_tier_cam', mode: 'rtsp'});

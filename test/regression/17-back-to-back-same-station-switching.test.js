@@ -76,7 +76,7 @@ describe('Regression 17. Back-to-Back Same-Station P2P Switching Lost ~2.5s Reco
         assert.equal(camA.isSessionActive(), true);
 
         // 2. Stop camera A (releases the station P2P slot)
-        stop(camA, 'test stop', false, 'bridge-test');
+        stop(camA, 'test stop', {preemptedByViewer: false, initiator: 'bridge-test'});
         camA.clearP2pStopInFlight();
 
         // 3. Trigger camera B immediately after camera A stops
@@ -92,10 +92,10 @@ describe('Regression 17. Back-to-Back Same-Station P2P Switching Lost ~2.5s Reco
 
         // 4. Stale release check: stop camera B while idle (no waiting camera), then wake RTSP camera on same station;
         //    a subsequent /api/wake on camera C must still be paced behind the fresh RTSP start command.
-        stop(camB, 'idle stop', false, 'bridge-test');
+        stop(camB, 'idle stop', {preemptedByViewer: false, initiator: 'bridge-test'});
         camB.clearP2pStopInFlight();
-        trigger(rtspCam, 'porch motion', 30000, 'motion', 'eufy-event', 100);
-        assert.equal(rtspCam.isActiveRtspSession(), true);
+        trigger(rtspCam, {reason: 'porch motion', ms: 30000, kind: 'motion', initiator: 'eufy-event', evPriority: 100});
+        assert.equal(rtspCam.getSession().isActiveRtsp(), true);
         const resAfterRtsp = wakeCameraExternal(camC, reqC);
         assert.equal(
           resAfterRtsp.status,
@@ -104,7 +104,7 @@ describe('Regression 17. Back-to-Back Same-Station P2P Switching Lost ~2.5s Reco
         );
         assert.ok(resAfterRtsp.delay_ms > 0);
         camC.clearApiWakeTimer();
-        stop(rtspCam, 'rtsp stop', false, 'bridge-test');
+        stop(rtspCam, 'rtsp stop', {preemptedByViewer: false, initiator: 'bridge-test'});
 
         // 5. Preemption check: camera A has been streaming past its initial pacing window, then
         //    higher-priority camera B preempts A; an immediate /api/wake on camera C must be paced
@@ -120,8 +120,8 @@ describe('Regression 17. Back-to-Back Same-Station P2P Switching Lost ~2.5s Reco
           () => false
         );
         camA.beginSession('p2p', Date.now() - 10000, true);
-        camA.setMotionUntil(Date.now() + 20000);
-        trigger(camB, 'driveway person', 30000, 'motion', 'eufy-event', 200);
+        camA.getSession().setMotionUntil(Date.now() + 20000);
+        trigger(camB, {reason: 'driveway person', ms: 30000, kind: 'motion', initiator: 'eufy-event', evPriority: 200});
         assert.equal(camB.isSessionActive(), true, 'Higher-priority camera B should preempt camera A');
         const resAfterPreempt = wakeCameraExternal(camC, reqC);
         assert.equal(
@@ -133,16 +133,16 @@ describe('Regression 17. Back-to-Back Same-Station P2P Switching Lost ~2.5s Reco
       } finally {
         camC.clearApiWakeTimer();
         for (const c of [camA, camB, camC, rtspCam]) {
-          const timer = c.getFrigateEventTimer();
+          const timer = c.getEventFiling().getTimer();
           if (timer) {
             clearTimeout(timer);
-            c.setFrigateEventTimer(null);
+            c.getEventFiling().setTimer(null);
           }
         }
-        stop(camA, 'cleanup', false, 'bridge-test');
-        stop(camB, 'cleanup', false, 'bridge-test');
-        stop(camC, 'cleanup', false, 'bridge-test');
-        stop(rtspCam, 'cleanup', false, 'bridge-test');
+        stop(camA, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        stop(camB, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        stop(camC, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        stop(rtspCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       }
       configureEufyClientHooks({onDeviceOnlineResume: () => {}});
     }

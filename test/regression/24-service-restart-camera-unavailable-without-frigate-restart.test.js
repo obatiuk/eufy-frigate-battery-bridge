@@ -25,6 +25,6 @@ describe('Regression 24. Service Restart Marked Cameras Unavailable Without Frig
       false,
       'Deep-standby state=0 before battery property is populated (battery=null) must not mark camera offline'
     );
-    assert.equal(bootingStandbyCam.getOfflineReason(), '');
+    assert.equal(bootingStandbyCam.getTelemetry().getOfflineReason(), '');
   });
 });

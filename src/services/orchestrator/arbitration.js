@@ -43,7 +43,7 @@ function arbitrateStationP2pSlot(stationKey, now) {
   const stationCams = getCams().filter((c) => c.belongsToStationP2pSlot(stationKey));
   let cur = stationCams.find((c) => c.isOccupyingStationP2pChannel());
 
-  if (cur && cur.hasExpiredLiveHold(now)) {
+  if (cur && cur.getSession().hasExpiredLiveHold(now)) {
     if (cur.isExtendCheckInFlight()) {
       return;
     }
@@ -61,12 +61,13 @@ function arbitrateStationP2pSlot(stationKey, now) {
 
   const pick = wanting.sort(Camera.compareWanting)[0];
 
-  if (cur && cur.isBackfillPlayback()) {
+  const session = pick.getSession();
+  if (cur && cur.getSession().isBackfillPlayback()) {
     if (cur.isUrgentBackfillProtectedFrom(pick, now)) {
       return;
     }
-    stop(cur, 'backfill download preempted by live request on ' + pick.getName() + ' (' + pick.getReason() + ')', {
-      preemptedByViewer: !pick.isInMotion(now),
+    stop(cur, 'backfill download preempted by live request on ' + pick.getName() + ' (' + session.getReason() + ')', {
+      preemptedByViewer: !session.isInMotion(now),
       initiator: 'bridge-arbitrator/live-over-download',
     });
     cur = undefined;
@@ -76,7 +77,8 @@ function arbitrateStationP2pSlot(stationKey, now) {
     if (!pick.canPreempt(cur, now, {stallPreemptMs: P2P_WAKE_STALL_PREEMPT_MS})) {
       const curName = cur.getName();
       for (const c of wanting) {
-        if (!c.isInMotion(now)) {
+        const cSession = c.getSession();
+        if (!cSession.isInMotion(now)) {
           c.clearViewerQueue('blocked by active stream on ' + curName);
         } else {
           c.expireBlockedMotionHold(cur);
@@ -91,14 +93,23 @@ function arbitrateStationP2pSlot(stationKey, now) {
     const preemptInitiator = pick.resolvePreemptInitiator(cur, now);
     stop(
       cur,
-      'preempted by ' + pick.getName() + ' (' + pick.getReason() + ', priority=' + pickScore + ' vs ' + curScore + ')',
-      {preemptedByViewer: !pick.isInMotion(now), initiator: preemptInitiator}
+      'preempted by ' +
+        pick.getName() +
+        ' (' +
+        session.getReason() +
+        ', priority=' +
+        pickScore +
+        ' vs ' +
+        curScore +
+        ')',
+      {preemptedByViewer: !session.isInMotion(now), initiator: preemptInitiator}
     );
   }
 
   const pickName = pick.getName();
   for (const c of wanting) {
-    if (c !== pick && !c.isInMotion(now)) {
+    const cSession = c.getSession();
+    if (c !== pick && !cSession.isInMotion(now)) {
       c.clearViewerQueue('not selected by arbitrator, ' + pickName + ' won station slot');
     }
   }
@@ -125,7 +136,8 @@ function arbitrate(now = Date.now()) {
   const cams = getCams();
   for (let i = 0; i < cams.length; i++) {
     const rCam = cams[i];
-    if (rCam.isActiveRtspSession() && rCam.hasExpiredLiveHold(now) && !rCam.isExtendCheckInFlight()) {
+    const session = rCam.getSession();
+    if (session.isActiveRtsp() && session.hasExpiredLiveHold(now) && !rCam.isExtendCheckInFlight()) {
       stop(rCam, 'RTSP hold/view timer expired', {preemptedByViewer: false, initiator: STOP_INITIATORS.TIMER});
     }
   }

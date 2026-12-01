@@ -44,13 +44,13 @@ describe('Regression 15. Missing Initial Backfill Frames, Choppy Audio & Clip Ga
         'RTSP-capable camera in backfill mode must be RTSP-capable immediately when rtspStream boolean ' +
           'is present even before rtspStreamUrl is populated'
       );
-      backfillRtspCam.setViewUntil(Date.now() + 20000);
+      backfillRtspCam.getSession().setViewUntil(Date.now() + 20000);
       assert.equal(
         backfillRtspCam.wantsRtspWake(Date.now()),
         true,
         'Opening Live View on an RTSP-capable backfill camera must wake via RTSP, never P2P'
       );
-      backfillRtspCam.setViewUntil(0);
+      backfillRtspCam.getSession().setViewUntil(0);
       assert.equal(backfillRtspCam.updateDiscoveredRtspConfig('T8030T0000000000', 'rtsp://192.168.1.50/live2'), true);
       assert.equal(backfillRtspCam.isRtspCapable(), true);
       assert.equal(backfillRtspCam.shouldBackfillOnlyOnEvent(), true);
@@ -65,8 +65,20 @@ describe('Regression 15. Missing Initial Backfill Frames, Choppy Audio & Clip Ga
       assert.equal(backfillRtspCam.adoptExternalRtspWake(checkNow, 3000), false);
       assert.equal(backfillRtspCam.canAdoptExternalWake(checkNow, 3000), true);
       assert.equal(backfillDoorbell.canAdoptExternalWake(checkNow, 3000), true);
-      backfillRtspCam.queueEventBackfill(checkNow, 'motion detected', '', 'motion detected', 50, true);
-      backfillDoorbell.queueEventBackfill(checkNow, 'rings', '', 'rings', 100, true);
+      backfillRtspCam.queueEventBackfill(checkNow, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 50,
+        recordingActive: true,
+      });
+      backfillDoorbell.queueEventBackfill(checkNow, {
+        eventName: 'rings',
+        personName: '',
+        reason: 'rings',
+        evPriority: 100,
+        recordingActive: true,
+      });
       assert.equal(backfillRtspCam.canAdoptExternalWake(checkNow, 3000), false);
       assert.equal(backfillDoorbell.canAdoptExternalWake(checkNow, 3000), false);
       backfillRtspCam.clearPendingBackfill();

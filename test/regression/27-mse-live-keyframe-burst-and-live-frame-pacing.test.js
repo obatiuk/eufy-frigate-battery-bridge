@@ -34,22 +34,22 @@ describe('Regression 27. MSE Live Keyframe Burst, Live Frame Drain Drift & High-
         renderCameraCards
       );
       const t0 = 500000;
-      burstCam.setLastWriteAt(t0);
-      burstCam.setFrameNew(false);
+      burstCam.getFrames().setLastWriteAt(t0);
+      burstCam.getFrames().setFrameNew(false);
 
       assert.equal(
-        shouldWriteEncoderFrame(burstCam, true, false, true, t0 + 10),
+        shouldWriteEncoderFrame(burstCam, t0 + 10, {isLive: true, stateChanged: false, inBurst: true}),
         false,
         'Live keyframe burst must still block sub-frame duplicate floods 10ms after lastWrite'
       );
       assert.equal(
-        shouldWriteEncoderFrame(burstCam, true, false, true, t0 + 67),
+        shouldWriteEncoderFrame(burstCam, t0 + 67, {isLive: true, stateChanged: false, inBurst: true}),
         true,
         'Live keyframe burst must write at 15 fps cadence (>=62ms) even when frameNew is false ' +
           'so MSE receives an IDR keyframe within 1s'
       );
       assert.equal(
-        shouldWriteEncoderFrame(burstCam, true, false, false, t0 + 67),
+        shouldWriteEncoderFrame(burstCam, t0 + 67, {isLive: true, stateChanged: false, inBurst: false}),
         false,
         'Outside keyframe burst, static/VFR live streams with frameNew=false must remain ' +
           'throttled to heartbeat interval'
@@ -70,7 +70,7 @@ describe('Regression 27. MSE Live Keyframe Burst, Live Frame Drain Drift & High-
       burstCam.attachEncoder({stdin: mockStdin}, t0);
       burstCam.beginSession('rtsp', t0, true);
       const scratch = Buffer.alloc(FRAME, 0x51);
-      const sid = burstCam.getSessionId();
+      const sid = burstCam.getSession().getId();
 
       // Frame A and Frame B arrive 2ms apart -> A encodes immediately, B queues in liveFrames (length=1)
       handleDecodedRtspFrame(burstCam, scratch, {now: t0 + 100, sessionId: sid});
@@ -94,7 +94,7 @@ describe('Regression 27. MSE Live Keyframe Burst, Live Frame Drain Drift & High-
         );
       }
       assert.equal(encodedFirstBytes.length, 21);
-      burstCam.endSession(now + 100, true, false, 'rtsp');
+      burstCam.endSession(now + 100, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
 
       // Verify RTSP decoder -vf prepends a non-duplicating select= VFR cap at LIVE_FPS (15 fps) ahead of scale=
       const scale = buildScaleFilter(false);

@@ -64,7 +64,6 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | File                                           | Read these criteria first                                                                 |
 | :--------------------------------------------- | :---------------------------------------------------------------------------------------- |
 | `src/domain/camera.js`                         | Section 3.1 concern map (read the matching concern rows)                                  |
-| `src/domain/camera/camera-coordinator.js`      | Section 3.1 concern map (read the matching concern rows)                                  |
 | `src/domain/camera/camera-summaries.js`        | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-18, AT-19                                    |
 | `src/domain/camera/states.js`                  | Section 3.1 concern map (read the matching concern rows)                                  |
 | `src/domain/camera/debug-hud.js`               | AT-18                                                                                     |

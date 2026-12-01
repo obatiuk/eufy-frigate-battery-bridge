@@ -14,7 +14,7 @@ const path = require('node:path');
 require('../../helpers/test-env');
 const {FRAME, CARD_THEMES, FRAME_STAGE_MARKERS} = require('../../../src/config');
 const {DebugHudBuilder} = require('../../../src/domain/camera/debug-hud');
-const {CardLayoutBuilder} = require('../../../src/domain/status-card');
+const {buildCardLayout} = require('../../../src/domain/status-card');
 const {evaluateTelemetryState} = require('../../../src/domain/telemetry');
 const {rendererFor} = require('../../../src/overlay/themes');
 
@@ -28,7 +28,7 @@ const ALL_TELEMETRY = {enabled: true, battery: true, powerSource: true, wifi: tr
  * @returns {import('../../../src/domain/status-card').CardLayout}
  */
 function layoutFor(theme) {
-  return CardLayoutBuilder.forTheme(theme, 'bottom-left').withTelemetry(ALL_TELEMETRY).build();
+  return buildCardLayout(theme, 'bottom-left', ALL_TELEMETRY);
 }
 
 describe('Card theme renderers (src/overlay/themes/)', () => {

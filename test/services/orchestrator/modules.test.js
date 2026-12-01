@@ -33,7 +33,7 @@ const {
   stop,
 } = require('../../../src/services/orchestrator/wake');
 const {arbitrate} = require('../../../src/services/orchestrator/arbitration');
-const {processBackfillQueue} = require('../../../src/services/orchestrator/backfill-queue');
+const {handleDatabaseQueryResult, processBackfillQueue} = require('../../../src/services/orchestrator/backfill-queue');
 const {
   onEvent,
   handleRtspStreamDropped,
@@ -52,6 +52,7 @@ const {
   stopWsClient,
 } = require('../../../src/services/eufy/ws-transport');
 const {Camera, WakeRequest, WAKE_KINDS} = require('../../../src/domain/camera');
+const {StreamSession} = require('../../../src/domain/camera/stream-session');
 const {dispatchWakeTargets} = require('../../../src/services/wake-request');
 const {StationRegistry, stations} = require('../../../src/domain/station');
 const {log} = require('../../../src/logger');
@@ -251,7 +252,7 @@ describe('src/services/orchestrator split modules', () => {
 
       liveCam.applyTelemetryProperties({state: 1, battery: 92, chargingStatus: 2, wifiRssi: -60}, false);
       liveCam.beginSession('p2p', Date.now(), false);
-      liveCam.setGotVideo(true);
+      liveCam.getSession().setGotVideo(true);
       throwOnResume = true;
       stop(liveCam, 'idle timeout', {initiator: 'bridge'});
       await flushAsync(6);
@@ -640,5 +641,186 @@ describe('src/services/orchestrator split modules', () => {
       true,
       'deploy/Dockerfile runtime stage must set conservative default NODE_OPTIONS="--max-old-space-size=128"'
     );
+  });
+
+  it('ignores unknown device serials and matches settled clips in backfill-queue.js handleDatabaseQueryResult', () => {
+    // Verify handleDatabaseQueryResult skips unknown serials safely and routes clip matching via Camera.getBackfill().
+    const now = Date.now();
+    const bfCam = new Camera({
+      serial: 'SN0000000902',
+      name: 'db_match_cam',
+      mode: 'backfill',
+      station_serial: 'T8030P0000000092',
+      startup_snapshot: false,
+    });
+    orchestrator.initOrchestrator([bfCam], new Map([[bfCam.getSerial(), bfCam]]), () => false);
+    bfCam.queueEventBackfill(now - 20_000, {
+      eventName: 'person detected',
+      personName: '',
+      reason: 'person detected',
+      evPriority: 200,
+      recordingActive: false,
+    });
+    const beforeBf = bfCam.toStatusSummary(now).backfill;
+    assert.ok(beforeBf);
+    assert.equal(beforeBf.state, 'ready_to_query');
+
+    handleDatabaseQueryResult({
+      source: 'station',
+      event: 'database query local',
+      serialNumber: 'T8030P0000000092',
+      returnCode: 0,
+      data: [
+        {
+          device_sn: 'SN_UNCONFIGURED',
+          storage_path: '/zx/20261128120000.zxvideo',
+          start_time: now - 19_000,
+          cipher_id: 1,
+        },
+        {
+          device_sn: 'SN0000000902',
+          storage_path: '/zx/20261128120001.zxvideo',
+          start_time: now - 19_000,
+          cipher_id: 7,
+        },
+      ],
+    });
+    const afterBf = bfCam.toStatusSummary(now).backfill;
+    assert.ok(afterBf);
+    assert.equal(afterBf.state, 'matched');
+    bfCam.clearPendingBackfill();
+  });
+
+  it('routes wake.js stalled RTSP refresh and housekeeping.js view_max_secs expiry via Camera.getSession()', (t) => {
+    // Verify wake.js and housekeeping.js reach StreamSession directly via Camera.getSession() and prune retired
+    // single-caller Camera session forwarders (R-15 B6).
+    const t0 = 1_800_000_000_000;
+    const origDateNow = Date.now;
+    let fakeNow = t0;
+    Date.now = () => fakeNow;
+
+    const rtspCam = new Camera({
+      serial: 'SN0000000903',
+      name: 'stalled_rtsp_cam',
+      mode: 'rtsp',
+      hold_secs: 30,
+      startup_snapshot: false,
+    });
+    const viewCam = new Camera({
+      serial: 'SN0000000904',
+      name: 'view_max_cam',
+      mode: 'p2p',
+      view_max_secs: 60,
+      startup_snapshot: false,
+    });
+    const cams = [rtspCam, viewCam];
+    const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
+
+    /** @type {string[]} */
+    const warnings = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+
+    const getSessionSpy = t.mock.method(Camera.prototype, 'getSession');
+    const resetStalledSpy = t.mock.method(StreamSession.prototype, 'resetStalledRtspWake');
+    const viewMaxReasonSpy = t.mock.method(StreamSession.prototype, 'getViewMaxDurationReason');
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+
+      rtspCam.beginSession('rtsp', t0, false);
+      fakeNow = t0 + 15_000;
+      const extRes = wakeCameraExternal(rtspCam, {
+        durationMs: 30_000,
+        reason: 'stalled-rtsp-refresh',
+        createEvent: false,
+      });
+      assert.equal(extRes.status, 'extended');
+      assert.equal(resetStalledSpy.mock.callCount(), 1);
+      assert.equal(rtspCam.getSessionStartedAt(), fakeNow);
+      stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+
+      viewCam.beginSession('p2p', t0, true);
+      viewCam.getSession().setGotVideo(true);
+      viewCam.getSession().setViewUntil(t0 + 60_000);
+      fakeNow = t0 + 60_000;
+      const sessionCallsBeforeTick = getSessionSpy.mock.callCount();
+      runHousekeepingTick(fakeNow);
+      assert.equal(viewCam.isSessionActive(), false);
+      assert.equal(viewMaxReasonSpy.mock.callCount() >= 1, true);
+      assert.equal(getSessionSpy.mock.callCount() > sessionCallsBeforeTick, true);
+      assert.equal(
+        warnings.some((line) => line.includes('SLEEP') && line.includes('bridge-view-limit')),
+        true
+      );
+    } finally {
+      Date.now = origDateNow;
+      log.warn = origWarn;
+      stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+      stop(viewCam, 'cleanup', {initiator: 'bridge'});
+    }
+  });
+
+  it('routes event-router.js and arbitration.js session checks via Camera.getSession()', (t) => {
+    // Verify event-router.js and arbitration.js reach StreamSession directly via Camera.getSession().
+    const t0 = 1_810_000_000_000;
+    const origDateNow = Date.now;
+    let fakeNow = t0;
+    Date.now = () => fakeNow;
+
+    const rtspCam = new Camera({
+      serial: 'SN0000000905',
+      name: 'echo_rtsp_cam',
+      mode: 'rtsp',
+      hold_secs: 30,
+      end_early: false,
+      startup_snapshot: false,
+    });
+    const p2pCam = new Camera({
+      serial: 'SN0000000906',
+      name: 'arb_expire_cam',
+      mode: 'p2p',
+      hold_secs: 20,
+      startup_snapshot: false,
+    });
+    const cams = [rtspCam, p2pCam];
+    const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
+
+    const getSessionSpy = t.mock.method(Camera.prototype, 'getSession');
+    const echoSpy = t.mock.method(StreamSession.prototype, 'isLikelyRtspRpcEcho');
+    const retrySpy = t.mock.method(StreamSession.prototype, 'scheduleRtspDecoderRetry', () => {});
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+
+      rtspCam.beginSession('rtsp', t0, false);
+      rtspCam.getSession().setMotionUntil(t0 + 30_000);
+      fakeNow = t0 + 200;
+
+      const beforeEventCalls = getSessionSpy.mock.callCount();
+      onEvent({
+        source: 'device',
+        event: 'rtsp livestream started',
+        serialNumber: rtspCam.getSerial(),
+      });
+      assert.equal(echoSpy.mock.callCount(), 1);
+      assert.equal(getSessionSpy.mock.callCount() > beforeEventCalls, true);
+
+      handleRtspStreamDropped(rtspCam, 1, 'clip boundary');
+      assert.equal(retrySpy.mock.callCount(), 1);
+      stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+
+      p2pCam.beginSession('p2p', t0, true);
+      p2pCam.getSession().setMotionUntil(t0 + 20_000);
+      fakeNow = t0 + 25_000;
+      const beforeArbCalls = getSessionSpy.mock.callCount();
+      arbitrate(fakeNow);
+      assert.equal(p2pCam.isSessionActive(), false);
+      assert.equal(getSessionSpy.mock.callCount() > beforeArbCalls, true);
+    } finally {
+      Date.now = origDateNow;
+      stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+      stop(p2pCam, 'cleanup', {initiator: 'bridge'});
+    }
   });
 });

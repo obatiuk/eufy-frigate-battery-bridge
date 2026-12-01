@@ -25,6 +25,7 @@ const {
   HWACCEL_DEVICE,
 } = require('../config');
 const {log, formatErrorMessage} = require('../logger');
+const {DEFAULT_ENCODER_WEDGED_TIMEOUT_MS} = require('../domain/camera/frame-pipeline');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
 const {renderLiveFrameWithCard} = require('../overlay/card-renderer');
 const {FfmpegArgsBuilder} = require('./ffmpeg-args');
@@ -34,7 +35,6 @@ const {FfmpegArgsBuilder} = require('./ffmpeg-args');
 const DOWNLOAD_PACE_LEAD_MS = 4;
 const FRESH_FRAME_MAX_AGE_MS = 2000;
 const LIVE_HEARTBEAT_WRITE_MS = 500;
-const ENCODER_WEDGED_TIMEOUT_MS = 10000;
 const HWACCEL_FAIL_WINDOW_MS = 5000;
 const HWACCEL_FALLBACK_RESTART_MS = 1000;
 const ENCODER_DROP_MIN_UPTIME_MS = 10000;
@@ -160,8 +160,9 @@ function scheduleEncoderRestartBackoff(cam, resetBackoff) {
     attempt: state.failures,
   });
   state.failures++;
+  const frames = cam.getFrames();
   state.retryTimer.after(delayMs, () => {
-    if (!cam.hasEncoderProcess() && !isShuttingDownFn()) {
+    if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
       startEncoder(cam, cam.isSeedingOfflineSnapshot());
     }
   });
@@ -229,7 +230,7 @@ function getWriteOptsForFlags(isLive, stateChanged, inBurst) {
  * Determines whether a frame should be written to the FFmpeg encoder stdin on the current tick.
  *
  * @param {Camera} cam - Camera state object.
- * @param {number|boolean} nowOrIsLive - Current epoch timestamp in ms (or legacy AT-18 `isLive` boolean).
+ * @param {number} now - Current epoch timestamp in milliseconds.
  * @param {{
  *   isLive: boolean,
  *   stateChanged: boolean,
@@ -238,20 +239,15 @@ function getWriteOptsForFlags(isLive, stateChanged, inBurst) {
  *   idleFps?: number,
  *   downloadPaceLeadMs?: number,
  *   liveHeartbeatWriteMs?: number,
- * }|boolean} state - Selected frame state flags.
+ * }} state - Selected frame state flags.
  * @returns {boolean}
  */
-function shouldWriteEncoderFrame(cam, nowOrIsLive, state) {
-  if (typeof nowOrIsLive === 'boolean') {
-    const opts = getWriteOptsForFlags(nowOrIsLive, Boolean(state), Boolean(arguments[3]));
-    return cam.shouldWriteEncoderFrame(Number(arguments[4]), opts);
-  }
-  const flags = /** @type {Record<string, unknown>} */ (state);
+function shouldWriteEncoderFrame(cam, now, state) {
   const opts =
-    typeof flags.liveFps === 'number'
-      ? /** @type {ReturnType<typeof getWriteOptsForFlags>} */ (flags)
-      : getWriteOptsForFlags(Boolean(flags.isLive), Boolean(flags.stateChanged), Boolean(flags.inBurst));
-  return cam.shouldWriteEncoderFrame(nowOrIsLive, opts);
+    typeof state.liveFps === 'number'
+      ? state
+      : getWriteOptsForFlags(Boolean(state.isLive), Boolean(state.stateChanged), Boolean(state.inBurst));
+  return cam.shouldWriteEncoderFrame(now, opts);
 }
 
 /**
@@ -261,17 +257,18 @@ function shouldWriteEncoderFrame(cam, nowOrIsLive, state) {
  * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
  */
 function pushFrameToEncoder(cam, now = Date.now()) {
-  if (!cam.hasWritableEncoderStdin()) {
+  const frames = cam.getFrames();
+  if (!frames.hasWritableEncoderStdin()) {
     return;
   }
-  if (cam.isEncoderStdinBackpressured()) {
-    if (cam.isEncoderWedged(now, ENCODER_WEDGED_TIMEOUT_MS)) {
+  if (frames.isEncoderStdinBackpressured()) {
+    if (frames.isEncoderWedged(now, DEFAULT_ENCODER_WEDGED_TIMEOUT_MS)) {
       log.error(
         cam,
         'encoder stdin wedged for >10s (initiator=bridge-watchdog, reason=encoder_stdin_backpressure), ' +
           'killing encoder process'
       );
-      cam.killWedgedEncoder();
+      frames.killWedgedEncoder();
     }
     return;
   }
@@ -279,15 +276,16 @@ function pushFrameToEncoder(cam, now = Date.now()) {
   advanceDownloadPlaybackFrame(cam, now);
   advanceLivePlaybackFrame(cam, now);
   const {frame, isLive} = selectEncoderFrame(cam, now);
-  const stateChanged = cam.hasEncoderSourceChanged(frame);
+  const stateChanged = frames.hasEncoderSourceChanged(frame);
   if (stateChanged && !isLive) {
-    cam.triggerKeyframeBurst(now, SHORT_KEYFRAME_BURST_MS);
+    frames.triggerKeyframeBurst(now, SHORT_KEYFRAME_BURST_MS);
   }
-  const inBurst = cam.isInKeyframeBurst(now);
+  const inBurst = frames.isInKeyframeBurst(now);
 
   if (shouldWriteEncoderFrame(cam, now, getWriteOptsForFlags(isLive, stateChanged, inBurst))) {
-    const outFrame = (isLive || cam.hasDynamicDebugCard()) && frame ? renderLiveFrameWithCard(cam, frame, now) : frame;
-    cam.writeEncoderVideoFrame(outFrame, frame, now);
+    const card = cam.getCard();
+    const outFrame = (isLive || card.hasDynamicOverlay()) && frame ? renderLiveFrameWithCard(cam, frame, now) : frame;
+    frames.writeVideoFrame(outFrame, frame, now);
   }
 }
 
@@ -339,13 +337,15 @@ function buildEncoderArgs(cam, hwMode = '') {
  */
 function stopEncoder(cam) {
   clearEncoderRetryTimer(cam);
-  const hadProcess = cam.hasEncoderProcess();
+  const frames = cam.getFrames();
+  const hadProcess = frames.hasEncoderProcess();
   if (hadProcess) {
     getEncoderRetryState(cam).failures = 0;
   }
   const stopped = cam.pauseEncoderForOffline();
+  const telemetry = cam.getTelemetry();
   if (stopped) {
-    const reason = cam.getOfflineReason() || 'offline';
+    const reason = telemetry.getOfflineReason() || 'offline';
     const msg = hadProcess
       ? 'stopping RTSP encoder because camera is offline (' + reason + ') so Frigate marks device offline'
       : 'camera is offline (' +
@@ -367,7 +367,8 @@ function stopEncoder(cam) {
  * @returns {'online'|'stopped'|'seeded'} Resulting offline snapshot seed action.
  */
 function seedOfflineCameraSnapshot(cam, seedDurationMs = OFFLINE_SNAPSHOT_MAX_WAIT_MS) {
-  if (!cam.isDeviceOffline()) {
+  const telemetry = cam.getTelemetry();
+  if (!telemetry.isDeviceOffline()) {
     return 'online';
   }
   if (!cam.hasOfflineSnapshotToSeed()) {
@@ -376,18 +377,21 @@ function seedOfflineCameraSnapshot(cam, seedDurationMs = OFFLINE_SNAPSHOT_MAX_WA
   }
   const now = Date.now();
   const waitMs = Math.max(1, Number(seedDurationMs) || OFFLINE_SNAPSHOT_MAX_WAIT_MS);
-  if (!cam.hasEncoderProcess()) {
+  const frames = cam.getFrames();
+  if (!frames.hasEncoderProcess()) {
     startEncoder(cam, true);
   }
-  cam.triggerKeyframeBurst(now, waitMs + SHORT_KEYFRAME_BURST_MS);
+  frames.triggerKeyframeBurst(now, waitMs + SHORT_KEYFRAME_BURST_MS);
   pushFrameToEncoder(cam, now);
   cam.markEncoderStoppedForOffline();
   log.info(
     cam,
-    'seeding cached snapshot to Frigate before stopping offline encoder (' + (cam.getOfflineReason() || 'offline') + ')'
+    'seeding cached snapshot to Frigate before stopping offline encoder (' +
+      (telemetry.getOfflineReason() || 'offline') +
+      ')'
   );
   cam.scheduleOfflineSeedStop(waitMs, () => {
-    if (cam.isDeviceOffline() && !isShuttingDownFn()) {
+    if (telemetry.isDeviceOffline() && !isShuttingDownFn()) {
       stopEncoder(cam);
     }
   });
@@ -406,7 +410,11 @@ function seedOfflineCameraSnapshots(cams, seedDurationMs = OFFLINE_SNAPSHOT_MAX_
     return;
   }
   for (const cam of cams) {
-    if (cam && cam.isDeviceOffline() && cam.hasOfflineSnapshotToSeed()) {
+    if (!cam) {
+      continue;
+    }
+    const telemetry = cam.getTelemetry();
+    if (telemetry.isDeviceOffline() && cam.hasOfflineSnapshotToSeed()) {
       seedOfflineCameraSnapshot(cam, seedDurationMs);
     }
   }
@@ -419,13 +427,15 @@ function seedOfflineCameraSnapshots(cams, seedDurationMs = OFFLINE_SNAPSHOT_MAX_
  * @param {boolean} [allowOfflineSeed=false] - Whether to allow spawning while offline for snapshot seeding.
  */
 function startEncoder(cam, allowOfflineSeed = false) {
-  if (isShuttingDownFn() || cam.hasEncoderProcess() || (cam.isDeviceOffline() && !allowOfflineSeed)) {
+  const frames = cam.getFrames();
+  const telemetry = cam.getTelemetry();
+  if (isShuttingDownFn() || frames.hasEncoderProcess() || (telemetry.isDeviceOffline() && !allowOfflineSeed)) {
     return;
   }
 
   clearEncoderRetryTimer(cam);
   const wasPausedForOffline = !allowOfflineSeed && cam.clearEncoderOfflinePause();
-  const hwMode = cam.resolveActiveHwaccel(ACTIVE_HWACCEL);
+  const hwMode = frames.resolveActiveHwaccel(ACTIVE_HWACCEL);
   const args = buildEncoderArgs(cam, hwMode);
   const spawnAt = Date.now();
   /** @type {import("child_process").ChildProcess} */
@@ -458,8 +468,8 @@ function startEncoder(cam, allowOfflineSeed = false) {
       return;
     }
     settled = true;
-    const wasAttached = cam.detachEncoderIfMatch(enc);
-    if (isShuttingDownFn() || !wasAttached || (cam.isDeviceOffline() && !cam.isSeedingOfflineSnapshot())) {
+    const wasAttached = frames.detachEncoderIfMatch(enc);
+    if (isShuttingDownFn() || !wasAttached || (telemetry.isDeviceOffline() && !cam.isSeedingOfflineSnapshot())) {
       return;
     }
     const tail = stderrCollector.getRaw();
@@ -467,10 +477,10 @@ function startEncoder(cam, allowOfflineSeed = false) {
     const uptimeMs = Date.now() - spawnAt;
 
     if (!spawnErr && hwMode && uptimeMs < HWACCEL_FAIL_WINDOW_MS && HWACCEL_FAILURE_STDERR_REGEX.test(tail)) {
-      cam.disableHwaccel();
+      frames.disableHwaccel();
       log.warn(cam, 'hwaccel (' + hwMode + ') encoder failed (' + errSummary + '), falling back to software libx264');
       getEncoderRetryState(cam).retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
-        if (!cam.hasEncoderProcess() && !isShuttingDownFn()) {
+        if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
           startEncoder(cam, cam.isSeedingOfflineSnapshot());
         }
       });
@@ -519,7 +529,7 @@ function startEncoder(cam, allowOfflineSeed = false) {
     handleEncoderTerminated(exitCode, null);
   });
 
-  const codecLabel = cam.resolveEncoderCodec(ACTIVE_HWACCEL);
+  const codecLabel = frames.resolveEncoderCodec(ACTIVE_HWACCEL);
   const resumeSuffix = wasPausedForOffline ? ' (resumed after offline recovery)' : '';
   log.info(cam, 'encoder (' + codecLabel + ') publishing to go2rtc' + resumeSuffix);
 }

@@ -116,7 +116,7 @@ describe('StreamSession lifecycle and P2P/RTSP state', () => {
     const wrongModeAttempt = cam.captureSessionAttempt('p2p');
     const anyModeAttempt = cam.captureSessionAttempt();
 
-    assert.equal(rtspAttempt.id, cam.getSessionId());
+    assert.equal(rtspAttempt.id, cam.getSession().getId());
     assert.equal(rtspAttempt.mode, 'rtsp');
     assert.equal(rtspAttempt.stationSerial, 'SN0000000800');
     assert.equal(rtspAttempt.isCurrent(), true);
@@ -322,6 +322,8 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
     let resumed = 0;
     let videoEnded = false;
     let audioEnded = false;
+    let inputFlushingMarked = 0;
+    const audioOut = {readableLength: 64};
     const dec = {
       stdin: {
         writable: true,
@@ -345,28 +347,30 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
           resumed++;
         },
       },
-      stdio: [
-        null,
-        null,
-        null,
-        {
-          writable: true,
-          writableNeedDrain: false,
-          /** @param {Uint8Array} pkt */
-          write(pkt) {
-            writtenAudio.push(pkt);
-          },
-          end() {
-            audioEnded = true;
-          },
+      audioStdin: {
+        writable: true,
+        writableNeedDrain: false,
+        /** @param {Uint8Array} pkt */
+        write(pkt) {
+          writtenAudio.push(pkt);
         },
-      ],
+        end() {
+          audioEnded = true;
+        },
+      },
+      audioStdout: audioOut,
+      markInputFlushing() {
+        inputFlushingMarked++;
+      },
     };
 
     assert.equal(s.enqueueOrWriteAudioPacket(Buffer.from([1]), true), true, 'queues audio while decoder spawns');
     s.attachDecoder(dec, 1000, true);
     assert.equal(s.decoderState, 'handshaking');
     assert.equal(writtenAudio.length, 1);
+    assert.equal(s.isDecoderPipeDrained(), false, 'unread audioStdout bytes keep pipe undrained');
+    audioOut.readableLength = 0;
+    assert.equal(s.isDecoderPipeDrained(), true);
 
     s.markDecoderDecoding();
     assert.equal(s.decoderState, 'decoding');
@@ -380,6 +384,7 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
     assert.equal(s.hasPendingVideoPackets(), true);
 
     s.markDecoderInputEnded(true);
+    assert.equal(inputFlushingMarked, 1, 'markDecoderInputEnded notifies decoder pair inputFlushing');
     assert.equal(videoEnded, false, 'stdin stays open until paused video packet drains');
     assert.equal(audioEnded, true, 'audio pipe closes immediately when audio queue is empty');
 

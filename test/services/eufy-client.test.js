@@ -108,12 +108,16 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       assert.equal(autoCam.isRtspCapable(), true);
       assert.equal(autoCam.getStationSerial(), 'T8030T0000000000');
       assert.equal(autoCam.getDisplayTitle(), 'Garage S350');
-      assert.equal(autoCam.getBatteryPct(), 88);
+      assert.equal(autoCam.getTelemetry().getBatteryPct(), 88);
       assert.equal(autoSummary.telemetry?.charging, true);
       assert.equal(autoSummary.telemetry?.power_source, 'solar');
-      assert.equal(autoCam.hasQualityChecked(), false, 'Unconfirmed writes with closed WS must not latch quality flag');
       assert.equal(
-        autoCam.evaluateRecordingModeChanges({
+        autoCam.getTelemetry().needsQualityMetadataLookup(),
+        true,
+        'Unconfirmed writes with closed WS must not latch quality flag'
+      );
+      assert.equal(
+        autoCam.getTelemetry().evaluateRecordingModeChanges({
           powerWorkingMode: {value: 0},
           recordingClipLength: {value: 20},
           recordingEndClipMotionStops: {value: true},
@@ -162,7 +166,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       );
       assert.equal(doorbellCam.isDeviceOffline(), true);
       assert.equal(encKilled, true);
-      assert.equal(doorbellCam.hasEncoderProcess(), false);
+      assert.equal(doorbellCam.getFrames().hasEncoderProcess(), false);
 
       // Online recovery clears offline state and marks encoder ready to resume
       applyDeviceProperties(
@@ -195,7 +199,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       );
       assert.equal(startupOfflineNoSnapCam.isDeviceOffline(), true);
       assert.equal(startupOfflineNoSnapCam.isSeedingOfflineSnapshot(), false);
-      assert.equal(startupOfflineNoSnapCam.hasEncoderProcess(), false);
+      assert.equal(startupOfflineNoSnapCam.getFrames().hasEncoderProcess(), false);
       assert.deepEqual(resumedCams, []);
 
       // Camera already offline on startup seeds cached snapshot before stopping encoder when sleep_screen="snapshot"
@@ -223,7 +227,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
       assert.equal(startupOfflineSnapCam.isSeedingOfflineSnapshot(), true);
       assert.equal(startupSnapWritten > 0, true);
       assert.deepEqual(resumedCams, []);
-      startupOfflineSnapCam.clearOfflineSeedTimer();
+      startupOfflineSnapCam.stopEncoderProcess();
 
       // Online camera on startup triggers onDeviceOnlineResume to start its encoder
       const startupOnlineCam = new Camera({serial: 'T8161T7777777777', name: 'online_cam'});
@@ -246,7 +250,7 @@ describe('Eufy WebSocket Client, Telemetry Sync & Station Recovery (src/services
         mode: 'backfill',
       });
       lowBatDoorbell.applyTelemetryProperties({battery: 9, wifiRssi: -26}, false);
-      assert.equal(lowBatDoorbell.isLowBattery(), true);
+      assert.equal(lowBatDoorbell.toStatusSummary().telemetry?.low_battery, true);
 
       /** @type {string[]} */
       const sentCommands = [];

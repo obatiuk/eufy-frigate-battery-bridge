@@ -62,11 +62,11 @@ describe('Regression 3. Spontaneous Camera Wakeups, Multi-Camera Grid Wakeups & 
       assert.deepEqual(woken, []);
 
       camA.beginSession('p2p', 10000, false);
-      camA.attachDecoder({pid: 101});
-      camA.updateStreamFormat('H264', 3840, 2160);
-      assert.equal(camA.hasResolutionChanged(2304, 1296), true);
-      assert.equal(camA.hasCodecChanged('H264'), false);
-      assert.equal(camA.hasCodecChanged('H265'), true);
+      camA.getSession().attachDecoder({pid: 101});
+      camA.getSession().updateStreamFormat('H264', 3840, 2160);
+      assert.equal(camA.getSession().hasResolutionChanged(2304, 1296), true);
+      assert.equal(camA.getSession().hasCodecChanged('H264'), false);
+      assert.equal(camA.getSession().hasCodecChanged('H265'), true);
       camA.detachDecoder();
     }
   );

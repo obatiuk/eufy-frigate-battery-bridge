@@ -77,10 +77,10 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
 -analyzeduration 0` (deliberately omitting `+nobuffer` so `avformat_find_stream_info` retains initial `32 KB` probed
     keyframe packets and never drops Frame `0`).
   - When `audio: true`, spawns a standalone lightweight `AAC` `ffmpeg` child (`-probesize 1024 -analyzeduration 0 -f aac
--i pipe:0 -ar <RATE> -ac 1 -f s16le pipe:1`, tracked via `audioDecoderByVideoDecoder` `WeakMap` and proxied onto
-    `decoderProcess.stdio[3]` / `stdio[4]` before `attachDecoder()` drains pre-keyframe packets) so sparse `8-16 kbps`
-    `HomeBase 3` `AAC` bursts can never stall the video muxer scheduler mid-clip (`Regression 63`). Single-input `RTSP`
-    pull decoders retain `-af asetpts=N/(SR*10)/TB` (`DEC_PCM_PTS_FILTER`) on `pipe:4`.
+-i pipe:0 -ar <RATE> -ac 1 -f s16le pipe:1`) paired with the video child inside a `P2pDecoderPair` (`audioStdin` /
+    `audioStdout`, wired before `attachDecoder()` drains pre-keyframe packets) so sparse `8-16 kbps` `HomeBase 3` `AAC`
+    bursts can never stall the video muxer scheduler mid-clip (`Regression 63`). Single-input `RTSP` pull decoders
+    retain `-af asetpts=N/(SR*10)/TB` (`DEC_PCM_PTS_FILTER`) on `pipe:4`.
 - **Keyframe Gate, In-Band Codec Switches & Clean EOF Tail Drain (`onVideo`, `flushDecoderInput`,
   `handleP2pDecoderExit`):**
   - Live `P2P` streams wait for an Annex-B keyframe parameter set (`isKeyPacket`: `HEVC` `VPS=32`/`SPS=33` or `H.264`
@@ -88,12 +88,12 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
     (backfill downloads spawn immediately on packet `0`).
   - If `videoEvent.metadata.videoCodec` switches mid-session (`H264` <-> `H265`), `onVideo()` stops and respawns the
     decoder (`initiator=camera-stream`); in-band resolution changes update `updateStreamFormat` without restarting.
-  - On `'download finished'`, `flushDecoderInput()` closes `pipe:0` and `pipe:3` (`markDecoderInputEnded`) so `ffmpeg`
-    flushes trailing reorder-buffer frames to `pipe:1` before exiting. If `decoder.stdout` is still open or paused or
-    standalone `AAC` `EOF` audio is still draining when video `'exit'` fires (`shouldDeferDecoderDetachOnExit`,
-    `shouldWaitForAudioEofFlush`), `handleP2pDecoderExit()` resumes `stdout` and waits for both outputs to close (with a
-    `5s` audio flush cap) before detaching. Forced `stopDecoder()` calls send `SIGTERM` followed by a `2s` `SIGKILL`
-    timer (`DECODER_SIGKILL_DELAY_MS`).
+  - On `'download finished'`, `flushDecoderInput()` closes the video `stdin` and audio `audioStdin` pipes
+    (`markDecoderInputEnded`) so `ffmpeg` flushes trailing reorder-buffer frames to `pipe:1` before exiting. If
+    `decoder.stdout` is still open or paused or standalone `AAC` `EOF` audio is still draining when video `'exit'` fires
+    (`shouldDeferDecoderDetachOnExit`, `P2pDecoderPair.shouldWaitForAudioEof`), `handleP2pDecoderExit()` resumes
+    `stdout` and waits for both outputs to close (with a `5s` audio flush cap) before detaching. Forced `stopDecoder()`
+    calls signal both children with `SIGTERM` followed by a `2s` `SIGKILL` timer (`DECODER_SIGKILL_DELAY_MS`).
 - **`HomeBase` & Direct `RTSP` Pull Decoder (`startRtspDecoder`, `buildRtspDecoderArgs`, `buildRtspVideoFilter`):**
   - Pulls TCP `RTSP` (`-rtsp_transport tcp -timeout 5000000` on `HomeBase` `RTSP`, or `-timeout 15000000` on direct
     `rtsp_url` cameras to tolerate Wi-Fi TCP retransmissions, with `-probesize 524288 -analyzeduration 1000000`), URL

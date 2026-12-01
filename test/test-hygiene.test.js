@@ -324,7 +324,6 @@ describe('test hygiene', () => {
       const suppressions = JSON.parse(fs.readFileSync(suppressionsPath, 'utf8'));
       const forbiddenSuppressedFiles = [
         'src/domain/backfill-job.js',
-        'src/domain/camera/camera-coordinator.js',
         'src/domain/camera/camera-summaries.js',
         'src/domain/camera/frame-pipeline.js',
         'src/domain/camera/frigate-activity.js',

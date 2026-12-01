@@ -34,7 +34,8 @@ const ALLOWED_INITIAL_GATE_DECISION = Object.freeze({allowed: true, suppressed: 
  */
 function syncServiceHealthFlags(cams, flags) {
   for (const cam of cams) {
-    if (cam.updateServiceHealth(flags)) {
+    const telemetry = cam.getTelemetry();
+    if (telemetry.updateServiceHealth(flags)) {
       renderCameraCards(cam);
       pushFrameToEncoder(cam);
     }

@@ -689,7 +689,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         },
       });
       cam.stopEncoderProcess();
-      cam.killWedgedEncoder();
+      cam.getFrames().killWedgedEncoder();
       assert.deepEqual(signalsSent, [PROCESS_SIGNALS.SIGTERM, PROCESS_SIGNALS.SIGKILL]);
 
       // Verify STREAM_MODES vs CARD_STATUS_TITLES vs STATUS_KINDS are never conflated
@@ -783,7 +783,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
 
     const cam = new Camera({serial: 'T8161T0000000054', name: 'yard', mode: 'custom', power_mode: 'custom'});
 
-    const recOverride = cam.describeRecordingOverride(
+    const recOverride = cam.getTelemetry().describeRecordingOverride(
       {
         powerWorkingMode: {value: 2},
         recordingClipLength: {value: 60},
@@ -806,8 +806,8 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       mode: 'rtsp',
       streaming_quality: 'high',
     });
-    qualCam.setQualityMetadataStates({0: 'Auto', 5: 'Low', 7: 'Medium', 10: 'Ultra'});
-    assert.deepEqual(qualCam.describeQualityOverride(0, 10), {
+    qualCam.getTelemetry().setQualityMetadataStates({0: 'Auto', 5: 'Low', 7: 'Medium', 10: 'Ultra'});
+    assert.deepEqual(qualCam.getTelemetry().describeQualityOverride(0, 10), {
       configuredQuality: '"high"',
       existingSummary: 'videoStreamingQuality=0 ("Auto")',
       targetSummary: 'videoStreamingQuality=10 ("Ultra")',
@@ -834,7 +834,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         },
         false
       );
-      const defaultWarn = defaultTriggerCam.consumeTriggerDetectionWarning();
+      const defaultWarn = defaultTriggerCam.getTelemetry().consumeTriggerDetectionWarning();
       assert.deepEqual(defaultWarn, {
         kind: 'disabled_types',
         explicitTriggers: false,
@@ -843,7 +843,11 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
           'pet (motionDetectionTypePet=false)',
         enabledSummary: 'human, face',
       });
-      assert.equal(defaultTriggerCam.consumeTriggerDetectionWarning(), null, 'Deduplicates unchanged mismatch');
+      assert.equal(
+        defaultTriggerCam.getTelemetry().consumeTriggerDetectionWarning(),
+        null,
+        'Deduplicates unchanged mismatch'
+      );
       assert.deepEqual(defaultTriggerCam.toStatusSummary(1000).telemetry?.motion_detection, {
         enabled: true,
         human: true,
@@ -873,7 +877,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         },
         false
       );
-      assert.equal(personOnlyCam.consumeTriggerDetectionWarning(), null);
+      assert.equal(personOnlyCam.getTelemetry().consumeTriggerDetectionWarning(), null);
 
       const faceLoiterCam = new Camera({
         serial: 'T8161T0000000058',
@@ -891,7 +895,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         },
         false
       );
-      assert.deepEqual(faceLoiterCam.consumeTriggerDetectionWarning(), {
+      assert.deepEqual(faceLoiterCam.getTelemetry().consumeTriggerDetectionWarning(), {
         kind: 'disabled_types',
         explicitTriggers: true,
         disabledSummary:
@@ -905,7 +909,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         {battery: 75, motionDetection: false, motionDetectionTypeHuman: true},
         false
       );
-      assert.deepEqual(masterOffCam.consumeTriggerDetectionWarning(), {
+      assert.deepEqual(masterOffCam.getTelemetry().consumeTriggerDetectionWarning(), {
         kind: 'master_off',
         explicitTriggers: true,
         disabledSummary: 'motionDetection=false',
@@ -914,13 +918,13 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
 
       const ringOnlyCam = new Camera({serial: 'T8214T0000000060', name: 'bell_only', trigger_events: ['ring']});
       ringOnlyCam.applyTelemetryProperties({battery: 75, motionDetection: false}, false);
-      assert.equal(ringOnlyCam.consumeTriggerDetectionWarning(), null);
+      assert.equal(ringOnlyCam.getTelemetry().consumeTriggerDetectionWarning(), null);
     }
   );
 
-  it('separates pure CQS queries from explicit state-commit commands without spotlight rollback shims', () => {
+  it('separates pure CQS queries from explicit state-commit commands', () => {
     // Verify: evaluateQualityChange, evaluateRecordingModeChanges, and shouldRefreshLowBatteryOnView are pure queries
-    // that only latch state on explicit mark* commands, and restoreLightOn rollback shim is retired.
+    // that only latch state on explicit mark* commands.
     const resolved = resolveCameraConfig({
       serial: 'T8161T0000000061',
       name: 'cqs_tel',
@@ -929,8 +933,6 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       streaming_quality: 7,
     });
     const tel = new Telemetry(resolved, '', resolved.timers);
-
-    assert.equal('restoreLightOn' in tel, false, 'Telemetry must not retain restoreLightOn rollback shim');
 
     // 1. evaluateQualityChange is pure (1-arg, repeatable without latching qualityChecked)
     assert.equal(tel.evaluateQualityChange.length, 1);
@@ -1015,10 +1017,6 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
         .build();
       const resolved = resolveCameraConfig(rawCam);
       const tel = new Telemetry(resolved, '', resolved.timers);
-      assert.equal('hwMotionEnabled' in tel, false, 'Telemetry must not carry per-channel hwMotion* fields');
-      assert.equal('hwMotionHuman' in tel, false);
-      assert.equal('hwPetStandalone' in tel, false);
-      assert.equal('hwCrying' in tel, false);
       assert.equal(tel.toStatusSummary()?.motion_detection, null, 'Unreported detection channels return null summary');
 
       // 1. Legacy otherMotions + standalone petDetection=false + soundDetection=false fallback for crying
@@ -1071,7 +1069,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
           .build(),
         false
       );
-      assert.equal(cryingDogCam.consumeTriggerDetectionWarning(), null);
+      assert.equal(cryingDogCam.getTelemetry().consumeTriggerDetectionWarning(), null);
       assert.equal(cryingDogCam.toStatusSummary(1000).telemetry?.motion_detection?.pet, true);
       assert.equal(cryingDogCam.toStatusSummary(1000).telemetry?.motion_detection?.sound, true);
 
@@ -1086,7 +1084,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
           .build(),
         false
       );
-      assert.deepEqual(dogFalseCam.consumeTriggerDetectionWarning(), {
+      assert.deepEqual(dogFalseCam.getTelemetry().consumeTriggerDetectionWarning(), {
         kind: 'disabled_types',
         explicitTriggers: true,
         disabledSummary: 'dog (motionDetectionTypeDog=false)',

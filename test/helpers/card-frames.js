@@ -97,9 +97,9 @@ function digestCardFrames(theme, position, variantName) {
     if (variant.props) {
       cam.applyTelemetryProperties(variant.props, false, FIXED_NOW_MS);
     }
-    cam.setSessionActive(true);
+    cam.getSession().setActive(true);
     cam.selectEncoderFrame(FIXED_NOW_MS);
-    cam.setSessionActive(false);
+    cam.getSession().setActive(false);
     renderCameraCards(cam);
 
     const wakingBuf = /** @type {Uint8Array} */ (cam.prepareCardRenderContext().wakingBuf);
@@ -109,20 +109,20 @@ function digestCardFrames(theme, position, variantName) {
     digest.update(/** @type {Uint8Array} */ (cam.getBusyCardBuffer()));
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
 
-    cam.setSessionActive(true);
-    cam.setActiveMode('p2p');
-    cam.setFirstFrameAt(FIRST_FRAME_AT_MS);
-    cam.setGotVideo(true);
+    cam.getSession().setActive(true);
+    cam.getSession().setMode('p2p');
+    cam.getSession().setFirstFrameAt(FIRST_FRAME_AT_MS);
+    cam.getSession().setGotVideo(true);
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
 
-    cam.setActiveMode('download');
+    cam.getSession().setMode('download');
     for (let i = 0; i < BACKFILL_PLAYED_FRAMES; i++) {
-      cam.getBufferedDownloadFrames().push(backdrop);
-      cam.setFrameNew(false);
-      cam.setLastWriteAt(STALE_FRAME_AT_MS);
+      cam.getBackfill().getBufferedFrames().push(backdrop);
+      cam.getFrames().setFrameNew(false);
+      cam.getFrames().setLastWriteAt(STALE_FRAME_AT_MS);
       cam.consumeNextDownloadFrame(STALE_FRAME_AT_MS, 0);
     }
-    cam.setLastVideoAt(0);
+    cam.getSession().setLastVideoAt(0);
     digest.update(renderLiveFrameWithCard(cam, backdrop, LIVE_NOW_MS));
     return digest.digest('hex');
   } finally {

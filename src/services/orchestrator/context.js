@@ -256,8 +256,9 @@ const setStationTransition = (cam, p) => orchestratorContext.setStationTransitio
  */
 function resumeOfflineCameraIfNeeded(cam, reason) {
   noteStationActivity(cam.getStationSerial());
-  const wasOffline = cam.isDeviceOffline();
-  cam.markDeviceOnline();
+  const telemetry = cam.getTelemetry();
+  const wasOffline = telemetry.isDeviceOffline();
+  telemetry.markDeviceOnline();
   if (wasOffline || cam.shouldResumeOfflineEncoder()) {
     log.info(cam, 'camera is back online (' + reason + '), resuming RTSP encoder');
     renderCameraCards(cam);

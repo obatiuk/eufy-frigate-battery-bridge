@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
@@ -12,145 +13,168 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {installDefaultFetchStub} = require('../helpers/service-mocks');
+const {createScenarioDriver} = require('../helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
-const {handleDecodedP2pFrame, flushDecoderInput} = require('../../src/media/decoder');
-const {pushFrameToEncoder, selectEncoderFrame} = require('../../src/media/encoder');
-const {initOrchestrator, onEvent, runHousekeepingTick} = require('../../src/services/stream-orchestrator');
-
-installDefaultFetchStub();
+const {pushFrameToEncoder, startEncoder, stopMediaTickers} = require('../../src/media/encoder');
+const {stop, runHousekeepingTick} = require('../../src/services/stream-orchestrator');
 
 describe('Locked Acceptance Criterion AT-16 (docs/acceptance/AT-16.md)', () => {
   it(
     'AT-16: Streams Backfill clips chronologically from Frame 0 at 15 fps with audio lockstep, 30/10 frame ' +
       'backpressure watermarks, EOF flush, and 2.5s final hold (0s across back-to-back clips)',
-    () => {
+    async (t) => {
       const cam = new Camera(
-        {serial: 'T8214T0000000028', name: 'doorbell', mode: 'backfill'},
+        {
+          serial: 'T8214T0000000028',
+          name: 'doorbell',
+          mode: 'backfill',
+          station_serial: 'T8030P0000000027',
+        },
         {frame: Buffer.alloc(1382400, 0x10), lastSeen: '12:00'},
         renderCameraCards
       );
-      const encodedFirstBytes = [];
-      cam.attachEncoder(
-        {
-          stdin: {
-            writable: true,
-            writableNeedDrain: false,
-            write(buf) {
-              encodedFirstBytes.push(buf[0]);
-            },
-          },
-        },
-        1000
-      );
+      const autoDlCam = new Camera({
+        serial: 'T8161T0000000094',
+        name: 'auto_dl_cam',
+        mode: 'auto',
+        station_serial: 'T8030P0000000028',
+      });
+      const maxClipCam = new Camera({
+        serial: 'T8214T0000000096',
+        name: 'doorbell_long_clip',
+        mode: 'backfill',
+        hold_secs: 30,
+        stream_max_secs: 60,
+        station_serial: 'T8030P0000000029',
+      });
 
       const t0 = 50000;
-      cam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
-      cam.queueEventBackfill(
-        t0 + 2000,
-        'identity person detected',
-        'Alice',
-        'identity person detected (Alice)',
-        300,
-        true
+      const driver = await createScenarioDriver(t, [cam, autoDlCam, maxClipCam], {now: t0});
+      startEncoder(cam);
+      stopMediaTickers();
+      await driver.givenDeviceProperties(
+        autoDlCam,
+        {
+          stationSerialNumber: {value: 'T8030P0000000028'},
+          rtspStream: {value: true},
+          rtspStreamUrl: {value: 'rtsp://192.0.2.10/live0'},
+          state: {value: 1},
+        },
+        false
       );
-      assert.equal(cam.getPendingBackfillJob().personName, 'Alice');
+      driver.clearCaptures();
+
+      // 1. Companion upgrade ('Alice'), active-recording DB ignore, timestamp-less clip reject, chronological sort
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(2000);
+      driver.emitDeviceEvent(cam, 'identity person detected', {state: true, person: 'Alice'});
+      assert.equal(driver.getBackfillStatus(cam).label, 'identity person detected');
+
+      await driver.advance(500);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/premature.zxvideo',
+            cipher_id: 98,
+            start_time: new Date(t0 + 1000).toISOString(),
+          },
+        ],
+      });
       assert.equal(
-        cam.canMatchDatabaseQueryResult(t0 + 2500, 4000),
-        false,
+        driver.getBackfillStatus(cam).queued_clips,
+        0,
         'AT-16: Camera actively recording must ignore station-wide database query rows before settle/timeout'
       );
-      cam.recordMotionCleared(t0 + 5000, 4000, 10000);
+
+      await driver.advance(2500);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      driver.emitDeviceEvent(cam, 'identity person detected', {state: false});
       assert.equal(cam.canQueryBackfill(t0 + 10000, 8000, 12000), true);
-      assert.equal(cam.canMatchDatabaseQueryResult(t0 + 10000, 4000), true);
+
+      await driver.advance(5000);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/missing-ts.zxvideo',
+            cipher_id: 99,
+          },
+        ],
+      });
       assert.equal(
-        cam.tryMatchBackfillCandidate({
-          devSn: 'T8214T0000000028',
-          storagePath: '/zx/missing-ts.zxvideo',
-          cipherId: 99,
-          clipMs: 0,
-        }),
-        false,
+        driver.getBackfillStatus(cam).queued_clips,
+        0,
         'AT-16: Normal BackfillJob must reject timestamp-less database candidates (clipMs <= 0)'
       );
 
-      // Match two clips out of order -> sorted chronologically (oldest -> newest)
-      cam.tryMatchBackfillCandidate({
-        devSn: 'T8214T0000000028',
-        storagePath: '/zx/clip2.zxvideo',
-        cipherId: 2,
-        clipMs: t0 + 20000,
+      // Match two clips out of order -> sorted chronologically (oldest -> newest) so clip1 downloads first
+      driver.clearCaptures();
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip2.zxvideo',
+            cipher_id: 2,
+            start_time: new Date(t0 + 20000).toISOString(),
+          },
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip1.zxvideo',
+            cipher_id: 1,
+            start_time: new Date(t0 + 1000).toISOString(),
+          },
+        ],
       });
-      cam.tryMatchBackfillCandidate({
-        devSn: 'T8214T0000000028',
-        storagePath: '/zx/clip1.zxvideo',
-        cipherId: 1,
-        clipMs: t0 + 1000,
-      });
-      assert.equal(cam.getBackfillClip().storagePath, '/zx/clip1.zxvideo');
+      await driver.flush();
+      const firstDlRpc = driver.sentRpc.find((rpc) => rpc.command === 'device.start_download');
+      assert.ok(firstDlRpc);
+      assert.equal(firstDlRpc.payload.path, '/zx/clip1.zxvideo');
+      assert.equal(cam.getActiveMode(), 'download');
 
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t0 + 30000);
-      let paused = 0;
-      let resumed = 0;
-      let stdinEnded = false;
-      cam.attachDecoder({
-        stdin: {
-          writable: true,
-          writableNeedDrain: false,
-          write() {},
-          end() {
-            stdinEnded = true;
-          },
-        },
-        stdout: {
-          pause() {
-            paused++;
-          },
-          resume() {
-            resumed++;
-          },
-        },
-        stdio: [null, null, null, {writable: true, writableNeedDrain: false, write() {}, end() {}}],
-      });
-
-      // Decode Frame 0 (0x90) + 30 frames (0x91..) to hit the 30-frame high watermark
+      // 2. Decode Frame 0 (0x90) + 30 frames (0x91..) to hit the 30-frame high watermark
+      driver.emitDeviceEvent(cam, 'download started');
       const scratch = Buffer.alloc(1382400, 0x90);
-      cam.markP2pVideoPacketReceived(t0 + 30100);
-      handleDecodedP2pFrame(cam, scratch, t0 + 30100);
+      driver.pushDecodedFrame(cam, scratch);
       assert.equal(cam.getFrameMarker(), 'FB');
+      const videoDec = driver.spawnedDecoders.find((d) => d.exitCode === null && d.kind === 'p2p-video');
+      const audioDec = driver.spawnedDecoders.find((d) => d.exitCode === null && d.kind === 'p2p-audio');
+      assert.ok(videoDec);
+
       for (let i = 1; i <= 30; i++) {
         scratch.fill(0x90 + (i % 50));
-        handleDecodedP2pFrame(cam, scratch, t0 + 30100 + i);
+        driver.pushDecodedFrame(cam, scratch);
       }
-      assert.equal(paused, 1, 'Pauses decoder stdout at 30 buffered frames');
+      assert.equal(videoDec.stdoutPausedCount, 1, 'Pauses decoder stdout at 30 buffered frames');
 
       // Drain down to the 10-frame low watermark at 15 fps
-      let tTick = t0 + 30100;
-      while (cam.getBufferedDownloadFrames().length > 10) {
-        tTick += 67;
-        pushFrameToEncoder(cam, tTick);
+      while (driver.getSessionStatus(cam).queued_download_frames > 10) {
+        await driver.advance(67);
+        pushFrameToEncoder(cam, driver.now());
       }
-      assert.equal(resumed, 1, 'Resumes decoder stdout at 10 buffered frames');
+      assert.equal(videoDec.stdoutResumedCount, 1, 'Resumes decoder stdout at 10 buffered frames');
       assert.equal(cam.getFrameMarker(), 'B');
+      assert.equal(driver.frigateEventPosts.length, 1);
+      assert.equal(driver.frigateEventPosts[0].body.sub_label, 'Alice');
 
-      // Drain remaining frames and flush EOF; because clip2 is queued in backfillClipQueue, skips 2.5s
-      // post-playback hold!
-      while (cam.getBufferedDownloadFrames().length > 0) {
-        tTick += 67;
-        pushFrameToEncoder(cam, tTick);
+      // Drain remaining frames and flush EOF; because clip2 is queued next, skips 2.5s post-playback hold!
+      while (driver.getSessionStatus(cam).queued_download_frames > 0) {
+        await driver.advance(67);
+        pushFrameToEncoder(cam, driver.now());
       }
-      flushDecoderInput(cam);
-      assert.equal(stdinEnded, true);
-      cam.markDownloadFinished(tTick);
+      driver.emitDeviceEvent(cam, 'download finished');
+      assert.equal(videoDec.stdinEnded, true);
+
       // Live P2P events ('livestream stopped', etc.), /api/wake, and hardware 'rtsp livestream started' during
       // 'download' must never stop backfill playback
-      const stopEval = cam.evaluateExternalLivestreamStop(tTick + 50, 3000);
+      const stopEval = cam.evaluateExternalLivestreamStop(driver.now() + 50, 3000);
       assert.equal(
         stopEval.action,
         'inactive',
         'AT-16: External livestream stopped must be ignored during backfill playback'
       );
+      driver.emitDeviceEvent(cam, 'livestream stopped');
       assert.equal(
         cam.isP2pReady(),
         true,
@@ -166,262 +190,416 @@ describe('Locked Acceptance Criterion AT-16 (docs/acceptance/AT-16.md)', () => {
         false,
         'AT-16: Hardware RTSP start during active backfill playback must not stop RTSP'
       );
-      cam.detachDecoder();
+      if (audioDec) {
+        audioDec.emitExit(0);
+      }
+      videoDec.emitExit(0);
       assert.equal(
-        cam.isDownloadComplete(tTick + 100, 3000, 2500, 0),
+        cam.isDownloadComplete(driver.now() + 100, {
+          idleCompleteMs: 3000,
+          postPlaybackHoldMs: 2500,
+          minPlaybackMs: 0,
+        }),
         true,
         'AT-16: Skips 2.5s post-playback hold when Clip 2 is queued next'
       );
-      cam.endSession(tTick + 100, true, false, 'download');
 
-      // Clip 2 download failure/0-frame timeout re-queues the clip up to 3 attempts with a 4s retry cooldown
-      assert.equal(cam.getBackfillClip().storagePath, '/zx/clip2.zxvideo');
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tTick + 200);
+      // 3. Clip 2 download failure/0-frame timeout re-queues the clip up to 3 attempts with a 4s retry cooldown
+      driver.onWsCommand((cmd) => {
+        if (cmd.command === 'device.start_download') {
+          return {response: {success: false, errorCode: 'download_failed'}};
+        }
+        return null;
+      });
+      driver.clearCaptures();
+      stop(cam, 'post-event clip download stream completed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
+      await driver.advance(500, {stepMs: 500, housekeeping: true});
+
       // Attempt 1 fails with hadVideo=false -> re-queued at front of backfillClipQueue with 4s cooldown
-      cam.endSession(tTick + 300, false, false, 'download');
-      assert.equal(cam.hasDownloadedClipPath('/zx/clip2.zxvideo'), false);
-      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/clip2.zxvideo');
+      const clip2Attempt1 = driver.sentRpc.find((rpc) => rpc.command === 'device.start_download');
+      assert.ok(clip2Attempt1);
+      assert.equal(clip2Attempt1.payload.path, '/zx/clip2.zxvideo');
+      assert.equal(driver.getBackfillStatus(cam).state, 'matched');
       assert.equal(cam.hasPendingBackfill(), true);
+      const tFail1 = driver.now();
       assert.equal(
-        cam.isReadyForBackfillDownload(tTick + 2000),
+        cam.canStartBackfillDownloadNow([cam], tFail1 + 1700, {delayMs: 0, retryCooldownMs: 4000}),
         false,
         'AT-16: Waits for 4s cooldown before retrying failed download'
       );
       assert.equal(
-        cam.isReadyForBackfillDownload(tTick + 4300),
+        cam.canStartBackfillDownloadNow([cam], tFail1 + 4000, {delayMs: 0, retryCooldownMs: 4000}),
         true,
         'AT-16: Ready to retry failed download after 4s cooldown'
       );
 
-      // Attempt 2 fails with hadVideo=false -> re-queued again
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tTick + 4300);
-      cam.endSession(tTick + 4400, false, false, 'download');
-      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/clip2.zxvideo');
+      // Attempt 2 fails with hadVideo=false -> re-queued again (proving storagePath was removed from downloadedPaths)
+      driver.clearCaptures();
+      await driver.advance(4000, {stepMs: 4000, housekeeping: true});
+      await driver.flush();
+      const clip2Attempt2 = driver.sentRpc.find((rpc) => rpc.command === 'device.start_download');
+      assert.ok(clip2Attempt2);
+      assert.equal(clip2Attempt2.payload.path, '/zx/clip2.zxvideo');
+      assert.equal(cam.hasPendingBackfill(), true);
 
       // Attempt 3 fails with hadVideo=false -> gives up after 3 attempts
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tTick + 8500);
-      cam.endSession(tTick + 8600, false, false, 'download');
-      assert.equal(cam.getBackfillClip(), null, 'AT-16: Gives up on backfill clip after 3 failed download attempts');
-
-      // A transfer cut after Frame 0 (station disconnect, preemption, cancel) is interrupted, not complete: the clip is
-      // re-queued and replayed from Frame 0 within the same 3 attempt budget and 4s cooldown
-      const t3 = tTick + 20000;
-      cam.queueEventBackfill(t3, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(t3 + 5000, 4000, 10000);
-      cam.tryMatchBackfillCandidate({
-        devSn: 'T8214T0000000028',
-        storagePath: '/zx/clip3.zxvideo',
-        cipherId: 3,
-        clipMs: t3 + 1000,
-      });
-      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/clip3.zxvideo');
-
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t3 + 10000);
-      cam.markP2pVideoPacketReceived(t3 + 10100);
-      handleDecodedP2pFrame(cam, scratch, t3 + 10100);
-      cam.terminateSession(t3 + 10200, 'Station P2P disconnected/restarting', false, 'error/station-disconnect');
+      driver.clearCaptures();
+      await driver.advance(4000, {stepMs: 4000, housekeeping: true});
+      await driver.flush();
+      const clip2Attempt3 = driver.sentRpc.find((rpc) => rpc.command === 'device.start_download');
+      assert.ok(clip2Attempt3);
+      assert.equal(clip2Attempt3.payload.path, '/zx/clip2.zxvideo');
       assert.equal(
-        cam.hasDownloadedClipPath('/zx/clip3.zxvideo'),
-        false,
-        'AT-16: Interrupted transfer after Frame 0 is not marked downloaded'
+        driver.getBackfillStatus(cam).queued_clips,
+        0,
+        'AT-16: Gives up on backfill clip after 3 failed download attempts'
       );
+      driver.onWsCommand(null);
+
+      // 4. A transfer cut after Frame 0 (station disconnect, preemption, cancel) is interrupted, not complete:
+      //    the clip is re-queued and replayed from Frame 0 within the same 3 attempt budget and 4s cooldown
+      await driver.advance(305000);
+      const t3 = driver.now();
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(5000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      await driver.advance(5000);
+      driver.clearCaptures();
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip3.zxvideo',
+            cipher_id: 3,
+            start_time: new Date(t3 + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      assert.equal(cam.getActiveMode(), 'download');
+      driver.pushDecodedFrame(cam, scratch);
+      driver.emitStationEvent('T8030P0000000027', 'close');
+
+      const tInt1 = driver.now();
       assert.equal(
-        cam.getBackfillClip()?.storagePath,
-        '/zx/clip3.zxvideo',
+        driver.getBackfillStatus(cam).state,
+        'matched',
         'AT-16: Interrupted transfer after Frame 0 re-queues the clip'
       );
       assert.equal(cam.hasPendingBackfill(), true);
       assert.equal(
-        cam.isReadyForBackfillDownload(t3 + 12000),
+        cam.canStartBackfillDownloadNow([cam], tInt1 + 1800, {delayMs: 0, retryCooldownMs: 4000}),
         false,
         'AT-16: Waits for 4s cooldown before retrying an interrupted transfer'
       );
-      assert.equal(cam.isReadyForBackfillDownload(t3 + 14300), true);
+      assert.equal(cam.canStartBackfillDownloadNow([cam], tInt1 + 4100, {delayMs: 0, retryCooldownMs: 4000}), true);
 
       // An interruption on every attempt gives up after 3 attempts like a failed start
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t3 + 14300);
-      cam.markP2pVideoPacketReceived(t3 + 14400);
-      handleDecodedP2pFrame(cam, scratch, t3 + 14400);
-      cam.terminateSession(t3 + 14500, 'Station P2P disconnected/restarting', false, 'error/station-disconnect');
-      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/clip3.zxvideo');
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t3 + 19000);
-      cam.markP2pVideoPacketReceived(t3 + 19100);
-      handleDecodedP2pFrame(cam, scratch, t3 + 19100);
-      cam.terminateSession(t3 + 19200, 'Station P2P disconnected/restarting', false, 'error/station-disconnect');
-      assert.equal(cam.getBackfillClip(), null, 'AT-16: Gives up on an interrupted clip after 3 attempts');
-
-      // A raw-packet-only transfer that never decodes Frame 0 (firstFrameAt === 0) must NOT complete after 3s idle or
-      // 'download finished', must time out after 15s, and must re-queue the clip for retry
-      const tRaw = t3 + 22000;
-      cam.queueEventBackfill(tRaw, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(tRaw + 5000, 4000, 10000);
-      cam.tryMatchBackfillCandidate({
-        devSn: 'T8214T0000000028',
-        storagePath: '/zx/clip0frame.zxvideo',
-        cipherId: 39,
-        clipMs: tRaw + 1000,
-      });
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tRaw + 10000);
-      cam.markP2pVideoPacketReceived(tRaw + 10200);
+      driver.emitStationEvent('T8030P0000000027', 'connect');
+      driver.clearCaptures();
+      await driver.advance(4500, {stepMs: 500, housekeeping: true});
+      const clip3Attempt2 = driver.sentRpc.find((rpc) => rpc.command === 'device.start_download');
+      assert.ok(clip3Attempt2);
       assert.equal(
-        cam.isDownloadComplete(tRaw + 14000, 3000, 2500, 0),
+        clip3Attempt2.payload.path,
+        '/zx/clip3.zxvideo',
+        'AT-16: Interrupted transfer after Frame 0 is not marked downloaded'
+      );
+      driver.pushDecodedFrame(cam, scratch);
+      driver.emitStationEvent('T8030P0000000027', 'close');
+      assert.equal(cam.hasPendingBackfill(), true);
+
+      driver.emitStationEvent('T8030P0000000027', 'connect');
+      await driver.advance(4500, {stepMs: 500, housekeeping: true});
+      driver.pushDecodedFrame(cam, scratch);
+      driver.emitStationEvent('T8030P0000000027', 'close');
+      assert.equal(
+        driver.getBackfillStatus(cam).queued_clips,
+        0,
+        'AT-16: Gives up on an interrupted clip after 3 attempts'
+      );
+      driver.emitStationEvent('T8030P0000000027', 'connect');
+      await driver.advance(305000);
+
+      // 5. A raw-packet-only transfer that never decodes Frame 0 (firstFrameAt === 0) must NOT complete after 3s idle
+      //    or 'download finished', must time out after 15s, and must re-queue the clip for retry
+      const tRaw = driver.now();
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(5000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      await driver.advance(5000);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip0frame.zxvideo',
+            cipher_id: 39,
+            start_time: new Date(tRaw + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      const tRawStart = driver.now();
+      await driver.advance(200);
+      driver.emitDeviceEvent(cam, 'download video data', {
+        buffer: {data: [0, 0, 0, 1, 0x41, 0x9a]},
+        metadata: {videoCodec: 'H264'},
+      });
+      assert.equal(
+        cam.isDownloadComplete(tRawStart + 4000, {
+          idleCompleteMs: 3000,
+          postPlaybackHoldMs: 2500,
+          minPlaybackMs: 0,
+        }),
         false,
         'AT-16: Raw compressed packets without decoded Frame 0 must not complete via 3s idle fallback'
       );
       assert.equal(
-        cam.hasDownloadTimedOut(tRaw + 25200, 15000),
+        cam.hasDownloadTimedOut(tRawStart + 15200, 15000),
         false,
         'AT-16: Download timeout waits full 15s from last packet while waiting for Frame 0'
       );
       assert.equal(
-        cam.hasDownloadTimedOut(tRaw + 25201, 15000),
+        cam.hasDownloadTimedOut(tRawStart + 15201, 15000),
         true,
         'AT-16: Stalled download without decoded Frame 0 times out after 15s even if raw packets arrived'
       );
-      cam.markDownloadFinished(tRaw + 25201);
+      await driver.advance(15001);
+      driver.emitDeviceEvent(cam, 'download finished');
       assert.equal(
-        cam.isDownloadComplete(tRaw + 29000, 3000, 2500, 0),
+        cam.isDownloadComplete(tRawStart + 19000, {
+          idleCompleteMs: 3000,
+          postPlaybackHoldMs: 2500,
+          minPlaybackMs: 0,
+        }),
         false,
         'AT-16: downloadFinished without decoded Frame 0 must not mark playback complete'
       );
-      cam.terminateSession(tRaw + 29000, 'post-event clip download timed out', false, 'eufy/download-finished');
+      await driver.advance(3799);
+      stop(cam, 'post-event clip download timed out', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
       assert.equal(
-        cam.hasDownloadedClipPath('/zx/clip0frame.zxvideo'),
-        false,
-        'AT-16: 0-decoded-frame transfer removes storagePath from downloadedPaths'
-      );
-      assert.equal(
-        cam.getBackfillClip()?.storagePath,
-        '/zx/clip0frame.zxvideo',
+        driver.getBackfillStatus(cam).state,
+        'matched',
         'AT-16: 0-decoded-frame transfer re-queues the clip at the front of backfillClipQueue'
       );
-      cam.clearPendingBackfill();
-
-      // Once Frame 0 has decoded, a finished transfer or 3s idle-fallback playback is complete and stays downloaded
-      const t4 = t3 + 60000;
-      cam.queueEventBackfill(t4, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(t4 + 5000, 4000, 10000);
-      cam.tryMatchBackfillCandidate({
-        devSn: 'T8214T0000000028',
-        storagePath: '/zx/clip4.zxvideo',
-        cipherId: 4,
-        clipMs: t4 + 1000,
-      });
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t4 + 10000);
-      cam.markP2pVideoPacketReceived(t4 + 10100);
-      handleDecodedP2pFrame(cam, scratch, t4 + 10100);
-      pushFrameToEncoder(cam, t4 + 10150);
-      cam.markDownloadFinished(t4 + 10200);
-      cam.terminateSession(t4 + 12000, 'post-event clip download stream completed', false, 'eufy/download-finished');
-      assert.equal(cam.hasDownloadedClipPath('/zx/clip4.zxvideo'), true, 'AT-16: Finished transfer stays downloaded');
-      assert.equal(cam.getBackfillClip(), null, 'AT-16: Finished transfer is not re-queued');
-
-      const t5 = t4 + 30000;
-      cam.queueEventBackfill(t5, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(t5 + 5000, 4000, 10000);
-      cam.tryMatchBackfillCandidate({
-        devSn: 'T8214T0000000028',
-        storagePath: '/zx/clip5.zxvideo',
-        cipherId: 5,
-        clipMs: t5 + 1000,
-      });
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, t5 + 10000);
-      cam.markP2pVideoPacketReceived(t5 + 10100);
-      handleDecodedP2pFrame(cam, scratch, t5 + 10100);
-      pushFrameToEncoder(cam, t5 + 10150);
-      cam.terminateSession(t5 + 14000, 'post-event clip download stream completed', false, 'eufy/download-finished');
+      driver.clearCaptures();
+      await driver.advance(4500, {stepMs: 500, housekeeping: true});
+      const retry0FrameRpc = driver.sentRpc.find((rpc) => rpc.command === 'device.start_download');
+      assert.ok(retry0FrameRpc);
       assert.equal(
-        cam.hasDownloadedClipPath('/zx/clip5.zxvideo'),
-        true,
-        'AT-16: Idle-fallback completion stays downloaded'
+        retry0FrameRpc.payload.path,
+        '/zx/clip0frame.zxvideo',
+        'AT-16: 0-decoded-frame transfer removes storagePath from downloadedPaths'
       );
-      assert.equal(cam.getBackfillClip(), null, 'AT-16: Idle-fallback completion is not re-queued');
+      driver.pushDecodedFrame(cam, scratch);
+      driver.emitDeviceEvent(cam, 'download finished');
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      assert.equal(cam.isSessionActive(), false);
 
-      // Split-clip follow-up queries reset the 10-attempt budget across 3+ clips without a redundant 4s settle wait
-      const tSplit = t5 + 30000;
-      cam.queueEventBackfill(tSplit, 'motion detected', '', 'motion detected', 10, true);
-      cam.queueEventBackfill(tSplit + 40000, 'person detected', '', 'person detected', 200, true);
-      cam.recordMotionCleared(tSplit + 42000, 4000, 10000);
+      // 6. Once Frame 0 has decoded, a finished transfer or 3s idle-fallback playback is complete and stays downloaded
+      await driver.advance(305000, {stepMs: 305000, housekeeping: true});
+      const t4 = driver.now();
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(5000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      await driver.advance(5000);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip4.zxvideo',
+            cipher_id: 4,
+            start_time: new Date(t4 + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      driver.pushDecodedFrame(cam, scratch);
+      pushFrameToEncoder(cam, driver.now() + 50);
+      driver.emitDeviceEvent(cam, 'download finished');
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      assert.equal(driver.getBackfillStatus(cam).queued_clips, 0, 'AT-16: Finished transfer is not re-queued');
+
+      await driver.advance(5000);
+      const t5 = driver.now();
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(5000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      await driver.advance(5000);
+      // Re-offering /zx/clip4.zxvideo inside the new match window must be ignored because it stayed in downloadedPaths
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip4.zxvideo',
+            cipher_id: 4,
+            start_time: new Date(t5 + 500).toISOString(),
+          },
+        ],
+      });
+      assert.equal(driver.getBackfillStatus(cam).queued_clips, 0, 'AT-16: Finished transfer stays downloaded');
+
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip5.zxvideo',
+            cipher_id: 5,
+            start_time: new Date(t5 + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      driver.pushDecodedFrame(cam, scratch);
+      pushFrameToEncoder(cam, driver.now() + 50);
+      // Complete via 3s idle fallback (> 4.5s minPlaybackMs and > 3s idle without 'download finished')
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      assert.equal(cam.isSessionActive(), false);
+      assert.equal(driver.getBackfillStatus(cam).queued_clips, 0, 'AT-16: Idle-fallback completion is not re-queued');
+
+      // 7. Split-clip follow-up queries reset the 10-attempt budget across 3+ clips without a redundant 4s settle wait
+      await driver.advance(5000);
+      const tSplit = driver.now();
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(40000);
+      driver.emitDeviceEvent(cam, 'person detected', {state: true});
+      await driver.advance(2000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      driver.emitDeviceEvent(cam, 'person detected', {state: false});
+      await driver.advance(4000);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/clip5.zxvideo',
+            cipher_id: 5,
+            start_time: new Date(tSplit + 500).toISOString(),
+          },
+        ],
+      });
+      assert.equal(driver.getBackfillStatus(cam).queued_clips, 0, 'AT-16: Idle-fallback completion stays downloaded');
+
       for (let attempt = 1; attempt <= 9; attempt++) {
-        assert.equal(cam.beginBackfillDatabaseQuery(tSplit + 46000 + attempt * 12000, 10).allowed, true);
+        await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+        assert.equal(driver.getBackfillStatus(cam).query_attempts, attempt);
       }
+
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/split1.zxvideo',
+            cipher_id: 6,
+            start_time: new Date(tSplit + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      driver.pushDecodedFrame(cam, scratch);
+      pushFrameToEncoder(cam, driver.now() + 100);
+      driver.emitDeviceEvent(cam, 'download finished');
+      stop(cam, 'post-event clip download stream completed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
       assert.equal(
-        cam.tryMatchBackfillCandidate({
-          devSn: 'T8214T0000000028',
-          storagePath: '/zx/split1.zxvideo',
-          cipherId: 6,
-          clipMs: tSplit + 1000,
-        }),
-        true
-      );
-      const tSplitPlay1 = tSplit + 170000;
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tSplitPlay1);
-      cam.markP2pVideoPacketReceived(tSplitPlay1 + 100);
-      handleDecodedP2pFrame(cam, scratch, tSplitPlay1 + 100);
-      pushFrameToEncoder(cam, tSplitPlay1 + 200);
-      cam.markDownloadFinished(tSplitPlay1 + 300);
-      cam.endSession(tSplitPlay1 + 400, true, false, 'download');
-      assert.equal(
-        cam.canQueryBackfill(tSplitPlay1 + 400, 4000, 12000),
+        cam.canQueryBackfill(driver.now(), 4000, 12000),
         true,
         'AT-16: Follow-up split-clip query is ready immediately without a redundant 4s settle stall'
       );
       assert.equal(
-        cam.getPendingBackfillJob()?.attempts,
+        driver.getBackfillStatus(cam).query_attempts,
         0,
         'AT-16: Follow-up split-clip query resets the 10-attempt query budget'
       );
+
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/split2.zxvideo',
+            cipher_id: 7,
+            start_time: new Date(tSplit + 20000).toISOString(),
+          },
+        ],
+      });
+      await driver.advance(3000, {stepMs: 1000, housekeeping: true});
+      driver.pushDecodedFrame(cam, scratch);
+      pushFrameToEncoder(cam, driver.now() + 100);
+      driver.emitDeviceEvent(cam, 'download finished');
+      stop(cam, 'post-event clip download stream completed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
       assert.equal(
-        cam.tryMatchBackfillCandidate({
-          devSn: 'T8214T0000000028',
-          storagePath: '/zx/split2.zxvideo',
-          cipherId: 7,
-          clipMs: tSplit + 20000,
-        }),
-        true
-      );
-      const tSplitPlay2 = tSplitPlay1 + 5000;
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tSplitPlay2);
-      cam.markP2pVideoPacketReceived(tSplitPlay2 + 100);
-      handleDecodedP2pFrame(cam, scratch, tSplitPlay2 + 100);
-      pushFrameToEncoder(cam, tSplitPlay2 + 200);
-      cam.markDownloadFinished(tSplitPlay2 + 300);
-      cam.endSession(tSplitPlay2 + 400, true, false, 'download');
-      assert.equal(
-        cam.canQueryBackfill(tSplitPlay2 + 400, 4000, 12000),
+        cam.canQueryBackfill(driver.now(), 4000, 12000),
         true,
         'AT-16: Matching Clip 2 resets followUpQueried so a 3rd split clip is also queried'
       );
-      cam.clearPendingBackfill();
 
-      // Inter-job continuation holds Clip 1's final frame with 0s post-playback hold while Job 2 settles
-      const tCont = tSplitPlay2 + 30000;
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/split3.zxvideo',
+            cipher_id: 70,
+            start_time: new Date(tSplit + 41000).toISOString(),
+          },
+        ],
+      });
+      await driver.advance(3000, {stepMs: 1000, housekeeping: true});
+      driver.pushDecodedFrame(cam, scratch);
+      driver.emitDeviceEvent(cam, 'download finished');
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      assert.equal(cam.hasPendingBackfill(), false);
+
+      // 8. Inter-job continuation holds Clip 1's final frame with 0s post-playback hold while Job 2 settles
+      await driver.advance(5000);
+      const tCont = driver.now();
       const contFrame = Buffer.alloc(1382400, 0xa5);
-      cam.queueEventBackfill(tCont, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(tCont + 3000, 4000, 10000);
-      assert.equal(
-        cam.tryMatchBackfillCandidate({
-          devSn: 'T8214T0000000028',
-          storagePath: '/zx/cont1.zxvideo',
-          cipherId: 8,
-          clipMs: tCont + 1000,
-        }),
-        true
-      );
-      cam.beginBackfillDownload(cam.getBackfillClip(), false, tCont + 8000);
-      cam.markP2pVideoPacketReceived(tCont + 8100);
-      handleDecodedP2pFrame(cam, contFrame, tCont + 8100);
-      pushFrameToEncoder(cam, tCont + 8200);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(3000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      await driver.advance(5000);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: 'T8214T0000000028',
+            storage_path: '/zx/cont1.zxvideo',
+            cipher_id: 8,
+            start_time: new Date(tCont + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      driver.pushDecodedFrame(cam, contFrame);
+      pushFrameToEncoder(cam, driver.now() + 100);
       // Back-to-back Event 2 triggers while Clip 1 is playing -> queued in pendingBackfill/queuedBackfillJob
-      cam.queueEventBackfill(tCont + 8300, 'person detected', '', 'person detected', 200, true);
-      cam.markDownloadFinished(tCont + 8400);
+      driver.emitDeviceEvent(cam, 'person detected', {state: true});
+      driver.emitDeviceEvent(cam, 'download finished');
+      for (const dec of driver.spawnedDecoders) {
+        if (dec.exitCode === null && dec.cameraName === cam.getName()) {
+          dec.emitExit(0);
+        }
+      }
       assert.equal(
-        cam.isDownloadComplete(tCont + 8500, 3000, 2500, 0),
+        cam.isDownloadComplete(driver.now() + 100, {
+          idleCompleteMs: 3000,
+          postPlaybackHoldMs: 2500,
+          minPlaybackMs: 0,
+        }),
         true,
         'AT-16: Skips 2.5s post-playback hold when a back-to-back BackfillJob is pending'
       );
-      cam.endSession(tCont + 8500, true, false, 'download');
-      const heldBetweenJobs = selectEncoderFrame(cam, tCont + 9000);
+      await driver.advance(100);
+      runHousekeepingTick(driver.now());
+      const heldBetweenJobs = driver.getSelectedFrame(cam);
       assert.notEqual(
         heldBetweenJobs.frame,
         cam.getAsleepCardBuffer(),
@@ -432,34 +610,37 @@ describe('Locked Acceptance Criterion AT-16 (docs/acceptance/AT-16.md)', () => {
         cam.getBusyCardBuffer(),
         'AT-16: Holds final video frame instead of flashing Waiting card while Job 2 settles'
       );
+      driver.emitDeviceEvent(cam, 'person detected', {state: false});
+      await driver.playBackfillClip(cam, {
+        stationSerial: 'T8030P0000000027',
+        triggerAt: tCont,
+        slug: 'cont2_drain',
+      });
 
-      // Verify auto/rtsp camera in STREAM_MODES.DOWNLOAD queues BackfillJob on hardware 'rtsp livestream started'
-      const autoDlCam = new Camera({
-        serial: 'T8161T0000000094',
-        name: 'auto_dl_cam',
-        mode: 'auto',
-        station_serial: 'T8030P0000000028',
+      // 9. Verify auto/rtsp camera in STREAM_MODES.DOWNLOAD queues BackfillJob on hardware 'rtsp livestream started'
+      const tAutoEv1 = driver.now();
+      driver.emitDeviceEvent(autoDlCam, 'motion detected', {state: true});
+      await driver.flush();
+      stop(autoDlCam, 'rtsp wake failed before video', {
+        preemptedByViewer: false,
+        initiator: 'error/rtsp-wake-timeout',
       });
-      autoDlCam.updateDiscoveredRtspConfig('T8030P0000000028', 'rtsp://192.0.2.10/live0');
-      initOrchestrator([autoDlCam], new Map([[autoDlCam.getSerial(), autoDlCam]]), () => false);
-      const tAutoDl = Date.now();
-      autoDlCam.beginBackfillDownload(
-        {
-          storagePath: '/zx/auto_ev1.zxvideo',
-          cipherId: 9,
-          clipMs: tAutoDl - 15000,
-          event: 'motion detected',
-          personName: '',
-          reason: 'motion detected',
-        },
-        false,
-        tAutoDl
-      );
-      onEvent({
-        source: 'device',
-        event: 'rtsp livestream started',
-        serialNumber: autoDlCam.getSerial(),
+      driver.emitDeviceEvent(autoDlCam, 'motion detected', {state: false});
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      driver.emitStationEvent('T8030P0000000028', 'database query by date', {
+        data: [
+          {
+            device_sn: autoDlCam.getSerial(),
+            storage_path: '/zx/auto_ev1.zxvideo',
+            cipher_id: 9,
+            start_time: new Date(tAutoEv1 + 1000).toISOString(),
+          },
+        ],
       });
+      await driver.advance(3000, {stepMs: 1000, housekeeping: true});
+      assert.equal(autoDlCam.getActiveMode(), 'download');
+
+      driver.emitDeviceEvent(autoDlCam, 'rtsp livestream started');
       assert.equal(
         autoDlCam.getActiveMode(),
         'download',
@@ -470,46 +651,68 @@ describe('Locked Acceptance Criterion AT-16 (docs/acceptance/AT-16.md)', () => {
         true,
         'AT-16: Hardware RTSP start on auto/rtsp camera during backfill download queues Event 2 BackfillJob'
       );
-      autoDlCam.clearPendingBackfill();
-      autoDlCam.endSession(tAutoDl + 1000, true, false, 'download');
-
-      // A 90s-120s HomeBase clip draining from RAM at 15 fps must play to completion without being terminated by
-      // runHousekeepingTick when stream_max_secs < 120 (e.g., stream_max_secs: 60)
-      const maxClipCam = new Camera({
-        serial: 'T8214T0000000096',
-        name: 'doorbell_long_clip',
-        mode: 'backfill',
-        hold_secs: 30,
-        stream_max_secs: 60,
-        station_serial: 'T8030P0000000028',
+      driver.pushDecodedFrame(autoDlCam, scratch);
+      driver.emitDeviceEvent(autoDlCam, 'download finished');
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      driver.emitDeviceEvent(autoDlCam, 'rtsp livestream stopped');
+      await driver.playBackfillClip(autoDlCam, {
+        stationSerial: 'T8030P0000000028',
+        triggerAt: driver.now() - 4000,
+        slug: 'auto_ev2_drain',
       });
-      initOrchestrator([maxClipCam], new Map([[maxClipCam.getSerial(), maxClipCam]]), () => false);
-      const tLong = 2000000;
-      maxClipCam.beginBackfillDownload(
-        {
-          storagePath: '/zx/clip_120s.zxvideo',
-          cipherId: 12,
-          clipMs: tLong - 120000,
-          event: 'person detected',
-          personName: '',
-          reason: 'person detected',
-        },
-        false,
-        tLong
-      );
-      maxClipCam.markP2pVideoPacketReceived(tLong + 200);
-      handleDecodedP2pFrame(maxClipCam, scratch, tLong + 200);
-      handleDecodedP2pFrame(maxClipCam, scratch, tLong + 250);
-      maxClipCam.markDownloadFinished(tLong + 4000);
+
+      // 10. A 90s-120s HomeBase clip draining from RAM at 15 fps must play to completion without being terminated by
+      //     runHousekeepingTick when stream_max_secs < 120 (e.g., stream_max_secs: 60)
+      const tLongEv = driver.now();
+      driver.emitDeviceEvent(maxClipCam, 'person detected', {state: true});
+      driver.emitDeviceEvent(maxClipCam, 'person detected', {state: false});
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      driver.emitStationEvent('T8030P0000000029', 'database query by date', {
+        data: [
+          {
+            device_sn: maxClipCam.getSerial(),
+            storage_path: '/zx/clip_120s.zxvideo',
+            cipher_id: 12,
+            start_time: new Date(tLongEv + 500).toISOString(),
+          },
+        ],
+      });
+      await driver.advance(3000, {stepMs: 1000, housekeeping: true});
+      const tLong = maxClipCam.getSessionStartedAt();
+      driver.pushDecodedFrame(maxClipCam, scratch);
+      driver.pushDecodedFrame(maxClipCam, scratch);
+      await driver.advance(4000);
+      driver.emitDeviceEvent(maxClipCam, 'download finished');
+      await driver.advance(91000);
       runHousekeepingTick(tLong + 95000);
       assert.equal(
         maxClipCam.getActiveMode(),
         'download',
         'AT-16: 95s into a 120s backfill clip, runHousekeepingTick must not cut off playback at stream_max_secs (60s)'
       );
-      assert.equal(maxClipCam.hasDownloadedClipPath('/zx/clip_120s.zxvideo'), true);
-      assert.equal(maxClipCam.getBackfillClip(), null);
-      maxClipCam.endSession(tLong + 122500, true, false, 'download');
+      assert.equal(driver.getBackfillStatus(maxClipCam).queued_clips, 0);
+
+      // Drain buffered frame, finish session, and verify /zx/clip_120s.zxvideo remained in downloadedPaths
+      startEncoder(maxClipCam);
+      stopMediaTickers();
+      await driver.advance(100);
+      pushFrameToEncoder(maxClipCam, driver.now());
+      await driver.advance(6000, {stepMs: 1000, housekeeping: true});
+      assert.equal(maxClipCam.isSessionActive(), false);
+      driver.emitDeviceEvent(maxClipCam, 'person detected', {state: true});
+      driver.emitDeviceEvent(maxClipCam, 'person detected', {state: false});
+      await driver.advance(6000);
+      driver.emitStationEvent('T8030P0000000029', 'database query by date', {
+        data: [
+          {
+            device_sn: maxClipCam.getSerial(),
+            storage_path: '/zx/clip_120s.zxvideo',
+            cipher_id: 12,
+            start_time: new Date(driver.now() - 5000).toISOString(),
+          },
+        ],
+      });
+      assert.equal(driver.getBackfillStatus(maxClipCam).queued_clips, 0);
     }
   );
 });

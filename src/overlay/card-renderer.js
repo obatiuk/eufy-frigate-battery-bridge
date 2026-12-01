@@ -70,7 +70,8 @@ function paintStatusCard(titleText, scene, targetBuf) {
  * @param {Camera} cam - Camera domain instance.
  */
 function renderCameraCards(cam) {
-  cam.setLazyCardRenderer((titleText, targetBuf) => paintStatusCard(titleText, captureCardScene(cam), targetBuf));
+  const card = cam.getCard();
+  card.setLazyCardRenderer((titleText, targetBuf) => paintStatusCard(titleText, captureCardScene(cam), targetBuf));
   const scene = captureCardScene(cam);
   const {ctx} = scene;
 
@@ -100,7 +101,9 @@ function resolveDynamicBackdrop(cam, rawFrame, now) {
     dynamicBackdropScratch.backdrop = true;
     return /** @type {{ canvas: Uint8Array, backdrop: boolean }} */ (dynamicBackdropScratch);
   }
-  const {baseCanvas, hasBackground} = prepareBackgroundCanvas(cam.getCardConfig(), cam.getLastFrameBuffer());
+  const card = cam.getCard();
+  const frames = cam.getFrames();
+  const {baseCanvas, hasBackground} = prepareBackgroundCanvas(card.getConfig(), frames.getLastFrame());
   dynamicBackdropScratch.canvas = baseCanvas;
   dynamicBackdropScratch.backdrop = hasBackground;
   return /** @type {{ canvas: Uint8Array, backdrop: boolean }} */ (dynamicBackdropScratch);
@@ -116,10 +119,11 @@ function resolveDynamicBackdrop(cam, rawFrame, now) {
  * @returns {Uint8Array} YUV420p frame buffer with the card overlay applied (or rawFrame if disabled).
  */
 function renderLiveFrameWithCard(cam, rawFrame, now = Date.now()) {
-  if (!cam.shouldOverlayCardOnLive() && !cam.hasDynamicDebugCard()) {
+  const card = cam.getCard();
+  if (!card.shouldOverlayOnLive() && !card.hasDynamicOverlay()) {
     return rawFrame;
   }
-  const layout = cam.getCardLayout();
+  const layout = card.getLayout();
   const renderer = rendererFor(layout);
   if (!layout.isDynamic && !renderer.needsHud) {
     const {out, st} = cam.prepareLiveCardOverlay(rawFrame);

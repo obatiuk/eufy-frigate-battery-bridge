@@ -25,7 +25,6 @@ const {ViewerSet} = require('../../../src/domain/camera/viewer-set');
 const {
   API_WAKE_STATUSES,
   CAMERA_RUNTIME_STATUSES,
-  CameraConfigSummaryBuilder,
   CameraStatusBuilder,
   shouldProbeStartupSnapshot,
   buildCameraConfigSummary,
@@ -128,8 +127,8 @@ describe('camera-summaries pure projections', () => {
     assert.match(err.error, /Direct rtsp_url/);
   });
 
-  it('governs 36-key /api/config camera summaries via CameraConfigSummaryBuilder with identical key order', () => {
-    // Verify: CameraConfigSummaryBuilder preserves exact 36-key schema order across Eufy live, backfill-only, and
+  it('governs 36-key /api/config camera summaries via buildCameraConfigSummary with identical key order', () => {
+    // Verify: buildCameraConfigSummary preserves exact 36-key schema order across Eufy live, backfill-only, and
     // direct-RTSP cameras while nulling inapplicable capability slices.
     const expectedKeys = [
       'name',
@@ -211,15 +210,9 @@ describe('camera-summaries pure projections', () => {
       power_mode: 'battery',
       track_stuck_spotlight: true,
     });
-    const eufyBuilt = new CameraConfigSummaryBuilder(eufyCtx)
-      .withIdentityAndRouting(eufyCtx)
-      .withEufyTimersAndBattery(eufyCtx)
-      .withEufyHardware(eufyCtx)
-      .withCardAndTelemetry(eufyCtx)
-      .build();
+    const eufyBuilt = buildCameraConfigSummary(eufyCtx);
     assert.equal(Object.isFrozen(eufyBuilt), true);
     assert.deepEqual(Object.keys(eufyBuilt), expectedKeys);
-    assert.deepEqual(eufyBuilt, buildCameraConfigSummary(eufyCtx));
     assert.equal(eufyBuilt.power_mode, 'battery');
     assert.equal(eufyBuilt.idle_timeout_secs, 15);
     assert.equal(eufyBuilt.track_stuck_spotlight, true);
@@ -370,9 +363,9 @@ describe('camera-summaries pure projections', () => {
     assert.deepEqual(reversedStatus, eufyStatus);
   });
 
-  it('keeps canonical 36-key order in CameraConfigSummaryBuilder across stage order and defaults', () => {
-    // Verify CameraConfigSummaryBuilder emits the exact 36-key /api/config schema even when stages run in reverse
-    // order or when build() auto-completes uncalled stages from constructor context.
+  it('keeps canonical 36-key order in buildCameraConfigSummary across capability fallback and defaults', () => {
+    // Verify: buildCameraConfigSummary emits the exact 36-key /api/config schema whether capabilities are pre-stamped
+    // or derived on demand, and nulls startup_snapshot when sleep_screen is not snapshot.
     const cfg = resolveCameraConfig({
       serial: 'SN0000000520',
       name: 'garage_cam',
@@ -405,25 +398,23 @@ describe('camera-summaries pure projections', () => {
     };
 
     const canonical = buildCameraConfigSummary(ctx);
-    const reversed = new CameraConfigSummaryBuilder(ctx)
-      .withCardAndTelemetry(ctx)
-      .withEufyHardware(ctx)
-      .withEufyTimersAndBattery(ctx)
-      .withIdentityAndRouting(ctx)
-      .build();
-    const autoBuilt = new CameraConfigSummaryBuilder(ctx).build();
+    const derivedCapsBuilt = buildCameraConfigSummary({
+      ...ctx,
+      capabilities: undefined,
+      directRtsp: false,
+      alwaysBackfill: Boolean(cfg.timers.alwaysBackfill),
+      backfillDownloads: Boolean(cfg.timers.backfillDownloads),
+    });
 
-    assert.deepEqual(Object.keys(reversed), Object.keys(canonical));
-    assert.deepEqual(reversed, canonical);
-    assert.deepEqual(Object.keys(autoBuilt), Object.keys(canonical));
-    assert.deepEqual(autoBuilt, canonical);
+    assert.deepEqual(Object.keys(derivedCapsBuilt), Object.keys(canonical));
+    assert.deepEqual(derivedCapsBuilt, canonical);
     assert.equal(canonical.startup_snapshot, null);
     assert.equal(canonical.rtsp_url, null);
   });
 
-  it('assembles CameraConfigSummaryBuilder and CameraStatusBuilder in one flat build() without slice freezes', (t) => {
-    // Verify R-11 Slice 1: staging methods store inputs without freezing intermediate slice objects, idle triggers
-    // reuse a shared frozen empty array, and build() returns frozen canonical 36-key and 26-key summaries.
+  it('assembles buildCameraConfigSummary and CameraStatusBuilder in one flat pass without slice freezes', (t) => {
+    // Verify R-11 Slice 1: buildCameraConfigSummary and CameraStatusBuilder avoid intermediate scalar slice freezes,
+    // idle triggers reuse a shared frozen empty array, and both return frozen canonical 36-key and 26-key summaries.
     const cfg = resolveCameraConfig({
       serial: 'SN0000000530',
       name: 'deck_cam',
@@ -504,18 +495,17 @@ describe('camera-summaries pure projections', () => {
     };
 
     const freezeSpy = t.mock.method(Object, 'freeze');
-    const cfgBuilder = new CameraConfigSummaryBuilder(cfgCtx)
-      .withIdentityAndRouting(cfgCtx)
-      .withEufyTimersAndBattery(cfgCtx)
-      .withEufyHardware(cfgCtx);
-    assert.equal(
-      freezeSpy.mock.callCount(),
-      0,
-      'CameraConfigSummaryBuilder scalar stages must not freeze intermediate slice objects'
-    );
-    const builtCfg = cfgBuilder.withCardAndTelemetry(cfgCtx).build();
+    const builtCfg = buildCameraConfigSummary(cfgCtx);
     assert.equal(Object.isFrozen(builtCfg), true);
     assert.equal(Object.keys(builtCfg).length, 36);
+    const expectedFreezeTargets = freezeSpy.mock.calls.filter(
+      (call) => call.arguments[0] === builtCfg || call.arguments[0] === builtCfg.telemetry
+    ).length;
+    assert.equal(
+      freezeSpy.mock.callCount() - expectedFreezeTargets <= 1,
+      true,
+      'buildCameraConfigSummary must not freeze intermediate identity/timer/hardware stage slices'
+    );
 
     freezeSpy.mock.resetCalls();
     const statusBuilder = new CameraStatusBuilder(100_000, statusCtx.capabilities)
@@ -538,9 +528,9 @@ describe('camera-summaries pure projections', () => {
     );
   });
 
-  it('clones post-build drafts, invalidates config memo, and filters expired triggers', () => {
-    // Verify post-build .with*() calls clone without mutating frozen outputs, createCameraConfigSummaryMemo invalidates
-    // on runtime title/station/RTSP/mirror changes, and buildCameraStatusSummary omits >130s expired triggers.
+  it('keeps prior config summaries immutable, invalidates config memo, and filters expired triggers', () => {
+    // Verify: buildCameraConfigSummary returns independent frozen summaries across context changes,
+    // createCameraConfigSummaryMemo invalidates on runtime changes, and status omits >130s expired triggers.
     const cfg = resolveCameraConfig({
       serial: 'SN0000000540',
       name: 'patio_cam',
@@ -591,11 +581,12 @@ describe('camera-summaries pure projections', () => {
       radioGuard,
     };
 
-    const reusableCfgBuilder = new CameraConfigSummaryBuilder(cfgCtx);
-    const firstBuiltCfg = reusableCfgBuilder.build();
-    const secondBuiltCfg = reusableCfgBuilder
-      .withIdentityAndRouting({...cfgCtx, displayTitle: 'Patio HD', rtspCapable: true})
-      .build();
+    const firstBuiltCfg = buildCameraConfigSummary(cfgCtx);
+    const secondBuiltCfg = buildCameraConfigSummary({
+      ...cfgCtx,
+      displayTitle: 'Patio HD',
+      rtspCapable: true,
+    });
     assert.equal(firstBuiltCfg.title, 'patio_cam');
     assert.equal(firstBuiltCfg.rtsp_capable, false);
     assert.equal(secondBuiltCfg.title, 'Patio HD');
@@ -682,74 +673,21 @@ describe('camera-summaries pure projections', () => {
   });
 
   it('reuses pre-frozen encoder/session status option bags and avoids Camera wrapper churn post-wake', (t) => {
-    // Verify F-03: buildStatusSummaryFromCamera, CameraCoordinator.toStatusSummary, toEncoderStatusSummary, and
-    // StreamSession.toStatusSummary avoid per-call option/wrapper allocations across fresh_boot and post_wake_idle.
+    // Verify F-03: Camera.toStatusSummary, toEncoderStatusSummary, and StreamSession.toStatusSummary avoid per-call
+    // option/wrapper allocations across fresh_boot and post_wake_idle.
     const {Camera} = require('../../../src/domain/camera');
-    const {CameraCoordinator} = require('../../../src/domain/camera/camera-coordinator');
-    const {CameraSummaries} = require('../../../src/domain/camera/camera-summaries');
-    const cfg = resolveCameraConfig({
-      serial: 'SN0000000550',
-      name: 'f03_cam',
-      station_serial: 'T8030P0000000550',
-      mode: 'p2p',
-    });
-    const card = new StatusCard(cfg);
-    const telemetry = new Telemetry(cfg, '10:00', cfg.timers);
-    const radioGuard = new IdleRadioGuard({trackStuckSpotlight: false});
-    const backfill = new BackfillState({
-      name: cfg.name,
-      priority: cfg.priority,
-      holdMs: cfg.timers.holdMs,
-      alwaysBackfill: false,
-      backfillDownloads: true,
-    });
-    const hardwareTriggers = new HardwareTriggerLedger();
-    const sessionLifecycle = new SessionLifecycle(5000);
-    const session = new StreamSession({
-      directRtsp: false,
-      timers: cfg.timers,
-      shouldLetEufyDecideEnd: () => true,
-    });
-    const eventFiling = new FrigateEventFiling();
-    const offline = new OfflineState();
-    const frames = new FramePipeline({initialSnapshot: null, useHwaccel: false});
-    const viewerSet = new ViewerSet();
-    const {FrigateActivityTracker} = require('../../../src/domain/camera/frigate-activity');
-    const {WakeScheduler} = require('../../../src/domain/camera/wake-scheduler');
-    const {AudioQueue} = require('../../../src/domain/camera/audio-queue');
-    const coordinator = new CameraCoordinator({
-      resolvedCfg: cfg,
-      explicitUseRtsp: false,
-      doorbell: false,
-      initialSnapshot: null,
-      card,
-      telemetry,
-      radioGuard,
-      backfill,
-      hardwareTriggers,
-      sessionLifecycle,
-      session,
-      frigateActivity: new FrigateActivityTracker(),
-      wake: new WakeScheduler(),
-      eventFiling,
-      offline,
-      frames,
-      audioQueue: new AudioQueue(3200),
-      viewerSet,
-      onRenderCards: () => {},
-    });
     const cam = new Camera({serial: 'SN0000000550', name: 'f03_cam', station_serial: 'T8030P0000000550', mode: 'p2p'});
+    const frames = cam.getFrames();
+    const session = cam.getSession();
+    const eventFiling = cam.getEventFiling();
 
-    // StreamSession.toStatusSummary must also accept omitted opts using its own directRtsp and playback state.
     assert.equal(session.toStatusSummary(10_000).id, 0);
 
     const encSpy = t.mock.method(frames, 'toEncoderStatusSummary');
     const sesSpy = t.mock.method(session, 'toStatusSummary');
-    const coordSpy = t.mock.method(coordinator, 'toStatusSummary');
 
-    const freshA = CameraSummaries.buildStatusSummaryFromCamera(cam, coordinator, 10_000);
-    const freshB = CameraSummaries.buildStatusSummaryFromCamera(cam, coordinator, 11_000);
-    assert.equal(coordSpy.mock.calls[0].arguments[1], cam, 'buildStatusSummaryFromCamera must pass cam directly');
+    const freshA = cam.toStatusSummary(10_000);
+    const freshB = cam.toStatusSummary(11_000);
     assert.equal(freshA.session.id, 0);
     assert.equal(freshA.session, freshB.session, 'fresh_boot idle session summary must reuse INITIAL_IDLE sentinel');
 
@@ -763,23 +701,22 @@ describe('camera-summaries pure projections', () => {
     assert.equal(Object.isFrozen(sesOptsA), true, 'StreamSession.toStatusSummary zero-queue opts must be pre-frozen');
     assert.equal(sesOptsA, sesOptsB, 'Consecutive zero-queue calls must reuse identical pre-frozen session opts');
 
-    // Simulate post_wake_idle (completed session id=1, recorded trigger & filed event, returned to IDLE).
-    coordinator.beginSession('p2p', 20_000, true);
+    cam.beginSession('p2p', 20_000, true);
     session.setGotVideo(true);
     session.setLastVideoAt(21_000);
     session.setLastMotionAt(20_000);
-    hardwareTriggers.start('person detected', 20_000);
+    cam.queueEventBackfill(20_000, {eventName: 'person detected', reason: 'person detected', recordingActive: true});
     eventFiling.request({label: 'person', personName: '', now: 20_000, shouldExtend: () => false});
     eventFiling.complete(20_500, 30);
     eventFiling.recordCreatedId('1700000020-evt001');
-    coordinator.endSession(25_000, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'}, () => {});
-    sessionLifecycle.refresh(60_000);
+    cam.endSession(25_000, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'});
+    cam.advanceSessionCooldown(60_000);
     eventFiling.refresh(60_000);
 
     encSpy.mock.resetCalls();
     sesSpy.mock.resetCalls();
-    const postWakeA = coordinator.toStatusSummary(60_000, cam);
-    const postWakeB = coordinator.toStatusSummary(61_000, cam);
+    const postWakeA = cam.toStatusSummary(60_000);
+    const postWakeB = cam.toStatusSummary(61_000);
     assert.equal(postWakeA.session.id, 2);
     assert.equal(postWakeA.frigate_event.last_event_id, '1700000020-evt001');
     assert.equal(postWakeA.triggers?.last_event, 'person detected');

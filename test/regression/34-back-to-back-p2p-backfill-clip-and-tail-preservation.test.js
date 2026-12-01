@@ -36,28 +36,46 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         renderCameraCards
       );
       const t0 = 500000;
-      cam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(t0 + 10000, 4000, 10000, 'motion detected');
+      cam.queueEventBackfill(t0, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
+      cam.recordMotionCleared(t0 + 10000, {settleMs: 4000, minVideoMs: 10000, eventName: 'motion detected'});
       assert.equal(cam.canQueryBackfill(t0 + 14500, 4000, 4000), true);
-      assert.equal(cam.getPendingBackfillJob()?.state, BACKFILL_STATES.SETTLING);
-      assert.equal(cam.getPendingBackfillJob()?.markReadyToQueryIfSettled(t0 + 14500, 4000), true);
-      assert.equal(cam.getPendingBackfillJob()?.state, BACKFILL_STATES.READY_TO_QUERY);
+      assert.equal(cam.getBackfill().getPendingJob()?.state, BACKFILL_STATES.SETTLING);
+      assert.equal(
+        cam
+          .getBackfill()
+          .getPendingJob()
+          ?.markReadyToQueryIfSettled(t0 + 14500, 4000),
+        true
+      );
+      assert.equal(cam.getBackfill().getPendingJob()?.state, BACKFILL_STATES.READY_TO_QUERY);
 
       // Trailing state=false for another property must not reset clearedAt or regress READY_TO_QUERY back to SETTLING
-      cam.recordMotionCleared(t0 + 15000, 4000, 10000, 'person detected');
-      assert.equal(cam.getPendingBackfillJob()?.state, BACKFILL_STATES.READY_TO_QUERY);
-      assert.equal(cam.getPendingBackfillJob()?.clearedAt, t0 + 10000);
+      cam.recordMotionCleared(t0 + 15000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
+      assert.equal(cam.getBackfill().getPendingJob()?.state, BACKFILL_STATES.READY_TO_QUERY);
+      assert.equal(cam.getBackfill().getPendingJob()?.clearedAt, t0 + 10000);
       assert.equal(cam.canQueryBackfill(t0 + 15500, 4000, 4000), true);
 
       // A new trigger arriving after Clip 1 settled (t0 + 16s) keeps Job 1 ready to query Clip 1 while queuing Job 2
-      cam.queueEventBackfill(t0 + 16000, 'person detected', 'Alice', 'person detected (Alice)', 300, true);
+      cam.queueEventBackfill(t0 + 16000, {
+        eventName: 'person detected',
+        personName: 'Alice',
+        reason: 'person detected (Alice)',
+        evPriority: 300,
+        recordingActive: true,
+      });
       assert.equal(
         cam.canQueryBackfill(t0 + 16500, 4000, 4000),
         true,
         'Settled Job 1 must remain ready to query Clip 1 on HomeBase 3 even after Clip 2 trigger starts'
       );
       assert.equal(
-        cam.tryMatchBackfillCandidate({
+        cam.getBackfill().tryMatchCandidate({
           devSn: 'T8214T6666666669',
           storagePath: '/zx/clip2_incomplete.zxvideo',
           cipherId: 2,
@@ -67,7 +85,7 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         'Settled Job 1 must not match Clip 2 while Clip 2 is still actively recording'
       );
       assert.equal(
-        cam.tryMatchBackfillCandidate({
+        cam.getBackfill().tryMatchCandidate({
           devSn: 'T8214T6666666669',
           storagePath: '/zx/clip1_complete.zxvideo',
           cipherId: 1,
@@ -77,50 +95,60 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       );
 
       // Starting Clip 1 promotes Job 1 to activeBackfillJob and shifts Job 2 into pendingBackfill
-      const matchedClip1 = cam.getBackfillClip();
+      const matchedClip1 = cam.getBackfill().getNextClip();
       assert.ok(matchedClip1);
       cam.beginBackfillDownload(matchedClip1, false, t0 + 17000);
-      assert.equal(cam.getPendingBackfillJob()?.at, t0 + 16000);
-      assert.equal(cam.getPendingBackfillJob()?.recordingActive, true);
+      assert.equal(cam.getBackfill().getPendingJob()?.at, t0 + 16000);
+      assert.equal(cam.getBackfill().getPendingJob()?.recordingActive, true);
 
       // Clip 2 clears while Clip 1 is playing -> settles and becomes queryable while Clip 1 drains
-      cam.recordMotionCleared(t0 + 25000, 4000, 10000, 'person detected');
-      assert.equal(cam.getPendingBackfillJob()?.recordingActive, false);
+      cam.recordMotionCleared(t0 + 25000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
+      assert.equal(cam.getBackfill().getPendingJob()?.recordingActive, false);
 
       const frame1 = Buffer.alloc(FRAME, 0x77);
       cam.markP2pVideoPacketReceived(t0 + 17400);
-      cam.recordDecodedFrame(frame1, frame1, t0 + 17500, '10:01');
-      assert.equal(cam.getQuietSinceTimestamp(), t0 + 17500, 'recordDecodedFrame must update lastVideoAt on Frame 0');
+      cam.recordDecodedFrame(frame1, frame1, {now: t0 + 17500, lastSeenHm: '10:01'});
+      assert.equal(
+        cam.getSession().getQuietSince(),
+        t0 + 17500,
+        'recordDecodedFrame must update lastVideoAt on Frame 0'
+      );
       cam.markDownloadFinished(t0 + 18000);
       cam.detachDecoder();
 
       // While frameNew is true on an attached writable encoder, isDownloadComplete waits for the final frame write
       cam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, t0);
-      cam.setFrameNew(true);
+      cam.getFrames().setFrameNew(true);
       assert.equal(
-        cam.isDownloadComplete(t0 + 29500, 3000, 2500, 4500),
+        cam.isDownloadComplete(t0 + 29500, {idleCompleteMs: 3000, postPlaybackHoldMs: 2500, minPlaybackMs: 4500}),
         false,
         'Must not complete download before the final decoded frame (frameNew=true) is written to encoder stdin'
       );
-      cam.setFrameNew(false);
+      cam.getFrames().setFrameNew(false);
 
       // While pendingVideoPackets remain un-decoded, isDownloadComplete must never complete via idleCompleteMs
       const drainSink = {writable: true, writableNeedDrain: false, write() {}, end() {}};
-      cam.attachDecoder({stdin: drainSink, stdout: {pause() {}, resume() {}}});
-      cam.pauseDecoderStdout();
-      cam.enqueueOrWriteVideoPacket(Buffer.from([1, 2, 3]));
+      cam.getSession().attachDecoder({stdin: drainSink, stdout: {pause() {}, resume() {}}});
+      cam.getSession().pauseDecoderStdout();
+      cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([1, 2, 3]));
       assert.equal(
-        cam.isDownloadComplete(t0 + 29500, 3000, 2500, 4500),
+        cam.isDownloadComplete(t0 + 29500, {idleCompleteMs: 3000, postPlaybackHoldMs: 2500, minPlaybackMs: 4500}),
         false,
         'Must not complete download while pendingVideoPackets remain queued'
       );
-      cam.resumeDecoderStdout();
+      cam.getSession().resumeDecoderStdout();
       cam.detachDecoder();
-      assert.equal(cam.isDownloadComplete(t0 + 29500, 3000, 2500, 4500), true);
+      assert.equal(
+        cam.isDownloadComplete(t0 + 29500, {idleCompleteMs: 3000, postPlaybackHoldMs: 2500, minPlaybackMs: 4500}),
+        true
+      );
 
       // Ending Clip 1 while Job 2 is waiting to query holds Clip 1's final frame (isStreamingLive=true, marker='B')
-      cam.terminateSession(t0 + 29500, 'post-event clip download stream completed', false, 'eufy/download-finished');
-      assert.equal(cam.hasBackfillContinuation(), true);
+      cam.terminateSession(t0 + 29500, 'post-event clip download stream completed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
+      assert.equal(cam.getBackfill().hasContinuation(), true);
       assert.equal(
         cam.isStreamingLive(t0 + 29600, 2000),
         true,
@@ -131,24 +159,36 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       // Follow-up split-clip queries must be immediately ready to query (no 4s stall) with a full retry budget
       // (attempts=0) and support 3+ split clips in a long visit
       const splitCam = new Camera({serial: 'T8214T6666666670', name: 'doorbell_split', mode: 'backfill'});
-      splitCam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
-      splitCam.queueEventBackfill(t0 + 40000, 'person detected', '', 'person detected', 200, true);
-      splitCam.recordMotionCleared(t0 + 45000, 4000, 10000);
+      splitCam.queueEventBackfill(t0, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
+      splitCam.queueEventBackfill(t0 + 40000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      splitCam.recordMotionCleared(t0 + 45000, {settleMs: 4000, minVideoMs: 10000});
       splitCam.canQueryBackfill(t0 + 50000, 4000, 4000);
       splitCam.beginBackfillDatabaseQuery(t0 + 50000);
-      splitCam.tryMatchBackfillCandidate({
+      splitCam.getBackfill().tryMatchCandidate({
         devSn: 'T8214T6666666670',
         storagePath: '/zx/split1.zxvideo',
         cipherId: 1,
         clipMs: t0 + 1000,
       });
-      const splitClip1 = splitCam.getBackfillClip();
+      const splitClip1 = splitCam.getBackfill().getNextClip();
       assert.ok(splitClip1);
       splitCam.beginBackfillDownload(splitClip1, false, t0 + 51000);
-      splitCam.endSession(t0 + 60000, true, false, 'download');
-      assert.equal(splitCam.getPendingBackfillJob()?.followUpQueried, true);
+      splitCam.endSession(t0 + 60000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
+      assert.equal(splitCam.getBackfill().getPendingJob()?.followUpQueried, true);
       assert.equal(
-        splitCam.getPendingBackfillJob()?.attempts,
+        splitCam.getBackfill().getPendingJob()?.attempts,
         0,
         'prepareFollowUpQuery must reset attempts to 0 so Clip 2 gets a full query retry budget'
       );
@@ -158,7 +198,7 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         'prepareFollowUpQuery must be immediately ready to query at endSession without a redundant 4s delay'
       );
       assert.equal(
-        splitCam.tryMatchBackfillCandidate({
+        splitCam.getBackfill().tryMatchCandidate({
           devSn: 'T8214T6666666670',
           storagePath: '/zx/split2.zxvideo',
           cipherId: 2,
@@ -166,12 +206,12 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         }),
         true
       );
-      const splitClip2 = splitCam.getBackfillClip();
+      const splitClip2 = splitCam.getBackfill().getNextClip();
       assert.ok(splitClip2);
       splitCam.beginBackfillDownload(splitClip2, false, t0 + 61000);
-      splitCam.endSession(t0 + 70000, true, false, 'download');
+      splitCam.endSession(t0 + 70000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
       assert.equal(
-        splitCam.getPendingBackfillJob()?.followUpQueried,
+        splitCam.getBackfill().getPendingJob()?.followUpQueried,
         true,
         'When activity extends >= 15s past Clip 2 as well, a follow-up query for Clip 3 must be scheduled'
       );
@@ -203,13 +243,13 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         p2pDlCam.markP2pVideoPacketReceived(t0 + 500);
       }
       const p2pDlFrame = Buffer.alloc(FRAME, 0x55);
-      p2pDlCam.recordDecodedFrame(p2pDlFrame, p2pDlFrame, t0 + 600);
+      p2pDlCam.recordDecodedFrame(p2pDlFrame, p2pDlFrame, {now: t0 + 600});
       for (let i = 0; i < 29; i++) {
         p2pDlCam.bufferDownloadFrame(p2pDlFrame, 900);
       }
       for (let i = 0; i < 14; i++) {
-        p2pDlCam.setFrameNew(false);
-        p2pDlCam.setLastWriteAt(t0 + 600 + i * 70);
+        p2pDlCam.getFrames().setFrameNew(false);
+        p2pDlCam.getFrames().setLastWriteAt(t0 + 600 + i * 70);
         p2pDlCam.consumeNextDownloadFrame(t0 + 700 + i * 70, 62);
       }
       assert.equal(
@@ -222,9 +262,14 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         false,
         'view_max_secs must never terminate a backfill download session'
       );
-      p2pDlCam.applyMotionTrigger(t0 + 2000, 'motion detected', 60000, 'eufy-event', 10);
+      p2pDlCam.applyMotionTrigger(t0 + 2000, {
+        reason: 'motion detected',
+        ms: 60000,
+        initiator: 'eufy-event',
+        evPriority: 10,
+      });
       assert.equal(
-        p2pDlCam.isMotionOnlyActiveSession(t0 + 15000),
+        p2pDlCam.getSession().isMotionOnlyActive(t0 + 15000),
         false,
         'isMotionOnlyActiveSession must be false during backfill download so early-sleep never kills playback'
       );
@@ -252,7 +297,7 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         false,
         20000
       );
-      const sid = cam.getSessionId();
+      const sid = cam.getSession().getId();
       const stdoutEmitter = Object.assign(new EventEmitter(), {
         readableEnded: false,
         closed: false,
@@ -266,7 +311,7 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         stderr: new EventEmitter(),
         stdio: [null, stdoutEmitter, null, null, null],
       };
-      cam.attachDecoder(mockDec);
+      cam.getSession().attachDecoder(mockDec);
       /** @type {number[]} */
       const decodedCount = [];
       attachDecoderStreams(
@@ -289,7 +334,7 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       // FFmpeg process exits while final frame is still in the OS pipe (readableLength === 0 in flowing mode)
       handleP2pDecoderExit(cam, mockDec, {sessionId: sid, code: 0});
       assert.equal(
-        cam.hasDecoderProcess(),
+        cam.getSession().hasDecoderProcess(),
         true,
         'Must keep cam.dec attached until flowing dec.stdout emits close so tail frames are not discarded'
       );
@@ -301,11 +346,11 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         2,
         'Tail frame arriving after process exit but before stdout close must decode'
       );
-      assert.equal(cam.getBufferedDownloadFrames().length, 1);
+      assert.equal(cam.getBackfill().getBufferedFrames().length, 1);
 
       stdoutEmitter.closed = true;
       stdoutEmitter.emit('close');
-      assert.equal(cam.hasDecoderProcess(), false, 'Detaches cam.dec once dec.stdout emits close');
+      assert.equal(cam.getSession().hasDecoderProcess(), false, 'Detaches cam.dec once dec.stdout emits close');
     }
   );
 
@@ -330,12 +375,24 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
         station_serial: 'T8030P0000000001',
       });
       const now = Date.now();
-      camReady.queueEventBackfill(now - 25000, 'person detected', '', 'person detected', 200, true);
-      camReady.recordMotionCleared(now - 10000, 4000, 10000, 'person detected');
+      camReady.queueEventBackfill(now - 25000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      camReady.recordMotionCleared(now - 10000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
       assert.equal(camReady.canQueryBackfill(now, 4000, 4000), true);
 
-      camRecording.queueEventBackfill(now - 2000, 'motion detected', '', 'motion detected', 10, true);
-      assert.equal(camRecording.getPendingBackfillJob()?.recordingActive, true);
+      camRecording.queueEventBackfill(now - 2000, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
+      assert.equal(camRecording.getBackfill().getPendingJob()?.recordingActive, true);
 
       initOrchestrator(
         [camReady, camRecording],
@@ -366,11 +423,11 @@ describe('Regression 34. Back-to-Back P2P Backfill Clip Preservation, Follow-Up 
       });
 
       assert.equal(
-        camReady.getBackfillClip()?.storagePath,
+        camReady.getBackfill().getNextClip()?.storagePath,
         '/zx/hdd_data0/Camera01/202611/20261117010000/20261117010000.zxvideo'
       );
       assert.equal(
-        camRecording.getBackfillClip(),
+        camRecording.getBackfill().getNextClip(),
         null,
         'Camera still actively recording must not match its incomplete clip from a station-wide query result'
       );

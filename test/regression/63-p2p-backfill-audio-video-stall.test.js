@@ -284,9 +284,9 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
       const origRecordFrame = cam.recordDecodedFrame.bind(cam);
       const origBufferFrame = cam.bufferDownloadFrame.bind(cam);
       const origAppendAudio = cam.appendAudioChunk.bind(cam);
-      cam.recordDecodedFrame = function (frame, last, metaOrNow, hm, dlMs) {
+      cam.recordDecodedFrame = function (frame, last, opts) {
         decodedTimes.push(Date.now());
-        return origRecordFrame(frame, last, metaOrNow, hm, dlMs);
+        return origRecordFrame(frame, last, opts);
       };
       cam.bufferDownloadFrame = function (frameCopy, maxFrames) {
         decodedTimes.push(Date.now());
@@ -428,133 +428,140 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
     }
   });
 
-  it('Regression 63: preserves pre-populated mock stdio pipes and clears queued audio if audio spawn fails', () => {
-    // Regression 63: Unit tests that pre-populate mock stdio[3]/stdio[4] must not spawn a second mock child, and if
-    // the standalone audio FFmpeg child fails to spawn, flushDecoderInput must still reach FLUSHING_EOF cleanly.
-    let spawnCount = 0;
-    const prewiredAudioIn = Object.assign(new EventEmitter(), {
-      writable: true,
-      writableNeedDrain: false,
-      /** @type {Uint8Array[]} */
-      chunks: [],
-      write(/** @type {Uint8Array} */ buf) {
-        this.chunks.push(buf);
-        return true;
-      },
-      end() {
-        this.writable = false;
-      },
-    });
-    const prewiredAudioOut = new EventEmitter();
-    configureDecoderHooks({
-      spawn: /** @type {typeof spawn} */ (
-        /** @type {unknown} */ (
-          () => {
-            spawnCount++;
-            const proc = Object.assign(new EventEmitter(), {
-              pid: 42420 + spawnCount,
-              exitCode: null,
-              signalCode: null,
-              stdin: Object.assign(new EventEmitter(), {
+  it(
+    'Regression 63: spawns dedicated video and audio children via spawn hook without mutating stdio ' +
+      'and clears queued audio if audio spawn fails',
+    () => {
+      // Regression 63: startDecoder spawns dedicated video and audio children via configureDecoderHooks without
+      // rewiring videoProc.stdio[3]/[4], and if the standalone audio FFmpeg child fails to spawn, flushDecoderInput
+      // must still clear queued audio and reach FLUSHING_EOF cleanly.
+      /**
+       * @type {Array<{
+       *   args: readonly string[],
+       *   chunks: Uint8Array[],
+       *   stdout: EventEmitter,
+       *   stdio: readonly unknown[],
+       * }>}
+       */
+      const spawned = [];
+      configureDecoderHooks({
+        spawn: /** @type {typeof spawn} */ (
+          /** @type {unknown} */ (
+            (/** @type {string} */ _cmd, /** @type {readonly string[]} */ args) => {
+              /** @type {Uint8Array[]} */
+              const chunks = [];
+              const stdin = Object.assign(new EventEmitter(), {
                 writable: true,
                 writableNeedDrain: false,
-                write() {
+                write(/** @type {Uint8Array} */ buf) {
+                  chunks.push(buf);
                   return true;
                 },
                 end() {
                   this.writable = false;
                 },
-              }),
-              stdout: Object.assign(new EventEmitter(), {
+              });
+              const stdout = Object.assign(new EventEmitter(), {
                 readableEnded: false,
                 closed: false,
                 readableLength: 0,
                 pause() {},
                 resume() {},
-              }),
-              stderr: new EventEmitter(),
-              stdio: [null, null, null, prewiredAudioIn, prewiredAudioOut],
-              kill() {
-                return true;
-              },
-            });
-            return proc;
-          }
-        )
-      ),
-    });
-
-    const mockCam = new Camera({serial: 'SN0000000633', name: 'mock_prewired_63', mode: 'p2p'});
-    mockCam.beginSession(STREAM_MODES.P2P, 1_760_500_000_000, true);
-    onAudio(mockCam, {buffer: Buffer.from([0xff, 0xf1, 0x50, 0x40, 0x01, 0x1f, 0xfc, 0xaa])});
-    onVideo(mockCam, {
-      buffer: fixtures.videoPackets[0],
-      metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
-    });
-    assert.equal(spawnCount, 1, 'Pre-populated mock stdio[3]/[4] must not spawn a second audio process');
-    if (AUDIO) {
-      assert.equal(prewiredAudioIn.chunks.length, 1, 'Queued audio packet must drain into pre-populated stdio[3]');
-    }
-    stopDecoder(mockCam);
-
-    // Now simulate synchronous EAGAIN failure on the 2nd spawn (audio child) during backfill:
-    // flushDecoderInput must still reach flushing_eof instead of wedging on undrained pendingAudioPackets.
-    let callIdx = 0;
-    configureDecoderHooks({
-      spawn: /** @type {typeof spawn} */ (
-        /** @type {unknown} */ (
-          () => {
-            callIdx++;
-            if (callIdx === 2) {
-              throw Object.assign(new Error('spawn ffmpeg EAGAIN'), {code: 'EAGAIN'});
+              });
+              const stderr = new EventEmitter();
+              const stdio = Object.freeze([stdin, stdout, stderr]);
+              spawned.push({args, chunks, stdout, stdio});
+              return Object.assign(new EventEmitter(), {
+                pid: 42420 + spawned.length,
+                exitCode: /** @type {number|null} */ (null),
+                signalCode: /** @type {string|null} */ (null),
+                stdin,
+                stdout,
+                stderr,
+                stdio,
+                kill() {
+                  this.exitCode = 0;
+                  return true;
+                },
+              });
             }
-            return Object.assign(new EventEmitter(), {
-              pid: 42500,
-              exitCode: null,
-              signalCode: null,
-              stdin: Object.assign(new EventEmitter(), {
-                writable: true,
-                writableNeedDrain: false,
-                write() {
+          )
+        ),
+      });
+
+      const mockCam = new Camera({serial: 'SN0000000633', name: 'mock_pair_63', mode: 'p2p'});
+      mockCam.beginSession(STREAM_MODES.P2P, 1_760_500_000_000, true);
+      onAudio(mockCam, {buffer: Buffer.from([0xff, 0xf1, 0x50, 0x40, 0x01, 0x1f, 0xfc, 0xaa])});
+      onVideo(mockCam, {
+        buffer: fixtures.videoPackets[0],
+        metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
+      });
+      assert.equal(spawned.length, AUDIO ? 2 : 1, 'Spawn hook must spawn video and audio children separately');
+      assert.equal(spawned[0].stdio.length, 3, 'Video child stdio must remain untouched');
+      if (AUDIO) {
+        assert.equal(spawned[1].chunks.length, 1, 'Queued audio packet must drain into standalone audio child stdin');
+      }
+      stopDecoder(mockCam);
+
+      // Now simulate synchronous EAGAIN failure on the 2nd spawn (audio child) during backfill:
+      // flushDecoderInput must still reach flushing_eof instead of wedging on undrained pendingAudioPackets.
+      let callIdx = 0;
+      configureDecoderHooks({
+        spawn: /** @type {typeof spawn} */ (
+          /** @type {unknown} */ (
+            () => {
+              callIdx++;
+              if (callIdx === 2) {
+                throw Object.assign(new Error('spawn ffmpeg EAGAIN'), {code: 'EAGAIN'});
+              }
+              return Object.assign(new EventEmitter(), {
+                pid: 42500,
+                exitCode: null,
+                signalCode: null,
+                stdin: Object.assign(new EventEmitter(), {
+                  writable: true,
+                  writableNeedDrain: false,
+                  write() {
+                    return true;
+                  },
+                  end() {
+                    this.writable = false;
+                  },
+                }),
+                stdout: Object.assign(new EventEmitter(), {
+                  readableEnded: false,
+                  closed: false,
+                  readableLength: 0,
+                  pause() {},
+                  resume() {},
+                }),
+                stderr: new EventEmitter(),
+                stdio: [null, null, null],
+                kill() {
                   return true;
                 },
-                end() {
-                  this.writable = false;
-                },
-              }),
-              stdout: Object.assign(new EventEmitter(), {
-                readableEnded: false,
-                closed: false,
-                readableLength: 0,
-                pause() {},
-                resume() {},
-              }),
-              stderr: new EventEmitter(),
-              stdio: [null, null, null],
-              kill() {
-                return true;
-              },
-            });
-          }
-        )
-      ),
-    });
+              });
+            }
+          )
+        ),
+      });
 
-    const dlCam = new Camera({serial: 'SN0000000634', name: 'dl_audio_fail_63', mode: 'backfill'});
-    dlCam.beginSession(STREAM_MODES.DOWNLOAD, 1_760_500_005_000, true);
-    onAudio(dlCam, {buffer: Buffer.from([0xff, 0xf1, 0x50, 0x40, 0x01, 0x1f, 0xfc, 0xbb])});
-    onVideo(dlCam, {
-      buffer: fixtures.videoPackets[0],
-      metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
-    });
-    flushDecoderInput(dlCam);
-    assert.equal(
-      dlCam.toStatusSummary(1_760_500_006_000).session.decoder_state,
-      'flushing_eof',
-      'Backfill EOF must still transition to flushing_eof even when standalone audio decoder failed to spawn'
-    );
-    stopDecoder(dlCam);
-  });
+      const dlCam = new Camera({serial: 'SN0000000634', name: 'dl_audio_fail_63', mode: 'backfill'});
+      dlCam.beginSession(STREAM_MODES.DOWNLOAD, 1_760_500_005_000, true);
+      onAudio(dlCam, {buffer: Buffer.from([0xff, 0xf1, 0x50, 0x40, 0x01, 0x1f, 0xfc, 0xbb])});
+      onVideo(dlCam, {
+        buffer: fixtures.videoPackets[0],
+        metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240},
+      });
+      flushDecoderInput(dlCam);
+      assert.equal(
+        dlCam.toStatusSummary(1_760_500_006_000).session.decoder_state,
+        'flushing_eof',
+        'Backfill EOF must still transition to flushing_eof even when standalone audio decoder failed to spawn'
+      );
+      stopDecoder(dlCam);
+    }
+  );
 
   it(
     'Regression 63: flushes all queued and buffered P2P backfill audio on EOF ' + 'even when video decoder exits first',
@@ -659,9 +666,9 @@ describe('Regression 63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler 
       const origRecordFrame = cam.recordDecodedFrame.bind(cam);
       const origBufferFrame = cam.bufferDownloadFrame.bind(cam);
       const origAppendAudio = cam.appendAudioChunk.bind(cam);
-      cam.recordDecodedFrame = function (frame, last, metaOrNow, hm, dlMs) {
+      cam.recordDecodedFrame = function (frame, last, opts) {
         decodedFrames++;
-        return origRecordFrame(frame, last, metaOrNow, hm, dlMs);
+        return origRecordFrame(frame, last, opts);
       };
       cam.bufferDownloadFrame = function (frameCopy, maxFrames) {
         decodedFrames++;

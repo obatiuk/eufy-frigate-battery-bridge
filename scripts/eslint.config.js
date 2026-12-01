@@ -8,6 +8,8 @@
 
 const MAX_PARAMS = 3;
 const MAX_FILE_LINES = 1500;
+// Merged camera.js aggregate root (2,009 code lines) + 10%, rounded up to the next 100.
+const CAMERA_MAX_FILE_LINES = 2300;
 const MAX_COMPLEXITY = 25;
 const MAX_LINE_LEN = 120;
 const ALLOWED_LITERALS = [-1, 0, 1, 2];
@@ -22,6 +24,12 @@ module.exports = [
       complexity: ['error', MAX_COMPLEXITY],
       'no-magic-numbers': ['error', {ignore: ALLOWED_LITERALS, ignoreArrayIndexes: true}],
       'max-len': ['error', {code: MAX_LINE_LEN, ignoreUrls: true}],
+    },
+  },
+  {
+    files: ['src/domain/camera.js'],
+    rules: {
+      'max-lines': ['error', {max: CAMERA_MAX_FILE_LINES, skipBlankLines: true, skipComments: true}],
     },
   },
   {

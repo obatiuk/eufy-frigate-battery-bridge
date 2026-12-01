@@ -72,7 +72,7 @@ describe('Regression 9. Truncated `"backfill"` Clips on Battery Doorbells & Mult
         false,
         30000
       );
-      cam.recordDecodedFrame(frame, frame, 35000, '12:05');
+      cam.recordDecodedFrame(frame, frame, {now: 35000, lastSeenHm: '12:05'});
       cam.markDownloadFinished(35000);
       assert.equal(cam.isDownloadComplete(36000), false);
       assert.equal(cam.isDownloadComplete(38000), true);

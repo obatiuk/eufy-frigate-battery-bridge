@@ -77,8 +77,9 @@ async function evaluateEarlySleep(cam, now) {
 
   const frigateState = await isFrigateCameraIdle(cam);
   const checkNow = Date.now();
+  const session = cam.getSession();
   if (frigateState === FRIGATE_CAMERA_STATES.IDLE && cam.canSleepEarlyOnIdle(checkNow, MIN_EVENT_VIDEO_DURATION_MS)) {
-    const quietSecs = cam.markEarlySleep(checkNow);
+    const quietSecs = session.markEarlySleep(checkNow);
     const initiator = clearedByEufy ? 'bridge-early-sleep/eufy-cleared' : 'bridge-early-sleep/quiet-timeout';
     stop(cam, 'motion cleared early (battery saver, quietFor=' + quietSecs + 's, frigateIdle=true)', {
       preemptedByViewer: false,
@@ -104,9 +105,11 @@ async function evaluateActiveHoldExtension(cam, clockNow) {
   cam.markFrigateExtendChecked(pollNow);
 
   cam.setExtendCheckInFlight(true);
+  const session = cam.getSession();
+  const eventFiling = cam.getEventFiling();
   try {
     const frigateState = await isFrigateCameraIdle(cam, clockNow);
-    if (!cam.isSessionActive()) {
+    if (!session.isActive()) {
       return;
     }
     const extNow = clockNow === undefined ? Date.now() : clockNow;
@@ -121,12 +124,12 @@ async function evaluateActiveHoldExtension(cam, clockNow) {
 
     const {extended, extendMs, holdSecs} = cam.extendActiveHold(extNow);
     if (cam.shouldExtendFrigateEvent(extNow, LIVE_FPS)) {
-      frigateEvent(cam, cam.getReason(), cam.getEventPerson());
+      frigateEvent(cam, session.getReason(), eventFiling.getPerson());
     }
     if (!extended) {
       return;
     }
-    const liveSecs = cam.getLiveDurationSecs(extNow);
+    const liveSecs = session.getLiveDurationSecs(extNow);
     const reasonLabel = frigateActive
       ? 'active object still in progress in Frigate'
       : 'eufy hardware trigger still active';
@@ -144,7 +147,7 @@ async function evaluateActiveHoldExtension(cam, clockNow) {
   } finally {
     cam.setExtendCheckInFlight(false);
     const finishNow = clockNow === undefined ? Date.now() : clockNow;
-    if (cam.hasExpiredLiveHold(finishNow)) {
+    if (session.hasExpiredLiveHold(finishNow)) {
       arbitrate(finishNow);
     }
   }
@@ -157,14 +160,15 @@ async function evaluateActiveHoldExtension(cam, clockNow) {
  * @param {number} now - Current epoch timestamp in milliseconds.
  */
 function checkRtspSessionHealth(cam, now) {
-  const {action, killStalledDec, logMsg} = cam.evaluateRtspHealth(now);
+  const session = cam.getSession();
+  const {action, killStalledDec, logMsg} = session.evaluateRtspHealth(now);
   switch (action) {
     case 'retry':
       log.debug(cam, logMsg);
       if (killStalledDec) {
         stopDecoder(cam);
       } else {
-        cam.clearRtspRetryTimer();
+        session.clearRtspRetryTimer();
       }
       void startRtspStream(cam);
       break;
@@ -246,15 +250,16 @@ function checkP2pSessionHealth(cam, now) {
 function prepareExpiredCameraHolds(now, clockNow) {
   for (const cam of getCams()) {
     try {
-      if (!cam.hasExpiredLiveHold(now)) {
+      const session = cam.getSession();
+      if (!session.hasExpiredLiveHold(now)) {
         continue;
       }
-      const maxDurReason = cam.expireMaxDurationHold(now);
+      const maxDurReason = session.expireMaxDurationHold(now);
       if (maxDurReason) {
         stop(cam, maxDurReason, {preemptedByViewer: false, initiator: STOP_INITIATORS.MAX_LIMIT});
         continue;
       }
-      const viewMaxReason = cam.getViewMaxDurationReason(now);
+      const viewMaxReason = session.getViewMaxDurationReason(now);
       if (viewMaxReason) {
         stop(cam, viewMaxReason, {preemptedByViewer: false, initiator: STOP_INITIATORS.VIEW_LIMIT});
         continue;
@@ -277,8 +282,11 @@ function prepareExpiredCameraHolds(now, clockNow) {
  */
 function inspectCameraOnTick(cam, now, clockNow) {
   cam.advanceSessionCooldown(now);
-  cam.advanceFrigateEventCooldown(now);
-  if (!cam.isSessionActive()) {
+  const eventFiling = cam.getEventFiling();
+  eventFiling.refresh(now);
+  const session = cam.getSession();
+  const telemetry = cam.getTelemetry();
+  if (!session.isActive()) {
     if (cam.shouldStartRtspDirectSession(now)) {
       void startRtspStream(cam, now);
       return;
@@ -289,7 +297,7 @@ function inspectCameraOnTick(cam, now, clockNow) {
       void setCameraProperty(cam, 'light', false)
         .then((ok) => {
           if (ok) {
-            cam.confirmStuckSpotlightTurnedOff();
+            telemetry.clearLightOn();
           }
         })
         .finally(() => {
@@ -298,15 +306,15 @@ function inspectCameraOnTick(cam, now, clockNow) {
     }
     return;
   }
-  if (cam.hasExpiredLiveHold(now) && cam.isExtendCheckInFlight()) {
+  if (session.hasExpiredLiveHold(now) && cam.isExtendCheckInFlight()) {
     return;
   }
-  const maxDurReason = cam.expireMaxDurationHold(now);
+  const maxDurReason = session.expireMaxDurationHold(now);
   if (maxDurReason) {
     stop(cam, maxDurReason, {preemptedByViewer: false, initiator: STOP_INITIATORS.MAX_LIMIT});
     return;
   }
-  const viewMaxReason = cam.getViewMaxDurationReason(now);
+  const viewMaxReason = session.getViewMaxDurationReason(now);
   if (viewMaxReason) {
     stop(cam, viewMaxReason, {preemptedByViewer: false, initiator: STOP_INITIATORS.VIEW_LIMIT});
     return;
@@ -317,7 +325,7 @@ function inspectCameraOnTick(cam, now, clockNow) {
     logHousekeepingError({scope: cam, step: 'hold-extend', err})
   );
 
-  switch (cam.getActiveMode()) {
+  switch (session.getMode()) {
     case STREAM_MODES.RTSP:
       checkRtspSessionHealth(cam, now);
       break;

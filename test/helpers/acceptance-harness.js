@@ -78,7 +78,11 @@ async function setupAcceptanceHarness(cams) {
     cams,
     bySerial,
     isShuttingDown: () => false,
-    onWsClosedStop: (cam) => stop(cam, 'bridge lost eufy-security-ws connection', false, 'error/ws-disconnect'),
+    onWsClosedStop: (cam) =>
+      stop(cam, 'bridge lost eufy-security-ws connection', {
+        preemptedByViewer: false,
+        initiator: 'error/ws-disconnect',
+      }),
     onDeviceOnlineResume: () => {},
     WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
       /** @type {unknown} */ (

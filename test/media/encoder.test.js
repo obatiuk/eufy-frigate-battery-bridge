@@ -6,27 +6,32 @@
  */
 'use strict';
 
+const {spawn} = require('node:child_process');
 const {afterEach, mock, describe, it} = require('node:test');
+const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
-const {FRAME, LIVE_FPS, IDLE_FPS} = require('../../src/config');
+const {AUDIO, AUDIO_CHUNK, FRAME, IDLE_FPS, LIVE_FPS, RATE, SILENCE} = require('../../src/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {
   buildVideoCodecArgs,
   buildEncoderArgs,
+  configureEncoderHooks,
   selectEncoderFrame,
   shouldWriteEncoderFrame,
   pushFrameToEncoder,
   seedOfflineCameraSnapshot,
+  startEncoder,
   stopEncoder,
 } = require('../../src/media/encoder');
 const {FfmpegArgsBuilder} = require('../../src/media/ffmpeg-args');
 
 afterEach(() => {
   mock.timers.reset();
+  configureEncoderHooks({spawn: null, isShuttingDown: () => false});
 });
 
 describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
@@ -77,7 +82,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
     assert.equal(selectEncoderFrame(cam, t0).isLive, false);
 
     // Waiting for station slot while motionUntil is active selects card.busy
-    cam.setMotionUntil(t0 + 30000);
+    cam.getSession().setMotionUntil(t0 + 30000);
     assert.equal(selectEncoderFrame(cam, t0 + 100).frame === cam.getBusyCardBuffer(), true);
 
     // Waking state before first frame selects card.waking
@@ -106,7 +111,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       },
       t0
     );
-    cam.setLastWriteAt(t0);
+    cam.getFrames().setLastWriteAt(t0);
     pushFrameToEncoder(cam, t0 + 5000);
     assert.equal(killedSignal, '', 'Must not kill encoder before 10s drain stall threshold');
     pushFrameToEncoder(cam, t0 + 11000);
@@ -129,7 +134,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       const t0 = 80000;
       const liveTickMs = Math.floor(1000 / LIVE_FPS);
       const idleIntervalMs = Math.ceil(1000 / IDLE_FPS);
-      cam.setLastWriteAt(t0);
+      cam.getFrames().setLastWriteAt(t0);
 
       // Sleeping camera (isLive=false, waking=false, changed=false): skips 66ms tick, writes
       // once 1000/IDLE_FPS (200ms) elapses
@@ -144,12 +149,12 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
 
       // Active camera (isLive=true, frameNew=true): writes on every 15 fps tick,
       // and never floods duplicate frames during keyframe bursts when frameNew=false
-      cam.setFrameNew(true);
+      cam.getFrames().setFrameNew(true);
       assert.equal(
         shouldWriteEncoderFrame(cam, t0 + liveTickMs, {isLive: true, stateChanged: false, inBurst: false}),
         true
       );
-      cam.setFrameNew(false);
+      cam.getFrames().setFrameNew(false);
       assert.equal(
         shouldWriteEncoderFrame(cam, t0 + 10, {isLive: true, stateChanged: false, inBurst: true}),
         false,
@@ -181,16 +186,47 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       assert.notEqual(wakingBeforeSuppress, cleanSnapshot);
       assert.notEqual(wakingBeforeSuppress, cam.getAsleepCardBuffer());
 
-      cam.setLiveCardSuppressed(true);
+      cam.getCard().setLiveCardSuppressed(true);
       const suppressedSelection = selectEncoderFrame(cam, t0 + 650);
       assert.equal(
         suppressedSelection.frame === cleanSnapshot,
         true,
         'Must emit clean lastFrame without "Waking Up..." status card during instant_event_snapshot capture'
       );
-      cam.setLiveCardSuppressed(false);
+      cam.getCard().setLiveCardSuppressed(false);
     }
   );
+
+  it('requires an options object in shouldWriteEncoderFrame and ignores the retired positional boolean form', () => {
+    // Verify: shouldWriteEncoderFrame(cam, now, state) accepts only (now, state) options objects and no longer routes
+    // the legacy 5-arg (cam, isLive, stateChanged, inBurst, now) boolean overload (R-15 A8).
+    const cam = new Camera(
+      {serial: 'T8161T0000000057', name: 'strict_opts_cam', mode: 'p2p'},
+      {frame: Buffer.alloc(FRAME, 0x24), lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const t0 = 80000;
+    cam.getFrames().setLastWriteAt(t0);
+    cam.getFrames().setFrameNew(false);
+
+    const untypedShouldWrite = /** @type {(...args: unknown[]) => boolean} */ (
+      /** @type {unknown} */ (shouldWriteEncoderFrame)
+    );
+    assert.throws(() => untypedShouldWrite(cam, t0 + 200, null), TypeError);
+    assert.throws(() => untypedShouldWrite(cam, t0 + 200, undefined), TypeError);
+    assert.equal(shouldWriteEncoderFrame(cam, t0 + 10, {isLive: false, stateChanged: true, inBurst: false}), true);
+    assert.equal(shouldWriteEncoderFrame(cam, t0 + 67, {isLive: true, stateChanged: false, inBurst: true}), true);
+    assert.equal(
+      shouldWriteEncoderFrame(cam, t0 + 100, {
+        isLive: false,
+        stateChanged: false,
+        inBurst: false,
+        liveFps: 15,
+        idleFps: 10,
+      }),
+      true
+    );
+  });
 
   it(
     'stops the encoder when a camera goes offline, and seeds the cached snapshot before ' +
@@ -242,14 +278,14 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       camBlackScreen.applyTelemetryProperties({battery: 0, chargingStatus: 2}, false);
       assert.equal(seedOfflineCameraSnapshot(camBlackScreen, 25), 'stopped');
       assert.equal(blackEnc.killedSignal, 'SIGKILL');
-      assert.equal(camBlackScreen.hasEncoderProcess(), false);
+      assert.equal(camBlackScreen.getFrames().hasEncoderProcess(), false);
       assert.equal(camBlackScreen.isSeedingOfflineSnapshot(), false);
 
       const noCacheEnc = attachMockEncoder(camNoCache);
       camNoCache.applyTelemetryProperties({battery: 0, chargingStatus: 2}, false);
       assert.equal(seedOfflineCameraSnapshot(camNoCache, 25), 'stopped');
       assert.equal(noCacheEnc.killedSignal, 'SIGKILL');
-      assert.equal(camNoCache.hasEncoderProcess(), false);
+      assert.equal(camNoCache.getFrames().hasEncoderProcess(), false);
 
       // 2. When sleep_screen="snapshot" and a cached snapshot is available,
       // seedOfflineCameraSnapshot pushes the snapshot and stops after seedDurationMs
@@ -258,7 +294,11 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       mock.timers.enable({apis: ['setTimeout']});
       assert.equal(seedOfflineCameraSnapshot(camWithSnap, 25), 'seeded');
       assert.equal(camWithSnap.isSeedingOfflineSnapshot(), true);
-      assert.equal(camWithSnap.hasEncoderProcess(), true, 'Encoder stays alive during brief snapshot seed window');
+      assert.equal(
+        camWithSnap.getFrames().hasEncoderProcess(),
+        true,
+        'Encoder stays alive during brief snapshot seed window'
+      );
       assert.equal(snapEnc.writtenCount, 1, 'Cached snapshot frame is pushed to encoder immediately');
 
       mock.timers.tick(25);
@@ -269,7 +309,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         'SIGKILL',
         'Encoder is stopped automatically after seeding snapshot to Frigate'
       );
-      assert.equal(camWithSnap.hasEncoderProcess(), false);
+      assert.equal(camWithSnap.getFrames().hasEncoderProcess(), false);
       assert.equal(camWithSnap.isSeedingOfflineSnapshot(), false);
 
       pushFrameToEncoder(camWithSnap, 2000);
@@ -414,5 +454,125 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
     assert.equal(yuvSpy.mock.callCount(), 1);
     assert.equal(audSpy.mock.callCount(), 1);
     assert.equal(codecSpy.mock.callCount(), 1);
+  });
+
+  it('spawns real ffmpeg in startEncoder and muxes bursty YUV420p video frames with sparse PCM audio', async () => {
+    // Verify: startEncoder spawns real ffmpeg with raw YUV420p pipe:0 and s16le pipe:3 inputs, encodes bursty P2P
+    // frames and sparse audio ticks without pipe stalls, and reaps the ffmpeg child cleanly on stopEncoderProcess.
+    /** @type {import('node:child_process').ChildProcess[]} */
+    const spawnedChildren = [];
+    let muxedBytes = 0;
+    /** @type {number} */
+    let firstMuxByte = -1;
+
+    configureEncoderHooks({
+      isShuttingDown: () => false,
+      spawn: /** @type {typeof spawn} */ (
+        /** @type {unknown} */ (
+          (
+            /** @type {string} */ cmd,
+            /** @type {readonly string[]} */ args,
+            /** @type {import('node:child_process').SpawnOptions} */ opts
+          ) => {
+            assert.equal(cmd, 'ffmpeg');
+            assert.deepEqual(args.slice(-5, -1), ['-f', 'rtsp', '-rtsp_transport', 'tcp']);
+            assert.equal(String(args[args.length - 1]).endsWith('/real_ffmpeg_enc'), true);
+            const pipeArgs = [
+              ...args.slice(0, -5),
+              '-flush_packets',
+              '1',
+              '-muxdelay',
+              '0',
+              '-muxpreload',
+              '0',
+              '-f',
+              'mpegts',
+              'pipe:1',
+            ];
+            const child = spawn(cmd, pipeArgs, {
+              ...opts,
+              stdio: ['pipe', 'pipe', 'pipe', AUDIO ? 'pipe' : 'ignore'],
+            });
+            if (child.stdout) {
+              child.stdout.on('data', (/** @type {Buffer} */ chunk) => {
+                if (firstMuxByte === -1 && chunk.length > 0) {
+                  firstMuxByte = chunk[0];
+                }
+                muxedBytes += chunk.length;
+              });
+            }
+            spawnedChildren.push(child);
+            return child;
+          }
+        )
+      ),
+    });
+
+    const cam = new Camera(
+      {serial: 'SN0000000101', name: 'real_ffmpeg_enc', mode: 'p2p', card_show_on_live: false},
+      {frame: Buffer.alloc(FRAME, 0x2a), lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const waitUntil = async (/** @type {() => boolean} */ pred, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) {
+          return true;
+        }
+        await delay(20);
+      }
+      return pred();
+    };
+
+    startEncoder(cam);
+    assert.equal(spawnedChildren.length, 1);
+    assert.equal(cam.getFrames().hasEncoderProcess(), true);
+    assert.equal(cam.toStatusSummary().encoder.codec, 'libx264');
+
+    const t0 = Date.now();
+    cam.beginSession('p2p', t0, true);
+    try {
+      const frameA = Buffer.alloc(FRAME, 0x42);
+      const frameB = Buffer.alloc(FRAME, 0x5c);
+      const pcmTone = Buffer.alloc(AUDIO_CHUNK, 0x12);
+      let simNow = t0 + 100;
+      let tickIdx = 0;
+      const pumpDeadline = Date.now() + 6000;
+
+      while (muxedBytes < 752 && Date.now() < pumpDeadline) {
+        simNow += 70;
+        const srcFrame = (tickIdx & 1) === 0 ? frameA : frameB;
+        if (tickIdx % 4 === 0) {
+          cam.recordDecodedFrame(srcFrame, srcFrame, {now: simNow, lastSeenHm: '12:01', cancelBackfillMs: 5000});
+          cam.bufferLiveFrame(frameB, simNow + 5);
+        } else {
+          cam.recordDecodedFrame(srcFrame, srcFrame, {now: simNow, lastSeenHm: '12:01', cancelBackfillMs: 5000});
+        }
+        if (AUDIO && tickIdx % 5 === 0) {
+          cam.appendAudioChunk(pcmTone, RATE * 2, RATE * 240);
+        }
+        pushFrameToEncoder(cam, simNow);
+        if (AUDIO) {
+          cam.writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
+        }
+        tickIdx++;
+        await delay(30);
+      }
+
+      assert.equal(
+        muxedBytes >= 752,
+        true,
+        'Real ffmpeg encoder must mux H.264 + AAC output from bursty video and sparse audio pipes, got ' + muxedBytes
+      );
+      assert.equal(firstMuxByte, 0x47, 'MPEG-TS output from real ffmpeg must start with 0x47 sync byte');
+    } finally {
+      configureEncoderHooks({isShuttingDown: () => true, spawn: null});
+      cam.stopEncoderProcess();
+    }
+
+    const exitedCleanly = await waitUntil(() =>
+      spawnedChildren.every((proc) => proc.exitCode !== null || proc.signalCode !== null)
+    );
+    assert.equal(exitedCleanly, true, 'Real ffmpeg encoder child must terminate cleanly on stopEncoderProcess');
   });
 });

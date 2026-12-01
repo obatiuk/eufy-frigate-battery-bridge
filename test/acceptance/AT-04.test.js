@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
@@ -12,18 +13,16 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {setupAcceptanceHarness} = require('../helpers/acceptance-harness');
+const {createScenarioDriver} = require('../helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
-const {applyDeviceProperties} = require('../../src/services/eufy-client');
-const {pollViewers} = require('../../src/services/frigate-client');
-const {onEvent, wakeCameraExternal, stop, trigger} = require('../../src/services/stream-orchestrator');
+const {stop} = require('../../src/services/stream-orchestrator');
 
 describe('Locked Acceptance Criterion AT-04 (docs/acceptance/AT-04.md)', () => {
   it(
     'AT-04: "backfill" mode on P2P doorbell (T8214) blocks Live View and keeps backfill-only on /api/wake ' +
       'while BackfillJob is active, wakes live P2P on /api/wake or Live View when no BackfillJob is active, ' +
       'and recovers once from stray HomeBase RTSP start',
-    async () => {
+    async (t) => {
       const doorbellBf = new Camera({
         serial: 'T8214T0000000004',
         name: 'doorbell',
@@ -36,9 +35,9 @@ describe('Locked Acceptance Criterion AT-04 (docs/acceptance/AT-04.md)', () => {
         mode: 'backfill',
         station_serial: 'T8030P0000000041',
       });
-      const {sentCommands, setPropCalls} = await setupAcceptanceHarness([doorbellBf, doorbellIdleWakeBf]);
+      const driver = await createScenarioDriver(t, [doorbellBf, doorbellIdleWakeBf], {now: 100000});
 
-      applyDeviceProperties(
+      await driver.givenDeviceProperties(
         doorbellBf,
         {
           stationSerialNumber: {value: 'T8030P0000000001'},
@@ -48,128 +47,91 @@ describe('Locked Acceptance Criterion AT-04 (docs/acceptance/AT-04.md)', () => {
         },
         false
       );
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(setPropCalls.includes('rtspStream=false'), true);
+      assert.equal(driver.setPropCalls.includes('rtspStream=false'), true);
       assert.equal(doorbellBf.isRtspCapable(), false);
 
-      sentCommands.length = 0;
-      setPropCalls.length = 0;
+      driver.clearCaptures();
 
       // 1. While a Eufy hardware trigger / BackfillJob is active, both POST /api/wake and Frigate Live View stay IDLE
-      onEvent({
-        source: 'device',
-        event: 'rings',
-        serialNumber: doorbellBf.getSerial(),
-        state: true,
-      });
-      const activeBackfillWakeRes = wakeCameraExternal(doorbellBf, {
+      const tRing = driver.now();
+      driver.emitDeviceEvent(doorbellBf, 'rings', {state: true});
+      const activeBackfillWakeRes = driver.wakeCamera(doorbellBf, {
         durationMs: 25000,
         reason: 'api-doorbell-while-ringing',
         createEvent: true,
+        delayMs: 0,
       });
       assert.equal(activeBackfillWakeRes.status, 'backfill');
       assert.equal(doorbellBf.getStoredSessionState(), 'idle');
       assert.equal(doorbellBf.isSessionActive(), false);
       assert.equal(doorbellBf.hasPendingBackfill(), true);
-      assert.equal(sentCommands.includes('device.start_livestream'), false);
+      assert.equal(driver.sentCommands.includes('device.start_livestream'), false);
 
-      const origFetch = global.fetch;
-      global.fetch = async () => ({
-        ok: true,
-        async json() {
-          return {
-            [doorbellBf.getName()]: {
-              consumers: [{id: 'viewer-db-blocked', user_agent: 'Mozilla/5.0', format_name: 'webrtc'}],
-            },
-          };
-        },
+      driver.setViewers({
+        [doorbellBf.getName()]: [{id: 'viewer-db-blocked', user_agent: 'Mozilla/5.0', format_name: 'webrtc'}],
       });
-      try {
-        await pollViewers([doorbellBf], {
-          isShuttingDown: () => false,
-          fetchAllCameraTelemetry: () => {},
-          stopCam: (c, r, p, i) => stop(c, r, p, i),
-          triggerCam: (...args) => trigger(...args),
-        });
-      } finally {
-        global.fetch = origFetch;
-      }
+      await driver.pollViewers();
       assert.equal(
         doorbellBf.isSessionActive(),
         false,
         'AT-04: Frigate Live View on doorbell must be blocked while BackfillJob is pending'
       );
-      doorbellBf.clearPendingBackfill();
-      doorbellBf.clearActiveTriggerEvents();
-      doorbellBf.clearViewerIds();
+      driver.emitDeviceEvent(doorbellBf, 'rings', {state: false});
+      driver.setViewers({});
+      await driver.pollViewers();
+      await driver.playBackfillClip(doorbellBf, {
+        stationSerial: 'T8030P0000000001',
+        triggerAt: tRing,
+        slug: 'at04_sec1',
+      });
+      assert.equal(doorbellBf.hasPendingBackfill(), false);
 
       // 2. POST /api/wake while IDLE with no active Eufy trigger/BackfillJob wakes live P2P
-      sentCommands.length = 0;
-      const idleWakeRes = wakeCameraExternal(doorbellIdleWakeBf, {
+      driver.clearCaptures();
+      const idleWakeRes = driver.wakeCamera(doorbellIdleWakeBf, {
         durationMs: 25000,
         reason: 'api-doorbell-test',
         createEvent: true,
         delayMs: 0,
       });
-      await new Promise((r) => setTimeout(r, 20));
+      await driver.flush();
       assert.equal(idleWakeRes.status, 'waking');
       assert.equal(doorbellIdleWakeBf.getStoredSessionState(), 'waking_p2p');
       assert.equal(doorbellIdleWakeBf.getActiveMode(), 'p2p');
       assert.equal(doorbellIdleWakeBf.isEventActive(), true);
-      assert.equal(sentCommands.includes('device.start_livestream'), true);
-      doorbellIdleWakeBf.endSession(Date.now());
+      assert.equal(driver.sentCommands.includes('device.start_livestream'), true);
+      driver.pushDecodedFrame(doorbellIdleWakeBf, 0x52);
+      await driver.advance(1200, {stepMs: 200});
+      assert.equal(driver.frigateEventPosts.length, 1);
+      assert.equal(driver.frigateEventPosts[0].camera, 'doorbell_idle_wake');
+      stop(doorbellIdleWakeBf, 'test stop', {preemptedByViewer: false, initiator: 'bridge-test'});
 
       // 3. Human Frigate Live View when no BackfillJob is pending wakes live P2P
-      sentCommands.length = 0;
-      global.fetch = async () => ({
-        ok: true,
-        async json() {
-          return {
-            [doorbellBf.getName()]: {
-              consumers: [{id: 'viewer-db-1', user_agent: 'Mozilla/5.0', format_name: 'webrtc'}],
-            },
-          };
-        },
+      driver.clearCaptures();
+      driver.setViewers({
+        [doorbellBf.getName()]: [{id: 'viewer-db-1', user_agent: 'Mozilla/5.0', format_name: 'webrtc'}],
       });
-      try {
-        await pollViewers([doorbellBf], {
-          isShuttingDown: () => false,
-          fetchAllCameraTelemetry: () => {},
-          stopCam: (c, r, p, i) => stop(c, r, p, i),
-          triggerCam: (...args) => trigger(...args),
-        });
-      } finally {
-        global.fetch = origFetch;
-      }
-      await new Promise((r) => setTimeout(r, 20));
+      await driver.pollViewers();
       assert.equal(doorbellBf.getStoredSessionState(), 'waking_p2p');
       assert.equal(doorbellBf.getActiveMode(), 'p2p');
-      assert.equal(sentCommands.includes('device.start_livestream'), true);
+      assert.equal(doorbellBf.isEventActive(), false);
+      assert.equal(driver.sentCommands.includes('device.start_livestream'), true);
 
       // 4. Stray "rtsp livestream started" during WAKING_P2P stops RTSP, disables rtspStream, and restarts P2P
       //    at most once per session
-      sentCommands.length = 0;
-      setPropCalls.length = 0;
-      onEvent({
-        source: 'device',
-        event: 'rtsp livestream started',
-        serialNumber: doorbellBf.getSerial(),
-      });
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(setPropCalls.includes('rtspStream=false'), true);
-      assert.equal(sentCommands.includes('device.stop_rtsp_livestream'), true);
-      assert.equal(sentCommands.includes('device.start_livestream'), true);
+      driver.clearCaptures();
+      driver.emitDeviceEvent(doorbellBf, 'rtsp livestream started');
+      await driver.flush();
+      assert.equal(driver.setPropCalls.includes('rtspStream=false'), true);
+      assert.equal(driver.sentCommands.includes('device.stop_rtsp_livestream'), true);
+      assert.equal(driver.sentCommands.includes('device.start_livestream'), true);
 
-      sentCommands.length = 0;
-      onEvent({
-        source: 'device',
-        event: 'rtsp livestream started',
-        serialNumber: doorbellBf.getSerial(),
-      });
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(sentCommands.includes('device.stop_rtsp_livestream'), false);
-      assert.equal(sentCommands.includes('device.start_livestream'), false);
-      stop(doorbellBf, 'test stop', false, 'bridge-test');
+      driver.clearCaptures();
+      driver.emitDeviceEvent(doorbellBf, 'rtsp livestream started');
+      await driver.flush();
+      assert.equal(driver.sentCommands.includes('device.stop_rtsp_livestream'), false);
+      assert.equal(driver.sentCommands.includes('device.start_livestream'), false);
+      stop(doorbellBf, 'test stop', {preemptedByViewer: false, initiator: 'bridge-test'});
     }
   );
 });

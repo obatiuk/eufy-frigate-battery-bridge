@@ -481,12 +481,14 @@ function evaluateNewViewerConnections(cams, newConnections, isDashboardGrid) {
 
   for (const conn of newConnections) {
     const {cam, id, clientInfo, now} = conn;
-    const blockedByOffline = cam.isDeviceOffline();
+    const telemetry = cam.getTelemetry();
+    const blockedByOffline = telemetry.isDeviceOffline();
     const blockedByBackfill = cam.isViewerBlockedByBackfill();
-    const blockedByEco = !cam.canWakeOnViewerInLowBattery();
+    const blockedByEco = !telemetry.canWakeOnViewerInLowBattery();
     const activeP2pMotionCam = findStationMotionCam(cam);
     const blockedByP2pMotion = !cam.isRtspCapable() && Boolean(activeP2pMotionCam);
-    const alreadyViewing = cam.isActivelyViewing(now);
+    const session = cam.getSession();
+    const alreadyViewing = session.isActivelyViewing(now);
     const inCooldown = cam.isInViewerCooldown(now);
 
     const {asked, actionDesc} = classifyViewerAction({
@@ -495,12 +497,12 @@ function evaluateNewViewerConnections(cams, newConnections, isDashboardGrid) {
       alreadyViewing,
       isDashboardGrid,
       blockedByOffline,
-      offlineReason: cam.getOfflineReason(),
+      offlineReason: telemetry.getOfflineReason(),
       blockedByBackfill,
       blockedByP2pMotion,
       activeMotionCamName: activeP2pMotionCam ? activeP2pMotionCam.getName() : '',
       blockedByEco,
-      batteryPct: cam.getBatteryPct(),
+      batteryPct: telemetry.getBatteryPct(),
       inCooldown,
     });
 
@@ -564,13 +566,14 @@ function handleNewViewerConnections(cams, newConnections, hooks) {
     const pollNow = Date.now();
     let refreshedAnyOffline = false;
     for (const candidateCam of distinctNewCams) {
+      const telemetry = candidateCam.getTelemetry();
       if (candidateCam.usesEufyWs() && candidateCam.shouldRefreshOfflineOnView(pollNow)) {
-        candidateCam.markOfflineRefreshedOnView(pollNow);
+        telemetry.markLowBatteryRefreshedOnView(pollNow);
         refreshedAnyOffline = true;
         log.info(
           candidateCam,
           'viewer activity detected while camera is offline (' +
-            (candidateCam.getOfflineReason() || 'offline') +
+            (telemetry.getOfflineReason() || 'offline') +
             '), polling HomeBase for battery swap/recovery'
         );
       }
@@ -585,9 +588,10 @@ function handleNewViewerConnections(cams, newConnections, hooks) {
     const switchNow = Date.now();
     const targetCamName = newestViewerCam.getName();
     for (const other of cams) {
+      const session = other.getSession();
       if (other.shouldYieldToNewStationViewer(newestViewerCam, switchNow)) {
         other.clearViewerQueue('viewer switched to ' + targetCamName);
-        if (other.isSessionActive()) {
+        if (session.isActive()) {
           hooks.stopCam(other, 'preempted by live view opened on ' + targetCamName, {
             preemptedByViewer: true,
             initiator: 'viewer-preempt',
@@ -642,7 +646,8 @@ async function pollViewers(cams, hooks) {
       if (cam.promotePassiveRtspDirectProbeToViewer(Date.now())) {
         continue;
       }
-      if (!cam.isRtspDirect() || !cam.isSessionActive()) {
+      const session = cam.getSession();
+      if (!cam.isRtspDirect() || !session.isActive()) {
         triggerCam(cam, {
           reason: 'live view opened',
           ms: cam.getViewLingerMs(),

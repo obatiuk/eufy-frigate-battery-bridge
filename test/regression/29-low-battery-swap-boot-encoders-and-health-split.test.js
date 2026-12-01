@@ -54,7 +54,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         'A 2% -> 1% property changed event without state must not clear OFFLINE_LOWBAT while still in low battery'
       );
       assert.equal(doorbell.shouldRefreshOfflineOnView(400000), true);
-      doorbell.markOfflineRefreshedOnView(400000);
+      doorbell.getTelemetry().markLowBatteryRefreshedOnView(400000);
       assert.equal(
         doorbell.shouldRefreshOfflineOnView(500000),
         false,
@@ -130,7 +130,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         false,
         'A 5% -> 15% (>= 10%) battery swap must clear OFFLINE_LOWBAT even while <= 30% threshold'
       );
-      assert.equal(minorRiseCam.isLowBattery(), true);
+      assert.equal(minorRiseCam.toStatusSummary().telemetry?.low_battery, true);
       assert.equal(partialSwapOutcome.offlineChanged, true);
 
       const standbySwapCam = new Camera({serial: 'T8161T4444444444', low_battery_threshold: 30});
@@ -252,7 +252,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           onWsClosedStop: () => {},
         });
         for (const c of testCams) {
-          stop(c, 'cleanup', false, 'bridge-test');
+          stop(c, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         }
       }
     }
@@ -303,7 +303,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         };
         await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
         await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
-        assert.equal(maskCam.isFrigateConnected(), false);
+        assert.equal(maskCam.getTelemetry().isFrigateConnected(), false);
         assert.equal(
           warnings.filter((w) => w.includes('Frigate API unreachable')).length,
           1,
@@ -331,9 +331,9 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           stopCam: () => {},
           triggerCam: () => {},
         });
-        assert.equal(maskCam.isGo2rtcConnected(), true);
+        assert.equal(maskCam.getTelemetry().isGo2rtcConnected(), true);
         assert.equal(
-          maskCam.isFrigateConnected(),
+          maskCam.getTelemetry().isFrigateConnected(),
           false,
           'go2rtc answering 200 OK during pollViewers must not clear frigateConnected=false'
         );
@@ -344,7 +344,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
         );
 
         // 3. go2rtc outage marks go2rtcConnected=false and warns once; Frigate recovery logs info
-        const maskPoly = maskCam.computeMaskPolygon();
+        const maskPoly = maskCam.getCard().computeMaskPolygon();
         global.fetch = async (url) =>
           /** @type {Response} */ (
             /** @type {unknown} */ ({
@@ -367,7 +367,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           );
         await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
         assert.equal(
-          maskCam.isFrigateConnected(),
+          maskCam.getTelemetry().isFrigateConnected(),
           true,
           'Frigate /api/config recovery via syncFrigateMotionMasks must restore frigateConnected=true'
         );
@@ -399,8 +399,8 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           stopCam: () => {},
           triggerCam: () => {},
         });
-        assert.equal(maskCam.isGo2rtcConnected(), false);
-        assert.equal(maskCam.isFrigateConnected(), true);
+        assert.equal(maskCam.getTelemetry().isGo2rtcConnected(), false);
+        assert.equal(maskCam.getTelemetry().isFrigateConnected(), true);
         assert.equal(
           warnings.filter((w) => w.includes('go2rtc API unreachable')).length,
           1,
@@ -423,7 +423,7 @@ describe('Regression 29. Low-Battery Swap Offline Latch, Eager Boot Encoders & S
           stopCam: () => {},
           triggerCam: () => {},
         });
-        assert.equal(maskCam.isGo2rtcConnected(), true);
+        assert.equal(maskCam.getTelemetry().isGo2rtcConnected(), true);
         assert.equal(
           infos.some((m) => m.includes('go2rtc API recovered after restart/outage')),
           true,

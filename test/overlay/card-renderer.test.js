@@ -38,15 +38,24 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(blackCam.requiresStartupSnapshot(), false);
       assert.equal(slateCam.requiresStartupSnapshot(), false);
 
-      const blackBg = prepareBackgroundCanvas(blackCam.getCardConfig(), snapCamWithCache.getLastFrameBuffer());
+      const blackBg = prepareBackgroundCanvas(
+        blackCam.getCard().getConfig(),
+        snapCamWithCache.getFrames().getLastFrame()
+      );
       assert.equal(blackBg.hasBackground, false);
       assert.equal(blackBg.baseCanvas[0], 0x10);
 
-      const slateBg = prepareBackgroundCanvas(slateCam.getCardConfig(), snapCamWithCache.getLastFrameBuffer());
+      const slateBg = prepareBackgroundCanvas(
+        slateCam.getCard().getConfig(),
+        snapCamWithCache.getFrames().getLastFrame()
+      );
       assert.equal(slateBg.hasBackground, false);
       assert.equal(slateBg.baseCanvas[0], 0x22);
 
-      const snapBg = prepareBackgroundCanvas(snapCamWithCache.getCardConfig(), snapCamWithCache.getLastFrameBuffer());
+      const snapBg = prepareBackgroundCanvas(
+        snapCamWithCache.getCard().getConfig(),
+        snapCamWithCache.getFrames().getLastFrame()
+      );
       assert.equal(snapBg.hasBackground, true);
       assert.equal(snapBg.baseCanvas[0], 0x50);
     }
@@ -144,20 +153,20 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         {frame: cachedFrame, lastSeen: '12:00'},
         renderCameraCards
       );
-      assert.equal(hideLiveCardCam.shouldOverlayCardOnLive(), false);
+      assert.equal(hideLiveCardCam.getCard().shouldOverlayOnLive(), false);
 
       const showLiveCardCam = new Camera(
         {serial: 'T8214T2222222222', card_theme: 'glance', card_position: 'bottom-left', card_show_on_live: true},
         {frame: cachedFrame, lastSeen: '12:00'},
         renderCameraCards
       );
-      assert.equal(showLiveCardCam.shouldOverlayCardOnLive(), true);
+      assert.equal(showLiveCardCam.getCard().shouldOverlayOnLive(), true);
 
       // Live stream (activeMode='p2p') vs Backfill playback (activeMode='download') render distinct status glyphs
-      showLiveCardCam.setSessionActive(true);
-      showLiveCardCam.setActiveMode('p2p');
+      showLiveCardCam.getSession().setActive(true);
+      showLiveCardCam.getSession().setMode('p2p');
       const liveOverlayBuf = Buffer.from(renderLiveFrameWithCard(showLiveCardCam, cachedFrame));
-      showLiveCardCam.setActiveMode('download');
+      showLiveCardCam.getSession().setMode('download');
       const backfillOverlayBuf = Buffer.from(renderLiveFrameWithCard(showLiveCardCam, cachedFrame));
       assert.equal(
         liveOverlayBuf.equals(backfillOverlayBuf),
@@ -172,24 +181,24 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         {frame: cachedFrame, lastSeen: '12:00'},
         renderCameraCards
       );
-      const minimalBounds = minimalMarkerCam.getCardBounds();
+      const minimalBounds = minimalMarkerCam.getCard().getBounds();
       assert.deepEqual(minimalBounds, {boxX: 24, boxY: 684, boxW: 64, boxH: 12});
-      const maskPolyBefore = minimalMarkerCam.computeMaskPolygon();
+      const maskPolyBefore = minimalMarkerCam.getCard().computeMaskPolygon();
       assert.equal(minimalMarkerCam.getFrameMarker(), 'S');
       minimalMarkerCam.beginBackfillDownload(
         {storagePath: '/zx/min.zxvideo', cipherId: 0, event: 'motion', personName: '', reason: 'motion'},
         false,
         1000
       );
-      minimalMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, 1000);
+      minimalMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, {now: 1000});
       assert.equal(minimalMarkerCam.getFrameMarker(), 'FB');
       minimalMarkerCam.bufferDownloadFrame(cachedFrame, 10);
-      minimalMarkerCam.setFrameNew(false);
-      minimalMarkerCam.setLastWriteAt(1000);
+      minimalMarkerCam.getFrames().setFrameNew(false);
+      minimalMarkerCam.getFrames().setLastWriteAt(1000);
       minimalMarkerCam.consumeNextDownloadFrame(1100, 62);
       assert.equal(minimalMarkerCam.getFrameMarker(), 'B');
       const bMinimalBuf = Buffer.from(renderLiveFrameWithCard(minimalMarkerCam, cachedFrame));
-      minimalMarkerCam.setActiveMode('p2p');
+      minimalMarkerCam.getSession().setMode('p2p');
       assert.equal(minimalMarkerCam.getFrameMarker(), 'L');
       const lMinimalBuf = Buffer.from(renderLiveFrameWithCard(minimalMarkerCam, cachedFrame));
       assert.equal(
@@ -198,7 +207,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Minimal card must distinguish hollow Backfill pill ring from solid Live pill'
       );
       assert.equal(
-        minimalMarkerCam.computeMaskPolygon(),
+        minimalMarkerCam.getCard().computeMaskPolygon(),
         maskPolyBefore,
         'Minimal card Frigate mask bounds must remain unchanged'
       );
@@ -212,7 +221,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       );
       const hudAsleepBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
       // Verify [S] stage square in HUD preserves green chroma (U < 120, V < 115) when camera is Asleep
-      const hudBounds = hudMarkerCam.getCardBounds();
+      const hudBounds = hudMarkerCam.getCard().getBounds();
       assert.ok(hudBounds);
       const sqX = hudBounds.boxX + 14;
       const sqY = hudBounds.boxY + 14;
@@ -227,14 +236,14 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         false,
         1000
       );
-      hudMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, 1000);
+      hudMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, {now: 1000});
       const fbDebugBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
       hudMarkerCam.bufferDownloadFrame(cachedFrame, 10);
-      hudMarkerCam.setFrameNew(false);
-      hudMarkerCam.setLastWriteAt(1000);
+      hudMarkerCam.getFrames().setFrameNew(false);
+      hudMarkerCam.getFrames().setLastWriteAt(1000);
       hudMarkerCam.consumeNextDownloadFrame(1100, 62);
       const bDebugBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
-      hudMarkerCam.setActiveMode('p2p');
+      hudMarkerCam.getSession().setMode('p2p');
       const lDebugBuf = Buffer.from(renderLiveFrameWithCard(hudMarkerCam, cachedFrame, 1500));
       assert.equal(
         fbDebugBuf.equals(bDebugBuf),
@@ -336,13 +345,13 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         });
         renderCameraCards(cornerGlance);
 
-        cornerGlance.setSessionActive(true);
-        cornerGlance.setActiveMode('p2p');
+        cornerGlance.getSession().setActive(true);
+        cornerGlance.getSession().setMode('p2p');
         const brightLiveFrame = Buffer.alloc(FRAME, 0xc8);
         brightLiveFrame.fill(0x80, 1280 * 720);
         const liveOverDark = Buffer.from(renderLiveFrameWithCard(cornerGlance, darkSnap));
         const liveOverBright = Buffer.from(renderLiveFrameWithCard(cornerGlance, brightLiveFrame));
-        const bounds = cornerGlance.getCardBounds();
+        const bounds = cornerGlance.getCard().getBounds();
         assert.ok(bounds);
         assert.equal(bounds.boxH, 44, 'Glance corner card must be 44px tall');
         const sampleIdx = (bounds.boxY + 12) * 1280 + (bounds.boxX + 44);
@@ -352,7 +361,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
           'Glance live overlay must blur the real live frame backdrop instead of copying a stale sleeping snapshot'
         );
 
-        cornerGlance.setActiveMode('download');
+        cornerGlance.getSession().setMode('download');
         const bfOverDark = Buffer.from(renderLiveFrameWithCard(cornerGlance, darkSnap));
         assert.equal(liveOverDark.equals(bfOverDark), false);
       } finally {
@@ -510,9 +519,9 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         renderCameraCards(c);
       }
 
-      const minBounds = minCam.getCardBounds();
-      const glanceBounds = glanceCam.getCardBounds();
-      const pebblesBounds = pebblesCam.getCardBounds();
+      const minBounds = minCam.getCard().getBounds();
+      const glanceBounds = glanceCam.getCard().getBounds();
+      const pebblesBounds = pebblesCam.getCard().getBounds();
       assert.ok(minBounds);
       assert.ok(glanceBounds);
       assert.ok(pebblesBounds);
@@ -541,18 +550,18 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         {frame: brightSkyFrame, lastSeen: '13:45'},
         renderCameraCards
       );
-      assert.equal(centerTopCam.getCardConfig().position, 'top-center');
-      assert.equal(topCenterCam.getCardConfig().position, 'top-center');
-      assert.equal(centerBottomCam.getCardConfig().position, 'bottom-center');
-      assert.equal(bottomCenterCam.getCardConfig().position, 'bottom-center');
-      assert.deepEqual(centerTopCam.getCardBounds(), {boxX: 608, boxY: 24, boxW: 64, boxH: 12});
-      assert.deepEqual(topCenterCam.getCardBounds(), {boxX: 608, boxY: 24, boxW: 64, boxH: 12});
-      assert.deepEqual(centerBottomCam.getCardBounds(), {boxX: 608, boxY: 684, boxW: 64, boxH: 12});
-      assert.deepEqual(bottomCenterCam.getCardBounds(), {boxX: 608, boxY: 684, boxW: 64, boxH: 12});
-      assert.equal(centerTopCam.shouldOverlayCardOnLive(), true);
-      assert.equal(centerBottomCam.shouldOverlayCardOnLive(), true);
-      assert.ok(centerTopCam.computeMaskPolygon().length > 0);
-      assert.ok(centerBottomCam.computeMaskPolygon().length > 0);
+      assert.equal(centerTopCam.getCard().getConfig().position, 'top-center');
+      assert.equal(topCenterCam.getCard().getConfig().position, 'top-center');
+      assert.equal(centerBottomCam.getCard().getConfig().position, 'bottom-center');
+      assert.equal(bottomCenterCam.getCard().getConfig().position, 'bottom-center');
+      assert.deepEqual(centerTopCam.getCard().getBounds(), {boxX: 608, boxY: 24, boxW: 64, boxH: 12});
+      assert.deepEqual(topCenterCam.getCard().getBounds(), {boxX: 608, boxY: 24, boxW: 64, boxH: 12});
+      assert.deepEqual(centerBottomCam.getCard().getBounds(), {boxX: 608, boxY: 684, boxW: 64, boxH: 12});
+      assert.deepEqual(bottomCenterCam.getCard().getBounds(), {boxX: 608, boxY: 684, boxW: 64, boxH: 12});
+      assert.equal(centerTopCam.getCard().shouldOverlayOnLive(), true);
+      assert.equal(centerBottomCam.getCard().shouldOverlayOnLive(), true);
+      assert.ok(centerTopCam.getCard().computeMaskPolygon().length > 0);
+      assert.ok(centerBottomCam.getCard().computeMaskPolygon().length > 0);
 
       // Verify minimal theme has NO background (gap pixel stays untouched 0xd0) and keeps bright semantic dot fill
       const minCy = minBounds.boxY + 6;
@@ -622,10 +631,10 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       // Verify minimal Live renders a solid red stadium pill while Backfill renders a hollow red stadium pill ring
       const darkScene = Buffer.alloc(FRAME, 0x24);
       darkScene.fill(0x80, 1280 * 720);
-      minCam.setSessionActive(true);
-      minCam.setActiveMode('p2p');
+      minCam.getSession().setActive(true);
+      minCam.getSession().setMode('p2p');
       const minLive = Buffer.from(renderLiveFrameWithCard(minCam, darkScene));
-      minCam.setActiveMode('download');
+      minCam.getSession().setMode('download');
       const minBackfill = Buffer.from(renderLiveFrameWithCard(minCam, darkScene));
       assert.equal(
         minLive.equals(minBackfill),
@@ -646,7 +655,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       );
 
       // Verify zero glare under status icon in Glance: open corner inside moon curve matches adjacent crystal luma
-      glanceCam.recordDecodedFrame(darkScene, darkScene, 2000);
+      glanceCam.recordDecodedFrame(darkScene, darkScene, {now: 2000});
       renderCameraCards(glanceCam);
       const glanceOpenGlass = glanceCam.getAsleepCardBuffer()[glanceCy * 1280 + (glanceBounds.boxX + 46)];
       const insideMoonConcavity = glanceCam.getAsleepCardBuffer()[(glanceCy - 4) * 1280 + (glanceBounds.boxX + 32)];
@@ -702,7 +711,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Pebbles must render only the 44x44 Status pebble when all sensor icons are disabled'
       );
 
-      pebblesCam.recordDecodedFrame(darkScene, darkScene, 2000);
+      pebblesCam.recordDecodedFrame(darkScene, darkScene, {now: 2000});
       renderCameraCards(pebblesCam);
       const pebblesCy = pebblesBounds.boxY + 22;
       // All-icons layout: [44, 44, 44, 44, 44] with 8px gaps at x offsets 44..51, 96..103, 148..155, 200..207
@@ -728,7 +737,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       noTempClockPebblesCam.applyTelemetryProperties({battery: 85, chargingStatus: 2, wifiRssi: -60, temperature: 21});
       renderCameraCards(noTempClockPebblesCam);
       assert.equal(
-        noTempClockPebblesCam.getCardBounds()?.boxW,
+        noTempClockPebblesCam.getCard().getBounds()?.boxW,
         44 + 8 + 44 + 8 + 44,
         'Pebbles bounds must shrink to match only the configured 44x44 pebbles (Status + Battery + Wi-Fi)'
       );
@@ -738,8 +747,8 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Disabled Temperature pebble region must remain untouched background video'
       );
 
-      pebblesCam.setSessionActive(true);
-      pebblesCam.setActiveMode('p2p');
+      pebblesCam.getSession().setActive(true);
+      pebblesCam.getSession().setMode('p2p');
       const pebblesLive = Buffer.from(renderLiveFrameWithCard(pebblesCam, darkScene));
       // Status Pebble interior (boxX + 6, cy) floods with translucent Red jewel tint on Live (V chroma > 145),
       // while Asleep stays neutral crystal (V ~ 127..128)
@@ -780,9 +789,9 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         'Odd-X battery charge fill bar in Pebbles must blend sky-blue U chroma (> 134) on its left edge ' +
           'without odd-column chroma drop'
       );
-      glanceCam.setSessionActive(true);
+      glanceCam.getSession().setActive(true);
       const wakingBuf = glanceCam.selectEncoderFrame(5000).frame;
-      glanceCam.setSessionActive(false);
+      glanceCam.getSession().setActive(false);
       const wakingIconCenterLuma = wakingBuf[glanceCy * 1280 + (glanceBounds.boxX + 28)];
       assert.ok(
         wakingIconCenterLuma - glanceOpenGlass >= 55,
@@ -839,7 +848,6 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     // Verify F-04: extractBlurredRegion and prepareBackgroundCanvas reuse scratch/frozen descriptors, Telemetry caches
     // evaluated visual states until mutated, getClockHandsSprite caches frozen sprites, and minimal/glance/pebbles
     // render byte-identical live overlay frames using cached slot/style descriptors and ring buffers.
-    const {COLOR_WHITE} = require('../../src/config');
     const {extractBlurredRegion, prepareBackgroundCanvas, drawCrystalSurface} = require('../../src/overlay/yuv-canvas');
     const {getClockHandsSprite} = require('../../src/overlay/ui-glyphs');
     const {drawGlyphSlots, drawWhiteStatusGlyphSlots} = require('../../src/overlay/card-glyphs');
@@ -915,8 +923,8 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     ];
     for (const c of cams) {
       c.applyTelemetryProperties({state: 1, battery: 64, chargingStatus: 4, wifiRssi: -65, temperature: 22});
-      c.setSessionActive(true);
-      c.setActiveMode('p2p');
+      c.getSession().setActive(true);
+      c.getSession().setMode('p2p');
 
       const out1 = renderLiveFrameWithCard(c, rawFrame, 5000);
       const snap1 = Buffer.from(out1);
@@ -928,17 +936,11 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(snap1.equals(snap2), true, 'Cached live overlay descriptors must render byte-identical frames');
     }
 
-    const pebblesLayout = cams[2].getCardLayout();
+    const pebblesLayout = cams[2].getCard().getLayout();
     const directStBuf = Buffer.from(rawFrame);
-    const legacyOptsBuf = Buffer.from(rawFrame);
-    drawGlyphSlots(directStBuf, pebblesLayout, liveVisA);
-    drawGlyphSlots(legacyOptsBuf, pebblesLayout, {st: liveVisA, statusRgbOverride: null});
-    assert.equal(directStBuf.equals(legacyOptsBuf), true);
-
     const whiteFastBuf = Buffer.from(rawFrame);
-    const whiteLegacyBuf = Buffer.from(rawFrame);
+    drawGlyphSlots(directStBuf, pebblesLayout, liveVisA);
     drawWhiteStatusGlyphSlots(whiteFastBuf, pebblesLayout, liveVisA);
-    drawGlyphSlots(whiteLegacyBuf, pebblesLayout, {st: liveVisA, statusRgbOverride: COLOR_WHITE});
-    assert.equal(whiteFastBuf.equals(whiteLegacyBuf), true);
+    assert.equal(directStBuf.equals(whiteFastBuf), false);
   });
 });

@@ -308,7 +308,7 @@ describe(
         };
         applyDeviceProperties(customRejectCam, customProps, false);
         await flushAsync(8);
-        assert.deepEqual(customRejectCam.evaluateRecordingModeChanges(customProps), []);
+        assert.deepEqual(customRejectCam.getTelemetry().evaluateRecordingModeChanges(customProps), []);
 
         sock.sent.length = 0;
         applyDeviceProperties(customRejectCam, customProps, false);
@@ -410,7 +410,7 @@ describe(
         disabledCam.applyTelemetryProperties({state: 2, battery: 85, chargingStatus: 2, wifiRssi: -68}, false);
         healthyCam.applyTelemetryProperties({state: 1, battery: 90, chargingStatus: 2, wifiRssi: -65}, false);
         assert.equal(disabledCam.isDeviceOffline(), true);
-        assert.equal(disabledCam.shouldPollRefreshWhileOffline(), false);
+        assert.equal(disabledCam.getTelemetry().shouldPollRefreshWhileOffline(), false);
 
         await fetchAllCameraTelemetry(false);
         assert.equal(sock.sent.filter((m) => m.command === 'driver.poll_refresh').length, 0);
@@ -418,7 +418,7 @@ describe(
         // Now simulate genuine dead battery (state=3, 0%): runs once, then waits 60m (3_600_000ms)
         disabledState = 3;
         disabledCam.applyTelemetryProperties({state: 3, battery: 0, chargingStatus: 2, wifiRssi: -100}, false);
-        assert.equal(disabledCam.shouldPollRefreshWhileOffline(), true);
+        assert.equal(disabledCam.getTelemetry().shouldPollRefreshWhileOffline(), true);
 
         const poll1 = fetchAllCameraTelemetry(false);
         await flushAsync(3);

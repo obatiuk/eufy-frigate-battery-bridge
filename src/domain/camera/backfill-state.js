@@ -375,15 +375,6 @@ class BackfillState {
   }
 
   /**
-   * Sets the pending BackfillJob.
-   *
-   * @param {BackfillJob|null} job - Pending BackfillJob or null.
-   */
-  setPendingJob(job) {
-    this.pending = job;
-  }
-
-  /**
    * Returns the secondary BackfillJob queued behind an already-settled pending job (or null).
    *
    * @returns {BackfillJob|null}

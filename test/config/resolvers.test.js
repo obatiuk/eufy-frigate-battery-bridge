@@ -22,7 +22,6 @@ const {
   resolveTelemetryConfig,
   validateConfig,
   BridgeConfigBuilder,
-  CameraConfigBuilder,
   stripRtspUrlFragment,
   resolveCameraConfig,
   resolveFrameRates,
@@ -576,7 +575,6 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       // Verify: builds a single deeply frozen immutable configuration instance via BridgeConfigBuilder and reuses
       // pre-built camera sub-configs across domain models.
       assert.equal(typeof BridgeConfigBuilder, 'function');
-      assert.equal(typeof CameraConfigBuilder.fromRaw, 'function');
       assert.equal(typeof resolveCameraConfig, 'function');
       assert.equal(Object.isFrozen(cfg), true, 'Global cfg instance must be frozen');
       assert.equal(Object.isFrozen(cfg.cameras), true, 'cfg.cameras array must be frozen');
@@ -626,7 +624,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       const cam = new Camera(camSlice);
       assert.equal(cam.getEventHoldMs(), camSlice.timers.holdMs);
       assert.equal(cam.shouldTriggerOnEvent('person detected'), camSlice.triggers.has('person detected'));
-      assert.equal(cam.getTelemetryConfig(), camSlice.telemetryConfig);
+      assert.equal(cam.getTelemetry().getConfig(), camSlice.telemetryConfig);
       assert.equal(cam.toConfigSummary().power_mode, camSlice.hwRecordingConfig.powerMode);
 
       // CameraConfig and Camera share unified identity domain methods

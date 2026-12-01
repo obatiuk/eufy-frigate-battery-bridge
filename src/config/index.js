@@ -74,7 +74,7 @@ const {
   resolveCameraTimers,
   resolveHardwareRecordingConfig,
 } = require('./resolvers');
-const {BridgeConfigBuilder, CameraConfigBuilder, resolveCameraConfig} = require('./builder');
+const {BridgeConfigBuilder, resolveCameraConfig} = require('./builder');
 
 const READY_MARKER_FILE = resolveReadyMarkerPath(process.env);
 const rawLoadedCfg = loadConfig(process.env);
@@ -170,7 +170,6 @@ module.exports = {
   CameraConfig,
   resolveCameraCapabilities,
   BridgeConfigBuilder,
-  CameraConfigBuilder,
   resolveCameraConfig,
   clampNum,
   ACTIVE_LOG_LEVEL_NAME,

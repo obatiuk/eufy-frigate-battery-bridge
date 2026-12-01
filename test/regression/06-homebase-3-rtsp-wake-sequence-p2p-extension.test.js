@@ -30,7 +30,7 @@ describe('Regression 6. HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Bur
       const {onlineCam1, sentCommands} = await createOfflineRecoveryHarness();
       onlineCam1.beginSession('rtsp', 10000, true);
       sentCommands.length = 0;
-      stop(onlineCam1, 'hold expired', false, 'bridge-timer');
+      stop(onlineCam1, 'hold expired', {preemptedByViewer: false, initiator: 'bridge-timer'});
       await flushAsync();
       assert.equal(sentCommands.includes('device.stop_rtsp_livestream'), false);
       configureEufyClientHooks({onDeviceOnlineResume: () => {}});
@@ -45,14 +45,27 @@ describe('Regression 6. HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Bur
         hold_secs: 60,
       });
       const frame = Buffer.alloc(FRAME, 0x33);
-      p2pCam.applyMotionTrigger(10000, 'motion detected', 60000, 'eufy/motion', 10);
+      p2pCam.applyMotionTrigger(10000, {
+        reason: 'motion detected',
+        ms: 60000,
+        initiator: 'eufy/motion',
+        evPriority: 10,
+      });
       p2pCam.beginSession('p2p', 10000, false);
       p2pCam.markP2pVideoPacketReceived(10500);
-      p2pCam.recordDecodedFrame(frame, frame, 11000, '12:00');
-      p2pCam.applyMotionTrigger(15000, 'motion detected', 60000, 'eufy/motion', 10);
-      assert.equal(p2pCam.wantUntil(), 75000);
-      assert.equal(p2pCam.recordMotionCleared(16000, 5000, 10000, 'motion detected'), 5);
-      assert.equal(p2pCam.wantUntil(), 21000);
+      p2pCam.recordDecodedFrame(frame, frame, {now: 11000, lastSeenHm: '12:00'});
+      p2pCam.applyMotionTrigger(15000, {
+        reason: 'motion detected',
+        ms: 60000,
+        initiator: 'eufy/motion',
+        evPriority: 10,
+      });
+      assert.equal(p2pCam.getSession().wantUntil(), 75000);
+      assert.equal(
+        p2pCam.recordMotionCleared(16000, {settleMs: 5000, minVideoMs: 10000, eventName: 'motion detected'}),
+        5
+      );
+      assert.equal(p2pCam.getSession().wantUntil(), 21000);
 
       const bfCam = new Camera({serial: 'T8214T0000060002', name: 'pace_dl', mode: 'backfill'});
       bfCam.beginBackfillDownload(
@@ -68,9 +81,9 @@ describe('Regression 6. HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Bur
         20000
       );
       bfCam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, 19000);
-      bfCam.recordDecodedFrame(frame, frame, 20000, '12:00');
+      bfCam.recordDecodedFrame(frame, frame, {now: 20000, lastSeenHm: '12:00'});
       bfCam.bufferDownloadFrame(frame, 1800);
-      bfCam.writeEncoderVideoFrame(frame, frame, 20000);
+      bfCam.getFrames().writeVideoFrame(frame, frame, 20000);
       assert.equal(bfCam.canAdvanceDownloadFrame(20020, 66), false);
       assert.equal(bfCam.canAdvanceDownloadFrame(20070, 66), true);
     }

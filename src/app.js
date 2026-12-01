@@ -135,11 +135,13 @@ function wireServices(cams, bySerial) {
         preemptedByViewer: false,
         initiator: 'error/ws-disconnect',
       }),
-    onDeviceOfflineStop: (cam) =>
-      stop(cam, 'camera reported offline (' + cam.getOfflineReason() + ')', {
+    onDeviceOfflineStop: (cam) => {
+      const telemetry = cam.getTelemetry();
+      return stop(cam, 'camera reported offline (' + telemetry.getOfflineReason() + ')', {
         preemptedByViewer: false,
         initiator: 'error/device-offline',
-      }),
+      });
+    },
     onDeviceOnlineResume: (cam) => startEncoder(cam),
     onInitialTelemetryLoaded: () =>
       void syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown: bridgeShuttingDown}),

@@ -51,30 +51,48 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
     // and a view api-wake during DOWNLOAD preserves backfillClipQueue and pendingBackfill.
     const upgradeCam = new Camera({serial: 'T8161T4444444446', name: 'upgrade_cam', mode: 'backfill'});
     const tUpg = 910000;
-    upgradeCam.queueEventBackfill(tUpg, 'motion detected', '', 'motion detected', 10, true);
+    upgradeCam.queueEventBackfill(tUpg, {
+      eventName: 'motion detected',
+      personName: '',
+      reason: 'motion detected',
+      evPriority: 10,
+      recordingActive: true,
+    });
     assert.equal(upgradeCam.queueOrUpgradeApiWakeBackfill(tUpg + 1000, 'garage sensor', 250), true);
-    assert.equal(upgradeCam.getPendingBackfillJob()?.priority, 250);
-    assert.equal(upgradeCam.getPendingBackfillJob()?.reason, 'garage sensor');
-    assert.equal(upgradeCam.getPendingBackfillJob()?.event, 'motion detected');
+    assert.equal(upgradeCam.getBackfill().getPendingJob()?.priority, 250);
+    assert.equal(upgradeCam.getBackfill().getPendingJob()?.reason, 'garage sensor');
+    assert.equal(upgradeCam.getBackfill().getPendingJob()?.event, 'motion detected');
     assert.equal(upgradeCam.toStatusSummary(tUpg).backfill?.state, 'recording');
 
     const personUpgradeCam = new Camera({serial: 'T8161T4444444447', name: 'person_upg_cam', mode: 'backfill'});
-    personUpgradeCam.queueEventBackfill(tUpg, 'person detected', '', 'person detected', 200, true);
+    personUpgradeCam.queueEventBackfill(tUpg, {
+      eventName: 'person detected',
+      personName: '',
+      reason: 'person detected',
+      evPriority: 200,
+      recordingActive: true,
+    });
     assert.equal(personUpgradeCam.queueOrUpgradeApiWakeBackfill(tUpg + 1000, 'driveway beam', 250), true);
-    assert.equal(personUpgradeCam.getPendingBackfillJob()?.priority, 250);
-    assert.equal(personUpgradeCam.getPendingBackfillJob()?.reason, 'driveway beam');
+    assert.equal(personUpgradeCam.getBackfill().getPendingJob()?.priority, 250);
+    assert.equal(personUpgradeCam.getBackfill().getPendingJob()?.reason, 'driveway beam');
     assert.equal(
-      personUpgradeCam.getPendingBackfillJob()?.event,
+      personUpgradeCam.getBackfill().getPendingJob()?.event,
       'person detected',
       'API wake upgrade must preserve higher-specificity hardware event label like person detected'
     );
 
     const ringUpgradeCam = new Camera({serial: 'T8161T4444444448', name: 'ring_upg_cam', mode: 'backfill'});
-    ringUpgradeCam.queueEventBackfill(tUpg, 'rings', '', 'rings', 1000, true);
+    ringUpgradeCam.queueEventBackfill(tUpg, {
+      eventName: 'rings',
+      personName: '',
+      reason: 'rings',
+      evPriority: 1000,
+      recordingActive: true,
+    });
     assert.equal(ringUpgradeCam.queueOrUpgradeApiWakeBackfill(tUpg + 1000, 'porch sensor', 250), false);
-    assert.equal(ringUpgradeCam.getPendingBackfillJob()?.priority, 1000);
-    assert.equal(ringUpgradeCam.getPendingBackfillJob()?.event, 'rings');
-    assert.equal(ringUpgradeCam.getPendingBackfillJob()?.reason, 'rings');
+    assert.equal(ringUpgradeCam.getBackfill().getPendingJob()?.priority, 1000);
+    assert.equal(ringUpgradeCam.getBackfill().getPendingJob()?.event, 'rings');
+    assert.equal(ringUpgradeCam.getBackfill().getPendingJob()?.reason, 'rings');
 
     const dlCam = new Camera({
       serial: 'T8161T4444444449',
@@ -82,15 +100,27 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
       mode: 'rtsp',
       backfill_downloads: true,
     });
-    dlCam.queueEventBackfill(tUpg, 'motion detected', '', 'motion detected', 10, false);
-    dlCam.tryMatchBackfillCandidate({
+    dlCam.queueEventBackfill(tUpg, {
+      eventName: 'motion detected',
+      personName: '',
+      reason: 'motion detected',
+      evPriority: 10,
+      recordingActive: false,
+    });
+    dlCam.getBackfill().tryMatchCandidate({
       devSn: 'T8161T4444444449',
       storagePath: '/zx/dl1.zxvideo',
       cipherId: 0,
       clipMs: tUpg + 1000,
     });
     dlCam.beginSession(STREAM_MODES.DOWNLOAD, tUpg, false);
-    const dlViewRes = dlCam.applyViewTrigger(tUpg + 20000, 'api-view-wake', 30000, 'api-wake', [dlCam], 15000);
+    const dlViewRes = dlCam.applyViewTrigger(tUpg + 20000, {
+      reason: 'api-view-wake',
+      ms: 30000,
+      initiator: 'api-wake',
+      allCams: [dlCam],
+      midStreamGraceMs: 15000,
+    });
     assert.equal(
       dlCam.cancelBackfillIfLiveConfirmed(tUpg + 20000, 60000),
       false,
@@ -98,7 +128,7 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
     );
     assert.equal(dlCam.hasPendingBackfill(), true, 'View api-wake during DOWNLOAD must preserve pendingBackfill');
     assert.equal(
-      dlCam.getBackfillClip()?.storagePath,
+      dlCam.getBackfill().getNextClip()?.storagePath,
       '/zx/dl1.zxvideo',
       'View api-wake during DOWNLOAD must preserve backfillClipQueue'
     );
@@ -140,7 +170,13 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
 
       try {
         const now = Date.now();
-        bfMotionCam.queueEventBackfill(now, 'motion detected', '', 'motion detected', 10, true);
+        bfMotionCam.queueEventBackfill(now, {
+          eventName: 'motion detected',
+          personName: '',
+          reason: 'motion detected',
+          evPriority: 10,
+          recordingActive: true,
+        });
         const motionWakeRes = wakeCameraExternal(bfMotionCam, {
           durationMs: 30000,
           reason: 'garage sensor',
@@ -148,12 +184,18 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
           delayMs: 0,
         });
         assert.equal(motionWakeRes.status, 'backfill');
-        assert.equal(bfMotionCam.getPendingBackfillJob()?.priority, 250);
-        assert.equal(bfMotionCam.getPendingBackfillJob()?.reason, 'garage sensor');
-        assert.equal(bfMotionCam.getPendingBackfillJob()?.event, 'motion detected');
+        assert.equal(bfMotionCam.getBackfill().getPendingJob()?.priority, 250);
+        assert.equal(bfMotionCam.getBackfill().getPendingJob()?.reason, 'garage sensor');
+        assert.equal(bfMotionCam.getBackfill().getPendingJob()?.event, 'motion detected');
         assert.equal(bfMotionCam.toStatusSummary(now).backfill?.state, 'recording');
 
-        bfPersonCam.queueEventBackfill(now, 'person detected', '', 'person detected', 200, true);
+        bfPersonCam.queueEventBackfill(now, {
+          eventName: 'person detected',
+          personName: '',
+          reason: 'person detected',
+          evPriority: 200,
+          recordingActive: true,
+        });
         const personWakeRes = wakeCameraExternal(bfPersonCam, {
           durationMs: 30000,
           reason: 'gate beam',
@@ -161,15 +203,21 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
           delayMs: 0,
         });
         assert.equal(personWakeRes.status, 'backfill');
-        assert.equal(bfPersonCam.getPendingBackfillJob()?.priority, 250);
-        assert.equal(bfPersonCam.getPendingBackfillJob()?.reason, 'gate beam');
+        assert.equal(bfPersonCam.getBackfill().getPendingJob()?.priority, 250);
+        assert.equal(bfPersonCam.getBackfill().getPendingJob()?.reason, 'gate beam');
         assert.equal(
-          bfPersonCam.getPendingBackfillJob()?.event,
+          bfPersonCam.getBackfill().getPendingJob()?.event,
           'person detected',
           '/api/wake must not clobber person detected label with motion detected'
         );
 
-        bfRingCam.queueEventBackfill(now, 'rings', '', 'rings', 1000, true);
+        bfRingCam.queueEventBackfill(now, {
+          eventName: 'rings',
+          personName: '',
+          reason: 'rings',
+          evPriority: 1000,
+          recordingActive: true,
+        });
         const ringWakeRes = wakeCameraExternal(bfRingCam, {
           durationMs: 30000,
           reason: 'porch sensor',
@@ -177,11 +225,17 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
           delayMs: 0,
         });
         assert.equal(ringWakeRes.status, 'backfill');
-        assert.equal(bfRingCam.getPendingBackfillJob()?.priority, 1000);
-        assert.equal(bfRingCam.getPendingBackfillJob()?.event, 'rings');
-        assert.equal(bfRingCam.getPendingBackfillJob()?.reason, 'rings');
+        assert.equal(bfRingCam.getBackfill().getPendingJob()?.priority, 1000);
+        assert.equal(bfRingCam.getBackfill().getPendingJob()?.event, 'rings');
+        assert.equal(bfRingCam.getBackfill().getPendingJob()?.reason, 'rings');
 
-        bfActiveCam.queueEventBackfill(now, 'motion detected', '', 'motion detected', 10, true);
+        bfActiveCam.queueEventBackfill(now, {
+          eventName: 'motion detected',
+          personName: '',
+          reason: 'motion detected',
+          evPriority: 10,
+          recordingActive: true,
+        });
         bfActiveCam.beginBackfillDownload(
           {
             storagePath: '/zx/active.zxvideo',
@@ -199,7 +253,7 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
           'downloading',
           'beginBackfillDownload shifts pendingBackfill into activeBackfillJob'
         );
-        assert.equal(bfActiveCam.getPendingBackfillJob(), null);
+        assert.equal(bfActiveCam.getBackfill().getPendingJob(), null);
         const activeWakeRes = wakeCameraExternal(bfActiveCam, {
           durationMs: 30000,
           reason: 'active job api wake',
@@ -207,14 +261,15 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
           delayMs: 0,
         });
         assert.equal(activeWakeRes.status, 'backfill');
-        assert.equal(bfActiveCam.getBackfillPriority(), 250);
+        assert.equal(bfActiveCam.getBackfill().getPriority(), 250);
         assert.ok(
           bfActiveCam
-            .formatBackfillClipMatchLog({storagePath: '/zx/active.zxvideo', cipherId: 0})
+            .getBackfill()
+            .formatClipMatchLog({storagePath: '/zx/active.zxvideo', cipherId: 0})
             .includes('reason="active job api wake"')
         );
         assert.equal(
-          bfActiveCam.getPendingBackfillJob(),
+          bfActiveCam.getBackfill().getPendingJob(),
           null,
           'Upgrading activeBackfillJob in place must not queue a duplicate pendingBackfill'
         );
@@ -222,7 +277,7 @@ describe('Regression 30. Mid-Backfill /api/wake Upgrade, Download Queue Preserva
         for (const c of [bfMotionCam, bfPersonCam, bfRingCam, bfActiveCam]) {
           c.clearApiWakeTimer();
           c.clearPendingBackfill();
-          stop(c, 'cleanup', false, 'bridge-test');
+          stop(c, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         }
       }
     }

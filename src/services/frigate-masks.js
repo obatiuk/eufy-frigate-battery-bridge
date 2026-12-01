@@ -321,10 +321,11 @@ async function syncSingleFrigateMaskSection(cam, camCfg, spec) {
  * @returns {Promise<boolean>} True if at least one mask section was newly applied.
  */
 async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
-  if (!cam.hasAutoFrigateMask()) {
+  const card = cam.getCard();
+  if (!card.hasAutoFrigateMask()) {
     return false;
   }
-  const poly = cam.computeMaskPolygon();
+  const poly = card.computeMaskPolygon();
   const camName = cam.getName();
   const parsedMasks = parseFrigateCameraMasks(frigateCfg, camName);
   if (!parsedMasks.found) {
@@ -337,7 +338,7 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
     isFrigateMaskIntact(parsedMasks.motion.bridgeMask, poly) &&
     (isFrigateMaskIntact(parsedMasks.objects.bridgeMask, poly) || cam.isMaskSectionAlreadySynced('objects', poly));
 
-  if (cam.isMaskSynced(poly, masksIntact)) {
+  if (card.isMaskSynced(poly, masksIntact)) {
     return false;
   }
 
@@ -354,7 +355,7 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
 
   if (!poly) {
     if (motionStatus !== 'failed' && objectStatus !== 'failed') {
-      cam.resetMaskSync();
+      card.resetMaskSync();
     }
     if (motionStatus === 'deleted' || objectStatus === 'deleted') {
       log.info(
@@ -362,7 +363,7 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
         'deleted Frigate motion & object masks ' +
           FRIGATE_BRIDGE_MASK_KEY +
           ' (card is ' +
-          cam.formatCardPlacementSummary('/') +
+          card.formatPlacementSummary('/') +
           ')'
       );
     }
@@ -372,7 +373,7 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
   if (motionStatus === 'failed' || objectStatus === 'failed') {
     return false;
   }
-  cam.markMaskSynced(poly);
+  card.markMaskSynced(poly);
   const wasApplied = motionStatus === 'applied' || objectStatus === 'applied';
   const actionVerb = wasApplied ? 'auto-applied' : 'verified';
   const logMaskFn = wasApplied ? log.info : log.debug;
@@ -380,7 +381,7 @@ async function syncCameraFrigateMasks(cam, frigateCfg, frigateUrl) {
     cam,
     actionVerb +
       ' Frigate motion & object masks eufy_bridge_card (' +
-      cam.formatCardPlacementSummary('@') +
+      card.formatPlacementSummary('@') +
       ' -> ' +
       poly +
       ')'
@@ -408,7 +409,7 @@ async function syncFrigateMotionMasks(cams, opts = {}) {
   if (isSyncingMasks || shuttingDown || !frigateUrl) {
     return;
   }
-  if (!cams.some((c) => c.hasAutoFrigateMask())) {
+  if (!cams.some((c) => c.getCard().hasAutoFrigateMask())) {
     if (frigateHealth.isDown()) {
       frigateHealth.reset(cams);
     }
@@ -417,12 +418,13 @@ async function syncFrigateMotionMasks(cams, opts = {}) {
   isSyncingMasks = true;
   lastMaskCheckAt = Date.now();
   try {
-    const hadPriorMaskSync = cams.some((c) => c.hasSyncedMaskPolygon());
+    const hadPriorMaskSync = cams.some((c) => c.getCard().hasSyncedMaskPolygon());
     let anyMaskReapplied = false;
     if (forceResync) {
       missingCameraLogGate.reset();
       for (const c of cams) {
-        c.resetMaskSync();
+        const card = c.getCard();
+        card.resetMaskSync();
       }
     }
     let frigateCfg = null;

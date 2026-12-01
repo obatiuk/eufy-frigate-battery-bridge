@@ -105,7 +105,8 @@ function handleStationEvent(e) {
       noteStationActivity(stationId);
       for (const c of stationCams) {
         c.resetStationSyncFlags();
-        if (!recycling && c.isCurrentSession(c.getSessionId(), STREAM_MODES.RTSP) && !c.isEstablishedRtspStream()) {
+        const session = c.getSession();
+        if (!recycling && session.isCurrent(session.getId(), STREAM_MODES.RTSP) && !session.isEstablishedRtsp()) {
           void startRtspStream(c);
         }
       }
@@ -133,8 +134,9 @@ function handleStationEvent(e) {
 function handleLivestreamStoppedEvent(cam) {
   const now = Date.now();
   const outcome = cam.evaluateExternalLivestreamStop(now, MIN_CLEAN_EVENT_VIDEO_MS);
+  const backfill = cam.getBackfill();
   if (outcome.action === 'inactive') {
-    if (cam.hasPendingBackfill()) {
+    if (backfill.hasPending()) {
       cam.recordMotionCleared(now, {
         settleMs: EUFY_CLEARED_SETTLE_MS,
         minVideoMs: MIN_EVENT_VIDEO_DURATION_MS,
@@ -144,7 +146,8 @@ function handleLivestreamStoppedEvent(cam) {
     log.debug(cam, 'eufy confirmed livestream stopped (initiator=bridge/eufy)');
     return;
   }
-  cam.commitExternalLivestreamStop(outcome.action);
+  const session = cam.getSession();
+  session.commitExternalStop(outcome.action);
   stopDecoder(cam);
 
   switch (outcome.action) {
@@ -184,6 +187,7 @@ function handleTriggerEvent(cam, e) {
   if (cam.isDuplicateTriggerEvent(evName, e.state !== false, {personName, now})) {
     return;
   }
+  const backfill = cam.getBackfill();
   if (e.state === false) {
     const shortenedSecs = cam.recordMotionCleared(now, {
       settleMs: EUFY_CLEARED_SETTLE_MS,
@@ -194,7 +198,7 @@ function handleTriggerEvent(cam, e) {
       log.info(cam, 'eufy reported activity cleared (event="' + evName + '"), ending stream in ' + shortenedSecs + 's');
       return;
     }
-    const {isInfo, logMsg} = cam.evaluateBackfillAfterMotionCleared(evName);
+    const {isInfo, logMsg} = backfill.evaluateAfterMotionCleared(evName);
     if (isInfo) {
       log.info(cam, logMsg);
     } else {
@@ -203,6 +207,7 @@ function handleTriggerEvent(cam, e) {
     return;
   }
 
+  const session = cam.getSession();
   if (e.state === true && isWsSettledForEvents(now, WS_READY_EVENT_SETTLE_MS)) {
     resumeOfflineCameraIfNeeded(cam, 'event "' + evName + '"');
     cam.prepareForMotionTrigger();
@@ -225,7 +230,7 @@ function handleTriggerEvent(cam, e) {
       );
       return;
     }
-    if (cam.isBackfillPlayback()) {
+    if (session.isBackfillPlayback()) {
       const route = cam.routeHardwareTriggerDuringBackfill(triggerDesc, evPrio, now);
       log.info(cam, 'event trigger "' + triggerDesc + '" ' + route + ' while active backfill playback finishes');
       return;
@@ -238,7 +243,7 @@ function handleTriggerEvent(cam, e) {
       initiator: 'eufy-event',
       evPriority: evPrio,
     });
-    if (cam.isActiveLiveSession()) {
+    if (session.isActiveLive()) {
       frigateEvent(cam, evName, personName);
     }
   }
@@ -257,6 +262,7 @@ function tryAdoptExternalP2pWake(cam, now) {
     return false;
   }
   pushFrameToEncoder(cam, now);
+  const session = cam.getSession();
   log.info(
     cam,
     'WAKE (initiator=eufy-ws, reason="external P2P wake - eufy-security-ws", station=' +
@@ -264,7 +270,7 @@ function tryAdoptExternalP2pWake(cam, now) {
       ', priority=' +
       cam.getEffectivePriority(now) +
       ', session=' +
-      cam.getSessionId() +
+      session.getId() +
       ')'
   );
   frigateEvent(cam, DEFAULT_EXTERNAL_WAKE_EVENT, '');
@@ -284,12 +290,13 @@ function tryAdoptExternalRtspWake(cam, now) {
     return false;
   }
   pushFrameToEncoder(cam, now);
+  const session = cam.getSession();
   log.info(
     cam,
     'WAKE [RTSP] (initiator=eufy-ws, reason="external RTSP wake - eufy-security-ws", priority=' +
       cam.getEffectivePriority(now) +
       ', session=' +
-      cam.getSessionId() +
+      session.getId() +
       ')'
   );
   if (cam.canSpawnRtspDecoder()) {
@@ -308,11 +315,13 @@ function tryAdoptExternalRtspWake(cam, now) {
  */
 function handleStreamStartedOrRetriggered(cam, label) {
   const now = Date.now();
-  const sessionId = cam.getSessionId();
-  if (cam.isMidStreamRetrigger(now, MID_STREAM_RETRIGGER_GRACE_MS)) {
+  const session = cam.getSession();
+  const sessionId = session.getId();
+  const eventFiling = cam.getEventFiling();
+  if (session.isMidStreamRetrigger(now, MID_STREAM_RETRIGGER_GRACE_MS)) {
     const {extended, extendMs, holdSecs} = cam.extendActiveHold(now, undefined, true);
     if (cam.shouldExtendFrigateEvent(now, LIVE_FPS)) {
-      frigateEvent(cam, cam.getReason(), cam.getEventPerson());
+      frigateEvent(cam, session.getReason(), eventFiling.getPerson());
     }
     if (extended) {
       log.info(
@@ -347,13 +356,14 @@ function forceStopWedgedP2pRadio(cam) {
     'detected wedged-awake P2P radio while idle (rapid wifiRssi updates while asleep) - ' +
       'forcing P2P stop to restore deep sleep'
   );
+  const telemetry = cam.getTelemetry();
   if (cam.canTurnOffStuckIdleLight(Date.now())) {
     cam.setTurningOffStuckLight(true);
     log.warn(cam, 'turning off stuck spotlight during idle wifiRssi drain (light=false) to restore deep sleep');
     void setCameraProperty(cam, 'light', false)
       .then((ok) => {
         if (ok) {
-          cam.confirmStuckSpotlightTurnedOff();
+          telemetry.clearLightOn();
         }
       })
       .finally(() => {
@@ -391,7 +401,8 @@ function handleNonLiveRtspStreamStarted(cam, now) {
     return true;
   }
   const extPrio = getEventPriority(DEFAULT_EXTERNAL_WAKE_EVENT);
-  if (cam.shouldBackfillOnlyOnEvent() || cam.isBackfillPlayback()) {
+  const session = cam.getSession();
+  if (cam.shouldBackfillOnlyOnEvent() || session.isBackfillPlayback()) {
     cam.queueEventBackfill(now, {
       eventName: 'rtsp livestream started',
       personName: '',
@@ -399,7 +410,7 @@ function handleNonLiveRtspStreamStarted(cam, now) {
       evPriority: extPrio,
       recordingActive: true,
     });
-    if (!cam.isSessionActive()) {
+    if (!session.isActive()) {
       pushFrameToEncoder(cam, now);
     } else {
       cam.routeHardwareTriggerDuringBackfill('rtsp livestream started', extPrio, now);
@@ -407,8 +418,8 @@ function handleNonLiveRtspStreamStarted(cam, now) {
     log.debug(cam, 'rtsp livestream started while idle/backfilling, queued/deferred follow-on event');
     return true;
   }
-  if (!cam.isSessionActive() && tryAdoptExternalRtspWake(cam, now)) {
-    log.debug(cam, 'eufy RTSP livestream started (session=' + cam.getSessionId() + ')');
+  if (!session.isActive() && tryAdoptExternalRtspWake(cam, now)) {
+    log.debug(cam, 'eufy RTSP livestream started (session=' + session.getId() + ')');
     return true;
   }
   return false;
@@ -423,8 +434,9 @@ function handleNonLiveRtspStreamStarted(cam, now) {
  * @param {string} reasonText - Exit reason or stderr summary.
  */
 function handleRtspStreamDropped(cam, code, reasonText) {
-  const sessionId = cam.getSessionId();
-  if (!cam.isCurrentSession(sessionId, STREAM_MODES.RTSP)) {
+  const session = cam.getSession();
+  const sessionId = session.getId();
+  if (!session.isCurrent(sessionId, STREAM_MODES.RTSP)) {
     return;
   }
   const now = Date.now();
@@ -447,11 +459,12 @@ function handleRtspStreamDropped(cam, code, reasonText) {
     arbitrate();
     return;
   }
-  const hadRecentStart = cam.hasRecentRtspStartAttempt(now);
+  const hadRecentStart = session.hasRecentRtspStartAttempt(now);
   stopDecoder(cam);
   const remainingSecs = cam.beginRtspRewake(now, RTSP_REWAKE_MIN_HOLD_MS);
+  const eventFiling = cam.getEventFiling();
   if (cam.shouldExtendFrigateEvent(now, LIVE_FPS)) {
-    frigateEvent(cam, cam.getReason(), cam.getEventPerson());
+    frigateEvent(cam, session.getReason(), eventFiling.getPerson());
   }
   renderCameraCards(cam);
   pushFrameToEncoder(cam, now);
@@ -469,7 +482,7 @@ function handleRtspStreamDropped(cam, code, reasonText) {
       ')'
   );
   if (hadRecentStart) {
-    cam.scheduleRtspDecoderRetry(RTSP_RECENT_START_RETRY_DELAY_MS, () => {
+    session.scheduleRtspDecoderRetry(RTSP_RECENT_START_RETRY_DELAY_MS, () => {
       if (cam.canSpawnRtspDecoder(sessionId)) {
         startRtspDecoder(cam);
       }
@@ -485,10 +498,11 @@ function handleRtspStreamDropped(cam, code, reasonText) {
  */
 function handleLivestreamVideoData(cam, e) {
   resumeOfflineCameraIfNeeded(cam, 'livestream video data');
-  if (cam.isBackfillPlayback()) {
+  const session = cam.getSession();
+  if (session.isBackfillPlayback()) {
     return;
   }
-  if (!cam.isSessionActive()) {
+  if (!session.isActive()) {
     if (cam.isStoppingP2p()) {
       return;
     }
@@ -515,7 +529,8 @@ function handleLivestreamVideoData(cam, e) {
  * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleLivestreamAudioData(cam, e) {
-  if (!cam.isBackfillPlayback()) {
+  const session = cam.getSession();
+  if (!session.isBackfillPlayback()) {
     onAudio(cam, e);
   }
 }
@@ -525,7 +540,8 @@ function handleLivestreamAudioData(cam, e) {
  * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleDownloadVideoData(cam, e) {
-  if (cam.isCurrentSession(cam.getSessionId(), STREAM_MODES.DOWNLOAD)) {
+  const session = cam.getSession();
+  if (session.isCurrent(session.getId(), STREAM_MODES.DOWNLOAD)) {
     onVideo(cam, e);
   }
 }
@@ -535,7 +551,8 @@ function handleDownloadVideoData(cam, e) {
  * @param {EufyWsEventPayload} e - Event payload.
  */
 function handleDownloadAudioData(cam, e) {
-  if (cam.isCurrentSession(cam.getSessionId(), STREAM_MODES.DOWNLOAD)) {
+  const session = cam.getSession();
+  if (session.isCurrent(session.getId(), STREAM_MODES.DOWNLOAD)) {
     onAudio(cam, e);
   }
 }
@@ -544,12 +561,13 @@ function handleDownloadAudioData(cam, e) {
  * @param {Camera} cam - Camera domain instance.
  */
 function handleDownloadStarted(cam) {
-  const sessionId = cam.getSessionId();
-  if (!cam.isCurrentSession(sessionId, STREAM_MODES.DOWNLOAD)) {
+  const session = cam.getSession();
+  const sessionId = session.getId();
+  if (!session.isCurrent(sessionId, STREAM_MODES.DOWNLOAD)) {
     void call({command: 'device.cancel_download', serialNumber: cam.getSerial()});
     return;
   }
-  cam.markP2pStreamReady(Date.now(), false);
+  session.markP2pStreamReady(Date.now(), false);
   log.debug(cam, 'eufy clip download started (session=' + sessionId + ')');
 }
 
@@ -560,6 +578,7 @@ function handleRtspLivestreamStarted(cam) {
   const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
   const sessionId = attempt.id;
   const serial = cam.getSerial();
+  const session = cam.getSession();
   if (attempt.isCurrent()) {
     const now = Date.now();
     if (!cam.getRtspUrl()) {
@@ -568,19 +587,19 @@ function handleRtspLivestreamStarted(cam) {
     if (cam.canSpawnRtspDecoder()) {
       startRtspDecoder(cam);
     }
-    const retriggered = cam.isMidStreamRetrigger(now, MID_STREAM_RETRIGGER_GRACE_MS);
-    if (retriggered || !cam.isLikelyRtspRpcEcho(now)) {
+    const retriggered = session.isMidStreamRetrigger(now, MID_STREAM_RETRIGGER_GRACE_MS);
+    if (retriggered || !session.isLikelyRtspRpcEcho(now)) {
       resumeOfflineCameraIfNeeded(cam, 'rtsp livestream started');
-      cam.markDeviceHeardInSession();
+      session.markDeviceHeard();
     }
-    if (!cam.isEstablishedRtspStream() || retriggered) {
+    if (!session.isEstablishedRtsp() || retriggered) {
       handleStreamStartedOrRetriggered(cam, 'eufy RTSP livestream');
     }
     return;
   }
   resumeOfflineCameraIfNeeded(cam, 'rtsp livestream started');
-  cam.markDeviceHeardInSession();
-  if (!cam.isActiveLiveSession() && handleNonLiveRtspStreamStarted(cam, Date.now())) {
+  session.markDeviceHeard();
+  if (!session.isActiveLive() && handleNonLiveRtspStreamStarted(cam, Date.now())) {
     return;
   }
   const {shouldStopRtsp, shouldDisableRtspProp, shouldRestartP2p} = cam.evaluateUnexpectedRtspStart();
@@ -598,7 +617,7 @@ function handleRtspLivestreamStarted(cam) {
   }
   if (shouldStopRtsp) {
     void call({command: 'device.stop_rtsp_livestream', serialNumber: serial}).then(() => {
-      if (shouldRestartP2p && cam.isCurrentSession(sessionId, STREAM_MODES.P2P) && !cam.hasGotVideo()) {
+      if (shouldRestartP2p && session.isCurrent(sessionId, STREAM_MODES.P2P) && !session.hasGotVideo()) {
         stopDecoder(cam);
         void startLivestream(cam);
       }
@@ -610,10 +629,12 @@ function handleRtspLivestreamStarted(cam) {
  * @param {Camera} cam - Camera domain instance.
  */
 function handleRtspLivestreamStopped(cam) {
-  const sessionId = cam.getSessionId();
-  if (cam.isCurrentSession(sessionId, STREAM_MODES.RTSP)) {
+  const session = cam.getSession();
+  const sessionId = session.getId();
+  const backfill = cam.getBackfill();
+  if (session.isCurrent(sessionId, STREAM_MODES.RTSP)) {
     handleRtspStreamDropped(cam, 0, 'rtsp livestream stopped event');
-  } else if (!cam.isActiveLiveSession() && cam.hasPendingBackfill()) {
+  } else if (!session.isActiveLive() && backfill.hasPending()) {
     cam.recordMotionCleared(Date.now(), {
       settleMs: EUFY_CLEARED_SETTLE_MS,
       minVideoMs: MIN_EVENT_VIDEO_DURATION_MS,
@@ -627,17 +648,18 @@ function handleRtspLivestreamStopped(cam) {
  */
 function handleLivestreamStarted(cam) {
   resumeOfflineCameraIfNeeded(cam, 'livestream started');
-  cam.markDeviceHeardInSession();
-  if (cam.isBackfillPlayback()) {
+  const session = cam.getSession();
+  session.markDeviceHeard();
+  if (session.isBackfillPlayback()) {
     return;
   }
-  if (!cam.isSessionActive()) {
+  if (!session.isActive()) {
     const now = Date.now();
     if (cam.isWithinPostSleepGuard(now, EXTERNAL_WAKE_GUARD_MS)) {
       return;
     }
     if (tryAdoptExternalP2pWake(cam, now)) {
-      log.debug(cam, 'eufy livestream started (session=' + cam.getSessionId() + ')');
+      log.debug(cam, 'eufy livestream started (session=' + session.getId() + ')');
       return;
     }
     if (cam.shouldBackfillOnlyOnEvent()) {
@@ -660,7 +682,7 @@ function handleLivestreamStarted(cam) {
     void call({command: 'device.stop_livestream', serialNumber: cam.getSerial()});
     return;
   }
-  cam.markP2pStreamReady(Date.now(), false);
+  session.markP2pStreamReady(Date.now(), false);
   handleStreamStartedOrRetriggered(cam, 'eufy livestream');
 }
 
@@ -672,13 +694,15 @@ const PARTIAL_PROPERTY_SYNC_OPTIONS = Object.freeze({allowCardRebuild: false, fu
  */
 function handlePropertyChanged(cam, e) {
   noteStationActivity(cam.getStationSerial());
-  cam.markDeviceHeardInSession();
-  const prevRssi = cam.getRssi();
+  const session = cam.getSession();
+  session.markDeviceHeard();
+  const telemetry = cam.getTelemetry();
+  const prevRssi = telemetry.getRssi();
   const propName = typeof e.name === 'string' ? e.name : '';
   if (propName && isTrackedPropertyEvent(propName)) {
     applyDeviceProperties(cam, {[propName]: e.value}, PARTIAL_PROPERTY_SYNC_OPTIONS);
   }
-  if (propName === 'wifiRssi' && cam.getRssi() !== prevRssi && cam.recordIdleRssiChange(Date.now())) {
+  if (propName === 'wifiRssi' && telemetry.getRssi() !== prevRssi && cam.recordIdleRssiChange(Date.now())) {
     forceStopWedgedP2pRadio(cam);
   }
   const mappedTriggerEvent = propName ? resolvePropertyTriggerEvent(propName) : null;

@@ -147,7 +147,13 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/services/http-serv
         false,
         t0 - 10000
       );
-      waitingBfCam.queueEventBackfill(t0 - 5000, 'person detected', '', 'person', 100, true);
+      waitingBfCam.queueEventBackfill(t0 - 5000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person',
+        evPriority: 100,
+        recordingActive: true,
+      });
 
       const offlineEufyCam = new Camera({
         serial: 'T8161T0000000033',

@@ -31,18 +31,18 @@ describe('Regression 5. Center Overlay False Motion & Black Screens on Rapid Cam
         card_position: 'bottom-left',
       });
 
-      assert.equal(centerCam.computeMaskPolygon(), '');
-      assert.equal(cornerCam.computeMaskPolygon().split(',').length, 8);
+      assert.equal(centerCam.getCard().computeMaskPolygon(), '');
+      assert.equal(cornerCam.getCard().computeMaskPolygon().split(',').length, 8);
 
       cornerCam.beginSession('rtsp', 10000, false);
-      cornerCam.endSession(20000, true, false, 'rtsp');
+      cornerCam.endSession(20000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
       assert.equal(cornerCam.isInViewerCooldown(21000), true);
       cornerCam.applyTelemetryProperties({battery: 75, wifiRssi: -62}, false, 24000);
       assert.equal(cornerCam.isInViewerCooldown(26000), false);
 
       cornerCam.registerNewViewer('viewer-1', 30000);
-      cornerCam.triggerKeyframeBurst(30000);
-      assert.equal(cornerCam.isInKeyframeBurst(30500), true);
+      cornerCam.getFrames().triggerKeyframeBurst(30000);
+      assert.equal(cornerCam.getFrames().isInKeyframeBurst(30500), true);
     }
   );
 });

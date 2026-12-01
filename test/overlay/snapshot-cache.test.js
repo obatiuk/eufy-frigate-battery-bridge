@@ -206,7 +206,10 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     const cam = new Camera({serial: 'T8161T0000009993', name: 'snap_save_cam'});
     const prevFile = getCacheFilePath(cam, prevAt);
     fs.writeFileSync(prevFile, 'previous-good-snapshot');
-    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), nextAt.getTime(), '10:00');
+    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), {
+      now: nextAt.getTime(),
+      lastSeenHm: '10:00',
+    });
     const finalFile = getCacheFilePath(cam);
     assert.notEqual(finalFile, prevFile);
 
@@ -234,7 +237,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     try {
       const saving = saveCachedFrame(cam);
       assert.ok(saving instanceof Promise, 'saveCachedFrame must be asynchronous');
-      const lastSnapBuf = cam.getLastFrameBuffer();
+      const lastSnapBuf = cam.getFrames().getLastFrame();
       assert.ok(lastSnapBuf);
       lastSnapBuf.fill(0x77);
       await waitUntil(() => spawned.length > 0);
@@ -271,7 +274,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     const t1 = new Date(2026, 10, 19, 10, 0, 0).getTime();
     const t2 = new Date(2026, 10, 19, 10, 0, 5).getTime();
     const cam = new Camera({serial: 'T8161T0000009995', name: 'snap_dedupe_cam'});
-    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), t1, '10:00');
+    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x33), Buffer.alloc(FRAME, 0x33), {now: t1, lastSeenHm: '10:00'});
     const file1 = getCacheFilePath(cam, t1);
     const file2 = getCacheFilePath(cam, t2);
     /**
@@ -294,7 +297,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     );
     try {
       const first = saveCachedFrame(cam);
-      cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x44), Buffer.alloc(FRAME, 0x44), t2, '10:00');
+      cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x44), Buffer.alloc(FRAME, 0x44), {now: t2, lastSeenHm: '10:00'});
       const second = saveCachedFrame(cam);
       await waitUntil(() => spawned.length > 0);
       assert.equal(spawned.length, 1, 'a second save while one is running must not spawn another FFmpeg');
@@ -316,7 +319,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
     // Verify: shutdown can await waitForPendingSnapshotSaves so un-awaited stop() snapshot encodes finish writing.
     const childProcess = require('node:child_process');
     const cam = new Camera({serial: 'T8161T0000009996', name: 'snap_drain_cam'});
-    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x55), Buffer.alloc(FRAME, 0x55), 25000, '10:05');
+    cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x55), Buffer.alloc(FRAME, 0x55), {now: 25000, lastSeenHm: '10:05'});
     const finalFile = getCacheFilePath(cam);
     /**
      * @type {Array<{

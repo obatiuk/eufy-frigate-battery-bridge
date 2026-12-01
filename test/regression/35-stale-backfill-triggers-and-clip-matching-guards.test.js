@@ -24,22 +24,28 @@ describe('Regression 35. Stale Backfill Trigger Expiry, Timestamp-Less Clip Reje
       // and subsequent BackfillJob.activeEvents indefinitely.
       const cam = new Camera({serial: 'SN0000000072', name: 'doorbell_stale_trig', mode: 'backfill'});
       const t0 = 1000000;
-      cam.setLastMotionAt(t0);
-      cam.queueEventBackfill(t0, 'person detected', '', 'person detected', 200, true);
+      cam.getSession().setLastMotionAt(t0);
+      cam.queueEventBackfill(t0, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
       assert.equal(cam.hasActiveHardwareTriggers(t0 + 5000), true);
 
       // Complete Clip 1 backfill download without ever receiving state=false for 'person detected'
       cam.beginBackfillDatabaseQuery(t0 + 40000);
-      cam.tryMatchBackfillCandidate({
+      cam.getBackfill().tryMatchCandidate({
         devSn: 'SN0000000072',
         storagePath: '/zx/lost_clear_clip.zxvideo',
         cipherId: 1,
         clipMs: t0 + 1000,
       });
-      const lostClearClip = cam.getBackfillClip();
+      const lostClearClip = cam.getBackfill().getNextClip();
       assert.ok(lostClearClip);
       cam.beginBackfillDownload(lostClearClip, false, t0 + 41000);
-      cam.endSession(t0 + 55000, true, false, 'download');
+      cam.endSession(t0 + 55000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
 
       // Within max clip window (120s), un-cleared trigger is still considered active
       assert.equal(cam.hasActiveHardwareTriggers(t0 + 60000), true);
@@ -64,11 +70,17 @@ describe('Regression 35. Stale Backfill Trigger Expiry, Timestamp-Less Clip Reje
 
       // A fresh motion event at t0 + 200s must not inherit the expired 'person detected' in activeEvents
       const tFresh = t0 + 200000;
-      cam.setLastMotionAt(tFresh);
-      cam.queueEventBackfill(tFresh, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(tFresh + 5000, 4000, 10000, 'motion detected');
+      cam.getSession().setLastMotionAt(tFresh);
+      cam.queueEventBackfill(tFresh, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
+      cam.recordMotionCleared(tFresh + 5000, {settleMs: 4000, minVideoMs: 10000, eventName: 'motion detected'});
       assert.equal(
-        cam.getPendingBackfillJob()?.state,
+        cam.getBackfill().getPendingJob()?.state,
         BACKFILL_STATES.SETTLING,
         'Clearing the fresh trigger must transition BackfillJob to SETTLING without stalling on expired triggers'
       );
@@ -76,8 +88,14 @@ describe('Regression 35. Stale Backfill Trigger Expiry, Timestamp-Less Clip Reje
 
       // Station / WebSocket disconnect clears active hardware triggers immediately
       const tDisc = t0 + 300000;
-      cam.setLastMotionAt(tDisc);
-      cam.queueEventBackfill(tDisc, 'rings', '', 'rings', 1000, true);
+      cam.getSession().setLastMotionAt(tDisc);
+      cam.queueEventBackfill(tDisc, {
+        eventName: 'rings',
+        personName: '',
+        reason: 'rings',
+        evPriority: 1000,
+        recordingActive: true,
+      });
       assert.equal(cam.hasActiveHardwareTriggers(tDisc + 1000), true);
       cam.handleStationDisconnected('ws_disconnected');
       assert.equal(
@@ -89,8 +107,14 @@ describe('Regression 35. Stale Backfill Trigger Expiry, Timestamp-Less Clip Reje
 
       // Camera going offline clears active hardware triggers immediately
       const tOff = t0 + 400000;
-      cam.setLastMotionAt(tOff);
-      cam.queueEventBackfill(tOff, 'motion detected', '', 'motion detected', 10, true);
+      cam.getSession().setLastMotionAt(tOff);
+      cam.queueEventBackfill(tOff, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
       assert.equal(cam.hasActiveHardwareTriggers(tOff + 1000), true);
       cam.applyTelemetryProperties({battery: 0, chargingStatus: 2}, true, tOff + 2000);
       assert.equal(cam.isDeviceOffline(), true);

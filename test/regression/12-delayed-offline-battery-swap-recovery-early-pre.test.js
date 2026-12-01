@@ -31,9 +31,9 @@ describe('Regression 12. Delayed Offline Battery-Swap Recovery & Early Pre-Decod
       // attaches without waiting for 1 fps GOP
       const tAttach = 300000;
       doorbell.attachEncoder({stdin: {writable: true, write() {}}, kill() {}}, tAttach);
-      assert.equal(doorbell.isInKeyframeBurst(tAttach + 5000), false);
+      assert.equal(doorbell.getFrames().isInKeyframeBurst(tAttach + 5000), false);
       assert.equal(doorbell.notifyEncoderConsumersObserved(1, 6000, tAttach + 5000), true);
-      assert.equal(doorbell.isInKeyframeBurst(tAttach + 5500), true);
+      assert.equal(doorbell.getFrames().isInKeyframeBurst(tAttach + 5500), true);
       assert.equal(
         doorbell.notifyEncoderConsumersObserved(1, 6000, tAttach + 6000),
         false,
@@ -48,22 +48,31 @@ describe('Regression 12. Delayed Offline Battery-Swap Recovery & Early Pre-Decod
 
       // 8. Deduplicates simultaneous property changed + native trigger start/clear pairs within 1s burst
       const tBurst = 900000;
-      assert.equal(doorbell.isDuplicateTriggerEvent('person detected', true, '', tBurst), false);
-      doorbell.queueEventBackfill(tBurst, 'person detected', '', 'person detected', 200, true);
+      assert.equal(doorbell.isDuplicateTriggerEvent('person detected', true, {personName: '', now: tBurst}), false);
+      doorbell.queueEventBackfill(tBurst, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
       assert.equal(
-        doorbell.isDuplicateTriggerEvent('person detected', true, '', tBurst + 5),
+        doorbell.isDuplicateTriggerEvent('person detected', true, {personName: '', now: tBurst + 5}),
         true,
         'Duplicate person detected start within 1s burst must be coalesced'
       );
       assert.equal(
-        doorbell.isDuplicateTriggerEvent('person detected', true, 'Alice', tBurst + 10),
+        doorbell.isDuplicateTriggerEvent('person detected', true, {personName: 'Alice', now: tBurst + 10}),
         false,
         'Must allow companion face name upgrade on the same trigger event'
       );
-      assert.equal(doorbell.isDuplicateTriggerEvent('person detected', false, '', tBurst + 10000), false);
-      doorbell.recordMotionCleared(tBurst + 10000, 5000, 10000, 'person detected');
       assert.equal(
-        doorbell.isDuplicateTriggerEvent('person detected', false, '', tBurst + 10005),
+        doorbell.isDuplicateTriggerEvent('person detected', false, {personName: '', now: tBurst + 10000}),
+        false
+      );
+      doorbell.recordMotionCleared(tBurst + 10000, {settleMs: 5000, minVideoMs: 10000, eventName: 'person detected'});
+      assert.equal(
+        doorbell.isDuplicateTriggerEvent('person detected', false, {personName: '', now: tBurst + 10005}),
         true,
         'Duplicate person detected clear within 1s burst must be coalesced'
       );
@@ -83,12 +92,10 @@ describe('Regression 12. Delayed Offline Battery-Swap Recovery & Early Pre-Decod
         tBurst + 20000
       );
       doorbell.markDownloadFinished(tBurst + 25000);
-      const termDone = doorbell.terminateSession(
-        tBurst + 55000,
-        'post-event clip download stream completed',
-        false,
-        'eufy/download-finished'
-      );
+      const termDone = doorbell.terminateSession(tBurst + 55000, 'post-event clip download stream completed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
       assert.equal(termDone.hadDownloadFinished, true);
     }
   );

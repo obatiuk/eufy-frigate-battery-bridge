@@ -159,7 +159,7 @@ describe('Regression 32. Container-Only `/healthz` Check & Graceful External Rec
           onDeviceOnlineResume: () => {},
           onWsClosedStop: () => {},
         });
-        stop(cam, 'cleanup', false, 'bridge-test');
+        stop(cam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       }
     }
   );

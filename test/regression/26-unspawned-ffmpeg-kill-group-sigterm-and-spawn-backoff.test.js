@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const conciseReporter = require('../reporter');
+const {AUDIO} = require('../../src/config');
 const {Camera} = require('../../src/domain/camera');
 const {configureDecoderHooks, startRtspDecoder, onVideo, stopDecoder} = require('../../src/media/decoder');
 const {configureEncoderHooks, startEncoder} = require('../../src/media/encoder');
@@ -135,10 +136,10 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         // 1. Encoder emits 'error' (ENOENT) without 'exit' -> detaches immediately and backs off 3000ms -> 6000ms
         scheduledDelays.length = 0;
         startEncoder(encCam);
-        assert.equal(encCam.hasEncoderProcess(), true);
+        assert.equal(encCam.getFrames().hasEncoderProcess(), true);
         spawnedProcs[0].emit('error', Object.assign(new Error('spawn ffmpeg ENOENT'), {code: 'ENOENT'}));
         assert.equal(
-          encCam.hasEncoderProcess(),
+          encCam.getFrames().hasEncoderProcess(),
           false,
           'Encoder error without exit must immediately detach cam.enc so hasEncoderProcess() is not stuck true'
         );
@@ -148,7 +149,7 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         throwSyncSpawn = true;
         fakeNow += 3000;
         startEncoder(encCam);
-        assert.equal(encCam.hasEncoderProcess(), false);
+        assert.equal(encCam.getFrames().hasEncoderProcess(), false);
         assert.equal(scheduledDelays.at(-1), 6000, 'Second consecutive encoder spawn failure must back off to 6000ms');
         throwSyncSpawn = false;
 
@@ -158,15 +159,22 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         spawnedProcs.length = 0;
         rtspCam.beginSession('rtsp', fakeNow, false);
         startRtspDecoder(rtspCam);
-        assert.equal(rtspCam.hasDecoderProcess(), true);
+        assert.equal(rtspCam.getSession().hasDecoderProcess(), true);
         spawnedProcs[0].emit('error', Object.assign(new Error('spawn ffmpeg ENOENT'), {code: 'ENOENT'}));
         assert.equal(
-          rtspCam.hasDecoderProcess(),
+          rtspCam.getSession().hasDecoderProcess(),
           false,
           'RTSP decoder error without exit must immediately detach cam.dec'
         );
         assert.equal(
-          rtspCam.evaluateRtspHealth(fakeNow + 2000, fakeNow, 1500, 15000, 500, 5, 30000).action,
+          rtspCam.getSession().evaluateRtspHealth(fakeNow + 2000, {
+            quietSince: fakeNow,
+            handshakeMinMs: 1500,
+            decStallMs: 15000,
+            retryMs: 500,
+            maxRetries: 5,
+            timeoutMs: 30000,
+          }).action,
           'retry',
           'RTSP decoder error must reset decSpawnedAt so station handshake never wedges'
         );
@@ -175,7 +183,7 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         fakeNow += 750;
         startRtspDecoder(rtspCam);
         spawnedProcs[1].emit('error', Object.assign(new Error('spawn ffmpeg ENOENT'), {code: 'ENOENT'}));
-        assert.equal(rtspCam.hasDecoderProcess(), false);
+        assert.equal(rtspCam.getSession().hasDecoderProcess(), false);
         assert.equal(
           scheduledDelays.at(-1),
           1500,
@@ -183,33 +191,45 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         );
 
         // 3. P2P decoder spawned via onVideo emits 'error' without 'exit' -> detaches
-        // immediately and throttles re-spawns
+        // immediately, stops any paired audio child, and throttles re-spawns
+        const expectedPerAttempt = AUDIO ? 2 : 1;
         spawnedProcs.length = 0;
         p2pCam.beginSession('p2p', fakeNow, true);
         const spsKeyframe = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f]);
         onVideo(p2pCam, {buffer: spsKeyframe, metadata: {videoCodec: 'H264', videoWidth: 1280, videoHeight: 720}});
-        assert.equal(spawnedProcs.length, 1);
-        assert.equal(p2pCam.hasDecoderProcess(), true);
+        assert.equal(spawnedProcs.length, expectedPerAttempt);
+        assert.equal(p2pCam.getSession().hasDecoderProcess(), true);
         spawnedProcs[0].emit('error', Object.assign(new Error('spawn ffmpeg ENOENT'), {code: 'ENOENT'}));
-        assert.equal(p2pCam.hasDecoderProcess(), false);
+        assert.equal(p2pCam.getSession().hasDecoderProcess(), false);
 
         // Next keyframe 50ms later within backoff window must not hammer-spawn FFmpeg
         fakeNow += 50;
         onVideo(p2pCam, {buffer: spsKeyframe, metadata: {videoCodec: 'H264', videoWidth: 1280, videoHeight: 720}});
-        assert.equal(spawnedProcs.length, 1, 'P2P onVideo must honor spawn backoff window after FFmpeg spawn error');
+        assert.equal(
+          spawnedProcs.length,
+          expectedPerAttempt,
+          'P2P onVideo must honor spawn backoff window after FFmpeg spawn error'
+        );
 
         // Advancing past initial 1000ms P2P decoder spawn backoff allows a retry
         fakeNow += 1000;
         onVideo(p2pCam, {buffer: spsKeyframe, metadata: {videoCodec: 'H264', videoWidth: 1280, videoHeight: 720}});
-        assert.equal(spawnedProcs.length, 2, 'P2P onVideo must retry spawning FFmpeg once spawn backoff expires');
-        spawnedProcs[1].emit('error', Object.assign(new Error('spawn ffmpeg ENOENT'), {code: 'ENOENT'}));
+        assert.equal(
+          spawnedProcs.length,
+          expectedPerAttempt * 2,
+          'P2P onVideo must retry spawning FFmpeg once spawn backoff expires'
+        );
+        spawnedProcs[expectedPerAttempt].emit(
+          'error',
+          Object.assign(new Error('spawn ffmpeg ENOENT'), {code: 'ENOENT'})
+        );
 
         // 4. Stopping a decoder or encoder before ENOENT nextTick (pid === undefined / 0) must
         // NEVER invoke proc.kill(), which in libuv calls kill(0, SIGTERM) and terminates the
         // entire process group (including parent node --test!)
         /** @type {string[]} */
         const unspawnedSignals = [];
-        rtspCam.attachDecoder({
+        rtspCam.getSession().attachDecoder({
           pid: undefined,
           stdin: {end() {}},
           kill(sig) {
@@ -230,7 +250,7 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
           },
         });
         encCam.stopEncoderProcess();
-        encCam.killWedgedEncoder();
+        encCam.getFrames().killWedgedEncoder();
         encCam.pauseEncoderForOffline();
         assert.deepEqual(
           unspawnedSignals,
@@ -242,7 +262,7 @@ describe('Regression 26. Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Det
         global.setTimeout = origSetTimeout;
         Date.now = origDateNow;
         encCam.stopEncoderProcess();
-        rtspCam.clearRtspRetryTimer();
+        rtspCam.getSession().clearRtspRetryTimer();
         rtspCam.endSession(fakeNow + 5000);
         p2pCam.endSession(fakeNow + 5000);
         configureEncoderHooks({spawn: null, isShuttingDown: () => false});

@@ -33,13 +33,12 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   ├── env.js                          # Env endpoints, runtime vars, ${ENV_VAR} expansion & build metadata
 │   │   ├── validation.js                   # Single-pass YAML schema validation & config file loader
 │   │   ├── resolvers.js                    # Mode, timer, card, telemetry & Power Manager resolvers + ignored warnings
-│   │   └── builder.js                      # Fluent BridgeConfigBuilder & CameraConfigBuilder producing frozen configs
+│   │   └── builder.js                      # Fluent BridgeConfigBuilder & resolveCameraConfig producing frozen configs
 │   ├── domain/
-│   │   ├── camera.js                       # Camera aggregate root composing StatusCard, Telemetry & coordinator
+│   │   ├── camera.js                       # Camera aggregate root composing StatusCard, Telemetry & sub-models
 │   │   ├── camera/
 │   │   │   ├── states.js                   # Session, Frigate event & decoder FSM enums and transition maps
-│   │   │   ├── camera-coordinator.js       # CameraCoordinator: cross-sub-model coordination & pure CQS queries
-│   │   │   ├── camera-summaries.js         # CameraConfigSummaryBuilder, CameraStatusBuilder & pure projections
+│   │   │   ├── camera-summaries.js         # buildCameraConfigSummary, CameraStatusBuilder & pure projections
 │   │   │   ├── debug-hud.js                # HudRowBuilder & DebugHudBuilder: 110-char diagnostic HUD rail & rows
 │   │   │   ├── frame-pipeline.js           # FramePipeline: encoder process, FPS pacing & pre-allocated YUV pools
 │   │   │   ├── idle-radio-guard.js         # IdleRadioGuard: post-sleep guard, idle RSSI drain & stuck spotlight
@@ -50,10 +49,10 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   │   ├── audio-queue.js              # AudioQueue: bounded PCM FIFO feeding the encoder without per-tick allocations
 │   │   │   ├── session-lifecycle.js        # SessionLifecycle: session state machine & post-session cooldown clock
 │   │   │   ├── offline-state.js            # OfflineState: offline encoder pause flag & snapshot seed window timer
-│   │   │   ├── wake-scheduler.js           # WakeRequest, WakeScheduler & AT-* boundary option normalizers
+│   │   │   ├── wake-scheduler.js           # WakeRequest & WakeScheduler (cooldowns, triggers & wake scheduling)
 │   │   │   ├── stream-session.js           # StreamSession & SessionAttempt: holds/caps, probes, watchdogs & decoder FSM
 │   │   │   └── backfill-state.js           # BackfillState: pending/queued/active BackfillJobs, clip queues & playback counters
-│   │   ├── status-card.js                  # StatusCard model & CardLayoutBuilder (layout, theme flags & Frigate mask)
+│   │   ├── status-card.js                  # StatusCard model & buildCardLayout (layout, theme flags & Frigate mask)
 │   │   ├── station.js                      # Station & StationRegistry: P2P slot locks, wake/query pacing, recovery & summaries
 │   │   ├── timers.js                       # ManagedTimer (.unref() lifecycle) & computeBackoffMs backoff helper
 │   │   ├── telemetry.js                    # Telemetry model (sensor state, Eufy property parsing, low-battery rules)
@@ -81,7 +80,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │       ├── go2rtc-viewers.js               # go2rtc bulk stream poll, viewer wake classification & go2rtc API health
 │       ├── upstream-health.js              # UpstreamHealthTracker, EpisodeLogGate, HTTP timeouts & error snippets
 │       ├── service-versions.js             # Soft startup API version validation for Frigate, go2rtc & eufy-security-ws
-│       ├── api-payloads.js                 # ConfigPayloadBuilder & StatusPayloadBuilder for /api/config & /api/status
+│       ├── api-payloads.js                 # buildConfigPayload & buildStatusPayload for /api/config & /api/status
 │       ├── ha-notifier.js                  # Home Assistant webhook notification client
 │       ├── http-server.js                  # Built-in HTTP server (/api/wake/:cameras, /api/config, /api/status & /healthz)
 │       ├── wake-request.js                 # /api/wake parsing, target selection, JSON body reading & dispatch
@@ -95,7 +94,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │           ├── event-router.js             # Frozen Eufy device event dispatch table, stream adoption & RTSP re-wake
 │           └── housekeeping.js             # 500ms tick: early sleep, Frigate hold extension, probes & watchdogs
 └── test/
-    ├── camera-coupling.test.js             # Type-checked guard: zero Camera field access in src/ or test/ outside camera.js
+    ├── camera-coupling.test.js             # Type-checked guard forbidding direct Camera field access outside camera.js
     ├── logger.test.js                      # Structured Alloy/Loki logger & timestamp formatting tests (mirrors src/logger.js)
     ├── reporter.js / reporter.test.js      # Concise node:test reporter (fails skipped/todo/empty runs)
     ├── test-hygiene.test.js                # Enforces no fixed waits, isolated test-env, <=2100 lines, package mirror & 1:1 suites
@@ -103,7 +102,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     ├── scripts/                            # check-docs.test.js & check-docs-regression.test.js (docs budget, parity & release checks)
     ├── config/                             # config, env, resolvers & modules tests (mirrors src/config/*)
     ├── domain/                             # camera, status-card, station, timers, telemetry, telemetry-visuals & backfill-job tests
-    │   └── camera/                         # coordinator, summaries, frame-pipeline, frigate-activity, idle-radio-guard & FSM tests
+    │   └── camera/                         # coordination, summaries, frame-pipeline, frigate-activity, idle-radio-guard & FSM tests
     ├── overlay/                            # card-renderer & snapshot-cache tests (mirrors src/overlay/*)
     ├── media/                              # encoder & decoder tests (mirrors src/media/*)
     ├── services/                           # eufy-client, frigate-client, http-server, service-versions, orchestrator & wake tests
@@ -115,10 +114,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 
 ### Modular Dependency Flow
 
-Data and dependencies flow top-down from the composition root (`src/app.js`) through `services/*` (where
-`stream-orchestrator` also calls `eufy-client` and `frigate-client`, `http-server` reads `eufy-client` readiness, and
-`frigate-client` calls `ha-notifier`) into `media/*` and `overlay/*`, down to `domain/*`, `config/*`, and
-`logger.js` with zero circular `require()` dependencies:
+Data and dependencies flow top-down from `src/app.js` through `services/*` (`stream-orchestrator` -> `eufy-client`,
+`frigate-client`; `http-server` -> `eufy-client`; `frigate-client` -> `ha-notifier`) into `media/*` and `overlay/*`,
+down to `domain/*`, `config/*`, and `logger.js` with zero circular `require()` dependencies:
 
 ```text
                                  ┌──────────────────────┐
@@ -149,9 +147,9 @@ Data and dependencies flow top-down from the composition root (`src/app.js`) thr
 
 ### Strict Finite State Machines & Builders
 
-Every state change across all four state machines logs `[DEBUG] - [camera] [NEXT_STATE] <machine> state: <prev> ->
-<next> (<reason>)`, and every log line for a stateful scope (`{name, state}`, `Camera`, or `BackfillJob` via
-`getLogScope()`) prefixes `[camera] [STATE]`.
+Every transition across all four FSMs logs `[DEBUG] - [camera] [NEXT_STATE] <machine> state: <prev> -> <next>
+(<reason>)`, and stateful scopes (`{name, state}`, `Camera`, `BackfillJob` via `getLogScope()`) prefix
+`[camera] [STATE]`.
 
 - **Camera Session FSM (`SESSION_STATES`, `ALLOWED_SESSION_TRANSITIONS`, `canTransitionSession`, `transitionTo`):**
   Governs `getSessionState()` across `IDLE | COOLDOWN -> WAKING_RTSP | WAKING_P2P -> STREAMING_LIVE (<-> WAKING_RTSP) ->
@@ -165,26 +163,25 @@ COMPLETED | EXPIRED` (plus `SETTLING -> RECORDING`, `DOWNLOADING -> MATCHED | RE
 WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT -> IDLE` aborts).
 - **Decoder Backpressure FSM (`DECODER_STATES`):** Tracks per-session FFmpeg decoders across `DETACHED -> HANDSHAKING
 -> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` (see [media-pipeline.md](media-pipeline.md)).
-- **Immutable Value Objects & Builders (`Object.freeze`):** Startup resolvers, `CameraCapabilities`,
-  `CameraConfigBuilder`, `BridgeConfigBuilder`, `COLOR_*` palettes, `BackfillJob` clip descriptors,
-  `CardLayoutBuilder`, `DebugHudBuilder`, `HudRowBuilder`, `CameraConfigSummaryBuilder`, `CameraStatusBuilder`,
-  `ConfigPayloadBuilder`, `StatusPayloadBuilder`, `WakeRequest`, `SessionAttempt` (`cam.captureSessionAttempt()`), and
-  `FfmpegArgsBuilder` all return frozen value objects.
-- **Encapsulated Contexts, Shared Async Guards & Declarative Spec Tables:** Mutable Eufy WebSocket/RPC/property-sync and
-  stream orchestrator/housekeeping state live inside explicit `EufyWsSession` and `OrchestratorContext` instances wired
-  once in `eufy-client.js` and `stream-orchestrator.js` behind thin module delegates; background timeouts, intervals,
-  and retry curves route through `ManagedTimer` and `computeBackoffMs` (`src/domain/timers.js`); hardware property
-  syncs use `runEpochGuardedSync`; upstream health and bounded warning deduplication use `UpstreamHealthTracker` and
-  `EpisodeLogGate` ([upstream-integrations.md](upstream-integrations.md)); multi-step wakes use `SessionAttempt` and
-  `callStartLivestreamGuarded`; and detection channels, ignored-option warnings, viewer blocks, DB keys, and HTTP
-  routes execute over frozen tables (`DETECTION_CHANNEL_SPECS`, `IGNORED_*_OPTION_RULES`, `VIEWER_BLOCKER_GUARDS`,
-  `RECORD_KEY_SPECS`, `HTTP_ROUTE_SPECS`).
-- **Pure Wire-Boundary Narrowers & Strict Static Typing (`scripts/tsconfig.json`):** Untrusted `unknown` YAML, HTTP
-  JSON, and WebSocket payloads narrow once at I/O boundaries via pure type guards and discriminated result parsers
-  (`isConfigRootMapping`, `isCameraConfigEntry`, `parseTelemetryProperties`, `parseWakeParams`,
-  `decodeWsJsonObject` / `parseInboundWsMessage`, `parseFrigateEventsResponse`, `parseFrigateCameraMasks`,
-  `parseGo2rtcStreamTable`), enabling `tsc` with `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`,
-  `scripts/`, and unlocked `test/**/*.js` (`test/acceptance/*.test.js` stays excluded as locked specification suites).
+- **Immutable Value Objects & Builders (`Object.freeze`):** Startup and API payload helpers (`resolveCameraConfig`,
+  `buildCardLayout`, `buildCameraConfigSummary`, `buildConfigPayload`, `buildStatusPayload`), `CameraCapabilities`,
+  config/HUD/status builders (`BridgeConfigBuilder`, `DebugHudBuilder`, `HudRowBuilder`, `CameraStatusBuilder`),
+  `COLOR_*` palettes, `BackfillJob` clips, `WakeRequest`, `SessionAttempt`, and `FfmpegArgsBuilder` all return frozen
+  objects.
+- **Encapsulated Contexts, Async Guards & Spec Tables:** Mutable WS and orchestrator state live inside `EufyWsSession`
+  and `OrchestratorContext` behind thin facades (`eufy-client.js`, `stream-orchestrator.js`); timers and backoff use
+  `ManagedTimer` and `computeBackoffMs`; property syncs use `runEpochGuardedSync`; upstream health and warning dedup use
+  `UpstreamHealthTracker` and `EpisodeLogGate` ([upstream-integrations.md](upstream-integrations.md)); wakes use
+  `SessionAttempt` and `callStartLivestreamGuarded`; and channels, option warnings, viewer blocks, DB keys, and HTTP
+  routes run over frozen `*_SPECS` / `*_RULES` / `*_GUARDS` tables.
+- **Wire-Boundary Narrowers & Strict Typing (`scripts/tsconfig.json`):** Untrusted `unknown` YAML, HTTP JSON, and WS
+  payloads narrow once at I/O boundaries via pure type guards and discriminated result parsers, enabling `tsc` with
+  `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`, `scripts/`, and unlocked `test/**/*.js`
+  (`test/acceptance/*.test.js` stays excluded as locked specification suites).
+- **Aggregate Encapsulation & Sub-Model Getters:** Direct field access on `Camera` (`src/` and `test/`) and composed
+  domain models (outside owning modules) is forbidden. Cross-sub-model coordination lives on `Camera` itself;
+  single-subsystem callers use typed read-only getters (`getSession()`, `getFrames()`, `getTelemetry()`, `getCard()`,
+  `getEventFiling()`, `getBackfill()`).
 
 ### Tested Hardware Stack
 

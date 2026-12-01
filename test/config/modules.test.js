@@ -22,7 +22,7 @@ const {
 const {resolveBuildInfo, resolveServiceEndpoints, expandConfigEnvVars} = require('../../src/config/env');
 const {isConfigRootMapping, isCameraConfigEntry, validateConfig} = require('../../src/config/validation');
 const {getEventPriority, resolveCameraMode} = require('../../src/config/resolvers');
-const {BridgeConfigBuilder, CameraConfigBuilder, resolveCameraConfig} = require('../../src/config/builder');
+const {BridgeConfigBuilder, resolveCameraConfig} = require('../../src/config/builder');
 const {log} = require('../../src/logger');
 const configIndex = require('../../src/config/index');
 const configRoot = require('../../src/config');
@@ -102,7 +102,6 @@ describe('src/config split modules', () => {
     assert.equal(configRoot.CameraConfig, CameraConfig);
     assert.equal(configRoot.resolveCameraCapabilities, resolveCameraCapabilities);
     assert.equal(configRoot.BridgeConfigBuilder, BridgeConfigBuilder);
-    assert.equal(configRoot.CameraConfigBuilder, CameraConfigBuilder);
     assert.equal(configRoot.validateConfig, validateConfig);
     assert.equal(configRoot.resolveCameraConfig, resolveCameraConfig);
     assert.equal(configRoot.resolveServiceEndpoints, resolveServiceEndpoints);
@@ -243,9 +242,9 @@ describe('src/config split modules', () => {
     });
   });
 
-  it('builds frozen CameraConfig instances across ordered CameraConfigBuilder stages and prerequisites', (t) => {
-    // Verify R-04a resolves per-camera config through CameraConfigBuilder stages, enforces cross-stage prerequisites,
-    // emits deduplicated warnings, stamps CameraCapabilities, and delegates resolveCameraConfig() to fromRaw().
+  it('builds frozen CameraConfig instances directly via resolveCameraConfig', () => {
+    // Verify: resolveCameraConfig resolves identity, timers, triggers, card, telemetry, hardware recording,
+    // ignored-option warnings, and CameraCapabilities directly.
     const rawCam = {
       serial: 'SN0000000420',
       name: 'porch_cam',
@@ -261,20 +260,12 @@ describe('src/config split modules', () => {
       sleep_screen: 'slate',
       telemetry: {temperature: true},
     };
-    const built = CameraConfigBuilder.fromRaw(rawCam, {preserve_aspect_ratio: false})
-      .withIdentity()
-      .withTimers()
-      .withTriggers()
-      .withCard()
-      .withTelemetry()
-      .withHardwareRecording()
-      .emitConfigWarnings()
-      .build();
+    const built = resolveCameraConfig(rawCam, {preserve_aspect_ratio: false});
 
     assert.equal(built instanceof CameraConfig, true);
     assert.equal(Object.isFrozen(built), true);
     assert.equal(Object.isFrozen(built.getCapabilities()), true);
-    assert.equal('explicitSerial' in rawCam, false, 'CameraConfigBuilder must not mutate input rawCam');
+    assert.equal('explicitSerial' in rawCam, false, 'resolveCameraConfig must not mutate input rawCam');
     assert.equal(built.getName(), 'porch_cam');
     assert.equal(built.getSerial(), 'SN0000000420');
     assert.equal(built.preserveAspect, false);
@@ -289,22 +280,20 @@ describe('src/config split modules', () => {
     assert.equal(built.telemetryConfig.temperature, true);
     assert.equal(built.getCapabilities().supportsPowerSync, true);
 
-    const outOfOrder = CameraConfigBuilder.fromRaw({
+    const surveillanceRtsp = resolveCameraConfig({
       serial: 'SN0000000421',
       mode: 'rtsp',
       power_mode: 'surveillance',
-    })
-      .withHardwareRecording()
-      .build();
-    assert.equal(outOfOrder.getName(), 'SN0000000421');
-    assert.equal(outOfOrder.timers.holdMs, 60000);
-    assert.equal(outOfOrder.hwRecordingConfig.powerWorkingMode, 1);
-    assert.equal(outOfOrder.getCapabilities().supportsPowerSync, true);
+    });
+    assert.equal(surveillanceRtsp.getName(), 'SN0000000421');
+    assert.equal(surveillanceRtsp.timers.holdMs, 60000);
+    assert.equal(surveillanceRtsp.hwRecordingConfig.powerWorkingMode, 1);
+    assert.equal(surveillanceRtsp.getCapabilities().supportsPowerSync, true);
 
-    const directShorthand = CameraConfigBuilder.fromRaw({
+    const directShorthand = resolveCameraConfig({
       name: 'direct_only',
       rtsp_url: 'rtsp://127.0.0.1:8554/ch0#backchannel=0',
-    }).build();
+    });
     assert.equal(directShorthand.rtsp_url, 'rtsp://127.0.0.1:8554/ch0');
     assert.equal(directShorthand.startupSnapshot, false);
     assert.equal(directShorthand.getCapabilities().usesEufyWs, false);
@@ -315,27 +304,22 @@ describe('src/config split modules', () => {
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warns.push(args.join(' '));
     try {
-      CameraConfigBuilder.fromRaw({
+      const warnedCam = resolveCameraConfig({
         serial: 'SN0000000422',
         mode: 'p2p',
         use_rtsp: true,
         sleep_screen: 'black',
         startup_snapshot: true,
-      })
-        .emitConfigWarnings()
-        .emitConfigWarnings()
-        .build();
+      });
+      assert.equal(resolveCameraConfig(warnedCam), warnedCam);
     } finally {
       log.warn = origWarn;
     }
     assert.equal(warns.filter((w) => w.includes('ignoring use_rtsp=true')).length, 1);
     assert.equal(warns.filter((w) => w.includes('ignoring startup_snapshot=true')).length, 1);
 
-    const fromRawSpy = t.mock.method(CameraConfigBuilder, 'fromRaw');
     const viaResolver = resolveCameraConfig({serial: 'SN0000000423', mode: 'backfill'});
-    assert.equal(fromRawSpy.mock.callCount(), 1);
     assert.equal(resolveCameraConfig(viaResolver), viaResolver);
-    assert.equal(CameraConfigBuilder.fromRaw(viaResolver).build(), viaResolver);
   });
 
   it('builds deeply frozen raw camera fixtures via CameraRawConfigBuilder without mutating prior snapshots', () => {

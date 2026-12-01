@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
@@ -14,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {TEST_TMP_DIR: testTmpDir} = require('../helpers/test-env');
-const {installDefaultFetchStub} = require('../helpers/service-mocks');
+const {createScenarioDriver} = require('../helpers/scenario-driver');
 const {
   validateConfig,
   loadConfigFile,
@@ -22,22 +23,23 @@ const {
   resolveCameraMode,
   resolveFrameRates,
   resolveCameraTimers,
+  resolveTelemetryConfig,
   resolveHardwareRecordingConfig,
+  resolveCameraConfig,
   BridgeConfigBuilder,
 } = require('../../src/config');
 const {log} = require('../../src/logger');
 const {Camera} = require('../../src/domain/camera');
-const {applyDeviceProperties} = require('../../src/services/eufy-client');
+const {StatusCard} = require('../../src/domain/status-card');
 const {buildConfigPayload} = require('../../src/services/http-server');
-
-installDefaultFetchStub();
 
 describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
   it(
     'AT-19: Enforces YAML config validation (rejecting legacy power/quality keys), env endpoints, direct rtsp_url ' +
       'resolution, defensive clamping, ignored-option warnings, and null-filtered /api/config',
-    () => {
+    async (t) => {
       // Verify 1: YAML config validation (no legacy/env-only keys), single-pass error reporting, and env endpoints
+      /** @type {{ cameras: Array<Record<string, unknown>> }} */
       const minimalCfg = {
         cameras: [{serial: 'T8161T0000000034'}],
       };
@@ -97,8 +99,9 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
           'utf8'
         );
         const loadedYaml = loadConfigFile(yamlPath, {CAM_USER: 'viewer'});
+        const loadedCameras = /** @type {Array<Record<string, unknown>>} */ (loadedYaml.cameras);
         assert.equal(loadedYaml.width, 1280);
-        assert.equal(loadedYaml.cameras[0].rtsp_url, 'rtsp://viewer:fallback@127.0.0.1:8554/nursery');
+        assert.equal(loadedCameras[0].rtsp_url, 'rtsp://viewer:fallback@127.0.0.1:8554/nursery');
       } finally {
         fs.rmSync(yamlDir, {recursive: true, force: true});
       }
@@ -151,27 +154,42 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
       }
 
       const serialOnlyEufyCam = new Camera({serial: 'T8161T0000000036'});
-      assert.equal(serialOnlyEufyCam.getName(), 'T8161T0000000036');
-      assert.equal(serialOnlyEufyCam.toConfigSummary().title, 'T8161T0000000036');
-      applyDeviceProperties(serialOnlyEufyCam, {name: 'Back Patio'});
-      assert.equal(serialOnlyEufyCam.toConfigSummary().title, 'Back Patio');
-
-      const directMinimalCam = new Camera({
+      const directMinimalResolved = resolveCameraConfig({
         name: 'nursery_cam',
         rtsp_url: 'rtsp://admin:secret@127.0.0.1:8554/nursery',
         card_theme: 'minimal',
       });
+      const directMinimalCam = new Camera(directMinimalResolved);
+      const directMinimalTelCfg = resolveTelemetryConfig(directMinimalResolved);
+      const directMinimalCard = new StatusCard(directMinimalResolved);
+      const forcedBackfillCam = new Camera({
+        serial: 'T8214T0000000037',
+        mode: 'backfill',
+        backfill_enabled: false,
+        card_theme: 'none',
+        sleep_screen: 'slate',
+      });
+
+      const driver = await createScenarioDriver(t, [serialOnlyEufyCam, directMinimalCam, forcedBackfillCam], {
+        now: 100000,
+      });
+
+      assert.equal(serialOnlyEufyCam.getName(), 'T8161T0000000036');
+      assert.equal(serialOnlyEufyCam.toConfigSummary().title, 'T8161T0000000036');
+      await driver.givenDeviceProperties(serialOnlyEufyCam, {name: 'Back Patio'}, false);
+      assert.equal(serialOnlyEufyCam.toConfigSummary().title, 'Back Patio');
+
       assert.equal(directMinimalCam.getConfiguredMode(), 'rtsp');
       assert.equal(directMinimalCam.getSerial(), 'nursery_cam');
       assert.equal(directMinimalCam.hasBackfillDownloadsEnabled(), false);
       assert.equal(directMinimalCam.requiresStartupSnapshot(), false);
       assert.equal(directMinimalCam.hasPowerConservationEnabled(), false);
-      assert.equal(directMinimalCam.getTelemetryConfig().enabled, false);
-      assert.equal(directMinimalCam.getTelemetryConfig().battery, false);
-      assert.equal(directMinimalCam.getTelemetryConfig().powerSource, false);
-      assert.equal(directMinimalCam.getTelemetryConfig().wifi, false);
-      assert.equal(directMinimalCam.getTelemetryConfig().rssi, false);
-      assert.deepEqual(directMinimalCam.getCardBounds(), {boxX: 24, boxY: 684, boxW: 26, boxH: 12});
+      assert.equal(directMinimalTelCfg.enabled, false);
+      assert.equal(directMinimalTelCfg.battery, false);
+      assert.equal(directMinimalTelCfg.powerSource, false);
+      assert.equal(directMinimalTelCfg.wifi, false);
+      assert.equal(directMinimalTelCfg.rssi, false);
+      assert.deepEqual(directMinimalCard.getBounds(), {boxX: 24, boxY: 684, boxW: 26, boxH: 12});
 
       // Verify 3: Defensive clamping (FPS, timers, backfill_enabled in "backfill", and custom clip length >= hold_secs
       // without silently promoting power_mode="battery" to 2)
@@ -214,13 +232,6 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
       });
       assert.equal(unpromotedBatHw.powerWorkingMode, 0, 'power_mode="battery" must never silently promote to 2');
 
-      const forcedBackfillCam = new Camera({
-        serial: 'T8214T0000000037',
-        mode: 'backfill',
-        backfill_enabled: false,
-        card_theme: 'none',
-        sleep_screen: 'slate',
-      });
       assert.equal(forcedBackfillCam.hasBackfillDownloadsEnabled(), true);
 
       // Verify 4: Ignored-option startup warnings and null-filtered GET /api/config with credential masking
@@ -253,6 +264,7 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
       assert.equal(mixedCfgPayload.cameras[0].startup_snapshot, null);
       assert.equal(mixedCfgPayload.cameras[0].telemetry, null);
 
+      /** @type {Array<{ scope: string, msg: string }>} */
       const capturedWarnings = [];
       const origWarn = log.warn;
       log.warn = (scope, ...args) => {

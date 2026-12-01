@@ -35,15 +35,33 @@ describe('Regression 7. Battery Doorbell Drain, Late P2P Wake & Companion-Event 
       });
 
       const t0 = 100000;
-      liveP2pCam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
+      liveP2pCam.queueEventBackfill(t0, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
       liveP2pCam.beginSession('p2p', t0, false);
-      liveP2pCam.applyMotionTrigger(t0 + 4000, 'person detected', 200, 'eufy/companion', 60000, 5000, true, 'Alice');
+      liveP2pCam.applyMotionTrigger(t0 + 4000, {
+        reason: 'person detected',
+        ms: 200,
+        initiator: 'eufy/companion',
+        evPriority: 60000,
+        midStreamGraceMs: 5000,
+      });
       assert.equal(liveP2pCam.hasPendingBackfill(), true);
 
       rtspSibling.beginSession('rtsp', t0, false);
-      assert.equal(rtspSibling.isBlockingStationBackfill('T8030P0000070000', t0 + 1000, 5000, false), false);
-      rtspSibling.endSession(t0 + 2000, true, false, 'rtsp');
-      assert.equal(rtspSibling.isBlockingStationBackfill('T8030P0000070000', t0 + 3000, 5000, false), false);
+      assert.equal(
+        rtspSibling.isBlockingStationBackfill('T8030P0000070000', t0 + 1000, {delayMs: 5000, urgentTest: false}),
+        false
+      );
+      rtspSibling.endSession(t0 + 2000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
+      assert.equal(
+        rtspSibling.isBlockingStationBackfill('T8030P0000070000', t0 + 3000, {delayMs: 5000, urgentTest: false}),
+        false
+      );
     }
   );
 });

@@ -99,7 +99,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       auto_frigate_mask: true,
     });
 
-    const intactPoly = intactCam.computeMaskPolygon();
+    const intactPoly = intactCam.getCard().computeMaskPolygon();
     /**
      * @type {Array<{
      *   update_topic: string,
@@ -192,7 +192,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       putCalls[0].config_data.cameras.driveway.motion.mask.eufy_bridge_card
     );
     assert.equal(drivewayMotion.enabled, true);
-    assert.equal(drivewayMotion.coordinates, applyCam.computeMaskPolygon());
+    assert.equal(drivewayMotion.coordinates, applyCam.getCard().computeMaskPolygon());
     assert.equal(putCalls[1].update_topic, 'config/cameras/driveway/objects');
     const drivewayObjects = /** @type {{ enabled: boolean, coordinates: string }} */ (
       putCalls[1].config_data.cameras.driveway.objects.mask.eufy_bridge_card
@@ -284,7 +284,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       await pollViewers(pollCams, hooks);
       assert.equal(requestedUrls.length, 1, 'a failing go2rtc must cost a single request, not one per camera');
       assert.equal(
-        pollCams.every((c) => c.isGo2rtcConnected()),
+        pollCams.every((c) => c.getTelemetry().isGo2rtcConnected()),
         false,
         'one failed bulk request marks go2rtc down for every camera'
       );
@@ -325,7 +325,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
         'consumers of streams the bridge does not own must be ignored'
       );
       assert.equal(
-        pollCams.every((c) => c.isGo2rtcConnected()),
+        pollCams.every((c) => c.getTelemetry().isGo2rtcConnected()),
         true,
         'a stream missing from the response (poll_bulk_2) is not a go2rtc outage'
       );
@@ -371,7 +371,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
       await pollViewers([shapeCam], hooks);
       await pollViewers([shapeCam], hooks);
       assert.equal(unusableWarnings(), 1, 'repeated unusable replies must warn once');
-      assert.equal(shapeCam.isGo2rtcConnected(), true, 'a reachable go2rtc is not an outage');
+      assert.equal(shapeCam.getTelemetry().isGo2rtcConnected(), true, 'a reachable go2rtc is not an outage');
 
       replyWith({poll_shape_cam: {consumers: []}});
       await pollViewers([shapeCam], hooks);
@@ -569,7 +569,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
         name: 'baby_playroom_cam',
         rtsp_url: 'rtsp://127.0.0.1:8554/baby_playroom',
       });
-      directActiveCam.beginRtspDirectProbeSession(50000);
+      directActiveCam.prepareRtspDirectStart(50000);
       directActiveCam.markRtspFrameReceived(50500);
 
       /** @type {string[]} */
@@ -613,7 +613,7 @@ describe('Frigate & go2rtc Service Helpers (src/services/frigate-client.js)', ()
         process.stdout.write = origStdoutWrite;
         initLogger('error');
         global.fetch = origFetch;
-        directActiveCam.endSession(55000, true, false, 'rtsp');
+        directActiveCam.endSession(55000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
       }
 
       const logText = capturedLogs.join('');
@@ -793,7 +793,7 @@ describe('Frigate and go2rtc Client Modules (src/services/)', () => {
       const status = await syncSingleFrigateMaskSection(
         cam,
         {motion: {mask: {}}},
-        {section: 'motion', poly: cam.computeMaskPolygon(), frigateUrl: 'http://127.0.0.1:5000'}
+        {section: 'motion', poly: cam.getCard().computeMaskPolygon(), frigateUrl: 'http://127.0.0.1:5000'}
       );
       assert.equal(status, 'failed');
       assert.deepEqual(putUrls, ['http://127.0.0.1:5000/api/config/set']);

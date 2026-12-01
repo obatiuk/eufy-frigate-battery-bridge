@@ -44,6 +44,8 @@ const {
   extractRecognizedPerson,
 } = require('../../../src/services/eufy/telemetry-sync');
 const {Camera} = require('../../../src/domain/camera');
+const {StreamSession} = require('../../../src/domain/camera/stream-session');
+const {Telemetry} = require('../../../src/domain/telemetry');
 const {
   isStationRecycling,
   noteStationActivity,
@@ -858,7 +860,7 @@ describe('src/services/eufy split modules', () => {
     const warnings = [];
     const origWarn = log.warn;
     log.warn = (_scope, ...args) => warnings.push(args.join(' '));
-    const warnCheckSpy = t.mock.method(cam, 'consumeTriggerDetectionWarning');
+    const warnCheckSpy = t.mock.method(Telemetry.prototype, 'consumeTriggerDetectionWarning');
     try {
       applyDeviceProperties(cam, {wifiRssi: -64}, {allowCardRebuild: false, fullSync: false});
       applyDeviceProperties(cam, {battery: 89}, {allowCardRebuild: false, fullSync: false});
@@ -909,5 +911,54 @@ describe('src/services/eufy split modules', () => {
     assert.equal(ret, undefined, 'Synchronous message listener must not allocate or return a Promise');
     assert.equal(received.length, 1);
     assert.equal(received[0].event, 'livestream video data');
+  });
+
+  it('routes station-recovery.js and telemetry-sync.js session checks via Camera.getSession()', async (t) => {
+    // Verify station-recovery.js and telemetry-sync.js reach StreamSession directly via Camera.getSession() (R-15 B7).
+    const cam = new Camera({
+      serial: 'SN0000000840',
+      name: 'station_active_cam',
+      station_serial: 'T8030P0000000840',
+      startup_snapshot: false,
+    });
+    const getSessionSpy = t.mock.method(Camera.prototype, 'getSession');
+    const activeVideoSpy = t.mock.method(StreamSession.prototype, 'hasActiveVideoFlow');
+
+    FakeWebSocket.onSend = (sock, msg) => {
+      const result =
+        msg.command === 'start_listening'
+          ? {state: {driver: {connected: true}, stations: [], devices: []}}
+          : {connected: true};
+      sock.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+    };
+
+    try {
+      configureEufyClientHooks({
+        cams: [cam],
+        bySerial: new Map([[cam.getSerial(), cam]]),
+        WebSocket: FakeWebSocket,
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
+      FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      await flushAsync(4);
+
+      cam.beginSession('p2p', 1_000, true);
+      cam.getSession().setGotVideo(true);
+
+      const beforeRecoveryCalls = getSessionSpy.mock.callCount();
+      const recycled = await recoverUnresponsiveStation('T8030P0000000840', 'test_active_video', true);
+      assert.equal(recycled, false, 'Station with active video flow must not be recycled');
+      assert.equal(activeVideoSpy.mock.callCount(), 1);
+      assert.equal(getSessionSpy.mock.callCount() > beforeRecoveryCalls, true);
+
+      const beforeSyncCalls = getSessionSpy.mock.callCount();
+      applyDeviceProperties(cam, {stationSerialNumber: 'T8030P0000000840', state: 1, battery: 85}, false);
+      assert.equal(getSessionSpy.mock.callCount() > beforeSyncCalls, true);
+    } finally {
+      cam.endSession(2_000, {hadVideo: true, closedMode: 'p2p'});
+      stopWsClient();
+    }
   });
 });

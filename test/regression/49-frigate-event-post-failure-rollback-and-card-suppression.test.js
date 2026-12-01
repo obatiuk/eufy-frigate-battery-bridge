@@ -43,9 +43,9 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
 
       const t0 = Date.now();
       cam.beginSession('rtsp', t0, true);
-      cam.recordDecodedFrame(cleanSnap, cleanSnap, t0, '12:00');
-      cam.setLastVideoAt(t0 + 2_000);
-      cam.setMotionUntil(t0 + 30_000);
+      cam.recordDecodedFrame(cleanSnap, cleanSnap, {now: t0, lastSeenHm: '12:00'});
+      cam.getSession().setLastVideoAt(t0 + 2_000);
+      cam.getSession().setMotionUntil(t0 + 30_000);
 
       let postAttempts = 0;
       let suppressedDuringReviewLookup = null;
@@ -81,7 +81,7 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
             );
           }
           if (u.includes('/api/review')) {
-            suppressedDuringReviewLookup = cam.disableCleanSnapshotCardSuppression();
+            suppressedDuringReviewLookup = cam.getCard().disableLiveCardSuppression();
             return /** @type {Response} */ (
               /** @type {unknown} */ ({
                 ok: true,
@@ -121,31 +121,31 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
         frigateEvent(cam, 'motion detected');
         await tickUntilAttempt(1, 20);
         assert.equal(postAttempts, 1);
-        assert.equal(cam.getFrigateEventState(Date.now()), 'idle');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'idle');
         assert.equal(cam.toStatusSummary(Date.now()).frigate_event.remaining_secs, null);
 
         // Attempt 2: Immediate follow-up motion trigger is NOT dropped by a bogus cooldown; network throw rolls back.
-        cam.recordDecodedFrame(cleanSnap, cleanSnap, Date.now(), '12:01');
+        cam.recordDecodedFrame(cleanSnap, cleanSnap, {now: Date.now(), lastSeenHm: '12:01'});
         frigateEvent(cam, 'motion detected');
         await tickUntilAttempt(2, 20);
         assert.equal(postAttempts, 2);
-        assert.equal(cam.getFrigateEventState(Date.now()), 'idle');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'idle');
         assert.equal(cam.toStatusSummary(Date.now()).frigate_event.remaining_secs, null);
 
         // Attempt 3 (with noVideo clean-snapshot fallback): wakes without decoded frames so clean snapshot suppression
         // activates, succeeds on POST, and releases BEFORE the 1500ms review lookup delay elapses.
-        cam.endSession(Date.now(), true, false, 'rtsp');
+        cam.endSession(Date.now(), {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
         const tNoVideo = Date.now() + 5_000;
         t.mock.timers.setTime(tNoVideo);
         cam.beginSession('rtsp', tNoVideo, true);
-        cam.setMotionUntil(tNoVideo + 30_000);
+        cam.getSession().setMotionUntil(tNoVideo + 30_000);
 
         frigateEvent(cam, 'motion detected');
         await tickUntilAttempt(3, 150);
         assert.equal(postAttempts, 3);
-        assert.equal(cam.getFrigateEventState(Date.now()), 'cooldown');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'cooldown');
         assert.equal(
-          cam.disableCleanSnapshotCardSuppression(),
+          cam.getCard().disableLiveCardSuppression(),
           false,
           'Clean-snapshot card suppression must be released immediately after POST before review lookup'
         );
@@ -155,12 +155,12 @@ describe('Regression 49. Frigate Event POST Failure Cooldown Rollback & Scoped C
         await flushAsync();
         assert.equal(suppressedDuringReviewLookup, false);
       } finally {
-        const timer = cam.getFrigateEventTimer();
+        const timer = cam.getEventFiling().getTimer();
         if (timer) {
           clearTimeout(timer);
-          cam.setFrigateEventTimer(null);
+          cam.getEventFiling().setTimer(null);
         }
-        cam.endSession(Date.now(), false, false, 'rtsp');
+        cam.endSession(Date.now(), {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
         global.fetch = origFetch;
       }
     }

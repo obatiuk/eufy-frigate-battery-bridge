@@ -162,7 +162,7 @@ describe('Regression 28. Invalid `/api/wake` Targets, Malformed Payloads & Direc
 
       // 6. External outages keep /healthz 200 ({ok: true}, without ws_connected or external status), while
       //    /api/wake on a Eufy target returns 503 WS_DISCONNECTED
-      eufyCam.updateServiceHealth({frigateConnected: false, go2rtcConnected: false});
+      eufyCam.getTelemetry().updateServiceHealth({frigateConnected: false, go2rtcConnected: false});
       const wsDownHealthRes = await invokeHttp('GET', '/healthz');
       assert.equal(wsDownHealthRes.status, 200);
       assert.deepEqual(wsDownHealthRes.json, {ok: true});

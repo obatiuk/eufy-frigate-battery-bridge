@@ -234,7 +234,8 @@ function setCameraProperty(cam, name, value) {
  * @param {number} targetQuality - Target numeric `videoStreamingQuality` to apply.
  */
 function logStreamingQualityOverride(cam, currentQuality, targetQuality) {
-  const override = cam.describeQualityOverride(currentQuality, targetQuality);
+  const telemetry = cam.getTelemetry();
+  const override = telemetry.describeQualityOverride(currentQuality, targetQuality);
   log.warn(
     cam,
     'overriding existing Eufy streaming quality with configured streaming_quality=' +
@@ -254,7 +255,8 @@ function logStreamingQualityOverride(cam, currentQuality, targetQuality) {
  * @param {Camera} cam - Camera domain instance.
  */
 function logTriggerDetectionWarningIfNeeded(cam) {
-  const warn = cam.consumeTriggerDetectionWarning();
+  const telemetry = cam.getTelemetry();
+  const warn = telemetry.consumeTriggerDetectionWarning();
   if (!warn) {
     return;
   }
@@ -321,7 +323,8 @@ async function runEpochGuardedSync(inFlightMap, cam, taskFn) {
  * @returns {Promise<void>}
  */
 async function applyResolvedStreamingQuality(cam, props, isCurrentEpoch) {
-  const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props);
+  const telemetry = cam.getTelemetry();
+  const {shouldUpdate, currentQuality, targetQuality} = telemetry.evaluateQualityChange(props);
   if (!shouldUpdate || targetQuality === null) {
     if (
       targetQuality !== null &&
@@ -329,7 +332,7 @@ async function applyResolvedStreamingQuality(cam, props, isCurrentEpoch) {
       !Number.isNaN(Number(unwrapProperty(props.videoStreamingQuality))) &&
       isCurrentEpoch()
     ) {
-      cam.markQualityChecked();
+      telemetry.markQualityChecked();
     }
     return;
   }
@@ -337,10 +340,10 @@ async function applyResolvedStreamingQuality(cam, props, isCurrentEpoch) {
   const res = await setCameraPropertyDetailed(cam, 'videoStreamingQuality', targetQuality);
   if (isCurrentEpoch()) {
     if (res.ok) {
-      cam.applyConfirmedStreamingQuality(targetQuality);
+      telemetry.applyConfirmedStreamingQuality(targetQuality);
     }
     if (isSettledPropertyWrite(res)) {
-      cam.markQualityChecked();
+      telemetry.markQualityChecked();
     }
   }
 }
@@ -363,11 +366,12 @@ function checkStreamingQuality(cam, props) {
     return;
   }
   const qualitySyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.QUALITY);
-  if (!cam.needsQualityMetadataLookup()) {
-    const {shouldUpdate, currentQuality, targetQuality} = cam.evaluateQualityChange(props);
+  const telemetry = cam.getTelemetry();
+  if (!telemetry.needsQualityMetadataLookup()) {
+    const {shouldUpdate, currentQuality, targetQuality} = telemetry.evaluateQualityChange(props);
     if (!shouldUpdate || targetQuality === null) {
       if (targetQuality !== null && !Number.isNaN(Number(unwrapProperty(props.videoStreamingQuality)))) {
-        cam.markQualityChecked();
+        telemetry.markQualityChecked();
       }
       return;
     }
@@ -376,10 +380,10 @@ function checkStreamingQuality(cam, props) {
       const res = await setCameraPropertyDetailed(cam, 'videoStreamingQuality', targetQuality);
       if (isCurrentEpoch()) {
         if (res.ok) {
-          cam.applyConfirmedStreamingQuality(targetQuality);
+          telemetry.applyConfirmedStreamingQuality(targetQuality);
         }
         if (isSettledPropertyWrite(res)) {
-          cam.markQualityChecked();
+          telemetry.markQualityChecked();
         }
       }
     });
@@ -398,9 +402,9 @@ function checkStreamingQuality(cam, props) {
       const qualMeta =
         metaProps && isPlainPropBag(metaProps.videoStreamingQuality) ? metaProps.videoStreamingQuality : null;
       const states = qualMeta && isPlainPropBag(qualMeta.states) ? qualMeta.states : null;
-      cam.setQualityMetadataStates(states);
+      telemetry.setQualityMetadataStates(states);
     } else if (PERMANENT_SET_PROPERTY_ERROR_CODES.has(String(metaRes.errorCode || ''))) {
-      cam.setQualityMetadataStates(null);
+      telemetry.setQualityMetadataStates(null);
     } else {
       return;
     }
@@ -420,16 +424,17 @@ function checkHardwareRecordingSettings(cam, props) {
   if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.RECORDING, cam.getSerial())) {
     return;
   }
-  const updates = cam.evaluateRecordingModeChanges(props);
+  const telemetry = cam.getTelemetry();
+  const updates = telemetry.evaluateRecordingModeChanges(props);
   if (updates.length === 0) {
-    if (cam.isRecordingModeAligned(props)) {
-      cam.markRecordingModeChecked();
+    if (telemetry.isRecordingModeAligned(props)) {
+      telemetry.markRecordingModeChecked();
     }
     return;
   }
   const recordingSyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.RECORDING);
   void runEpochGuardedSync(recordingSyncMap, cam, async (isCurrentEpoch) => {
-    const override = cam.describeRecordingOverride(props, updates);
+    const override = telemetry.describeRecordingOverride(props, updates);
     log.warn(
       cam,
       'overriding existing Eufy power settings with configured power_mode="' +
@@ -457,11 +462,11 @@ function checkHardwareRecordingSettings(cam, props) {
     if (isCurrentEpoch()) {
       for (let i = 0; i < updates.length; i++) {
         if (results[i] && results[i].ok) {
-          cam.applyConfirmedRecordingProperty(updates[i].name, updates[i].targetValue);
+          telemetry.applyConfirmedRecordingProperty(updates[i].name, updates[i].targetValue);
         }
       }
       if (results.every(isSettledPropertyWrite)) {
-        cam.markRecordingModeChecked();
+        telemetry.markRecordingModeChecked();
       }
     }
   });
@@ -496,9 +501,10 @@ function enqueueRtspStreamPropertySync(cam, targetEnabled) {
 function syncCameraRtspProperties(cam, rtspProps) {
   const {stationSn, rtspUrlProp, rtspStreamProp} = rtspProps;
   stations.registerKnown(stationSn);
+  const session = cam.getSession();
   if (cam.updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp)) {
     log.info(cam, 'discovered HomeBase RTSP URL (' + cam.getMaskedRtspUrl() + ')');
-    if (cam.isActiveRtspSession() && !cam.isEstablishedRtspStream() && cam.hasDecoderProcess()) {
+    if (session.isActiveRtsp() && !session.isEstablishedRtsp() && session.hasDecoderProcess()) {
       stopDecoder(cam);
     }
     if (cam.canSpawnRtspDecoder()) {
@@ -533,11 +539,12 @@ function resolveApplyDeviceOptions(cam, options) {
   }
   const isObj = options !== null && typeof options === 'object';
   const fullSync = !isObj || options.fullSync !== false;
+  const telemetry = cam.getTelemetry();
   const allowCardRebuild =
     isObj && typeof options.allowCardRebuild === 'boolean'
       ? options.allowCardRebuild
       : fullSync
-        ? !cam.hasBatteryReading()
+        ? !telemetry.hasBatteryReading()
         : false;
   if (fullSync) {
     return allowCardRebuild ? FULL_REBUILD_OPTS : FULL_NO_REBUILD_OPTS;
@@ -601,8 +608,10 @@ function applyDeviceProperties(cam, props, options) {
 
   const onOfflineStop = getOfflineStopCallback();
   const onOnlineResume = getOnlineResumeCallback();
-  if (cam.isDeviceOffline()) {
-    if (cam.isSessionActive() && onOfflineStop) {
+  const telemetry = cam.getTelemetry();
+  const session = cam.getSession();
+  if (telemetry.isDeviceOffline()) {
+    if (session.isActive() && onOfflineStop) {
       onOfflineStop(cam);
       return;
     }
@@ -621,11 +630,12 @@ function applyDeviceProperties(cam, props, options) {
 
   if (outcome.shouldRebuildCard) {
     renderCameraCards(cam);
-    if (!cam.isBackfillPlayback()) {
+    if (!session.isBackfillPlayback()) {
       pushFrameToEncoder(cam);
     }
   }
-  if ((cam.shouldResumeOfflineEncoder() || !cam.hasEncoderProcess()) && onOnlineResume) {
+  const frames = cam.getFrames();
+  if ((cam.shouldResumeOfflineEncoder() || !frames.hasEncoderProcess()) && onOnlineResume) {
     onOnlineResume(cam);
   }
 }
@@ -647,7 +657,8 @@ function isOfflinePollRefreshDue(now) {
  * @returns {boolean}
  */
 function needsOfflinePollRefresh(cam) {
-  return cam.shouldPollRefreshWhileOffline();
+  const telemetry = cam.getTelemetry();
+  return telemetry.shouldPollRefreshWhileOffline();
 }
 
 /**
@@ -691,7 +702,9 @@ async function runTelemetryFetchPass(forceRefresh) {
       );
       await invokeRecoverDriverAndStations('driver.poll_refresh ' + pollErr);
       for (const cam of eufyCams) {
-        if (!cam.isDeviceOffline() && !cam.hasEncoderProcess() && onOnlineResume) {
+        const telemetry = cam.getTelemetry();
+        const frames = cam.getFrames();
+        if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && onOnlineResume) {
           onOnlineResume(cam);
         }
       }
@@ -704,11 +717,13 @@ async function runTelemetryFetchPass(forceRefresh) {
       return;
     }
     const res = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
+    const telemetry = cam.getTelemetry();
+    const frames = cam.getFrames();
     if (res.success && res.result && isPlainPropBag(res.result.properties)) {
       applyDeviceProperties(cam, res.result.properties);
     } else if (!res.success) {
       log.warn(cam, 'device.get_properties failed: ' + formatRpcError(res));
-      if (!cam.isDeviceOffline() && !cam.hasEncoderProcess() && onOnlineResume) {
+      if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && onOnlineResume) {
         onOnlineResume(cam);
       }
     }

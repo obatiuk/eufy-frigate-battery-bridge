@@ -35,9 +35,9 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         {frame: Buffer.alloc(FRAME, 0x22), lastSeen: '20:45'},
         renderCameraCards
       );
-      assert.equal(debugCam.getCardConfig().theme, CARD_THEMES.HUD);
-      assert.equal(debugCam.hasDynamicDebugCard(), true);
-      const bounds = debugCam.getCardBounds();
+      assert.equal(debugCam.getCard().getConfig().theme, CARD_THEMES.HUD);
+      assert.equal(debugCam.getCard().hasDynamicOverlay(), true);
+      const bounds = debugCam.getCard().getBounds();
       assert.ok(bounds);
       assert.ok(bounds.boxW <= Math.floor((1280 * 2) / 3), 'Debug HUD width must be <= 2/3 of frame width');
       assert.deepEqual(
@@ -46,7 +46,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         'Debug HUD in top-right must use standard 24px corner margins at the top-right of the frame'
       );
       assert.ok(
-        debugCam.computeMaskPolygon().includes(','),
+        debugCam.getCard().computeMaskPolygon().includes(','),
         'Debug HUD on perimeter must generate a Frigate motion/object mask polygon'
       );
 
@@ -56,8 +56,8 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         card_theme: 'hud',
         card_position: 'center',
       });
-      assert.equal(centerHudCam.getCardBounds(), null, 'Centered HUD must not generate a perimeter Frigate mask');
-      assert.equal(centerHudCam.computeMaskPolygon(), '');
+      assert.equal(centerHudCam.getCard().getBounds(), null, 'Centered HUD must not generate a perimeter Frigate mask');
+      assert.equal(centerHudCam.getCard().computeMaskPolygon(), '');
 
       debugCam.applyTelemetryProperties(
         {
@@ -83,10 +83,16 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       assert.ok(idleLines[1].includes('HW:M2/030s/EE:Y/Q7/RTSP:N'));
 
       // Verify BACKFILL_STATES.RECORDING and BACKFILL_STATES.SETTLING map to ACTIVE and WAIT_Q in the Debug HUD
-      debugCam.queueEventBackfill(tClip1 + 6000, 'person detected', 'Alice', 'person detected', 200, true);
+      debugCam.queueEventBackfill(tClip1 + 6000, {
+        eventName: 'person detected',
+        personName: 'Alice',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
       const recLines = debugCam.buildDebugHudLines(tClip1 + 6500);
       assert.ok(recLines[0].includes('BF:ACTIVE '), 'BACKFILL_STATES.RECORDING must render as BF:ACTIVE in Debug HUD');
-      debugCam.recordMotionCleared(tClip1 + 7000, 4000, 30000, 'person detected');
+      debugCam.recordMotionCleared(tClip1 + 7000, {settleMs: 4000, minVideoMs: 30000, eventName: 'person detected'});
       const settleLines = debugCam.buildDebugHudLines(tClip1 + 7500);
       assert.ok(
         settleLines[0].includes('BF:WAIT_Q '),
@@ -107,15 +113,19 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         tClip1 + 10000
       );
       const liveFrame = Buffer.alloc(FRAME, 0x55);
-      debugCam.recordDecodedFrame(liveFrame, liveFrame, tClip1 + 10500, '20:46', 5000);
+      debugCam.recordDecodedFrame(liveFrame, liveFrame, {
+        now: tClip1 + 10500,
+        lastSeenHm: '20:46',
+        cancelBackfillMs: 5000,
+      });
       assert.equal(
         debugCam.getFrameMarker(),
         FRAME_STAGE_MARKERS.FIRST_BACKFILL,
         'First decoded backfill frame must return FRAME_STAGE_MARKERS.FIRST_BACKFILL (FB)'
       );
       debugCam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, tClip1);
-      debugCam.writeEncoderVideoFrame(liveFrame, liveFrame, tClip1 + 10500);
-      debugCam.writeEncoderVideoFrame(liveFrame, liveFrame, tClip1 + 10566);
+      debugCam.getFrames().writeVideoFrame(liveFrame, liveFrame, tClip1 + 10500);
+      debugCam.getFrames().writeVideoFrame(liveFrame, liveFrame, tClip1 + 10566);
       debugCam.applyTelemetryProperties({light: false, battery: 100}, false);
       const activeLines = debugCam.buildDebugHudLines(tClip1 + 11000);
       assert.equal(activeLines.length, 4);
@@ -164,14 +174,16 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       // Service disruption switches WS/HB/FRG/RTC from OK to DN and marks hasServiceDisruption() true
       assert.equal(debugCam.hasServiceDisruption(), false);
       assert.equal(
-        debugCam.updateServiceHealth({wsConnected: false, frigateConnected: false, go2rtcConnected: false}),
+        debugCam
+          .getTelemetry()
+          .updateServiceHealth({wsConnected: false, frigateConnected: false, go2rtcConnected: false}),
         true
       );
       assert.equal(debugCam.hasServiceDisruption(), true);
       const downLines = debugCam.buildDebugHudLines(tClip1 + 11000);
       assert.ok(downLines[0].includes('WS:DN HB:OK FRG:DN RTC:DN'));
       assert.equal(downLines[0].length, activeLines[0].length);
-      debugCam.updateServiceHealth({wsConnected: true, frigateConnected: true, go2rtcConnected: true});
+      debugCam.getTelemetry().updateServiceHealth({wsConnected: true, frigateConnected: true, go2rtcConnected: true});
       assert.equal(debugCam.hasServiceDisruption(), false);
 
       const overlaidLive = renderLiveFrameWithCard(debugCam, liveFrame, tClip1 + 11000);
@@ -180,7 +192,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       // Verify Debug HUD scales elapsed/remaining durations past 999s into minutes (m), hours (h),
       // days (d), weeks (w), and years (y) without shifting any column delimiter
       debugCam.markDownloadFinished(tClip1);
-      debugCam.setMotionUntil(tClip1 + 1200000);
+      debugCam.getSession().setMotionUntil(tClip1 + 1200000);
       const hud999s = debugCam.buildDebugHudLines(tClip1 + 999000);
       const hud20m = debugCam.buildDebugHudLines(tClip1 + 1200000 - 180000);
       const hud2h = debugCam.buildDebugHudLines(tClip1 + 7200000);
@@ -209,12 +221,17 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       assert.equal(rtspBackfillCam.shouldBackfillOnlyOnApiWake(), false);
       assert.equal(rtspBackfillCam.isViewerBlockedByBackfill(), false);
       assert.equal(rtspBackfillCam.isWaitingForSlotOrBackfill(tClip1), false);
-      rtspBackfillCam.queueEventBackfill(tClip1, 'motion detected', '', 'motion detected', 10, true);
+      rtspBackfillCam.queueEventBackfill(tClip1, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
       assert.equal(rtspBackfillCam.shouldBackfillOnlyOnApiWake(), true);
       assert.equal(rtspBackfillCam.isViewerBlockedByBackfill(), true);
       assert.equal(rtspBackfillCam.isWaitingForSlotOrBackfill(tClip1), true);
       rtspBackfillCam.clearPendingBackfill();
-      rtspBackfillCam.clearActiveTriggerEvents();
       assert.equal(
         rtspBackfillCam.getFrameMarker(),
         FRAME_STAGE_MARKERS.SNAPSHOT,
@@ -228,7 +245,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       );
       rtspBackfillCam.beginSession('rtsp', tClip1 + 12000, true);
       assert.equal(
-        rtspBackfillCam.hasGotVideo(),
+        rtspBackfillCam.getSession().hasGotVideo(),
         false,
         'gotVideo remains false while waking before first video frame arrives'
       );
@@ -253,7 +270,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       assert.equal(doorbellBf.shouldDisableRtspProperty(true), true);
 
       doorbellBf.beginSession('p2p', tClip1 + 14000, true);
-      doorbellBf.markDeviceHeardInSession();
+      doorbellBf.getSession().markDeviceHeard();
       assert.deepEqual(doorbellBf.evaluateUnexpectedRtspStart(), {
         shouldStopRtsp: true,
         shouldDisableRtspProp: true,
@@ -266,12 +283,10 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         shouldDisableRtspProp: false,
         shouldRestartP2p: false,
       });
-      const termHeard = doorbellBf.terminateSession(
-        tClip1 + 45000,
-        'camera stopped sending video after 3 retries',
-        false,
-        'error/watchdog-timeout'
-      );
+      const termHeard = doorbellBf.terminateSession(tClip1 + 45000, 'camera stopped sending video after 3 retries', {
+        preemptedByViewer: false,
+        initiator: 'error/watchdog-timeout',
+      });
       assert.equal(termHeard.hadUnexpectedRtsp, true);
 
       // Regression: spurious 'rtsp livestream started' after P2P video has already arrived
@@ -288,7 +303,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         'Spurious rtsp livestream started on a doorbell already receiving P2P video must not ' +
           'stop RTSP or set rtspStream=false'
       );
-      doorbellBf.endSession(tClip1 + 48000, true, false, 'p2p');
+      doorbellBf.endSession(tClip1 + 48000, {hadVideo: true, preemptedByViewer: false, closedMode: 'p2p'});
       assert.equal(
         doorbellBf.isDeviceOffline(),
         false,
@@ -298,12 +313,10 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
 
       // Unresponsive camera that sent zero events during session is still marked offline on watchdog timeout
       doorbellBf.beginSession('p2p', tClip1 + 50000, true);
-      doorbellBf.terminateSession(
-        tClip1 + 80000,
-        'camera stopped sending video after 3 retries',
-        false,
-        'error/watchdog-timeout'
-      );
+      doorbellBf.terminateSession(tClip1 + 80000, 'camera stopped sending video after 3 retries', {
+        preemptedByViewer: false,
+        initiator: 'error/watchdog-timeout',
+      });
       assert.equal(doorbellBf.isDeviceOffline(), true);
     }
   );
@@ -395,7 +408,6 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     });
 
     assert.equal(DEBUG_HUD_ROW_CHARS, 110);
-    assert.equal('getDebugHudSnapshot' in hudCam, false, '50-key Camera.getDebugHudSnapshot must be retired');
     assert.deepEqual([...buildDebugHudLines(snapshot, now)], idleRows);
     assert.deepEqual([...hudCam.buildDebugHudLines(now)], idleRows);
 

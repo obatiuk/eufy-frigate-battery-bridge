@@ -48,12 +48,24 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
       const allCams = [camA, camB, camOtherStation];
 
       for (const c of allCams) {
-        c.queueEventBackfill(t0 - 20000, 'person detected', '', 'person detected', 200, true);
-        c.recordMotionCleared(t0 - 15000, 4000, 10000, 'person detected');
+        c.queueEventBackfill(t0 - 20000, {
+          eventName: 'person detected',
+          personName: '',
+          reason: 'person detected',
+          evPriority: 200,
+          recordingActive: true,
+        });
+        c.recordMotionCleared(t0 - 15000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
       }
 
-      assert.equal(camA.canQueryBackfillNow(allCams, t0, 4000, 4000, 2000), true);
-      assert.equal(camB.canQueryBackfillNow(allCams, t0, 4000, 4000, 2000), true);
+      assert.equal(
+        camA.canQueryBackfillNow(allCams, t0, {minEventAgeMs: 4000, queryCooldownMs: 4000, delayMs: 2000}),
+        true
+      );
+      assert.equal(
+        camB.canQueryBackfillNow(allCams, t0, {minEventAgeMs: 4000, queryCooldownMs: 4000, delayMs: 2000}),
+        true
+      );
 
       // camA queries HomeBase 1 at t0
       assert.equal(camA.beginBackfillDatabaseQuery(t0, 10).allowed, true);
@@ -61,26 +73,39 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
 
       // Within 4000ms of camA's query, sibling camB on HomeBase 1 is paced, while HomeBase 2 is unaffected
       assert.equal(
-        camB.canQueryBackfillNow(allCams, t0 + 1000, 4000, 4000, 2000),
+        camB.canQueryBackfillNow(allCams, t0 + 1000, {minEventAgeMs: 4000, queryCooldownMs: 4000, delayMs: 2000}),
         false,
         'Sibling camera on same HomeBase must wait for the 4000ms station query cooldown'
       );
-      assert.equal(camB.canQueryBackfillNow(allCams, t0 + 3999, 4000, 4000, 2000), false);
       assert.equal(
-        camOtherStation.canQueryBackfillNow(allCams, t0 + 1000, 4000, 4000, 2000),
+        camB.canQueryBackfillNow(allCams, t0 + 3999, {minEventAgeMs: 4000, queryCooldownMs: 4000, delayMs: 2000}),
+        false
+      );
+      assert.equal(
+        camOtherStation.canQueryBackfillNow(allCams, t0 + 1000, {
+          minEventAgeMs: 4000,
+          queryCooldownMs: 4000,
+          delayMs: 2000,
+        }),
         true,
         'Camera on a different HomeBase station must not be paced by HomeBase 1 query cooldown'
       );
 
       // At t0 + 4000ms, both camA and camB are eligible again, and equal-priority round-robin picks camB next
-      assert.equal(camB.canQueryBackfillNow(allCams, t0 + 4000, 4000, 4000, 2000), true);
+      assert.equal(
+        camB.canQueryBackfillNow(allCams, t0 + 4000, {minEventAgeMs: 4000, queryCooldownMs: 4000, delayMs: 2000}),
+        true
+      );
       const ordered = [camA, camB].sort(Camera.compareBackfillPriority);
       assert.equal(ordered[0], camB, 'Equal-priority cameras must round-robin by oldest lastBackfillQueryAt');
 
       // Urgent SIGUSR1 test backfill bypasses sibling query pacing
       camB.prepareSigUsr1BackfillTest(t0 + 4100);
       assert.equal(camA.beginBackfillDatabaseQuery(t0 + 4100, 10).allowed, true);
-      assert.equal(camB.canQueryBackfillNow(allCams, t0 + 4200, 4000, 4000, 2000), true);
+      assert.equal(
+        camB.canQueryBackfillNow(allCams, t0 + 4200, {minEventAgeMs: 4000, queryCooldownMs: 4000, delayMs: 2000}),
+        true
+      );
     }
   );
 
@@ -224,8 +249,14 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
 
         const t0 = Date.now();
         for (const c of testCams) {
-          c.queueEventBackfill(t0 - 20000, 'person detected', '', 'person detected', 200, true);
-          c.recordMotionCleared(t0 - 15000, 4000, 10000, 'person detected');
+          c.queueEventBackfill(t0 - 20000, {
+            eventName: 'person detected',
+            personName: '',
+            reason: 'person detected',
+            evPriority: 200,
+            recordingActive: true,
+          });
+          c.recordMotionCleared(t0 - 15000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
         }
         rpcLog.length = 0;
         holdHb1Rpcs = true;
@@ -280,7 +311,7 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
           ],
         });
         await new Promise((resolve) => setImmediate(resolve));
-        assert.equal(camB.getBackfillClip()?.storagePath, '/zx/hb1_cam_b_clip.zxvideo');
+        assert.equal(camB.getBackfill().getNextClip()?.storagePath, '/zx/hb1_cam_b_clip.zxvideo');
         assert.equal(
           rpcLog.some((r) => r.station === hb1Sn && r.command === 'device.start_download'),
           false,
@@ -319,15 +350,24 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
         // Finish camB's download cleanly so HomeBase 1 P2P slot is idle again before t0 + 4000ms
         const dlFrame = Buffer.alloc(FRAME, 0x55);
         camB.markP2pVideoPacketReceived(t0 + 1200);
-        camB.recordDecodedFrame(dlFrame, dlFrame, t0 + 1200, '12:30');
+        camB.recordDecodedFrame(dlFrame, dlFrame, {now: t0 + 1200, lastSeenHm: '12:30'});
         camB.markDownloadFinished(t0 + 1400);
-        stop(camB, 'post-event clip download stream completed', false, 'eufy/download-finished');
+        stop(camB, 'post-event clip download stream completed', {
+          preemptedByViewer: false,
+          initiator: 'eufy/download-finished',
+        });
         await new Promise((resolve) => setImmediate(resolve));
 
         // 4. Per-station query pacing: queue a fresh settled job on camB (camB.lastBackfillQueryAt === 0),
         //    while HomeBase 1 queried at t0 -> < 4000ms dispatches zero HB1 queries, >= 4000ms allows one!
-        camB.queueEventBackfill(t0 - 10000, 'motion detected', '', 'motion detected', 200, true);
-        camB.recordMotionCleared(t0 - 5000, 4000, 10000, 'motion detected');
+        camB.queueEventBackfill(t0 - 10000, {
+          eventName: 'motion detected',
+          personName: '',
+          reason: 'motion detected',
+          evPriority: 200,
+          recordingActive: true,
+        });
+        camB.recordMotionCleared(t0 - 5000, {settleMs: 4000, minVideoMs: 10000, eventName: 'motion detected'});
         assert.equal(camB.canQueryBackfill(t0 + 2500, 4000, 4000), true);
         rpcLog.length = 0;
 
@@ -360,13 +400,13 @@ describe('Regression 42. Per-Station Backfill Serialization & HomeBase Database 
         await new Promise((resolve) => setImmediate(resolve));
         global.fetch = origFetch;
         for (const c of testCams) {
-          const timer = c.getFrigateEventTimer();
+          const timer = c.getEventFiling().getTimer();
           if (timer) {
             clearTimeout(timer);
-            c.setFrigateEventTimer(null);
+            c.getEventFiling().setTimer(null);
           }
           c.clearPendingBackfill();
-          stop(c, 'cleanup', false, 'bridge-test');
+          stop(c, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         }
         configureEufyClientHooks({isShuttingDown: () => true});
       }

@@ -135,11 +135,17 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
       Date.now = () => fakeNow;
       try {
         bfRtspCam.beginSession('rtsp', fakeNow - 20000, true);
-        bfRtspCam.setGotVideo(true);
-        bfRtspCam.terminateSession(fakeNow - 500, 'viewer closed', false, 'bridge-timer');
+        bfRtspCam.getSession().setGotVideo(true);
+        bfRtspCam.terminateSession(fakeNow - 500, 'viewer closed', {
+          preemptedByViewer: false,
+          initiator: 'bridge-timer',
+        });
         bfP2pCam.beginSession('p2p', fakeNow - 20000, true);
-        bfP2pCam.setGotVideo(true);
-        bfP2pCam.terminateSession(fakeNow - 500, 'viewer closed', false, 'bridge-timer');
+        bfP2pCam.getSession().setGotVideo(true);
+        bfP2pCam.terminateSession(fakeNow - 500, 'viewer closed', {
+          preemptedByViewer: false,
+          initiator: 'bridge-timer',
+        });
         bfP2pCam.clearP2pStopInFlight();
         sentCommands.length = 0;
 
@@ -182,8 +188,8 @@ describe('Regression 14. Overnight Doorbell Battery Drain from Post-Sleep `P2P` 
         Date.now = origDateNow;
         bfRtspCam.clearPendingBackfill();
         bfP2pCam.clearPendingBackfill();
-        stop(bfRtspCam, 'cleanup', false, 'bridge-test');
-        stop(bfP2pCam, 'cleanup', false, 'bridge-test');
+        stop(bfRtspCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        stop(bfP2pCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       }
     }
   );

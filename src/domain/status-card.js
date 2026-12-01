@@ -4,7 +4,7 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * StatusCard domain model and CardLayoutBuilder encapsulating card theme/position/background
+ * StatusCard domain model and buildCardLayout pure helper encapsulating card theme/position/background
  * settings, pre-computed immutable card geometry (surfaces, slot coordinates, and bounds),
  * pre-rendered YUV420p card buffers, and Frigate motion/object mask polygon calculation.
  */
@@ -491,127 +491,42 @@ const CARD_LAYOUT_BUILDERS = Object.freeze({
 });
 
 /**
- * Fluent immutable builder computing status card screen bounds, Frigate corner mask bounds,
- * background crystal/HUD surfaces, and per-slot glyph coordinates from (theme, position) and
- * enabled telemetry flags. Built once per StatusCard so mask sync and frame rendering share
- * a single source of truth with zero per-frame allocations.
+ * Computes and freezes the immutable CardLayout (screen bounds, Frigate corner mask bounds,
+ * background crystal/HUD surfaces, theme capability flags, and per-slot glyph coordinates) from
+ * `(theme, position)` and resolved telemetry visibility flags. Built once per StatusCard so mask
+ * sync and frame rendering share a single source of truth with zero per-frame allocations.
+ *
+ * @param {string} [theme=CARD_THEMES.MINIMAL] - Card theme ('none', 'minimal', 'glance', 'pebbles', or 'hud').
+ * @param {string} [position=CARD_POSITIONS.BOTTOM_LEFT] - Card placement.
+ * @param {{
+ *   enabled?: boolean,
+ *   battery?: boolean,
+ *   powerSource?: boolean,
+ *   wifi?: boolean,
+ *   temperature?: boolean,
+ *   lastSeen?: boolean,
+ * }|null} [telemetryCfg=null] - Resolved telemetry config from resolveTelemetryConfig().
+ * @returns {CardLayout}
  */
-class CardLayoutBuilder {
-  /**
-   * @param {string} [theme=CARD_THEMES.MINIMAL] - Resolved card theme.
-   * @param {string} [position=CARD_POSITIONS.BOTTOM_LEFT] - Resolved card placement.
-   */
-  constructor(theme = CARD_THEMES.MINIMAL, position = CARD_POSITIONS.BOTTOM_LEFT) {
-    /** @type {string} */
-    this._theme = String(theme || CARD_THEMES.MINIMAL);
-    /** @type {string} */
-    this._position = String(position || CARD_POSITIONS.BOTTOM_LEFT);
-    /** @type {boolean} */
-    this._showBattery = false;
-    /** @type {boolean} */
-    this._showPowerSource = false;
-    /** @type {boolean} */
-    this._showWifi = false;
-    /** @type {boolean} */
-    this._showTemperature = false;
-    /** @type {boolean} */
-    this._showClock = false;
-  }
-
-  /**
-   * Creates a new CardLayoutBuilder for the given theme and placement.
-   *
-   * @param {string} theme - Card theme ('none', 'minimal', 'glance', 'pebbles', or 'hud').
-   * @param {string} [position=CARD_POSITIONS.BOTTOM_LEFT] - Card placement.
-   * @returns {CardLayoutBuilder}
-   */
-  static forTheme(theme, position = CARD_POSITIONS.BOTTOM_LEFT) {
-    return new CardLayoutBuilder(theme, position);
-  }
-
-  /**
-   * Enables or disables the battery slot (and its optional top-right power-source badge).
-   *
-   * @param {boolean} enabled - Whether the battery indicator is visible.
-   * @param {boolean} [showPowerSource=true] - Whether power-source badges are enabled when charging.
-   * @returns {CardLayoutBuilder}
-   */
-  withBattery(enabled, showPowerSource = true) {
-    const on = Boolean(enabled);
-    this._showBattery = on;
-    this._showPowerSource = Boolean(on && showPowerSource);
-    return this;
-  }
-
-  /**
-   * Enables or disables the Wi-Fi signal slot.
-   *
-   * @param {boolean} enabled - Whether the Wi-Fi indicator is visible.
-   * @returns {CardLayoutBuilder}
-   */
-  withWifi(enabled) {
-    this._showWifi = Boolean(enabled);
-    return this;
-  }
-
-  /**
-   * Enables or disables the thermometer slot (ignored by "minimal").
-   *
-   * @param {boolean} enabled - Whether the temperature indicator is visible.
-   * @returns {CardLayoutBuilder}
-   */
-  withTemperature(enabled) {
-    this._showTemperature = Boolean(enabled);
-    return this;
-  }
-
-  /**
-   * Enables or disables the last-seen analog clock slot (ignored by "minimal").
-   *
-   * @param {boolean} enabled - Whether the clock indicator is visible.
-   * @returns {CardLayoutBuilder}
-   */
-  withClock(enabled) {
-    this._showClock = Boolean(enabled);
-    return this;
-  }
-
-  /**
-   * Applies all slot visibility flags from a resolved telemetry configuration object.
-   *
-   * @param {Record<string, boolean>|null|undefined} telCfg - Resolved telemetry config from resolveTelemetryConfig().
-   * @returns {CardLayoutBuilder}
-   */
-  withTelemetry(telCfg) {
-    const on = Boolean(telCfg && telCfg.enabled);
-    return this.withBattery(on && Boolean(telCfg && telCfg.battery), on && Boolean(telCfg && telCfg.powerSource))
-      .withWifi(on && Boolean(telCfg && telCfg.wifi))
-      .withTemperature(on && Boolean(telCfg && telCfg.temperature))
-      .withClock(on && Boolean(telCfg && telCfg.lastSeen));
-  }
-
-  /**
-   * Resolves and deeply freezes the CardLayout value object.
-   *
-   * @returns {CardLayout}
-   */
-  build() {
-    const flags = {
-      showBat: this._showBattery,
-      showPowerSource: this._showPowerSource,
-      showWifi: this._showWifi,
-      showTemp: this._showTemperature,
-      showClock: this._showClock,
-    };
-
-    const buildLayout = CARD_LAYOUT_BUILDERS[this._theme] || buildMinimalCardLayout;
-    return buildLayout(this._position, flags);
-  }
+function buildCardLayout(theme = CARD_THEMES.MINIMAL, position = CARD_POSITIONS.BOTTOM_LEFT, telemetryCfg = null) {
+  const resolvedTheme = String(theme || CARD_THEMES.MINIMAL);
+  const resolvedPosition = String(position || CARD_POSITIONS.BOTTOM_LEFT);
+  const on = Boolean(telemetryCfg && telemetryCfg.enabled !== false);
+  const showBat = on && Boolean(telemetryCfg && telemetryCfg.battery);
+  const flags = {
+    showBat,
+    showPowerSource: showBat && Boolean(telemetryCfg && telemetryCfg.powerSource !== false),
+    showWifi: on && Boolean(telemetryCfg && telemetryCfg.wifi),
+    showTemp: on && Boolean(telemetryCfg && telemetryCfg.temperature),
+    showClock: on && Boolean(telemetryCfg && telemetryCfg.lastSeen),
+  };
+  const buildLayout = CARD_LAYOUT_BUILDERS[resolvedTheme] || buildMinimalCardLayout;
+  return buildLayout(resolvedPosition, flags);
 }
 
 /**
  * Computes the individual 44x44 crystal pebble widths (Status, Battery, Wi-Fi, Temperature, Clock),
- * inter-pebble gap, and total bounding width for the "pebbles" theme via CardLayoutBuilder.
+ * inter-pebble gap, and total bounding width for the "pebbles" theme via buildCardLayout.
  *
  * @param {{ showBat?: boolean, showWifi?: boolean, showTemp?: boolean, showClock?: boolean }} [flags={}] - Icon flags.
  * @returns {Readonly<{
@@ -626,12 +541,14 @@ class CardLayoutBuilder {
  * }>}
  */
 function computePebblesCardWidths(flags = {}) {
-  const layout = CardLayoutBuilder.forTheme(CARD_THEMES.PEBBLES, CARD_POSITIONS.BOTTOM_LEFT)
-    .withBattery(Boolean(flags.showBat))
-    .withWifi(Boolean(flags.showWifi))
-    .withTemperature(Boolean(flags.showTemp))
-    .withClock(Boolean(flags.showClock))
-    .build();
+  const layout = buildCardLayout(CARD_THEMES.PEBBLES, CARD_POSITIONS.BOTTOM_LEFT, {
+    enabled: true,
+    battery: Boolean(flags.showBat),
+    powerSource: Boolean(flags.showBat),
+    wifi: Boolean(flags.showWifi),
+    temperature: Boolean(flags.showTemp),
+    lastSeen: Boolean(flags.showClock),
+  });
   const pebbleWidths = Object.freeze(layout.surfaces.map((s) => s.boxW));
   const gapPx = pebbleWidths.length > 1 ? PEBBLES_GAP_PX : 0;
   return Object.freeze({
@@ -664,7 +581,7 @@ class StatusCard {
     this.position = resolved.position;
     this.sleepScreen = resolved.sleepScreen;
     /** @type {CardLayout} */
-    this.layout = CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telemetryConfig).build();
+    this.layout = buildCardLayout(this.theme, this.position, telemetryConfig);
 
     this.autoFrigateMask = typeof rec.autoFrigateMask === 'boolean' ? rec.autoFrigateMask : GLOBAL_AUTO_FRIGATE_MASK;
     this.showOnLive = typeof rec.cardShowOnLive === 'boolean' ? rec.cardShowOnLive : GLOBAL_CARD_SHOW_ON_LIVE;
@@ -1012,7 +929,7 @@ class StatusCard {
   getBounds(telemetry = null) {
     const telCfg = telemetry ? telemetry.getConfig() : null;
     if (telCfg && telCfg !== this._telemetryConfig) {
-      return CardLayoutBuilder.forTheme(this.theme, this.position).withTelemetry(telCfg).build().maskBounds;
+      return buildCardLayout(this.theme, this.position, telCfg).maskBounds;
     }
     return this.layout.maskBounds;
   }
@@ -1041,7 +958,7 @@ module.exports = {
   CARD_SLOT_KINDS,
   CARD_SLOT_STYLES,
   CARD_SURFACE_ROLES,
-  CardLayoutBuilder,
   StatusCard,
+  buildCardLayout,
   computePebblesCardWidths,
 };

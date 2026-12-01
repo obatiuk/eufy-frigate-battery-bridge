@@ -109,7 +109,7 @@ describe('Regression 55: Tighten Encoder hwaccel Fallback Regex, Safe {name} Rep
       spawned[0].proc.emit('exit', 1);
 
       assert.equal(
-        cam.resolveActiveHwaccel(ACTIVE_HWACCEL),
+        cam.getFrames().resolveActiveHwaccel(ACTIVE_HWACCEL),
         'vaapi',
         'Transient go2rtc/RTSP output failure must not disable GPU hwaccel'
       );
@@ -127,7 +127,7 @@ describe('Regression 55: Tighten Encoder hwaccel Fallback Regex, Safe {name} Rep
       );
       spawned[1].proc.emit('exit', 1);
 
-      assert.equal(cam.resolveActiveHwaccel(ACTIVE_HWACCEL), '');
+      assert.equal(cam.getFrames().resolveActiveHwaccel(ACTIVE_HWACCEL), '');
       t.mock.timers.tick(1000);
       assert.equal(spawned.length, 3);
       assert.equal(spawned[2].args.includes('libx264'), true);

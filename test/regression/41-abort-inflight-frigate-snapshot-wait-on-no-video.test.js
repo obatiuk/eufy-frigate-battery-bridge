@@ -74,10 +74,16 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
 
       try {
         // 1. Backfill download attempt 1 enters WAITING_SNAPSHOT at 600ms, then fails before Frame 0 at 900ms
-        cam.queueEventBackfill(Date.now() - 15000, 'person detected', 'Alice', 'person detected (Alice)', 200, true);
-        cam.recordMotionCleared(Date.now() - 10000, 4000, 10000, 'person detected');
+        cam.queueEventBackfill(Date.now() - 15000, {
+          eventName: 'person detected',
+          personName: 'Alice',
+          reason: 'person detected (Alice)',
+          evPriority: 200,
+          recordingActive: true,
+        });
+        cam.recordMotionCleared(Date.now() - 10000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
         assert.equal(
-          cam.tryMatchBackfillCandidate({
+          cam.getBackfill().tryMatchCandidate({
             devSn: 'T8214T0000000108',
             storagePath: '/zx/abort_snap.zxvideo',
             cipherId: 1,
@@ -86,18 +92,21 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
           true
         );
 
-        const abortSnapClip = cam.getBackfillClip();
+        const abortSnapClip = cam.getBackfill().getNextClip();
         assert.ok(abortSnapClip);
         cam.beginBackfillDownload(abortSnapClip, false, Date.now());
         frigateEvent(cam, 'person detected', 'Alice');
-        assert.equal(cam.getFrigateEventState(Date.now()), 'queued');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'queued');
 
         await advanceFakeClock(700);
-        assert.equal(cam.getFrigateEventState(Date.now()), 'waiting_snapshot');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'waiting_snapshot');
 
-        cam.terminateSession(Date.now(), 'start_download RPC failed', false, 'error/download-failed');
+        cam.terminateSession(Date.now(), 'start_download RPC failed', {
+          preemptedByViewer: false,
+          initiator: 'error/download-failed',
+        });
         assert.equal(
-          cam.getFrigateEventState(Date.now()),
+          cam.getEventFiling().peekEffectiveState(Date.now()),
           'idle',
           'Ending session without video must reset WAITING_SNAPSHOT back to IDLE'
         );
@@ -108,22 +117,25 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
           0,
           'Aborted 0-frame backfill attempt must NOT POST a stale-snapshot Frigate event'
         );
-        assert.equal(cam.disableCleanSnapshotCardSuppression(), false);
+        assert.equal(cam.getCard().disableLiveCardSuppression(), false);
 
         // 4s retry succeeds and decodes Frame 0 -> files exactly one real Frigate event
         await advanceFakeClock(3000);
         assert.equal(cam.isReadyForBackfillDownload(Date.now()), true);
-        const retrySnapClip = cam.getBackfillClip();
+        const retrySnapClip = cam.getBackfill().getNextClip();
         assert.ok(retrySnapClip);
         cam.beginBackfillDownload(retrySnapClip, false, Date.now());
         frigateEvent(cam, 'person detected', 'Alice');
         const realFrame = Buffer.alloc(FRAME, 0x99);
-        cam.recordDecodedFrame(realFrame, realFrame, Date.now() + 100, '11:31');
+        cam.recordDecodedFrame(realFrame, realFrame, {now: Date.now() + 100, lastSeenHm: '11:31'});
         await advanceFakeClock(2000);
         assert.equal(createdEvents.length, 1, 'Successful retry files the single real Frigate event');
         assert.equal(createdEvents[0].url.endsWith('/api/events/doorbell_abort_ev/person/create'), true);
         assert.equal(createdEvents[0].body.sub_label, 'Alice');
-        cam.terminateSession(Date.now(), 'post-event clip download stream completed', false, 'eufy/download-finished');
+        cam.terminateSession(Date.now(), 'post-event clip download stream completed', {
+          preemptedByViewer: false,
+          initiator: 'eufy/download-finished',
+        });
         await advanceFakeClock(40000);
 
         // 2. Preempted live P2P session without video in WAITING_SNAPSHOT also aborts cleanly
@@ -131,9 +143,12 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
         cam.beginSession('p2p', Date.now(), true);
         frigateEvent(cam, 'motion detected', '');
         await advanceFakeClock(700);
-        assert.equal(cam.getFrigateEventState(Date.now()), 'waiting_snapshot');
-        cam.terminateSession(Date.now(), 'preempted before video', false, 'bridge-arbitrator/higher-priority-event');
-        assert.equal(cam.getFrigateEventState(Date.now()), 'idle');
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'waiting_snapshot');
+        cam.terminateSession(Date.now(), 'preempted before video', {
+          preemptedByViewer: false,
+          initiator: 'bridge-arbitrator/higher-priority-event',
+        });
+        assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'idle');
         await advanceFakeClock(2000);
         assert.equal(createdEvents.length, 0, 'Preempted 0-frame live session must not file stale-snapshot event');
 
@@ -147,7 +162,7 @@ describe('Regression 41. In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When
           1,
           'Active wake timing out on snapshot wait still files clean-snapshot fallback event'
         );
-        cam.endSession(Date.now(), false, false, 'rtsp');
+        cam.endSession(Date.now(), {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
         await advanceFakeClock(2000, 200);
       } finally {
         global.fetch = origFetch;

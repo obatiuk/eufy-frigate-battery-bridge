@@ -98,6 +98,7 @@ function applyExternalWakeTrigger(cam, spec) {
     return;
   }
   cam.recordApiWakeTriggered(createEvent);
+  const session = cam.getSession();
   if (createEvent) {
     trigger(cam, {
       reason,
@@ -106,7 +107,7 @@ function applyExternalWakeTrigger(cam, spec) {
       initiator: 'api-wake',
       evPriority: API_WAKE_EVENT_PRIORITY,
     });
-    if (cam.isActiveLiveSession()) {
+    if (session.isActiveLive()) {
       frigateEvent(cam, 'motion detected', '');
     }
   } else {
@@ -125,18 +126,19 @@ function refreshOfflineCameraOnApiWake(cam, spec) {
   if (!cam.shouldRefreshOfflineOnView(now)) {
     return;
   }
-  cam.markOfflineRefreshedOnView(now);
+  const telemetry = cam.getTelemetry();
+  telemetry.markLowBatteryRefreshedOnView(now);
   log.info(
     cam,
     'api-wake "' +
       reason +
       '" received while camera is offline (' +
-      (cam.getOfflineReason() || 'offline') +
+      (telemetry.getOfflineReason() || 'offline') +
       '), polling HomeBase for battery swap/recovery'
   );
   void Promise.resolve(fetchAllCameraTelemetry(true))
     .then(() => {
-      if (!cam.isDeviceOffline() && !isShuttingDown()) {
+      if (!telemetry.isDeviceOffline() && !isShuttingDown()) {
         const refreshedNow = Date.now();
         if (cam.shouldBackfillOnlyOnApiWake(refreshedNow)) {
           queueApiWakeBackfill(cam, reason, refreshedNow);
@@ -178,25 +180,24 @@ function wakeCameraExternal(cam, opts) {
   const now = Date.now();
   cam.cancelStartupProbe();
 
-  if (cam.isActiveLiveSession()) {
+  const session = cam.getSession();
+  if (session.isActiveLive()) {
     cam.clearApiWakeTimer();
     applyExternalWakeTrigger(cam, {reason, durationMs, createEvent});
-    if (cam.resetStalledRtspWakeIfNeeded(now, API_WAKE_STALLED_RTSP_MS)) {
-      log.info(
-        cam,
-        'refreshing stalled RTSP wake on new api-wake "' + reason + '" (session=' + cam.getSessionId() + ')'
-      );
+    if (session.resetStalledRtspWake(now, API_WAKE_STALLED_RTSP_MS)) {
+      log.info(cam, 'refreshing stalled RTSP wake on new api-wake "' + reason + '" (session=' + session.getId() + ')');
       stopDecoder(cam);
       void startRtspStream(cam);
     }
     return cam.toApiWakeResponse(API_WAKE_STATUSES.EXTENDED, durationMs, 0);
   }
 
-  if (cam.isDeviceOffline()) {
+  const telemetry = cam.getTelemetry();
+  if (telemetry.isDeviceOffline()) {
     refreshOfflineCameraOnApiWake(cam, {reason, durationMs, createEvent, now});
     return cam.toApiWakeErrorResponse(
       API_WAKE_STATUSES.OFFLINE,
-      'Camera is offline (' + (cam.getOfflineReason() || 'offline') + '); telemetry refresh requested'
+      'Camera is offline (' + (telemetry.getOfflineReason() || 'offline') + '); telemetry refresh requested'
     );
   }
 
@@ -216,7 +217,7 @@ function wakeCameraExternal(cam, opts) {
     return cam.toApiWakeResponse(API_WAKE_STATUSES.BACKFILL, durationMs, 0);
   }
 
-  if (cam.isBackfillPlayback()) {
+  if (session.isBackfillPlayback()) {
     log.info(cam, 'api-wake "' + reason + '" scheduled after active backfill playback completes');
     return cam.deferApiWakeDuringBackfill({reason, durationMs, createEvent, evPriority: API_WAKE_EVENT_PRIORITY}, now);
   }
@@ -300,20 +301,13 @@ function wakeCameraExternal(cam, opts) {
  *   kind: 'motion'|'view',
  *   initiator?: string,
  *   evPriority?: number,
- * }|string} opts - Trigger options object (or legacy reason string from locked acceptance tests).
+ * }} opts - Trigger options object.
  */
 function trigger(cam, opts) {
   if (isShuttingDown() || (!isWsReady() && cam.usesEufyWs())) {
     return;
   }
-  const isLegacyString = typeof opts === 'string';
-  const reason = isLegacyString ? opts : opts.reason;
-  const ms = isLegacyString ? Number(arguments[2]) : opts.ms;
-  const kind = isLegacyString ? /** @type {'motion'|'view'} */ (String(arguments[3] || WAKE_KINDS.VIEW)) : opts.kind;
-  const initiator = (isLegacyString ? String(arguments[4] || '') : opts.initiator) || '';
-  const evPriority =
-    (isLegacyString ? (typeof arguments[5] === 'number' ? arguments[5] : undefined) : opts.evPriority) ??
-    DEFAULT_EVENT_PRIORITY;
+  const {reason, ms, kind, initiator = '', evPriority = DEFAULT_EVENT_PRIORITY} = opts;
 
   const now = Date.now();
   const isMotion = kind === WAKE_KINDS.MOTION;
@@ -353,7 +347,8 @@ function maybeRecoverStationOnWakeRpcFailure(stationSn, cmdLabel, errorCode = ''
  * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
  */
 async function startRtspStream(cam, now = Date.now()) {
-  if (cam.isRtspDirect() && !cam.isSessionActive()) {
+  const session = cam.getSession();
+  if (cam.isRtspDirect() && !session.isActive()) {
     const wakeLog = cam.prepareRtspDirectStart(now);
     if (wakeLog) {
       pushFrameToEncoder(cam, now);
@@ -363,11 +358,11 @@ async function startRtspStream(cam, now = Date.now()) {
   if (!cam.canStartRtspStream()) {
     return;
   }
-  cam.clearRtspRetryTimer();
-  cam.markRtspAttemptStart(now);
+  session.clearRtspRetryTimer();
+  session.markRtspAttemptStart(now);
   const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
   if (cam.shouldFileInitialRtspEvent()) {
-    frigateEvent(cam, cam.getReason(), '');
+    frigateEvent(cam, session.getReason(), '');
   }
   if (cam.isRtspDirect()) {
     if (cam.canSpawnRtspDecoder(attempt.id)) {
@@ -383,13 +378,13 @@ async function startRtspStream(cam, now = Date.now()) {
   if (!attempt.isCurrent()) {
     return;
   }
-  cam.markRtspStartCommandSent(Date.now());
+  session.markRtspStartCommandSent(Date.now());
   /** @type {import("../eufy/ws-transport").RpcResponse} */
   let r;
   try {
     r = await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
   } finally {
-    cam.markRtspStartCommandSettled(Date.now());
+    session.markRtspStartCommandSettled(Date.now());
   }
   if (!r.success && r.errorCode && !ALREADY_RUNNING_ERROR_REGEX.test(r.errorCode)) {
     maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_rtsp_livestream', r.errorCode);
@@ -402,7 +397,7 @@ async function startRtspStream(cam, now = Date.now()) {
   if (cam.canSpawnRtspDecoder(attempt.id)) {
     startRtspDecoder(cam);
   } else if (!cam.getRtspUrl() && attempt.isCurrent()) {
-    const logFn = cam.isFirstWakeAttempt() ? log.debug : log.warn;
+    const logFn = session.isFirstWakeAttempt() ? log.debug : log.warn;
     logFn(
       cam,
       'HomeBase did not provide rtspStreamUrl after start_rtsp_livestream - verify HomeBase P2P connection ' +
@@ -424,7 +419,8 @@ async function startRtspStream(cam, now = Date.now()) {
  */
 async function callStartLivestreamGuarded(cam, attempt, isRetry = false) {
   const serial = cam.getSerial();
-  cam.markP2pStreamReady(Date.now());
+  const session = cam.getSession();
+  session.markP2pStreamReady(Date.now());
   const response = await call({command: 'device.start_livestream', serialNumber: serial});
   if (!attempt.isCurrent()) {
     if (response.success) {
@@ -454,10 +450,11 @@ async function callStartLivestreamGuarded(cam, attempt, isRetry = false) {
  */
 async function startLivestream(targetCam) {
   const cam = targetCam;
-  if (!cam.canBeginP2pStart()) {
+  const session = cam.getSession();
+  if (!session.canBeginP2pStart()) {
     return;
   }
-  cam.beginP2pStartAttempt();
+  session.beginP2pStartAttempt();
   const attempt = cam.captureSessionAttempt('', getCams());
   const serial = cam.getSerial();
 
@@ -504,7 +501,7 @@ async function startLivestream(targetCam) {
             attempt.id +
             ')'
         );
-        cam.markP2pStreamNotReady();
+        session.markP2pStreamNotReady();
         await call({command: 'device.stop_livestream', serialNumber: serial});
         await sleep(ALREADY_RUNNING_RESTART_DELAY_MS);
         if (!attempt.isCurrent()) {
@@ -522,14 +519,14 @@ async function startLivestream(targetCam) {
           cam,
           'start_livestream failed (initiator=eufy-ws, errorCode=' + formatRpcError(r) + ', session=' + attempt.id + ')'
         );
-        cam.applyFailedStartBackoff(attempt.id, Date.now(), FAILED_START_BACKOFF_MS);
+        session.applyFailedStartBackoff(attempt.id, Date.now(), FAILED_START_BACKOFF_MS);
       }
     } finally {
-      cam.finishP2pStartAttempt(attempt.id);
+      session.finishP2pStartAttempt(attempt.id);
     }
   };
 
-  return cam.setStartPromise(runStart());
+  return session.setStartPromise(runStart());
 }
 
 /**
@@ -627,19 +624,12 @@ function enqueueStopStationTeardown(cam, teardown) {
 }
 
 /**
- * Normalizes stop() options across options-object callers and locked legacy positional callers.
+ * Normalizes stop() options with defaults.
  *
- * @param {{ preemptedByViewer?: boolean, initiator?: string }|boolean} opts - Stop options or legacy boolean.
- * @param {unknown} legacyInitiator - Optional 4th positional argument from locked acceptance tests.
+ * @param {{ preemptedByViewer?: boolean, initiator?: string }} [opts] - Stop options.
  * @returns {{ preemptedByViewer: boolean, initiator: string }}
  */
-function normalizeStopOptions(opts, legacyInitiator) {
-  if (typeof opts === 'boolean') {
-    return {
-      preemptedByViewer: opts,
-      initiator: (typeof legacyInitiator === 'string' ? legacyInitiator : '') || 'bridge',
-    };
-  }
+function normalizeStopOptions(opts) {
   const safeOpts = opts || {};
   return {
     preemptedByViewer: Boolean(safeOpts.preemptedByViewer),
@@ -669,11 +659,12 @@ function resolveStopLogFn(initiator) {
  *
  * @param {Camera} cam - Camera domain instance.
  * @param {string} why - Reason the camera is going to sleep.
- * @param {{ preemptedByViewer?: boolean, initiator?: string }|boolean} [opts={}] - Stop options.
+ * @param {{ preemptedByViewer?: boolean, initiator?: string }} [opts={}] - Stop options.
  */
 function stop(cam, why, opts = {}) {
-  if (!cam.isSessionActive()) return;
-  const {preemptedByViewer, initiator} = normalizeStopOptions(opts, arguments[3]);
+  const session = cam.getSession();
+  if (!session.isActive()) return;
+  const {preemptedByViewer, initiator} = normalizeStopOptions(opts);
 
   const cams = getCams();
   const {
@@ -694,7 +685,8 @@ function stop(cam, why, opts = {}) {
 
   // Clear station wake pacing when a P2P/download session ends so back-to-back switching starts immediately.
   if (closedMode !== STREAM_MODES.RTSP) stations.get(cam.getStationKey()).releaseWakeSlot();
-  if (cam.shouldClearStationQueryCooldownAfterStop(closedMode)) {
+  const backfill = cam.getBackfill();
+  if (backfill.shouldClearStationQueryCooldown(closedMode)) {
     stations.get(cam.resolveStationBackfillKey(cams)).clearBackfillQueryCooldown();
   }
 
@@ -716,11 +708,12 @@ function stop(cam, why, opts = {}) {
 
   if (shouldPersistSnapshot) void saveCachedFrame(cam);
   renderCameraCards(cam);
-  if (cam.isDeviceOffline()) {
+  const telemetry = cam.getTelemetry();
+  if (telemetry.isDeviceOffline()) {
     stopEncoder(cam);
   } else if (!(
     closedMode === STREAM_MODES.DOWNLOAD &&
-    (cam.isReadyForBackfillDownload() || cam.hasBackfillContinuation())
+    (cam.isReadyForBackfillDownload() || backfill.hasContinuation())
   )) {
     pushFrameToEncoder(cam);
   }
@@ -729,7 +722,7 @@ function stop(cam, why, opts = {}) {
     !isShuttingDown() &&
     closedMode !== STREAM_MODES.DOWNLOAD &&
     !isRtspTimeout &&
-    !cam.isDeviceOffline() &&
+    !telemetry.isDeviceOffline() &&
     cam.usesEufyWs()
   ) {
     void Promise.resolve(call({command: 'device.get_properties', serialNumber: serial}))

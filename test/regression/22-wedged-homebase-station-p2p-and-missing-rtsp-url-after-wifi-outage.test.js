@@ -55,6 +55,15 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         mode: 'backfill',
         station_serial: 'T8030P0000000080',
       });
+      const rtspEmptyUrlCam = new Camera({
+        serial: 'T8161T0000000083',
+        name: 'sideyard',
+        mode: 'custom',
+        backfill_only: true,
+        power_mode: 'custom',
+        hold_secs: 30,
+        station_serial: 'T8030P0000000080',
+      });
       const cams = [rtspBfCam, doorbellP2p];
       const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
 
@@ -152,7 +161,8 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
               return;
             }
             if (msg.command === 'device.get_properties') {
-              const isRtspCam = msg.serialNumber === rtspBfCam.getSerial();
+              const isRtspCam =
+                msg.serialNumber === rtspBfCam.getSerial() || msg.serialNumber === rtspEmptyUrlCam.getSerial();
               msgHandler(
                 JSON.stringify({
                   type: 'result',
@@ -238,7 +248,10 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         // 2. Failed driver.poll_refresh (no_reply) must NOT falsely clear wakeTimedOutOffline
         // and must recycle wedged driver/station
         doorbellP2p.beginSession('p2p', fakeNow - 20000, false);
-        doorbellP2p.terminateSession(fakeNow, 'watchdog', false, 'error/watchdog-timeout');
+        doorbellP2p.terminateSession(fakeNow, 'watchdog', {
+          preemptedByViewer: false,
+          initiator: 'error/watchdog-timeout',
+        });
         doorbellP2p.clearP2pStopInFlight();
         doorbellP2p.pauseEncoderForOffline();
         assert.equal(doorbellP2p.isDeviceOffline(), true);
@@ -288,7 +301,7 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         sentCommands.length = 0;
         setPropCalls.length = 0;
 
-        trigger(rtspBfCam, 'live view opened', 30000, 'view', 'viewer');
+        trigger(rtspBfCam, {reason: 'live view opened', ms: 30000, kind: 'view', initiator: 'viewer'});
         runHousekeepingTick(fakeNow);
         await flushAsync();
         assert.equal(rtspBfCam.getRtspUrl(), '');
@@ -305,7 +318,7 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         );
         assert.equal(rtspBfCam.getRtspUrl(), 'rtsp://127.0.0.1:1/live0');
         mock.timers.enable({apis: ['setTimeout']});
-        stop(rtspBfCam, 'test cleanup', false, 'bridge');
+        stop(rtspBfCam, 'test cleanup', {preemptedByViewer: false, initiator: 'bridge'});
         await flushAsync();
         mock.timers.tick(250);
         await flushAsync();
@@ -313,38 +326,41 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
         // 5. Immediate rtspStream toggle on 'rtsp livestream started' when rtspStreamUrl is still empty,
         // and mid-wake zombie station recycle on retry 2/3 without aborting a concurrently waking
         // camera on the same station
+        cams.push(rtspEmptyUrlCam);
+        bySerial.set(rtspEmptyUrlCam.getSerial(), rtspEmptyUrlCam);
         fakeNow += 70000;
         stationConnectedFlag = true;
-        rtspBfCam.setRtspUrl('');
         populatedRtspUrl = '';
         sawRtspToggleFalse = false;
+        await fetchAllCameraTelemetry(false);
+        await flushAsync();
         setPropCalls.length = 0;
 
-        trigger(rtspBfCam, 'live view opened', 30000, 'view', 'viewer');
+        trigger(rtspEmptyUrlCam, {reason: 'live view opened', ms: 30000, kind: 'view', initiator: 'viewer'});
         runHousekeepingTick(fakeNow);
         await flushAsync();
-        assert.equal(rtspBfCam.getRtspUrl(), '');
+        assert.equal(rtspEmptyUrlCam.getRtspUrl(), '');
 
         onEvent({
           source: 'device',
           event: 'rtsp livestream started',
-          serialNumber: rtspBfCam.getSerial(),
+          serialNumber: rtspEmptyUrlCam.getSerial(),
         });
         await flushAsync();
         assert.equal(
-          rtspBfCam.getRtspUrl(),
+          rtspEmptyUrlCam.getRtspUrl(),
           'rtsp://127.0.0.1:1/live0',
           'rtsp livestream started with empty rtspStreamUrl must immediately toggle rtspStream ' +
             'false->true without waiting 10s'
         );
 
-        // Keep rtspBfCam in WAKING_RTSP (gotVideo=false) past RTSP_HANDSHAKE_WINDOW_MS while
+        // Keep rtspEmptyUrlCam in WAKING_RTSP (gotVideo=false) past RTSP_HANDSHAKE_WINDOW_MS while
         // doorbellP2p wakes and hits retry 2/3
         fakeNow += 6000;
-        doorbellP2p.markDeviceOnline();
+        doorbellP2p.getTelemetry().markDeviceOnline();
         sentCommands.length = 0;
 
-        trigger(doorbellP2p, 'live view opened', 35000, 'view', 'viewer');
+        trigger(doorbellP2p, {reason: 'live view opened', ms: 35000, kind: 'view', initiator: 'viewer'});
         runHousekeepingTick(fakeNow);
         await flushAsync();
         fakeNow += 6000;
@@ -368,7 +384,7 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
           'Second P2P retry (restarts=2) with zero device reply must recycle zombie station P2P session mid-wake'
         );
         assert.equal(
-          rtspBfCam.isSessionActive(),
+          rtspEmptyUrlCam.isSessionActive(),
           true,
           'Self-inflicted station connection error during recoverUnresponsiveStation must not ' +
             'abort concurrently waking cameras'
@@ -515,8 +531,9 @@ describe('Regression 22. Wedged HomeBase Station P2P Session & Missing `rtspStre
           'Failed driver.poll_refresh during service restart must still ensure non-offline camera encoder is started'
         );
       } finally {
-        stop(rtspBfCam, 'cleanup', false, 'bridge');
-        stop(doorbellP2p, 'cleanup', false, 'bridge');
+        stop(rtspBfCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});
+        stop(rtspEmptyUrlCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});
+        stop(doorbellP2p, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});
         Date.now = origDateNow;
       }
     }

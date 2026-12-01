@@ -53,13 +53,13 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
 
     // Clearing only "person detected" while "motion detected" is still active must NOT mark recording cleared
     doorbellCam.recordMotionCleared(t0 + 6000, {settleMs: 5000, minVideoMs: 10000, eventName: 'person detected'});
-    assert.equal(doorbellCam.isBackfillRecordingCleared(), false);
+    assert.equal(doorbellCam.toStatusSummary(t0 + 6000).backfill?.state, 'recording');
     assert.equal(doorbellCam.canQueryBackfill(t0 + 11000, 8000, 12000), false);
 
     // Clearing "motion detected" completes all active triggers and starts the 4s post-clear settle window
     const tClear = t0 + 11000;
     doorbellCam.recordMotionCleared(tClear, {settleMs: 5000, minVideoMs: 10000, eventName: 'motion detected'});
-    assert.equal(doorbellCam.isBackfillRecordingCleared(), true);
+    assert.equal(doorbellCam.toStatusSummary(tClear).backfill?.state, 'settling');
     assert.equal(doorbellCam.canQueryBackfill(tClear + 1000, 8000, 12000), false);
     assert.equal(doorbellCam.canQueryBackfill(tClear + BACKFILL_POST_CLEAR_SETTLE_MS + 50, 8000, 12000), true);
 
@@ -71,7 +71,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       evPriority: 1000,
       recordingActive: true,
     });
-    assert.equal(doorbellCam.isBackfillRecordingCleared(), false);
+    assert.equal(doorbellCam.toStatusSummary(tClear + 1500).backfill?.state, 'recording');
     assert.equal(doorbellCam.canQueryBackfill(tClear + BACKFILL_POST_CLEAR_SETTLE_MS + 50, 8000, 12000), false);
   });
 
@@ -83,8 +83,14 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     });
 
     const t0 = 2000000;
-    doorbellCam.queueEventBackfill(t0, 'person detected', 'Alice', 'person detected (Alice)', 200, true);
-    doorbellCam.recordMotionCleared(t0 + 25000, 5000, 10000, 'person detected');
+    doorbellCam.queueEventBackfill(t0, {
+      eventName: 'person detected',
+      personName: 'Alice',
+      reason: 'person detected (Alice)',
+      evPriority: 200,
+      recordingActive: true,
+    });
+    doorbellCam.recordMotionCleared(t0 + 25000, {settleMs: 5000, minVideoMs: 10000, eventName: 'person detected'});
 
     const newerClip = {
       devSn: 'T8214T2222222222',
@@ -100,21 +106,21 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     };
 
     // Database query returns newest first; Camera must sort queued event clips chronologically (oldest -> newest)
-    assert.equal(doorbellCam.tryMatchBackfillCandidate(newerClip), true);
-    assert.equal(doorbellCam.tryMatchBackfillCandidate(olderClip), true);
-    const firstClip = doorbellCam.getBackfillClip();
+    assert.equal(doorbellCam.getBackfill().tryMatchCandidate(newerClip), true);
+    assert.equal(doorbellCam.getBackfill().tryMatchCandidate(olderClip), true);
+    const firstClip = doorbellCam.getBackfill().getNextClip();
     assert.ok(firstClip);
     assert.equal(firstClip.storagePath, olderClip.storagePath);
 
     // Starting download of Clip 1 shifts Clip 1 and keeps Clip 2 ready in backfillClipQueue
     doorbellCam.beginBackfillDownload(firstClip, false, t0 + 30000);
-    assert.equal(doorbellCam.getBackfillClip()?.storagePath, newerClip.storagePath);
+    assert.equal(doorbellCam.getBackfill().getNextClip()?.storagePath, newerClip.storagePath);
     assert.equal(doorbellCam.toStatusSummary(t0 + 30000).backfill?.state, 'downloading');
 
     doorbellCam.endSession(t0 + 40000);
     assert.equal(doorbellCam.isReadyForBackfillDownload(), true);
-    assert.equal(doorbellCam.getBackfillClip()?.storagePath, newerClip.storagePath);
-    assert.equal(doorbellCam.tryMatchBackfillCandidate(olderClip), false, 'Already downloaded path is skipped');
+    assert.equal(doorbellCam.getBackfill().getNextClip()?.storagePath, newerClip.storagePath);
+    assert.equal(doorbellCam.getBackfill().tryMatchCandidate(olderClip), false, 'Already downloaded path is skipped');
 
     // SIGUSR1 urgent test clears downloadedPaths and only matches the single newest clip
     doorbellCam.prepareSigUsr1BackfillTest(t0 + 50000);
@@ -130,9 +136,9 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       cipherId: 4,
       clipMs: t0 + 45000,
     };
-    assert.equal(doorbellCam.tryMatchBackfillCandidate(sigClip1), true);
-    assert.equal(doorbellCam.tryMatchBackfillCandidate(sigClip2), false);
-    assert.equal(doorbellCam.getBackfillClip()?.storagePath, sigClip1.storagePath);
+    assert.equal(doorbellCam.getBackfill().tryMatchCandidate(sigClip1), true);
+    assert.equal(doorbellCam.getBackfill().tryMatchCandidate(sigClip2), false);
+    assert.equal(doorbellCam.getBackfill().getNextClip()?.storagePath, sigClip1.storagePath);
   });
 
   it(
@@ -147,9 +153,21 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
 
       const t0 = 3000000;
       doorbellCam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, t0);
-      doorbellCam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
-      doorbellCam.queueEventBackfill(t0 + 20000, 'person detected', '', 'person detected', 200, true);
-      doorbellCam.recordMotionCleared(t0 + 22000, 5000, 10000);
+      doorbellCam.queueEventBackfill(t0, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
+      doorbellCam.queueEventBackfill(t0 + 20000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      doorbellCam.recordMotionCleared(t0 + 22000, {settleMs: 5000, minVideoMs: 10000});
 
       const clip1 = {
         devSn: 'T8214T2222222222',
@@ -157,11 +175,11 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
         cipherId: 10,
         clipMs: t0 + 1000,
       };
-      assert.equal(doorbellCam.tryMatchBackfillCandidate(clip1), true);
-      const matchLog = doorbellCam.formatBackfillClipMatchLog(clip1);
+      assert.equal(doorbellCam.getBackfill().tryMatchCandidate(clip1), true);
+      const matchLog = doorbellCam.getBackfill().formatClipMatchLog(clip1);
       assert.ok(matchLog.includes('preRoll=-1.0s'));
       assert.ok(matchLog.includes('sensorSpan=22.0s'));
-      const matchedClip1 = doorbellCam.getBackfillClip();
+      const matchedClip1 = doorbellCam.getBackfill().getNextClip();
       assert.ok(matchedClip1);
       doorbellCam.beginBackfillDownload(matchedClip1, false, t0 + 27000);
 
@@ -174,7 +192,11 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       const dummyFrame2 = Buffer.alloc(FRAME, 0x50);
       const tFirstFrame = t0 + 27100;
       assert.equal(doorbellCam.bufferDownloadFrame(dummyFrame1, 900), false);
-      doorbellCam.recordDecodedFrame(dummyFrame1, dummyFrame1, tFirstFrame, '17:10', 5000);
+      doorbellCam.recordDecodedFrame(dummyFrame1, dummyFrame1, {
+        now: tFirstFrame,
+        lastSeenHm: '17:10',
+        cancelBackfillMs: 5000,
+      });
       assert.equal(doorbellCam.hasDecodedFrame(), true);
       assert.equal(doorbellCam.bufferDownloadFrame(dummyFrame2, 900), true);
       assert.equal(
@@ -183,7 +205,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
         'Must not overwrite un-encoded Frame 0'
       );
 
-      doorbellCam.writeEncoderVideoFrame(dummyFrame1, dummyFrame1, tFirstFrame);
+      doorbellCam.getFrames().writeVideoFrame(dummyFrame1, dummyFrame1, tFirstFrame);
       const silenceBuf = Buffer.alloc(3200, 0);
       const tNextTick = tFirstFrame + 62;
       assert.equal(
@@ -196,31 +218,46 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       }
       assert.equal(doorbellCam.consumeAudioChunk(3200, silenceBuf), silenceBuf);
       doorbellCam.consumeNextDownloadFrame(tNextTick, 62, '17:10');
-      doorbellCam.writeEncoderVideoFrame(dummyFrame2, dummyFrame2, tNextTick + 10);
-      doorbellCam.setGotVideo(true);
+      doorbellCam.getFrames().writeVideoFrame(dummyFrame2, dummyFrame2, tNextTick + 10);
+      doorbellCam.getSession().setGotVideo(true);
 
       // Mark download finished while decoder process is still attached -> waits for EOF flush
       // settle and 2.5s post-playback hold
-      doorbellCam.attachDecoder({});
-      assert.equal(doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSessionId(), 0), true);
+      doorbellCam.getSession().attachDecoder({});
+      assert.equal(doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSession().getId(), 0), true);
       assert.equal(doorbellCam.markDownloadFinished(tNextTick + 500), 0);
       assert.equal(
-        doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSessionId(), 0),
+        doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSession().getId(), 0),
         false,
         'Clean exit (code=0) after flushDecoderInput on downloadFinished must not log a warning'
       );
-      assert.equal(doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSessionId(), 1), true);
-      assert.equal(doorbellCam.isDownloadComplete(tNextTick + 1000, 3000, 2500, 4500), false);
+      assert.equal(doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSession().getId(), 1), true);
+      assert.equal(
+        doorbellCam.isDownloadComplete(tNextTick + 1000, {
+          idleCompleteMs: 3000,
+          postPlaybackHoldMs: 2500,
+          minPlaybackMs: 4500,
+        }),
+        false
+      );
       doorbellCam.detachDecoder();
       assert.equal(
-        doorbellCam.isDownloadComplete(tNextTick + 4500, 3000, 2500, 4500),
+        doorbellCam.isDownloadComplete(tNextTick + 4500, {
+          idleCompleteMs: 3000,
+          postPlaybackHoldMs: 2500,
+          minPlaybackMs: 4500,
+        }),
         true,
         'Completes once minPlaybackMs (4.5s) and postPlaybackHoldMs (2.5s) have elapsed'
       );
 
       // Scales Frigate event duration with DOWNLOAD_EVENT_DURATION_MARGIN_SECS (6s) for backfill downloads
       // and only populates subLabel when a recognized face name is present (null otherwise)
-      doorbellCam.recordDecodedFrame(dummyFrame1, dummyFrame1, tNextTick + 4600, '17:10', 5000);
+      doorbellCam.recordDecodedFrame(dummyFrame1, dummyFrame1, {
+        now: tNextTick + 4600,
+        lastSeenHm: '17:10',
+        cancelBackfillMs: 5000,
+      });
       for (let i = 0; i < 600; i++) {
         doorbellCam.bufferDownloadFrame(dummyFrame2, 900);
       }
@@ -236,7 +273,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
 
       // Ending session promotes activeBackfillJob to a follow-up query because activity spanned 21s past clip1
       doorbellCam.endSession(tAfterFirstEvent + 3000);
-      const pendingFollowUp = doorbellCam.getPendingBackfillJob();
+      const pendingFollowUp = doorbellCam.getBackfill().getPendingJob();
       assert.ok(pendingFollowUp instanceof BackfillJob);
       assert.equal(pendingFollowUp.followUpQueried, true);
 
@@ -287,7 +324,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       // Simulate sleeping state before backfill wake
       pushFrameToEncoder(doorbellCam, 1000);
       assert.equal(writtenFrames.length, 1);
-      assert.equal(doorbellCam.hasEncoderSourceChanged(doorbellCam.getAsleepCardBuffer()), false);
+      assert.equal(doorbellCam.getFrames().hasEncoderSourceChanged(doorbellCam.getAsleepCardBuffer()), false);
       writtenFrames.length = 0;
 
       const tWake = 5000;
@@ -305,13 +342,13 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       assert.equal(doorbellCam.hasDecodedFrame(), false);
       assert.equal(doorbellCam.isStreamingLive(tWake, 2000), false);
       assert.equal(
-        doorbellCam.isActivelyViewing(tWake + 50),
+        doorbellCam.getSession().isActivelyViewing(tWake + 50),
         false,
         'Automatic Frigate UI consumer joining during backfill download must be classified as ' +
           '"joined while live", not an active viewer wake'
       );
       assert.equal(
-        doorbellCam.isInKeyframeBurst(tWake + 50),
+        doorbellCam.getFrames().isInKeyframeBurst(tWake + 50),
         false,
         'Must NOT trigger a 15 fps keyframe burst of old card.asleep before Frame 0 is decoded'
       );
@@ -319,7 +356,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       // Even after the first raw H.264 network packet arrives (gotVideo=true), isStreamingLive
       // must remain false until Frame 0 is decoded
       doorbellCam.markP2pVideoPacketReceived(tWake + 200);
-      assert.equal(doorbellCam.hasGotVideo(), true);
+      assert.equal(doorbellCam.getSession().hasGotVideo(), true);
       assert.equal(
         doorbellCam.isStreamingLive(tWake + 200, 2000),
         false,
@@ -363,11 +400,11 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       assert.equal(doorbellCam.bufferDownloadFrame(frame2, 1800), true);
 
       assert.equal(writtenFrames.length, 1);
-      assert.equal(doorbellCam.hasEncoderSourceChanged(frame0), false, 'lastSent must track raw Frame 0');
+      assert.equal(doorbellCam.getFrames().hasEncoderSourceChanged(frame0), false, 'lastSent must track raw Frame 0');
       assert.equal(writtenFrames[0][0], 0x80, 'First encoded frame of backfill must be Frame 0');
       assert.equal(doorbellCam.getFrameMarker(), 'FB');
       assert.equal(
-        doorbellCam.getBufferedDownloadFrames().length,
+        doorbellCam.getBackfill().getBufferedFrames().length,
         2,
         'Frame 1 and Frame 2 are buffered behind Frame 0'
       );
@@ -383,7 +420,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       const tTick1 = tFrame0 + 62;
       pushFrameToEncoder(doorbellCam, tTick1);
       assert.equal(writtenFrames.length, 2);
-      assert.equal(doorbellCam.hasEncoderSourceChanged(frame1), false);
+      assert.equal(doorbellCam.getFrames().hasEncoderSourceChanged(frame1), false);
       assert.equal(writtenFrames[1][0], 0x81, 'Next 15 fps tick immediately advances to Frame 1');
       assert.equal(doorbellCam.toStatusSummary(tTick1).backfill?.played_frames, 2);
       assert.equal(doorbellCam.getFrameMarker(), 'B');
@@ -397,7 +434,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       const tTick2 = tTick1 + 62;
       pushFrameToEncoder(doorbellCam, tTick2);
       assert.equal(writtenFrames.length, 3);
-      assert.equal(doorbellCam.hasEncoderSourceChanged(frame2), false);
+      assert.equal(doorbellCam.getFrames().hasEncoderSourceChanged(frame2), false);
       assert.equal(writtenFrames[2][0], 0x82, 'Subsequent 15 fps tick advances to Frame 2');
       assert.equal(doorbellCam.toStatusSummary(tTick2).backfill?.played_frames, 3);
 

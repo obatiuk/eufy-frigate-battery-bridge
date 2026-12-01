@@ -40,10 +40,13 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       // 10. P2P viewer linger disconnect, mid-session starting guard, and lastStartAt refresh in backfill mode
       const garageCam = new Camera({serial: 'T8161T1111111111', name: 'garage', mode: 'backfill'});
       const tView = 1000000;
-      garageCam.applyViewTrigger(tView, 'live view opened', 20000, 'viewer');
+      garageCam.applyViewTrigger(tView, {reason: 'live view opened', ms: 20000, initiator: 'viewer'});
       garageCam.beginSession('p2p', tView, true);
       garageCam.markP2pVideoPacketReceived(tView + 4000);
-      garageCam.recordDecodedFrame(Buffer.alloc(FRAME, 0x20), Buffer.alloc(FRAME, 0x20), tView + 4000, '22:22');
+      garageCam.recordDecodedFrame(Buffer.alloc(FRAME, 0x20), Buffer.alloc(FRAME, 0x20), {
+        now: tView + 4000,
+        lastSeenHm: '22:22',
+      });
       const liveOverlaySpec = garageCam.prepareLiveCardOverlay(Buffer.alloc(FRAME, 0x20));
       assert.equal('frameMarker' in liveOverlaySpec, false);
 
@@ -56,7 +59,7 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         'Must not re-request P2P livestream during post-viewer linger after all viewers disconnected'
       );
       assert.equal(
-        garageCam.evaluateP2pHealth(tView + 12000, tView + 4000).action,
+        garageCam.evaluateP2pHealth(tView + 12000, {quietSince: tView + 4000}).action,
         'expired',
         'Watchdog must expire viewer-only P2P stream cleanly when camera stops sending video after viewer disconnected'
       );
@@ -65,21 +68,24 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       // starting=true suppresses self-stop events
       garageCam.registerNewViewer('v1', tView + 5000);
       garageCam.setViewerWakingStatus('v1', true);
-      garageCam.beginP2pStartAttempt();
+      garageCam.getSession().beginP2pStartAttempt();
       assert.equal(
         garageCam.evaluateExternalLivestreamStop(tView + 13000, 3000).action,
         'inactive',
         'Must ignore livestream stopped events while startLivestream (starting=true) is restarting the stream'
       );
-      garageCam.markP2pStreamReady(tView + 14000);
-      garageCam.finishP2pStartAttempt(garageCam.getSessionId());
+      garageCam.getSession().markP2pStreamReady(tView + 14000);
+      garageCam.getSession().finishP2pStartAttempt(garageCam.getSession().getId());
       assert.equal(
-        garageCam.isMidStreamRetrigger(tView + 15000, 5000),
+        garageCam.getSession().isMidStreamRetrigger(tView + 15000, 5000),
         false,
         'markP2pStreamReady must refresh lastStartAt so watchdog retries do not trigger false ' +
           '+15s mid-stream hold extensions'
       );
-      const termP2p = garageCam.terminateSession(tView + 16000, 'viewer closed', false, 'eufy/camera');
+      const termP2p = garageCam.terminateSession(tView + 16000, 'viewer closed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/camera',
+      });
       assert.equal(termP2p.hadUnexpectedRtsp, false);
       const mediumCam = new Camera({
         serial: 'T8161T5555555555',
@@ -88,7 +94,7 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         streaming_quality: 'medium',
       });
       assert.deepEqual(
-        mediumCam.evaluateQualityChange({videoStreamingQuality: {value: 10}}),
+        mediumCam.getTelemetry().evaluateQualityChange({videoStreamingQuality: {value: 10}}),
         {shouldUpdate: true, currentQuality: 10, targetQuality: 7},
         'evaluateQualityChange resolves streaming_quality="medium" to 7 to prevent 4K bandwidth stalls over weak Wi-Fi'
       );
@@ -110,26 +116,40 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         tClip1
       );
       const tailFrame = Buffer.alloc(FRAME, 0x33);
-      backToBackCam.recordDecodedFrame(tailFrame, tailFrame, tClip1 + 500, '20:40', 5000);
+      backToBackCam.recordDecodedFrame(tailFrame, tailFrame, {
+        now: tClip1 + 500,
+        lastSeenHm: '20:40',
+        cancelBackfillMs: 5000,
+      });
       backToBackCam.markDownloadFinished(tClip1 + 3000);
       assert.equal(backToBackCam.getStoredSessionState(), SESSION_STATES.DRAINING_BACKFILL_TAIL);
-      assert.equal(backToBackCam.needsLatestInfoBackfillQuery(), false);
-      backToBackCam.queueEventBackfill(tClip1 + 4000, 'person detected', '', 'person detected', 250, true);
-      backToBackCam.recordMotionCleared(tClip1 + 14000, 4000, 30000, 'person detected');
+      assert.equal(backToBackCam.getBackfill().needsLatestInfoQuery(), false);
+      backToBackCam.queueEventBackfill(tClip1 + 4000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 250,
+        recordingActive: true,
+      });
+      backToBackCam.recordMotionCleared(tClip1 + 14000, {
+        settleMs: 4000,
+        minVideoMs: 30000,
+        eventName: 'person detected',
+      });
       assert.equal(
-        backToBackCam.needsLatestInfoBackfillQuery(),
+        backToBackCam.getBackfill().needsLatestInfoQuery(),
         true,
         'Must query station.database_query_latest_info even while Clip 1 is in ' +
           'DRAINING_BACKFILL_TAIL so Clip 2 is matched before Clip 1 finishes'
       );
-      backToBackCam.tryMatchBackfillCandidate({
+      backToBackCam.getBackfill().tryMatchCandidate({
         devSn: 'T8161T4444444444',
         storagePath: '/zx/clip2.zxvideo',
         cipherId: 0,
         clipMs: tClip1 + 4500,
       });
       assert.equal(
-        backToBackCam.needsLatestInfoBackfillQuery(),
+        backToBackCam.getBackfill().needsLatestInfoQuery(),
         false,
         'Once Clip 2 is matched into backfillClip, needsLatestInfoBackfillQuery returns false'
       );
@@ -151,8 +171,11 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       const stopNow = Date.now();
       offlineDoorbell.clearEncoderOfflinePause();
       offlineDoorbell.beginSession('p2p', stopNow - 30000, true);
-      offlineDoorbell.setGotVideo(true);
-      offlineDoorbell.terminateSession(stopNow - 100, 'hold/view timer expired', false, 'bridge-timer');
+      offlineDoorbell.getSession().setGotVideo(true);
+      offlineDoorbell.terminateSession(stopNow - 100, 'hold/view timer expired', {
+        preemptedByViewer: false,
+        initiator: 'bridge-timer',
+      });
       if (typeof offlineDoorbell.clearP2pStopInFlight === 'function') {
         offlineDoorbell.clearP2pStopInFlight();
       }
@@ -169,8 +192,13 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         'Trailing livestream video data 100ms after bridge-timer stop must not re-wake camera'
       );
 
-      offlineDoorbell.setSleptAt(stopNow - 4000);
-      offlineDoorbell.setLastStoppedAt(stopNow - 4000);
+      offlineDoorbell.beginSession('p2p', stopNow - 30000, true);
+      offlineDoorbell.getSession().setGotVideo(true);
+      offlineDoorbell.terminateSession(stopNow - 4000, 'hold/view timer expired', {
+        preemptedByViewer: false,
+        initiator: 'bridge-timer',
+      });
+      offlineDoorbell.clearP2pStopInFlight();
       sentCommands.length = 0;
       onEvent({
         event: 'livestream video data',
@@ -188,13 +216,17 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         'Unsolicited livestream video data 4s after stop must send device.stop_livestream to stop the camera'
       );
 
-      offlineDoorbell.setSleptAt(Date.now() - 30000);
-      offlineDoorbell.setLastStoppedAt(Date.now() - 30000);
-      offlineDoorbell.setLastWedgedRadioStopAt(0);
+      mock.timers.enable({apis: ['Date', 'setTimeout'], now: stopNow});
+      offlineDoorbell.beginSession('p2p', Date.now() - 60000, true);
+      offlineDoorbell.getSession().setGotVideo(true);
+      offlineDoorbell.terminateSession(Date.now() - 30000, 'hold/view timer expired', {
+        preemptedByViewer: false,
+        initiator: 'bridge-timer',
+      });
+      offlineDoorbell.clearP2pStopInFlight();
       armStopNotRunningOnce();
       sentCommands.length = 0;
 
-      mock.timers.enable({apis: ['setTimeout']});
       for (const rssi of [-25, -24, -25, -24]) {
         onEvent({
           event: 'property changed',
@@ -281,11 +313,16 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       );
 
       // Default track_stuck_spotlight=false must NOT send light=false on idle wifiRssi drain recovery
+      mock.timers.tick(70000);
       setPropOrder.length = 0;
       offlineDoorbell.applyTelemetryProperties({light: true}, false, Date.now() - 200000);
-      offlineDoorbell.setSleptAt(Date.now() - 200000);
-      offlineDoorbell.setLastStoppedAt(Date.now() - 200000);
-      offlineDoorbell.setLastWedgedRadioStopAt(0);
+      offlineDoorbell.beginSession('p2p', Date.now() - 230000, true);
+      offlineDoorbell.getSession().setGotVideo(true);
+      offlineDoorbell.terminateSession(Date.now() - 200000, 'hold expired', {
+        preemptedByViewer: false,
+        initiator: 'bridge-timer',
+      });
+      offlineDoorbell.clearP2pStopInFlight();
       for (const rssi of [-25, -24, -25, -24]) {
         onEvent({
           event: 'property changed',
@@ -316,9 +353,13 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       bySerial.set(trackedSpotlightCam.getSerial(), trackedSpotlightCam);
       setPropOrder.length = 0;
       trackedSpotlightCam.applyTelemetryProperties({state: 1, battery: 80, light: true}, false, Date.now() - 200000);
-      trackedSpotlightCam.setSleptAt(Date.now() - 200000);
-      trackedSpotlightCam.setLastStoppedAt(Date.now() - 200000);
-      trackedSpotlightCam.setLastWedgedRadioStopAt(0);
+      trackedSpotlightCam.beginSession('p2p', Date.now() - 230000, true);
+      trackedSpotlightCam.getSession().setGotVideo(true);
+      trackedSpotlightCam.terminateSession(Date.now() - 200000, 'hold expired', {
+        preemptedByViewer: false,
+        initiator: 'bridge-timer',
+      });
+      trackedSpotlightCam.clearP2pStopInFlight();
       for (const rssi of [-25, -24, -25, -24]) {
         onEvent({
           event: 'property changed',
@@ -351,7 +392,10 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         Date.now()
       );
       offlineDoorbell.markDownloadFinished(Date.now());
-      stop(offlineDoorbell, 'post-event clip download stream completed', false, 'eufy/download-finished');
+      stop(offlineDoorbell, 'post-event clip download stream completed', {
+        preemptedByViewer: false,
+        initiator: 'eufy/download-finished',
+      });
       await flushAsync();
       assert.equal(
         sentCommands.includes('device.get_properties'),
@@ -365,7 +409,10 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       sentCommands.length = 0;
       setPropOrder.length = 0;
       offlineDoorbell.beginSession('p2p', Date.now(), true);
-      stop(offlineDoorbell, 'stream stalled without video', true, 'error/watchdog-timeout');
+      stop(offlineDoorbell, 'stream stalled without video', {
+        preemptedByViewer: true,
+        initiator: 'error/watchdog-timeout',
+      });
       await flushAsync();
       assert.equal(
         offlineDoorbell.isDeviceOffline(),
@@ -384,8 +431,9 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
 
       // Regression: "backfill" cameras (both P2P T8214 and RTSP T8161) and IDLE RTSP cameras must
       // never adopt "rtsp livestream started" or "livestream started" as live sessions
-      offlineDoorbell.setSleptAt(Date.now() - 15000);
-      offlineDoorbell.setLastStoppedAt(Date.now() - 15000);
+      const pastSleep = Date.now() - 15000;
+      offlineDoorbell.beginSession('p2p', pastSleep - 500, true);
+      offlineDoorbell.endSession(pastSleep, {hadVideo: true, closedMode: 'p2p'});
       onEvent({
         event: 'rtsp livestream started',
         serialNumber: offlineDoorbell.getSerial(),
@@ -407,8 +455,8 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       offlineDoorbell.clearPendingBackfill();
 
       onlineCam1.shouldEnableRtspProperty(true);
-      onlineCam1.setSleptAt(Date.now() - 15000);
-      onlineCam1.setLastStoppedAt(Date.now() - 15000);
+      onlineCam1.beginSession('rtsp', pastSleep - 500, true);
+      onlineCam1.endSession(pastSleep, {hadVideo: true, closedMode: 'rtsp'});
       onEvent({
         event: 'rtsp livestream started',
         serialNumber: onlineCam1.getSerial(),
@@ -420,7 +468,7 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
           '3s post-sleep guard (AT-05)'
       );
       assert.equal(onlineCam1.getActiveMode(), 'rtsp');
-      stop(onlineCam1, 'test cleanup', false, 'bridge-test');
+      stop(onlineCam1, 'test cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
 
       // 8. processBackfillQueue queries station.database_query_latest_info even while camera is
       // in DRAINING_BACKFILL_TAIL
@@ -438,10 +486,24 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         b2bNow - 25000
       );
       const b2bFrame = Buffer.alloc(FRAME, 0x44);
-      offlineDoorbell.recordDecodedFrame(b2bFrame, b2bFrame, b2bNow - 24000, '20:40', 5000);
+      offlineDoorbell.recordDecodedFrame(b2bFrame, b2bFrame, {
+        now: b2bNow - 24000,
+        lastSeenHm: '20:40',
+        cancelBackfillMs: 5000,
+      });
       offlineDoorbell.markDownloadFinished(b2bNow - 10000);
-      offlineDoorbell.queueEventBackfill(b2bNow - 20000, 'person detected', '', 'person detected', 250, true);
-      offlineDoorbell.recordMotionCleared(b2bNow - 10000, 0, 30000, 'person detected');
+      offlineDoorbell.queueEventBackfill(b2bNow - 20000, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 250,
+        recordingActive: true,
+      });
+      offlineDoorbell.recordMotionCleared(b2bNow - 10000, {
+        settleMs: 0,
+        minVideoMs: 30000,
+        eventName: 'person detected',
+      });
       sentCommands.length = 0;
 
       await processBackfillQueue(b2bNow);
@@ -451,7 +513,7 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         'processBackfillQueue must send station.database_query_latest_info while draining Clip 1 ' +
           'tail so back-to-back Clip 2 is matched without waiting for IDLE'
       );
-      stop(offlineDoorbell, 'test cleanup', false, 'bridge-test');
+      stop(offlineDoorbell, 'test cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
 
       // Unexpected 'rtsp livestream started' during WAKING_P2P disables rtspStream, stops RTSP
       // livestream, restarts P2P livestream, and prevents false offline state
@@ -509,7 +571,7 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
         false,
         'Second unexpected RTSP livestream start in same session must not re-invoke start_livestream'
       );
-      stop(p2pDoorbell, 'watchdog timeout test', false, 'error/watchdog-timeout');
+      stop(p2pDoorbell, 'watchdog timeout test', {preemptedByViewer: false, initiator: 'error/watchdog-timeout'});
       assert.equal(
         p2pDoorbell.isDeviceOffline(),
         false,
@@ -561,14 +623,14 @@ describe('Regression 13. Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-
       } finally {
         paceCam2.clearApiWakeTimer();
         for (const c of [paceCam1, paceCam2]) {
-          const timer = c.getFrigateEventTimer();
+          const timer = c.getEventFiling().getTimer();
           if (timer) {
             clearTimeout(timer);
-            c.setFrigateEventTimer(null);
+            c.getEventFiling().setTimer(null);
           }
         }
-        stop(paceCam1, 'cleanup', false, 'bridge-test');
-        stop(paceCam2, 'cleanup', false, 'bridge-test');
+        stop(paceCam1, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        stop(paceCam2, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       }
       configureEufyClientHooks({onDeviceOnlineResume: () => {}});
     }

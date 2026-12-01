@@ -2,6 +2,11 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
+## dev
+
+- Improve code maintainability by consolidating camera domain coordination, replacing single-use builders with pure
+  functions, pairing `P2P` video and audio decoder lifecycles, and retiring legacy option adapters
+
 ## v0.0.4
 
 - Install `FFmpeg` in continuous integration jobs so real-binary media pipe tests run on hosted Linux runners before

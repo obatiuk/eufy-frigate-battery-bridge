@@ -76,8 +76,12 @@ describe('Regression 61: Same-serial snapshot cache migration across camera rena
 
       const cam = new Camera(doorbellCfg, loaded);
       cam.applyTelemetryProperties({battery: 20, chargingStatus: 0, state: 1});
-      assert.equal(cam.isLowBattery(), true);
-      assert.equal(cam.hasValidSnapshotFrame(), true, 'low-battery camera keeps its migrated snapshot frame');
+      assert.equal(cam.toStatusSummary().telemetry?.low_battery, true);
+      assert.equal(
+        cam.getFrames().hasValidSnapshotFrame(),
+        true,
+        'low-battery camera keeps its migrated snapshot frame'
+      );
       assert.equal(cam.requiresStartupSnapshot(), false);
       assert.equal(cam.canStartStartupProbe([cam], Date.now()), false);
     } finally {

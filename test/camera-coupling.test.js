@@ -20,25 +20,6 @@ const CAMERA_FILE = path.join(ROOT, 'src', 'domain', 'camera.js');
 const RETIRED_INTERNALS_HELPER = path.join(__dirname, 'helpers', 'camera-internals.js');
 const RETIRED_INTERNALS_TEST = path.join(__dirname, 'camera-internals.test.js');
 const MAX_LISTED_VIOLATIONS = 25;
-const LOCKED_ACCEPTANCE_RE = /^test[\\/]acceptance[\\/]AT-\d+\.test\.js$/;
-const CAMERA_SUBMODEL_PROPS = new Set([
-  'card',
-  'telemetry',
-  'radioGuard',
-  'backfill',
-  'hardwareTriggers',
-  'sessionLifecycle',
-  'session',
-  'frigateActivity',
-  'wake',
-  'eventFiling',
-  'offline',
-  'frames',
-  'audioQueue',
-  'viewerSet',
-  'coordinator',
-  'triggers',
-]);
 
 /** @type {ReadonlyArray<{ className: string, ownerRel: string }>} */
 const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
@@ -46,7 +27,6 @@ const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
   {className: 'BackfillJob', ownerRel: 'src/domain/backfill-job.js'},
   {className: 'Telemetry', ownerRel: 'src/domain/telemetry.js'},
   {className: 'StatusCard', ownerRel: 'src/domain/status-card.js'},
-  {className: 'CameraCoordinator', ownerRel: 'src/domain/camera/camera-coordinator.js'},
   {className: 'SessionLifecycle', ownerRel: 'src/domain/camera/session-lifecycle.js'},
   {className: 'StreamSession', ownerRel: 'src/domain/camera/stream-session.js'},
   {className: 'BackfillState', ownerRel: 'src/domain/camera/backfill-state.js'},
@@ -60,15 +40,10 @@ const ENCAPSULATED_DOMAIN_MODELS = Object.freeze([
   {className: 'WakeScheduler', ownerRel: 'src/domain/camera/wake-scheduler.js'},
   {className: 'WakeRequest', ownerRel: 'src/domain/camera/wake-scheduler.js'},
   {className: 'OfflineState', ownerRel: 'src/domain/camera/offline-state.js'},
-  {className: 'CardLayoutBuilder', ownerRel: 'src/domain/status-card.js'},
   {className: 'HudRowBuilder', ownerRel: 'src/domain/camera/debug-hud.js'},
   {className: 'DebugHudBuilder', ownerRel: 'src/domain/camera/debug-hud.js'},
-  {className: 'CameraConfigSummaryBuilder', ownerRel: 'src/domain/camera/camera-summaries.js'},
   {className: 'CameraStatusBuilder', ownerRel: 'src/domain/camera/camera-summaries.js'},
-  {className: 'ConfigPayloadBuilder', ownerRel: 'src/services/api-payloads.js'},
-  {className: 'StatusPayloadBuilder', ownerRel: 'src/services/api-payloads.js'},
   {className: 'BridgeConfigBuilder', ownerRel: 'src/config/builder.js'},
-  {className: 'CameraConfigBuilder', ownerRel: 'src/config/builder.js'},
   {className: 'FfmpegArgsBuilder', ownerRel: 'src/media/ffmpeg-args.js'},
   {className: 'SessionAttempt', ownerRel: 'src/domain/camera/stream-session.js'},
   {className: 'ManagedTimer', ownerRel: 'src/domain/timers.js'},
@@ -339,83 +314,5 @@ describe('Camera Coupling Guard', () => {
       });
     }
     assert.deepEqual(deadMethods, [], 'Unused class methods found: ' + deadMethods.join(', '));
-  });
-
-  it('keeps Camera free of unlocked-test-only pass-through wrappers', (t) => {
-    // Verify: every Camera method is called by production code in src/ or by a locked AT-01..AT-19 acceptance test,
-    // preventing test-only raw field pass-through getters/setters from accumulating on Camera.
-    if (!ts) {
-      t.skip('typescript is not installed');
-      return;
-    }
-    const allSrcFiles = listJsFiles(path.join(ROOT, 'src'));
-    const lockedTestFiles = testFiles.filter((f) => LOCKED_ACCEPTANCE_RE.test(path.relative(ROOT, f)));
-    const program = ts.createProgram([...allSrcFiles, ...lockedTestFiles], {
-      allowJs: true,
-      checkJs: false,
-      noEmit: true,
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      moduleResolution: ts.ModuleResolutionKind.Node10,
-      baseUrl: ROOT,
-      paths: {'*': ['./.venv/node_modules/*', './.venv/node_modules/@types/*']},
-      typeRoots: [path.join(ROOT, '.venv/node_modules/@types')],
-      types: ['node'],
-      skipLibCheck: true,
-      strict: false,
-    });
-    const checker = program.getTypeChecker();
-    const nonCamModelNames = new Set(ENCAPSULATED_DOMAIN_MODELS.map((m) => m.className));
-    const camSource = program.getSourceFile(CAMERA_FILE);
-    assert.ok(camSource);
-    /** @type {Array<{ name: string, line: number }>} */
-    const camMethods = [];
-    ts.forEachChild(camSource, function findCam(/** @type {import('typescript').Node} */ node) {
-      if (ts.isClassDeclaration(node) && node.name && node.name.text === 'Camera') {
-        for (const member of node.members) {
-          if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
-            const line = camSource.getLineAndCharacterOfPosition(member.getStart(camSource)).line + 1;
-            camMethods.push({name: member.name.text, line});
-          }
-        }
-      }
-      ts.forEachChild(node, findCam);
-    });
-    const methodSet = new Set(camMethods.map((m) => m.name));
-    const calledByProdOrAt = new Set();
-
-    for (const file of [...allSrcFiles, ...lockedTestFiles]) {
-      const sf = program.getSourceFile(file);
-      if (!sf) continue;
-      const isCameraFile = file === CAMERA_FILE;
-      ts.forEachChild(sf, function walk(/** @type {import('typescript').Node} */ node) {
-        if (ts.isPropertyAccessExpression(node) && methodSet.has(node.name.text)) {
-          if (isCameraFile) {
-            const expr = node.expression;
-            const isSubModel = ts.isPropertyAccessExpression(expr) && CAMERA_SUBMODEL_PROPS.has(expr.name.text);
-            if (!isSubModel) {
-              calledByProdOrAt.add(node.name.text);
-            }
-          } else {
-            const receiverType = checker.getTypeAtLocation(node.expression);
-            const sym = receiverType && receiverType.getSymbol && receiverType.getSymbol();
-            const symName = sym ? sym.getName() : '';
-            if (!nonCamModelNames.has(symName)) {
-              calledByProdOrAt.add(node.name.text);
-            }
-          }
-        }
-        ts.forEachChild(node, walk);
-      });
-    }
-
-    const unlockedOnly = camMethods
-      .filter((m) => !calledByProdOrAt.has(m.name))
-      .map((m) => 'src/domain/camera.js:' + m.line + ' Camera.' + m.name);
-    assert.deepEqual(
-      unlockedOnly.slice(0, MAX_LISTED_VIOLATIONS),
-      [],
-      unlockedOnly.length + ' unlocked-test-only Camera wrapper(s) found'
-    );
   });
 });

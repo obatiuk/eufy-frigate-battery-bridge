@@ -32,7 +32,7 @@ describe('UpstreamHealthTracker and EpisodeLogGate (src/services/upstream-health
 
     assert.equal(tracker.isConnected(), true);
     assert.equal(tracker.isDown(), false);
-    assert.equal(cam.isFrigateConnected(), true);
+    assert.equal(cam.getTelemetry().isFrigateConnected(), true);
 
     // Healthy mark before any outage invokes onInitialHealthy without claiming recovery.
     assert.equal(tracker.markHealthy([cam], 'boot'), false);
@@ -42,7 +42,7 @@ describe('UpstreamHealthTracker and EpisodeLogGate (src/services/upstream-health
     assert.equal(tracker.markDown([cam], 'ECONNREFUSED'), true);
     assert.equal(tracker.isConnected(), false);
     assert.equal(tracker.isDown(), true);
-    assert.equal(cam.isFrigateConnected(), false);
+    assert.equal(cam.getTelemetry().isFrigateConnected(), false);
 
     // Subsequent outage polls during the same episode route to onRepeatOutage.
     assert.equal(tracker.markDown([cam], 'HTTP 502'), false);
@@ -52,26 +52,26 @@ describe('UpstreamHealthTracker and EpisodeLogGate (src/services/upstream-health
     assert.equal(tracker.markHealthy([cam], 'ready'), true);
     assert.equal(tracker.isConnected(), true);
     assert.equal(tracker.isDown(), false);
-    assert.equal(cam.isFrigateConnected(), true);
+    assert.equal(cam.getTelemetry().isFrigateConnected(), true);
     assert.deepEqual(events, ['initial:1:boot', 'first:ECONNREFUSED', 'repeat:HTTP 502', 'recovered:1:ready']);
 
     // Silent mark with suppressOutageWarn=false marks service down for recovery while keeping first-outage warn armed.
     tracker.markDownSilent([cam], {suppressOutageWarn: false});
     assert.equal(tracker.isDown(), true);
-    assert.equal(cam.isFrigateConnected(), false);
+    assert.equal(cam.getTelemetry().isFrigateConnected(), false);
     assert.equal(tracker.markDown([cam], 'socket_closed'), true);
     assert.equal(events[events.length - 1], 'first:socket_closed');
 
     // Default markDownSilent suppresses onFirstOutage on the next poll, and reset(cams) restores health silently.
     tracker.reset([cam]);
     assert.equal(tracker.isConnected(), true);
-    assert.equal(cam.isFrigateConnected(), true);
+    assert.equal(cam.getTelemetry().isFrigateConnected(), true);
     tracker.markDownSilent([cam]);
     assert.equal(tracker.markDown([cam], 'after_silent'), false);
     assert.equal(events[events.length - 1], 'repeat:after_silent');
 
     syncServiceHealthFlags([cam], {go2rtcConnected: false});
-    assert.equal(cam.isGo2rtcConnected(), false);
+    assert.equal(cam.getTelemetry().isGo2rtcConnected(), false);
   });
 
   it('deduplicates episode/signature warnings and rate-limits cooldown errors with bounded keys', () => {

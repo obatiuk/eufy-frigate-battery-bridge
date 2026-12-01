@@ -625,7 +625,8 @@ async function loadCachedFrame(cam) {
  * @returns {Promise<void>}
  */
 async function saveCachedFrame(cam) {
-  if (!cam.hasValidSnapshotFrame()) {
+  const frames = cam.getFrames();
+  if (!frames.hasValidSnapshotFrame()) {
     return;
   }
   const cameraSaveKey = path.join(CACHE_DIR, CameraConfig.resolveCacheFilePrefix(cam));
@@ -633,7 +634,7 @@ async function saveCachedFrame(cam) {
     log.debug(cam, 'skipping cached snapshot save, previous save still running');
     return;
   }
-  const lastFrame = cam.getLastFrameBuffer();
+  const lastFrame = frames.getLastFrame();
   if (!lastFrame) {
     return;
   }

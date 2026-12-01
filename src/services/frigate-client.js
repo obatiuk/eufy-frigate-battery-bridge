@@ -170,7 +170,8 @@ async function lookupFrigateReviewId(cameraName, eventId) {
  * @returns {Promise<{ aborted: boolean, noVideo: boolean }>}
  */
 async function waitForFrigateEventSnapshot(cam, waitId) {
-  const requiredDelayMs = computeRequiredSnapshotDelay(cam.getActiveMode());
+  const session = cam.getSession();
+  const requiredDelayMs = computeRequiredSnapshotDelay(session.getMode());
   const needsWait = () =>
     cam.shouldWaitForEventSnapshot(Date.now(), {
       requiredDelayMs,
@@ -181,14 +182,15 @@ async function waitForFrigateEventSnapshot(cam, waitId) {
     MIN_SNAPSHOT_WAIT_LOOPS,
     Math.ceil((SNAP_DELAY_MS + SNAPSHOT_EXTRA_WAIT_MS) / SNAPSHOT_POLL_INTERVAL_MS)
   );
+  const eventFiling = cam.getEventFiling();
   for (
     let i = 0;
-    i < maxWaitLoops && cam.isFrigateSnapshotWaitActive(waitId) && cam.isSessionActive() && needsWait();
+    i < maxWaitLoops && eventFiling.isSnapshotWaitActive(waitId) && session.isActive() && needsWait();
     i++
   ) {
     await sleep(SNAPSHOT_POLL_INTERVAL_MS);
   }
-  if (!cam.isFrigateSnapshotWaitActive(waitId)) {
+  if (!eventFiling.isSnapshotWaitActive(waitId)) {
     return {aborted: true, noVideo: true};
   }
   return {aborted: false, noVideo: needsWait()};
@@ -206,13 +208,15 @@ async function waitForFrigateEventSnapshot(cam, waitId) {
 async function postFrigateCreateEvent(cam, waitId, noVideo) {
   let injectedCleanSnapshot = false;
   let committed = false;
+  const eventFiling = cam.getEventFiling();
+  const card = cam.getCard();
   try {
     if (cam.canInjectCleanEventSnapshot(noVideo)) {
       cam.enableCleanSnapshotCardSuppression(Date.now(), KEYFRAME_BURST_MS);
       injectedCleanSnapshot = true;
       pushFrameToEncoder(cam, Date.now());
       await sleep(CLEAN_SNAPSHOT_INJECT_DELAY_MS);
-      if (!cam.isFrigateSnapshotWaitActive(waitId)) {
+      if (!eventFiling.isSnapshotWaitActive(waitId)) {
         return null;
       }
     }
@@ -232,7 +236,7 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
       body: JSON.stringify(createBody),
     });
     if (!r.ok) {
-      cam.rollbackFrigateEventFiling(waitId);
+      eventFiling.rollback(waitId);
       const errBody = await readHttpErrorSnippet(r);
       log.error(
         cam,
@@ -243,21 +247,21 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
     const resJson = await r.json();
     const eventId = isPlainFrigateObject(resJson) && resJson.event_id ? String(resJson.event_id) : '';
     if (!eventId) {
-      cam.rollbackFrigateEventFiling(waitId);
+      eventFiling.rollback(waitId);
       log.error(cam, 'Frigate event "' + finalLabel + '" failed (missing event_id in response)');
       return null;
     }
-    cam.recordCreatedFrigateEvent(eventId);
+    eventFiling.recordCreatedId(eventId);
     return {eventId, finalLabel, finalPerson};
   } catch (err) {
     if (committed) {
-      cam.rollbackFrigateEventFiling(waitId);
+      eventFiling.rollback(waitId);
     }
     log.error(cam, 'Frigate event failed: ' + formatErrorMessage(err));
     return null;
   } finally {
     if (injectedCleanSnapshot) {
-      cam.disableCleanSnapshotCardSuppression();
+      card.disableLiveCardSuppression();
       pushFrameToEncoder(cam, Date.now());
     }
   }
@@ -292,9 +296,10 @@ function frigateEvent(cam, ev, personName = '') {
     default:
       break;
   }
-  const waitId = cam.getFrigateEventWaitId();
-  cam.scheduleFrigateEventDispatch(EVENT_DISPATCH_DELAY_MS, async () => {
-    if (!cam.beginFrigateSnapshotWait(waitId)) {
+  const eventFiling = cam.getEventFiling();
+  const waitId = eventFiling.getWaitId();
+  eventFiling.scheduleDispatch(EVENT_DISPATCH_DELAY_MS, async () => {
+    if (!eventFiling.beginSnapshotWait(waitId)) {
       return;
     }
     void notifyHA(cam);

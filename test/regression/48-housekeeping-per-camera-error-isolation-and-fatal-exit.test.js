@@ -13,6 +13,7 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {log} = require('../../src/logger');
 const {Camera} = require('../../src/domain/camera');
+const {StreamSession} = require('../../src/domain/camera/stream-session');
 const {runHousekeepingTick, initOrchestrator} = require('../../src/services/stream-orchestrator');
 const {resetHousekeepingErrorState} = require('../../src/services/orchestrator/housekeeping');
 const {handleUncaughtException} = require('../../src/app');
@@ -46,19 +47,46 @@ describe('Regression 48. Per-Camera Housekeeping Error Isolation & Fatal Uncaugh
 
       // Arm healthyCam at its 60s max-duration cap so inspectCameraOnTick / prepareExpiredCameraHolds must stop it.
       healthyCam.beginSession('p2p', t0, true);
-      healthyCam.setGotVideo(true);
-      healthyCam.setFirstVideoAt(t0 + 1_000);
-      healthyCam.setLastVideoAt(t0 + 60_000);
-      healthyCam.setMotionUntil(t0 + 60_000);
+      healthyCam.getSession().setGotVideo(true);
+      healthyCam.getSession().setFirstVideoAt(t0 + 1_000);
+      healthyCam.getSession().setLastVideoAt(t0 + 60_000);
+      healthyCam.getSession().setMotionUntil(t0 + 60_000);
 
       // Make brokenCam throw deterministically during both expired-hold prep and per-camera inspection.
       brokenCam.beginSession('p2p', t0, true);
-      t.mock.method(brokenCam, 'hasExpiredLiveHold', () => {
-        throw new Error('corrupt camera state');
-      });
-      t.mock.method(brokenCam, 'expireMaxDurationHold', () => {
-        throw new Error('corrupt camera state');
-      });
+      brokenCam.getSession().setReason('corrupt_test_session');
+      const origHasExpiredLiveHold = StreamSession.prototype.hasExpiredLiveHold;
+      const origExpireMaxDurationHold = StreamSession.prototype.expireMaxDurationHold;
+      t.mock.method(
+        StreamSession.prototype,
+        'hasExpiredLiveHold',
+        /**
+         * @this {StreamSession}
+         * @param {number} now - Current epoch timestamp in milliseconds.
+         * @returns {boolean}
+         */
+        function mockHasExpiredLiveHold(now) {
+          if (this.getReason() === 'corrupt_test_session') {
+            throw new Error('corrupt camera state');
+          }
+          return origHasExpiredLiveHold.call(this, now);
+        }
+      );
+      t.mock.method(
+        StreamSession.prototype,
+        'expireMaxDurationHold',
+        /**
+         * @this {StreamSession}
+         * @param {number} now - Current epoch timestamp in milliseconds.
+         * @returns {string}
+         */
+        function mockExpireMaxDurationHold(now) {
+          if (this.getReason() === 'corrupt_test_session') {
+            throw new Error('corrupt camera state');
+          }
+          return origExpireMaxDurationHold.call(this, now);
+        }
+      );
 
       /** @type {Array<{scope: string, msg: string}>} */
       const errorLogs = [];
@@ -119,7 +147,7 @@ describe('Regression 48. Per-Camera Housekeeping Error Isolation & Fatal Uncaugh
           true
         );
       } finally {
-        brokenCam.endSession(t0 + 92_000, false, false, 'p2p');
+        brokenCam.endSession(t0 + 92_000, {hadVideo: false, preemptedByViewer: false, closedMode: 'p2p'});
         resetHousekeepingErrorState();
         initOrchestrator([], new Map(), () => true);
         log.error = origError;

@@ -491,40 +491,10 @@ function drawWhiteStatusGlyphSlots(canvas, layout, st) {
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
  * @param {CardLayout} layout - Card layout whose slots are drawn.
- * @param {EvaluatedTelemetryVisualState|{
- *   st: EvaluatedTelemetryVisualState,
- *   statusRgbOverride: readonly number[]|null
- * }} stOrOpts - Evaluated telemetry state (or legacy `{st, statusRgbOverride}` bag).
+ * @param {EvaluatedTelemetryVisualState} st - Evaluated telemetry visual state.
  */
-function drawGlyphSlots(canvas, layout, stOrOpts) {
-  if ('st' in stOrOpts) {
-    if (stOrOpts.statusRgbOverride === COLOR_WHITE) {
-      drawWhiteStatusGlyphSlots(canvas, layout, stOrOpts.st);
-      return;
-    }
-    if (stOrOpts.statusRgbOverride) {
-      const slots = getCachedLayoutSlots(layout);
-      const overrideStyle = resolveGlyphStyle(STYLE_MAP_FULL, STATUS_GLYPH_OPACITY, stOrOpts.statusRgbOverride);
-      for (let i = 0; i < slots.length; i++) {
-        const desc = slots[i];
-        if (desc.kind === CARD_SLOT_KINDS.STATUS) {
-          blitAlphaSprite(canvas, resolveStatusSpritePos(desc, stOrOpts.st.statusKind), overrideStyle);
-        } else if (desc.kind === CARD_SLOT_KINDS.BATTERY) {
-          drawCachedBatterySlot(canvas, desc, stOrOpts.st);
-        } else if (desc.kind === CARD_SLOT_KINDS.WIFI) {
-          drawCachedWifiSlot(canvas, desc, stOrOpts.st);
-        } else if (desc.kind === CARD_SLOT_KINDS.TEMPERATURE) {
-          drawCachedThermometerSlot(canvas, desc, stOrOpts.st);
-        } else if (desc.kind === CARD_SLOT_KINDS.CLOCK) {
-          drawCachedClockSlot(canvas, desc, stOrOpts.st.seenVal);
-        }
-      }
-      return;
-    }
-    drawSlotsInternal(canvas, layout, stOrOpts.st);
-    return;
-  }
-  drawSlotsInternal(canvas, layout, stOrOpts);
+function drawGlyphSlots(canvas, layout, st) {
+  drawSlotsInternal(canvas, layout, st);
 }
 
 module.exports = {

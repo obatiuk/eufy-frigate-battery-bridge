@@ -45,9 +45,11 @@ function handleDatabaseQueryResult(e) {
   let matchedAny = false;
   for (const cand of candidates) {
     const cam = findCameraBySerial(cand.devSn);
-    if (cam && cam.canMatchDatabaseQueryResult(now) && cam.tryMatchBackfillCandidate(cand)) {
+    if (!cam) continue;
+    const backfill = cam.getBackfill();
+    if (backfill.canMatchQueryResult(now) && backfill.tryMatchCandidate(cand)) {
       matchedAny = true;
-      log.debug(cam, cam.formatBackfillClipMatchLog(cand));
+      log.debug(cam, backfill.formatClipMatchLog(cand));
     }
   }
   if (matchedAny) void processBackfillQueue(now);
@@ -77,7 +79,8 @@ async function dispatchBackfillDatabaseQueries(queryCam, stationSn, now) {
   if (!byDateRes.success) {
     log.warn(queryCam, 'station.database_query_by_date failed (errorCode=' + formatRpcError(byDateRes) + ')');
   }
-  if (queryCam.needsLatestInfoBackfillQuery()) {
+  const backfill = queryCam.getBackfill();
+  if (backfill.needsLatestInfoQuery()) {
     const latestRes = await call({command: 'station.database_query_latest_info', serialNumber: stationSn});
     if (!latestRes.success) {
       log.warn(queryCam, 'station.database_query_latest_info failed (errorCode=' + formatRpcError(latestRes) + ')');
@@ -192,7 +195,8 @@ function scheduleStationBackfill(stationKey, now) {
 function hasPendingBackfillWork(cams) {
   for (let i = 0; i < cams.length; i++) {
     const cam = cams[i];
-    if (cam.usesEufyWs() && cam.hasPendingBackfill()) {
+    const backfill = cam.getBackfill();
+    if (cam.usesEufyWs() && backfill.hasPending()) {
       return true;
     }
   }
@@ -226,8 +230,9 @@ async function processBackfillQueue(now = Date.now()) {
  * @param {Camera} cam - Camera domain instance.
  */
 function handleDownloadFinishedEvent(cam) {
-  const mySession = cam.getSessionId();
-  if (!cam.isCurrentSession(mySession, STREAM_MODES.DOWNLOAD)) {
+  const session = cam.getSession();
+  const mySession = session.getId();
+  if (!session.isCurrent(mySession, STREAM_MODES.DOWNLOAD)) {
     return;
   }
   flushDecoderInput(cam);

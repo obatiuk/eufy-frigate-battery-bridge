@@ -57,7 +57,7 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
       );
 
       assert.equal(doorbell.isDeviceOffline(), false);
-      assert.equal(doorbell.getOfflineReason(), '');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), '');
 
       // 1. Depleted battery (0% while unplugged) marks camera offline and blocks wakes/startup probes
       const depletedOutcome = doorbell.applyTelemetryProperties({battery: 0, chargingStatus: 2}, false);
@@ -65,10 +65,10 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
       assert.equal(depletedOutcome.isOffline, true);
       assert.equal(depletedOutcome.offlineChanged, true);
       assert.equal(doorbell.isDeviceOffline(), true);
-      assert.equal(doorbell.getOfflineReason(), 'battery depleted (0%)');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), 'battery depleted (0%)');
 
       const now = 50000;
-      doorbell.setViewUntil(now + 20000);
+      doorbell.getSession().setViewUntil(now + 20000);
       const snapProbeCam = new Camera(
         {serial: 'T8214T2222222299', sleep_screen: 'snapshot', startup_snapshot: true},
         {frame: null, lastSeen: ''}
@@ -88,7 +88,7 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
       assert.equal(chargingOutcome.isOffline, false);
       assert.equal(chargingOutcome.offlineChanged, true);
       assert.equal(doorbell.isDeviceOffline(), false);
-      assert.equal(doorbell.getOfflineReason(), '');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), '');
 
       // 3. Explicit Eufy DeviceState OFFLINE_LOWBAT (3) vs deep-sleep standby OFFLINE (0)
       doorbell.applyTelemetryProperties(
@@ -96,7 +96,7 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
         false
       );
       assert.equal(doorbell.isDeviceOffline(), true);
-      assert.equal(doorbell.getOfflineReason(), 'offline (low battery)');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), 'offline (low battery)');
 
       // Healthy battery camera (e.g. T8161 at 100% battery and -72 dBm RSSI) reporting state=0
       // in deep standby must NOT be marked offline
@@ -109,7 +109,7 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
         false,
         'Battery camera in deep standby (state=0 with healthy battery and Wi-Fi RSSI) must not be marked offline'
       );
-      assert.equal(doorbell.getOfflineReason(), '');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), '');
 
       // state=0 with dead link (rssi <= -95 dBm) or critical battery (<= 5%) is genuinely offline
       doorbell.applyTelemetryProperties(
@@ -117,35 +117,31 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
         false
       );
       assert.equal(doorbell.isDeviceOffline(), true);
-      assert.equal(doorbell.getOfflineReason(), 'device offline');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), 'device offline');
 
       doorbell.applyTelemetryProperties({state: EUFY_DEVICE_STATES.ONLINE, wifiRssi: -68}, false);
       assert.equal(doorbell.isDeviceOffline(), false);
-      assert.equal(doorbell.getOfflineReason(), '');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), '');
 
       // 4. Non-event wake timeout without video marks camera unreachable/offline, whereas event wake timeout does not
-      doorbell.setEventActive(false);
+      doorbell.endSession(now - 1000, {hadVideo: false, closedMode: STREAM_MODES.P2P});
       doorbell.beginSession(STREAM_MODES.P2P, now, false);
-      doorbell.terminateSession(
-        now + 15000,
-        'no initial video for 15s after 3 start attempts',
-        false,
-        'error/watchdog-timeout'
-      );
+      doorbell.terminateSession(now + 15000, 'no initial video for 15s after 3 start attempts', {
+        preemptedByViewer: false,
+        initiator: 'error/watchdog-timeout',
+      });
       assert.equal(doorbell.isDeviceOffline(), true);
-      assert.equal(doorbell.getOfflineReason(), 'unreachable (wake timed out)');
+      assert.equal(doorbell.getTelemetry().getOfflineReason(), 'unreachable (wake timed out)');
 
-      doorbell.markDeviceOnline();
+      doorbell.getTelemetry().markDeviceOnline();
       assert.equal(doorbell.isDeviceOffline(), false);
 
-      doorbell.setEventActive(true);
+      doorbell.applyMotionTrigger(now + 20000, {reason: 'motion detected', ms: 30000});
       doorbell.beginSession(STREAM_MODES.P2P, now + 20000, false);
-      doorbell.terminateSession(
-        now + 35000,
-        'no initial video for 15s after 3 start attempts',
-        false,
-        'error/watchdog-timeout'
-      );
+      doorbell.terminateSession(now + 35000, 'no initial video for 15s after 3 start attempts', {
+        preemptedByViewer: false,
+        initiator: 'error/watchdog-timeout',
+      });
       assert.equal(
         doorbell.isDeviceOffline(),
         false,
@@ -163,7 +159,7 @@ describe('Regression 11. Depleted Battery Camera Still Appearing Asleep & Deep-S
       doorbell.applyTelemetryProperties({state: EUFY_DEVICE_STATES.OFFLINE_LOWBAT}, false);
       assert.equal(doorbell.pauseEncoderForOffline(), true);
       assert.deepEqual(signals, [PROCESS_SIGNALS.SIGKILL]);
-      assert.equal(doorbell.hasEncoderProcess(), false);
+      assert.equal(doorbell.getFrames().hasEncoderProcess(), false);
       assert.equal(doorbell.shouldResumeOfflineEncoder(), false);
 
       doorbell.applyTelemetryProperties({state: EUFY_DEVICE_STATES.ONLINE, battery: 60}, false);

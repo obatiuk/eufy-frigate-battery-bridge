@@ -11,7 +11,6 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {BackfillJob} = require('../../src/domain/backfill-job');
 const {Camera} = require('../../src/domain/camera');
 
 describe('Regression 40. Queued Backfill & Active Download Preservation on Pending Job Expiry', () => {
@@ -32,20 +31,36 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
 
       // 1. Job 1 settles -> Job 2 arrives into queuedBackfillJob -> /api/wake upgrades queuedBackfillJob ->
       //    Job 1 exhausts all 10 query attempts -> Job 2 promotes into pendingBackfill without losing trigger state
-      cam.queueEventBackfill(t0, 'motion detected', '', 'motion detected', 10, true);
-      cam.recordMotionCleared(t0 + 4000, 4000, 10000, 'motion detected');
+      cam.queueEventBackfill(t0, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 10,
+        recordingActive: true,
+      });
+      cam.recordMotionCleared(t0 + 4000, {settleMs: 4000, minVideoMs: 10000, eventName: 'motion detected'});
       assert.equal(cam.beginBackfillDatabaseQuery(t0 + 9000, 10).allowed, true);
 
       const tJob2 = t0 + 15000;
-      cam.queueEventBackfill(tJob2, 'person detected', 'Alice', 'person detected (Alice)', 200, true);
-      assert.ok(cam.getQueuedBackfillJob(), 'Job 2 is isolated in queuedBackfillJob while Job 1 is querying');
+      cam.queueEventBackfill(tJob2, {
+        eventName: 'person detected',
+        personName: 'Alice',
+        reason: 'person detected (Alice)',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      assert.ok(cam.getBackfill().getQueuedJob(), 'Job 2 is isolated in queuedBackfillJob while Job 1 is querying');
       assert.equal(
         cam.queueOrUpgradeApiWakeBackfill(tJob2 + 500, 'porch doorbell automation', {evPriority: 250}),
         true
       );
-      assert.equal(cam.getQueuedBackfillJob()?.priority, 350, '/api/wake upgrades queuedBackfillJob priority in place');
-      assert.equal(cam.getQueuedBackfillJob()?.reason, 'porch doorbell automation');
-      assert.equal(cam.getQueuedBackfillJob()?.personName, 'Alice');
+      assert.equal(
+        cam.getBackfill().getQueuedJob()?.priority,
+        350,
+        '/api/wake upgrades queuedBackfillJob priority in place'
+      );
+      assert.equal(cam.getBackfill().getQueuedJob()?.reason, 'porch doorbell automation');
+      assert.equal(cam.getBackfill().getQueuedJob()?.personName, 'Alice');
 
       for (let attempt = 2; attempt <= 10; attempt++) {
         assert.equal(cam.beginBackfillDatabaseQuery(tJob2 + attempt * 12000, 10).allowed, true);
@@ -53,12 +68,12 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
       const exhausted = cam.beginBackfillDatabaseQuery(tJob2 + 132000, 10);
       assert.equal(exhausted.allowed, false);
       assert.equal(
-        cam.getPendingBackfillJob()?.at,
+        cam.getBackfill().getPendingJob()?.at,
         tJob2,
         'Exhausting Job 1 query attempts must promote queuedBackfillJob (Job 2) into pendingBackfill'
       );
-      assert.equal(cam.getQueuedBackfillJob(), null);
-      cam.recordMotionCleared(tJob2 + 5000, 4000, 10000, 'rings');
+      assert.equal(cam.getBackfill().getQueuedJob(), null);
+      cam.recordMotionCleared(tJob2 + 5000, {settleMs: 4000, minVideoMs: 10000, eventName: 'rings'});
       assert.equal(
         cam.canQueryBackfill(tJob2 + 121000, 4000, 12000),
         true,
@@ -69,10 +84,16 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
       //    expiring pendingBackfill (Job 2) promotes Job 3 without wiping Clip 1, Clip 1b, or activeBackfillJob
       const tPlay = 2000000;
       cam.clearPendingBackfill();
-      cam.queueEventBackfill(tPlay, 'person detected', '', 'person detected', 200, true);
-      cam.recordMotionCleared(tPlay + 5000, 4000, 10000, 'person detected');
+      cam.queueEventBackfill(tPlay, {
+        eventName: 'person detected',
+        personName: '',
+        reason: 'person detected',
+        evPriority: 200,
+        recordingActive: true,
+      });
+      cam.recordMotionCleared(tPlay + 5000, {settleMs: 4000, minVideoMs: 10000, eventName: 'person detected'});
       assert.equal(
-        cam.tryMatchBackfillCandidate({
+        cam.getBackfill().tryMatchCandidate({
           devSn: 'T8214T0000000105',
           storagePath: '/zx/job1_part1.zxvideo',
           cipherId: 1,
@@ -81,7 +102,7 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         true
       );
       assert.equal(
-        cam.tryMatchBackfillCandidate({
+        cam.getBackfill().tryMatchCandidate({
           devSn: 'T8214T0000000105',
           storagePath: '/zx/job1_part2.zxvideo',
           cipherId: 2,
@@ -89,52 +110,56 @@ describe('Regression 40. Queued Backfill & Active Download Preservation on Pendi
         }),
         true
       );
-      const job1Part1 = cam.getBackfillClip();
+      const job1Part1 = cam.getBackfill().getNextClip();
       assert.ok(job1Part1);
       cam.beginBackfillDownload(job1Part1, false, tPlay + 10000);
-      assert.equal(cam.getBackfillClip()?.storagePath, '/zx/job1_part2.zxvideo');
+      assert.equal(cam.getBackfill().getNextClip()?.storagePath, '/zx/job1_part2.zxvideo');
 
       // Queue stale Job 2 into pendingBackfill, then fresh Job 3 behind it while Clip 1 is playing
-      const staleJob2 = new BackfillJob({
-        name: cam.getName(),
-        at: tPlay - 285000,
-        lastActivityAt: tPlay - 285000,
-        event: 'rings',
+      cam.queueEventBackfill(tPlay - 285000, {
+        eventName: 'rings',
         personName: '',
         reason: 'stale job 2',
-        priority: 1200,
-        attempts: 1,
-        recordingActive: false,
-        clearedAt: tPlay - 280000,
+        evPriority: 1100,
+        recordingActive: true,
       });
-      cam.setPendingBackfillJob(staleJob2);
+      cam.recordMotionCleared(tPlay - 281000, {settleMs: 4000, minVideoMs: 10000, eventName: 'rings'});
+      assert.equal(cam.beginBackfillDatabaseQuery(tPlay - 275000, 10).allowed, true);
+      const staleJob2 = cam.getBackfill().getPendingJob();
+      assert.ok(staleJob2);
       cam.expirePendingBackfillIfNeeded(tPlay + 10000, 4000);
-      assert.equal(cam.getPendingBackfillJob(), staleJob2);
+      assert.equal(cam.getBackfill().getPendingJob(), staleJob2);
       const tJob3 = tPlay + 12000;
-      cam.queueEventBackfill(tJob3, 'rings', '', 'rings', 1000, true);
-      assert.equal(cam.getQueuedBackfillJob()?.at, tJob3);
+      cam.queueEventBackfill(tJob3, {
+        eventName: 'rings',
+        personName: '',
+        reason: 'rings',
+        evPriority: 1000,
+        recordingActive: true,
+      });
+      assert.equal(cam.getBackfill().getQueuedJob()?.at, tJob3);
 
       // Advance past staleJob2's 300s max age while Clip 1 is still active -> staleJob2 expires, Job 3 promotes,
       // and activeBackfillJob + activeBackfillClip + backfillClipQueue ('/zx/job1_part2.zxvideo') remain intact!
       const expiredReason = cam.expirePendingBackfillIfNeeded(tPlay + 20000, 4000);
       assert.equal(expiredReason, 'stale job 2');
       assert.equal(
-        cam.getBackfillClip()?.storagePath,
+        cam.getBackfill().getNextClip()?.storagePath,
         '/zx/job1_part2.zxvideo',
         'Remaining matched split clip in backfillClipQueue must remain intact when pendingBackfill expires'
       );
       assert.equal(
-        cam.getPendingBackfillJob()?.at,
+        cam.getBackfill().getPendingJob()?.at,
         tJob3,
         'Expiring pendingBackfill must promote queuedBackfillJob (Job 3) into pendingBackfill'
       );
-      assert.equal(cam.getQueuedBackfillJob(), null);
+      assert.equal(cam.getBackfill().getQueuedJob(), null);
 
       // Verify activeBackfillClip ('/zx/job1_part1.zxvideo') and activeBackfillJob survived by ending without video
       // so _requeueFailedClip restores '/zx/job1_part1.zxvideo' at the front of the download queue
-      cam.endSession(tPlay + 20500, false, false, 'download');
+      cam.endSession(tPlay + 20500, {hadVideo: false, preemptedByViewer: false, closedMode: 'download'});
       assert.equal(
-        cam.getBackfillClip()?.storagePath,
+        cam.getBackfill().getNextClip()?.storagePath,
         '/zx/job1_part1.zxvideo',
         'Active download clip must remain intact so interrupted transfers can still re-queue'
       );
