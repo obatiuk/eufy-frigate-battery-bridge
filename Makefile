@@ -53,6 +53,12 @@ DOC_PATHS := AGENTS.md README.md CHANGELOG.md docs .agents
 LINT_PATHS := "$(PROJECT_ROOT)/src" "$(PROJECT_ROOT)/scripts" "$(PROJECT_ROOT)/test"
 PRETTIER_FLAGS := --ignore-path "$(PROJECT_ROOT)/.gitignore" --ignore-unknown
 MSG ?=
+PERF_RUNS ?= 3
+PERF_FILTER ?=
+PERF_LABEL ?=
+PERF_REPORT_DIR ?= $(PROJECT_ROOT)/.perf/reports
+PERF_BEFORE ?=
+PERF_AFTER ?=
 NPM_CACHE_DIR := $(VENV_DIR)/npm-cache
 NPM_USERCONFIG := $(VENV_DIR)/npmrc
 VENV_HOME := $(VENV_DIR)/home
@@ -75,11 +81,14 @@ LOCAL_ENV := \
 	NPM_CONFIG_AUDIT="false"
 
 SRC_FILES := $(shell find $(PROJECT_ROOT)/src -type f -name '*.js' | sort)
-TEST_FILES := $(shell find $(PROJECT_ROOT)/test -type f -name '*.test.js' | sort)
+SCRIPT_FILES := $(shell find $(PROJECT_ROOT)/scripts -type f -name '*.js' | sort)
+PERF_FILES := $(shell find $(PROJECT_ROOT)/test/performance -type f -name '*.js' | sort)
+UNIT_TEST_FILES := $(shell find $(PROJECT_ROOT)/test/unit -type f -name '*.test.js' | sort)
+INTEGRATION_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/integration/*.test.js))
 ACCEPTANCE_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/acceptance/*.test.js))
 REGRESSION_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/regression/*.test.js))
-TEST_REPORTER := $(PROJECT_ROOT)/test/reporter.js
-REGRESSION_TEST_PATTERN := ^Regression [0-9]+:
+TEST_FILES := $(UNIT_TEST_FILES) $(ACCEPTANCE_TEST_FILES) $(INTEGRATION_TEST_FILES) $(REGRESSION_TEST_FILES)
+TEST_REPORTER := $(PROJECT_ROOT)/scripts/test-reporter.js
 CHECK :=
 
 # ======================================================================================================================
@@ -152,11 +161,24 @@ commit-msg-check: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 
 CHECK += test
 .PHONY: test
-test: ## Run syntax checks and acceptance/unit test suites
+test: ## Run syntax checks and all unit, integration, acceptance, and regression suites
 test: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
-	@printf '%s\0' $(SRC_FILES) $(TEST_FILES) "$(TEST_REPORTER)" \
+	@printf '%s\0' $(SRC_FILES) $(SCRIPT_FILES) $(PERF_FILES) $(TEST_FILES) \
 		| $(LOCAL_ENV) xargs -0 -n 1 -P 8 "$(NODE_BIN)" --check
-	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(UNIT_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(INTEGRATION_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(ACCEPTANCE_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(REGRESSION_TEST_FILES)
+
+.PHONY: test-unit
+test-unit: ## Run pure in-memory module unit tests (test/unit/**/*.test.js)
+test-unit: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(UNIT_TEST_FILES)
+
+.PHONY: test-integration
+test-integration: ## Run real-ffmpeg and loopback HTTP boundary tests (test/integration/*.test.js)
+test-integration: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(INTEGRATION_TEST_FILES)
 
 .PHONY: test-acceptance
 test-acceptance: ## Run the locked acceptance suite (test/acceptance/*.test.js)
@@ -166,8 +188,27 @@ test-acceptance: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 .PHONY: test-regression
 test-regression: ## Run the ordered regression suite (test/regression/*.test.js)
 test-regression: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
-	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" \
-		--test-name-pattern="$(REGRESSION_TEST_PATTERN)" $(REGRESSION_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(REGRESSION_TEST_FILES)
+
+##@ Performance
+
+.PHONY: perf
+perf: ## Measure the current checkout and save a perf report (never part of check or the image build)
+perf: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
+	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/test/performance/run.js" --runs "$(PERF_RUNS)" \
+		--filter "$(PERF_FILTER)" --label "$(PERF_LABEL)" --out "$(PERF_REPORT_DIR)"
+
+.PHONY: perf-compare
+perf-compare: ## Compare two saved perf reports (PERF_BEFORE / PERF_AFTER, default: latest two in PERF_REPORT_DIR)
+perf-compare: | $(DEPS_STAMP)
+	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/test/performance/compare.js" --dir "$(PERF_REPORT_DIR)" \
+		--before "$(PERF_BEFORE)" --after "$(PERF_AFTER)"
+
+.PHONY: perf-trend
+perf-trend: ## Show every saved report's metrics as a history table, latest vs previous, baseline, and best
+perf-trend: | $(DEPS_STAMP)
+	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/test/performance/compare.js" --dir "$(PERF_REPORT_DIR)" --trend \
+		--filter "$(PERF_FILTER)"
 
 ##@ Build
 

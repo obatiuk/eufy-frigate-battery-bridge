@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver, withBridgeConfig} = require('../helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {pushFrameToEncoder, startEncoder, stopMediaTickers} = require('../../src/media/encoder');
@@ -713,6 +713,101 @@ describe('Locked Acceptance Criterion AT-16 (docs/acceptance/AT-16.md)', () => {
         ],
       });
       assert.equal(driver.getBackfillStatus(maxClipCam).queued_clips, 0);
+
+      // 11. Backfill download decoder topology: spawns 1 video + 1 audio ffmpeg child when audio is enabled
+      //     (0 audio children when disabled), and stopDecoder() / stop() sends SIGTERM to both and escalates to
+      //     SIGKILL after 2s if still alive
+      await driver.advance(5000);
+      const tDecTopo = driver.now();
+      const bfDecStart = driver.spawnedDecoders.length;
+      driver.emitDeviceEvent(cam, 'motion detected', {state: true});
+      await driver.advance(3000);
+      driver.emitDeviceEvent(cam, 'motion detected', {state: false});
+      await driver.advance(5000);
+      driver.emitStationEvent('T8030P0000000027', 'database query by date', {
+        data: [
+          {
+            device_sn: cam.getSerial(),
+            storage_path: '/zx/clip_topology.zxvideo',
+            cipher_id: 15,
+            start_time: new Date(tDecTopo + 1000).toISOString(),
+          },
+        ],
+      });
+      await driver.flush();
+      driver.emitDeviceEvent(cam, 'download started');
+      driver.pushDecodedFrame(cam, scratch);
+      assert.equal(cam.getActiveMode(), 'download');
+
+      const bfSessionDecoders = driver.spawnedDecoders.slice(bfDecStart);
+      const bfVideoDecoders = bfSessionDecoders.filter((d) => d.kind === 'p2p-video');
+      const bfAudioDecoders = bfSessionDecoders.filter((d) => d.kind === 'p2p-audio');
+      assert.equal(bfVideoDecoders.length, 1, 'AT-16: Backfill session must spawn 1 video ffmpeg child');
+      assert.equal(bfAudioDecoders.length, 1, 'AT-16: Backfill session must spawn 1 audio ffmpeg child when enabled');
+
+      const bfVideoChild = bfVideoDecoders[0];
+      const bfAudioChild = bfAudioDecoders[0];
+      bfVideoChild.ignoreSigterm = true;
+      bfAudioChild.ignoreSigterm = true;
+      stop(cam, 'backfill decoder teardown check', {preemptedByViewer: false, initiator: 'bridge-test'});
+      assert.deepEqual(bfVideoChild.signals, ['SIGTERM']);
+      assert.deepEqual(bfAudioChild.signals, ['SIGTERM']);
+      await driver.advance(1999);
+      assert.deepEqual(bfVideoChild.signals, ['SIGTERM']);
+      assert.deepEqual(bfAudioChild.signals, ['SIGTERM']);
+      await driver.advance(1);
+      assert.deepEqual(bfVideoChild.signals, ['SIGTERM', 'SIGKILL']);
+      assert.deepEqual(bfAudioChild.signals, ['SIGTERM', 'SIGKILL']);
+
+      driver.dispose();
+      await withBridgeConfig(
+        'audio: false\ncameras:\n  - serial: SN0000000001\n    mode: backfill\n',
+        async ({Camera, createScenarioDriver: createMuteDriver, stopDecoder: stopMuteDecoder, stop: stopMute}) => {
+          const muteBfCam = new Camera({
+            serial: 'SN0000000058',
+            name: 'doorbell_bf_mute',
+            mode: 'backfill',
+            station_serial: 'SN0000000030',
+          });
+          const muteDriver = await createMuteDriver(t, [muteBfCam], {now: 400000});
+          const tMuteBf = muteDriver.now();
+          muteDriver.emitDeviceEvent(muteBfCam, 'motion detected', {state: true});
+          await muteDriver.advance(3000);
+          muteDriver.emitDeviceEvent(muteBfCam, 'motion detected', {state: false});
+          await muteDriver.advance(5000);
+          muteDriver.emitStationEvent('SN0000000030', 'database query by date', {
+            data: [
+              {
+                device_sn: muteBfCam.getSerial(),
+                storage_path: '/zx/clip_mute_topology.zxvideo',
+                cipher_id: 16,
+                start_time: new Date(tMuteBf + 1000).toISOString(),
+              },
+            ],
+          });
+          await muteDriver.flush();
+          muteDriver.emitDeviceEvent(muteBfCam, 'download started');
+          muteDriver.pushDecodedFrame(muteBfCam, scratch);
+          assert.equal(muteBfCam.getActiveMode(), 'download');
+
+          const muteVideoDecoders = muteDriver.spawnedDecoders.filter((d) => d.kind === 'p2p-video');
+          const muteAudioDecoders = muteDriver.spawnedDecoders.filter((d) => d.kind === 'p2p-audio');
+          assert.equal(muteVideoDecoders.length, 1);
+          assert.equal(
+            muteAudioDecoders.length,
+            0,
+            'AT-16: Backfill session must spawn 0 audio ffmpeg children when audio is disabled'
+          );
+
+          const muteVideoChild = muteVideoDecoders[0];
+          muteVideoChild.ignoreSigterm = true;
+          stopMuteDecoder(muteBfCam);
+          assert.deepEqual(muteVideoChild.signals, ['SIGTERM']);
+          await muteDriver.advance(2000);
+          assert.deepEqual(muteVideoChild.signals, ['SIGTERM', 'SIGKILL']);
+          stopMute(muteBfCam, 'mute backfill stop', {preemptedByViewer: false, initiator: 'bridge-test'});
+        }
+      );
     }
   );
 });

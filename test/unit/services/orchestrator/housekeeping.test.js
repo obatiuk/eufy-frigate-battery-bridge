@@ -1,0 +1,188 @@
+// @ts-check
+/**
+ * Copyright (c) 2026 obatiuk
+ * SPDX-License-Identifier: MIT
+ *
+ * Unit tests for 500ms housekeeping ticks, idle backfill fast-paths, and view_max_secs session expiry
+ * (src/services/orchestrator/housekeeping.js).
+ */
+'use strict';
+
+const {describe, it, afterEach} = require('node:test');
+const assert = require('node:assert/strict');
+const {EventEmitter} = require('node:events');
+
+require('../../../helpers/test-env');
+const {flushAsync} = require('../../../helpers/async');
+const {Camera} = require('../../../../src/domain/camera');
+const {StreamSession} = require('../../../../src/domain/camera/stream-session');
+const {stations} = require('../../../../src/domain/station');
+const {log} = require('../../../../src/logger');
+const {configureEufyClientHooks, connectWs, stopWsClient} = require('../../../../src/services/eufy/ws-transport');
+const {arbitrate} = require('../../../../src/services/orchestrator/arbitration');
+const {processBackfillQueue} = require('../../../../src/services/orchestrator/backfill-queue');
+const {wakeCameraExternal, stop} = require('../../../../src/services/orchestrator/wake');
+const {runHousekeepingTick, startHousekeepingLoop} = require('../../../../src/services/orchestrator/housekeeping');
+const orchestrator = require('../../../../src/services/stream-orchestrator');
+
+describe('Stream Orchestrator Housekeeping Loop (src/services/orchestrator/housekeeping.js)', () => {
+  afterEach(() => {
+    orchestrator.initOrchestrator([], new Map(), () => false);
+    stations.resetRecovery();
+    stations.resetOrchestration();
+  });
+
+  it('runs idle arbitration, backfill queue, and housekeeping ticks safely when empty', async () => {
+    // Verify arbitration, backfill-queue, and housekeeping execute cleanly with an empty camera set.
+    orchestrator.initOrchestrator([], new Map(), () => false);
+    arbitrate(1_000_000);
+    await processBackfillQueue(1_000_000);
+    runHousekeepingTick(1_000_000);
+    assert.equal(typeof startHousekeepingLoop, 'function');
+    assert.equal(typeof orchestrator.stopHousekeepingLoop, 'function');
+    startHousekeepingLoop();
+    orchestrator.stopHousekeepingLoop();
+  });
+
+  it('fast-paths idle 500ms housekeeping backfill scheduling when no BackfillJob is pending', async (t) => {
+    // Verify: idle housekeeping skips station backfill collection until pending backfill work exists.
+    class ReadyBackfillWs extends EventEmitter {
+      constructor() {
+        super();
+        this.readyState = 1;
+        ReadyBackfillWs.last = this;
+      }
+      send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
+        const msg = JSON.parse(raw);
+        if (cb) cb(null);
+        setImmediate(() => {
+          const result =
+            msg.command === 'start_listening' ? {state: {driver: {connected: true}, stations: [], devices: []}} : {};
+          this.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+        });
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    /** @type {ReadyBackfillWs|null} */
+    ReadyBackfillWs.last = null;
+
+    const cam = new Camera({
+      serial: 'SN0000000901',
+      name: 'idle_bf_cam',
+      mode: 'backfill',
+      station_serial: 'T8030P0000000091',
+      startup_snapshot: false,
+    });
+    const cams = [cam];
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+    const collectSpy = t.mock.method(Camera, 'collectStationBackfillKeys');
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+      configureEufyClientHooks({
+        cams,
+        bySerial,
+        WebSocket: /** @type {import('../../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (ReadyBackfillWs)
+        ),
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      const ws = /** @type {ReadyBackfillWs|null} */ (ReadyBackfillWs.last);
+      assert.ok(ws);
+      await ws.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+      await flushAsync(6);
+
+      collectSpy.mock.resetCalls();
+      runHousekeepingTick(2_000_000);
+      await flushAsync(4);
+      await processBackfillQueue(2_000_500);
+      assert.equal(collectSpy.mock.callCount(), 0, 'Idle ticks without pending backfill must skip station Set/filter');
+
+      cam.queueEventBackfill(2_001_000, {
+        eventName: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+        evPriority: 100,
+        recordingActive: false,
+      });
+      runHousekeepingTick(2_006_000);
+      await flushAsync(4);
+      assert.equal(collectSpy.mock.callCount() >= 1, true, 'Pending BackfillJob must schedule station backfill drain');
+    } finally {
+      cam.clearPendingBackfill();
+      stopWsClient();
+    }
+  });
+
+  it('routes wake.js stalled RTSP refresh and housekeeping.js view_max_secs expiry via Camera.getSession()', (t) => {
+    // Verify: wake.js and housekeeping.js reach StreamSession directly via Camera.getSession().
+    const t0 = 1_800_000_000_000;
+    const origDateNow = Date.now;
+    let fakeNow = t0;
+    Date.now = () => fakeNow;
+
+    const rtspCam = new Camera({
+      serial: 'SN0000000903',
+      name: 'stalled_rtsp_cam',
+      mode: 'rtsp',
+      hold_secs: 30,
+      startup_snapshot: false,
+    });
+    const viewCam = new Camera({
+      serial: 'SN0000000904',
+      name: 'view_max_cam',
+      mode: 'p2p',
+      view_max_secs: 60,
+      startup_snapshot: false,
+    });
+    const cams = [rtspCam, viewCam];
+    const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
+
+    /** @type {string[]} */
+    const warnings = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+
+    const getSessionSpy = t.mock.method(Camera.prototype, 'getSession');
+    const resetStalledSpy = t.mock.method(StreamSession.prototype, 'resetStalledRtspWake');
+    const viewMaxReasonSpy = t.mock.method(StreamSession.prototype, 'getViewMaxDurationReason');
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+
+      rtspCam.beginSession('rtsp', t0, false);
+      fakeNow = t0 + 15_000;
+      const extRes = wakeCameraExternal(rtspCam, {
+        durationMs: 30_000,
+        reason: 'stalled-rtsp-refresh',
+        createEvent: false,
+      });
+      assert.equal(extRes.status, 'extended');
+      assert.equal(resetStalledSpy.mock.callCount(), 1);
+      assert.equal(rtspCam.getSessionStartedAt(), fakeNow);
+      stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+
+      viewCam.beginSession('p2p', t0, true);
+      viewCam.getSession().setGotVideo(true);
+      viewCam.getSession().setViewUntil(t0 + 60_000);
+      fakeNow = t0 + 60_000;
+      const sessionCallsBeforeTick = getSessionSpy.mock.callCount();
+      runHousekeepingTick(fakeNow);
+      assert.equal(viewCam.isSessionActive(), false);
+      assert.equal(viewMaxReasonSpy.mock.callCount() >= 1, true);
+      assert.equal(getSessionSpy.mock.callCount() > sessionCallsBeforeTick, true);
+      assert.equal(
+        warnings.some((line) => line.includes('SLEEP') && line.includes('bridge-view-limit')),
+        true
+      );
+    } finally {
+      Date.now = origDateNow;
+      log.warn = origWarn;
+      stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+      stop(viewCam, 'cleanup', {initiator: 'bridge'});
+    }
+  });
+});

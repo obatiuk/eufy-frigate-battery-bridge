@@ -11,9 +11,13 @@ RUN apk add --no-cache binutils ffmpeg \
 COPY src/ /app/src/
 COPY test/ /app/test/
 COPY deploy/ /app/deploy/
+COPY scripts/test-reporter.js /app/scripts/test-reporter.js
 RUN mkdir -p /app/.tmp/cache \
-    && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
-       node --test --test-reporter=/app/test/reporter.js $(find /app/test -type f -name '*.test.js' | sort) \
+    && for suite in unit integration acceptance regression; do \
+         TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
+           node --test --test-reporter=/app/scripts/test-reporter.js \
+             $(find "/app/test/$suite" -type f -name '*.test.js' | sort) || exit 1; \
+       done \
     && rm -rf /app/.tmp
 
 FROM docker.io/library/alpine:3.23

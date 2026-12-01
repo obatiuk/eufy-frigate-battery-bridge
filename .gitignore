@@ -1,4 +1,5 @@
 .idea/
+.perf/
 .tmp/
 .venv/
 node_modules/

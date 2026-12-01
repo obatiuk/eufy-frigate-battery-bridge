@@ -6,6 +6,7 @@
 .geminiignore
 .agents/
 .idea/
+.perf/
 .tmp/
 .venv/
 node_modules/
@@ -15,7 +16,9 @@ node_modules/
 docs/
 Makefile
 deploy/docker-compose.example.yml
+test/performance/
 scripts/
+!scripts/test-reporter.js
 LICENSE
 config.json
 config.yaml

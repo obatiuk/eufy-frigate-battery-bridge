@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver, withBridgeConfig} = require('../helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {stop} = require('../../src/services/stream-orchestrator');
@@ -159,6 +159,74 @@ describe('Locked Acceptance Criterion AT-05 (docs/acceptance/AT-05.md)', () => {
       assert.equal(directCam.hasServiceDisruption(), false);
       assert.equal(driver.getCameraStatus(directCam).status, 'asleep');
       stop(directCam, 'test stop', {preemptedByViewer: false, initiator: 'bridge-test'});
+
+      // 5. P2P live decoder process topology: spawns 1 video + 1 audio ffmpeg child when audio is enabled
+      //    (0 audio children when disabled), and stopDecoder() / stop() sends SIGTERM to both and escalates to
+      //    SIGKILL after 2s if still alive
+      await driver.reconnectWs();
+      await driver.advance(5000);
+      const p2pDecStart = driver.spawnedDecoders.length;
+      driver.emitDeviceEvent(porchP2p, 'motion detected', {state: true});
+      await driver.flush();
+      driver.emitDeviceEvent(porchP2p, 'livestream started');
+      driver.pushDecodedFrame(porchP2p, 0x52);
+      assert.equal(porchP2p.getActiveMode(), 'p2p');
+
+      const p2pSessionDecoders = driver.spawnedDecoders.slice(p2pDecStart);
+      const p2pVideoDecoders = p2pSessionDecoders.filter((d) => d.kind === 'p2p-video');
+      const p2pAudioDecoders = p2pSessionDecoders.filter((d) => d.kind === 'p2p-audio');
+      assert.equal(p2pVideoDecoders.length, 1, 'AT-05: P2P live session must spawn 1 video ffmpeg child');
+      assert.equal(p2pAudioDecoders.length, 1, 'AT-05: P2P live session must spawn 1 audio ffmpeg child when enabled');
+
+      const liveVideoChild = p2pVideoDecoders[0];
+      const liveAudioChild = p2pAudioDecoders[0];
+      liveVideoChild.ignoreSigterm = true;
+      liveAudioChild.ignoreSigterm = true;
+      stop(porchP2p, 'p2p live teardown check', {preemptedByViewer: false, initiator: 'bridge-test'});
+      assert.deepEqual(liveVideoChild.signals, ['SIGTERM']);
+      assert.deepEqual(liveAudioChild.signals, ['SIGTERM']);
+      await driver.advance(1999);
+      assert.deepEqual(liveVideoChild.signals, ['SIGTERM']);
+      assert.deepEqual(liveAudioChild.signals, ['SIGTERM']);
+      await driver.advance(1);
+      assert.deepEqual(liveVideoChild.signals, ['SIGTERM', 'SIGKILL']);
+      assert.deepEqual(liveAudioChild.signals, ['SIGTERM', 'SIGKILL']);
+
+      driver.dispose();
+      await withBridgeConfig(
+        'audio: false\ncameras:\n  - serial: SN0000000001\n    mode: p2p\n',
+        async ({Camera, createScenarioDriver: createMuteDriver, stopDecoder: stopMuteDecoder, stop: stopMute}) => {
+          const muteP2p = new Camera({
+            serial: 'SN0000000057',
+            name: 'porch_p2p_mute',
+            mode: 'p2p',
+            station_serial: 'SN0000000001',
+          });
+          const muteDriver = await createMuteDriver(t, [muteP2p], {now: 300000});
+          muteDriver.emitDeviceEvent(muteP2p, 'motion detected', {state: true});
+          await muteDriver.flush();
+          muteDriver.emitDeviceEvent(muteP2p, 'livestream started');
+          muteDriver.pushDecodedFrame(muteP2p, 0x54);
+          assert.equal(muteP2p.getActiveMode(), 'p2p');
+
+          const muteVideoDecoders = muteDriver.spawnedDecoders.filter((d) => d.kind === 'p2p-video');
+          const muteAudioDecoders = muteDriver.spawnedDecoders.filter((d) => d.kind === 'p2p-audio');
+          assert.equal(muteVideoDecoders.length, 1);
+          assert.equal(
+            muteAudioDecoders.length,
+            0,
+            'AT-05: P2P live session must spawn 0 audio ffmpeg children when audio is disabled'
+          );
+
+          const muteVideoChild = muteVideoDecoders[0];
+          muteVideoChild.ignoreSigterm = true;
+          stopMuteDecoder(muteP2p);
+          assert.deepEqual(muteVideoChild.signals, ['SIGTERM']);
+          await muteDriver.advance(2000);
+          assert.deepEqual(muteVideoChild.signals, ['SIGTERM', 'SIGKILL']);
+          stopMute(muteP2p, 'mute p2p stop', {preemptedByViewer: false, initiator: 'bridge-test'});
+        }
+      );
     }
   );
 });

@@ -61,17 +61,13 @@ function findProblems(message) {
   return problems;
 }
 
-if (require.main === module) {
-  const file = process.argv[2];
-  if (!file) {
-    console.error('usage: check-commit-msg.js <message-file>');
-    process.exit(2);
-  }
-  const found = findProblems(fs.readFileSync(file, 'utf8'));
-  if (found.length > 0) {
-    console.error('commit message rejected:\n- ' + found.join('\n- '));
-    process.exit(1);
-  }
+const file = process.argv[2];
+if (!file) {
+  console.error('usage: check-commit-msg.js <message-file>');
+  process.exit(2);
 }
-
-module.exports = {findProblems};
+const found = findProblems(fs.readFileSync(file, 'utf8'));
+if (found.length > 0) {
+  console.error('commit message rejected:\n- ' + found.join('\n- '));
+  process.exit(1);
+}

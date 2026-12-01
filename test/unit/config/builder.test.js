@@ -1,0 +1,355 @@
+// @ts-check
+/**
+ * Copyright (c) 2026 obatiuk
+ * SPDX-License-Identifier: MIT
+ *
+ * Unit tests for BridgeConfigBuilder, resolveCameraConfig, and deploy/config.schema.json default & bound parity
+ * (src/config/builder.js).
+ */
+'use strict';
+
+const {describe, it} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const jsYaml = require('js-yaml');
+
+const {REPO_ROOT} = require('../../helpers/test-env');
+const {
+  CARD_THEMES,
+  CARD_POSITIONS,
+  SLEEP_SCREENS,
+  CAMERA_MODES,
+  POWER_MODES,
+  STREAMING_QUALITIES,
+} = require('../../../src/config/constants');
+const {CameraConfig} = require('../../../src/config/camera-config');
+const {BridgeConfigBuilder, resolveCameraConfig} = require('../../../src/config/builder');
+const {log} = require('../../../src/logger');
+
+describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/builder.js)', () => {
+  it('keeps every deploy/config.schema.json top-level and camera default equal to the builder default', () => {
+    // Regression: backfill_delay_secs drifted between config.js, the schema, the examples, and the README
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.schema.json'), 'utf8'));
+    const built = new BridgeConfigBuilder({
+      cameras: [{serial: 'T8161T0000000000'}],
+    }).build();
+    const cam = built.cameras[0];
+    const customCam = new BridgeConfigBuilder({
+      cameras: [{serial: 'T8161T0000000001', mode: 'custom', power_mode: 'custom'}],
+    }).build().cameras[0];
+    const MS = 1000;
+    // Schema key -> value resolved when the key is omitted from config.yaml.
+    const topDefaults = {
+      width: built.width,
+      height: built.height,
+      live_fps: built.live_fps,
+      idle_fps: built.idle_fps,
+      audio: built.audio,
+      card_theme: cam.cardConfig.theme,
+      card_position: cam.cardConfig.position,
+      sleep_screen: cam.cardConfig.sleepScreen,
+      card_show_on_live: built.card_show_on_live,
+      auto_frigate_mask: built.auto_frigate_mask,
+      preserve_aspect_ratio: built.preserve_aspect_ratio,
+      startup_snapshot: built.startup_snapshot,
+      instant_event_snapshot: built.instant_event_snapshot,
+      snapshot_capture_delay_secs: built.snapDelayMs / MS,
+      hold_secs: cam.timers.holdMs / MS,
+      stream_max_secs: built.maxMs / MS,
+      frigate_event_secs: cam.timers.eventSecs,
+      end_early: cam.timers.letEufyDecideEnd,
+      idle_timeout_secs: built.earlySleepMs / MS,
+      view_linger_secs: built.lingerMs / MS,
+      view_max_secs: built.viewMaxMs / MS,
+      view_cooldown_secs: built.cooldownMs / MS,
+      view_has_priority: built.view_has_priority,
+      use_rtsp: built.use_rtsp,
+      backfill_enabled: built.backfill_enabled,
+      backfill_delay_secs: built.backfillDelayMs / MS,
+      power_mode: built.power_mode,
+      track_stuck_spotlight: built.track_stuck_spotlight,
+      streaming_quality: built.streaming_quality,
+      low_battery_threshold: built.low_battery_threshold,
+      critical_battery_threshold: built.critical_battery_threshold,
+      low_battery_hold_secs: built.lowBatHoldMs / MS,
+      low_battery_wake_on_view: built.low_battery_wake_on_view,
+      telemetry_poll_secs: built.telemetryPollMs / MS,
+      telemetry: cam.telemetryConfig.enabled,
+      forward_face_names: built.forward_face_names,
+      ring_label: built.ring_label,
+    };
+    const cameraDefaults = {
+      mode: cam.timers.mode,
+      priority: cam.priority,
+      use_rtsp: cam.timers.useRtsp,
+      backfill_only: cam.timers.alwaysBackfill,
+      backfill_enabled: cam.timers.backfillDownloads,
+      hold_secs: cam.timers.holdMs / MS,
+      stream_max_secs: cam.timers.maxMs / MS,
+      frigate_event_secs: cam.timers.eventSecs,
+      end_early: cam.timers.letEufyDecideEnd,
+      idle_timeout_secs: cam.timers.earlySleepMs / MS,
+      view_linger_secs: cam.timers.lingerMs / MS,
+      view_max_secs: cam.timers.viewMaxMs / MS,
+      low_battery_threshold: cam.timers.lowBatThreshold,
+      critical_battery_threshold: cam.timers.criticalBatThreshold,
+      low_battery_hold_secs: cam.timers.lowBatHoldMs / MS,
+      low_battery_wake_on_view: cam.timers.lowBatWakeOnView,
+      power_mode: cam.hwRecordingConfig.powerMode,
+      track_stuck_spotlight: cam.trackStuckSpotlight,
+      recording_retrigger_interval: customCam.hwRecordingConfig.recordingRetriggerInterval,
+      streaming_quality: cam.hwRecordingConfig.streamingQuality,
+      card_theme: cam.cardConfig.theme,
+      card_position: cam.cardConfig.position,
+      sleep_screen: cam.cardConfig.sleepScreen,
+      card_show_on_live: cam.cardShowOnLive,
+      auto_frigate_mask: cam.autoFrigateMask,
+      preserve_aspect_ratio: cam.preserveAspect,
+      startup_snapshot: cam.startupSnapshot,
+      telemetry: cam.telemetryConfig.enabled,
+    };
+    // Keys whose schema default is documentation only, with the reason the builder value cannot be compared.
+    const exemptKeys = new Set([
+      'trigger_events', // array in the schema, resolved to a Set of triggers
+    ]);
+    /** @param {Record<string, unknown>} prop */
+    const effectiveDefault = (prop) =>
+      prop.default !== undefined
+        ? prop.default
+        : typeof prop.$ref === 'string'
+          ? schema.definitions[String(prop.$ref.split('/').pop())].default
+          : undefined;
+    /**
+     * @param {string} scopeLabel
+     * @param {Record<string, Record<string, unknown>>} properties
+     * @param {Record<string, unknown>} resolvedMap
+     */
+    const assertDefaultParity = (scopeLabel, properties, resolvedMap) => {
+      for (const [key, prop] of Object.entries(properties)) {
+        const schemaDefault = effectiveDefault(prop);
+        if (schemaDefault === undefined || exemptKeys.has(key)) {
+          continue;
+        }
+        assert.ok(
+          key in resolvedMap,
+          scopeLabel + ' schema default for "' + key + '" has no resolved-default mapping or exemption'
+        );
+        assert.deepEqual(
+          resolvedMap[key],
+          schemaDefault,
+          scopeLabel + ' schema default for "' + key + '" must match the config builder default'
+        );
+      }
+    };
+
+    assertDefaultParity('top-level', schema.properties, topDefaults);
+    assertDefaultParity('camera', schema.definitions.camera.properties, cameraDefaults);
+  });
+
+  it(
+    'keeps deploy/config.schema.json bounds, enums, even-pixel rules, and key sets in sync with ' +
+      'src/config.js and deploy/config.example.full.yaml',
+    () => {
+      // Verify deploy/config.schema.json bounds, enums, even-pixel rules, and key sets match src/config.js
+      // and full YAML example
+      const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.schema.json'), 'utf8'));
+      const full = /** @type {Record<string, unknown> & { cameras: Array<Record<string, unknown>> }} */ (
+        jsYaml.load(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.example.full.yaml'), 'utf8'))
+      );
+      const MS = 1000;
+      /** @param {Record<string, unknown>} prop @returns {Record<string, unknown>} */
+      const deref = (prop) =>
+        typeof prop.$ref === 'string' ? schema.definitions[String(prop.$ref.split('/').pop())] : prop;
+      /** @param {Record<string, unknown>} overrides */
+      const buildTop = (overrides) =>
+        new BridgeConfigBuilder({
+          cameras: [{serial: 'T8161T0000000000'}],
+          ...overrides,
+        }).build();
+      /** @param {Record<string, unknown>} camOverrides */
+      const buildCam = (camOverrides) =>
+        new BridgeConfigBuilder({
+          cameras: [{serial: 'T8161T0000000000', ...camOverrides}],
+        }).build().cameras[0];
+
+      /** @type {Record<string, (v: number) => number|null>} */
+      const topResolvers = {
+        width: (v) => buildTop({width: v}).width,
+        height: (v) => buildTop({height: v}).height,
+        live_fps: (v) => buildTop({live_fps: v, idle_fps: 1}).live_fps,
+        idle_fps: (v) => buildTop({live_fps: 60, idle_fps: v}).idle_fps,
+        snapshot_capture_delay_secs: (v) => buildTop({snapshot_capture_delay_secs: v}).snapDelayMs / MS,
+        hold_secs: (v) =>
+          buildTop({hold_secs: v, stream_max_secs: 86400, low_battery_hold_secs: 5}).cameras[0].timers.holdMs / MS,
+        stream_max_secs: (v) => buildTop({hold_secs: 5, stream_max_secs: v}).maxMs / MS,
+        frigate_event_secs: (v) => buildTop({frigate_event_secs: v}).cameras[0].timers.eventSecs,
+        idle_timeout_secs: (v) => buildTop({idle_timeout_secs: v}).earlySleepMs / MS,
+        view_linger_secs: (v) => buildTop({view_linger_secs: v, view_max_secs: 86400}).lingerMs / MS,
+        view_max_secs: (v) => buildTop({view_linger_secs: 5, view_max_secs: v}).viewMaxMs / MS,
+        view_cooldown_secs: (v) => buildTop({view_cooldown_secs: v}).cooldownMs / MS,
+        backfill_delay_secs: (v) => buildTop({backfill_delay_secs: v}).backfillDelayMs / MS,
+        low_battery_threshold: (v) =>
+          buildTop({critical_battery_threshold: 1, low_battery_threshold: v}).low_battery_threshold,
+        critical_battery_threshold: (v) =>
+          buildTop({low_battery_threshold: 99, critical_battery_threshold: v}).critical_battery_threshold,
+        low_battery_hold_secs: (v) => buildTop({hold_secs: 3600, low_battery_hold_secs: v}).lowBatHoldMs / MS,
+        telemetry_poll_secs: (v) => buildTop({telemetry_poll_secs: v}).telemetryPollMs / MS,
+      };
+      /** @type {Record<string, (v: number) => number|null>} */
+      const camResolvers = {
+        priority: (v) => buildCam({priority: v}).priority,
+        hold_secs: (v) => buildCam({hold_secs: v, stream_max_secs: 86400, low_battery_hold_secs: 5}).timers.holdMs / MS,
+        stream_max_secs: (v) => buildCam({hold_secs: 5, stream_max_secs: v}).timers.maxMs / MS,
+        frigate_event_secs: (v) => buildCam({frigate_event_secs: v}).timers.eventSecs,
+        idle_timeout_secs: (v) => buildCam({idle_timeout_secs: v}).timers.earlySleepMs / MS,
+        view_linger_secs: (v) => buildCam({view_linger_secs: v, view_max_secs: 86400}).timers.lingerMs / MS,
+        view_max_secs: (v) => buildCam({view_linger_secs: 5, view_max_secs: v}).timers.viewMaxMs / MS,
+        low_battery_threshold: (v) =>
+          buildCam({critical_battery_threshold: 1, low_battery_threshold: v}).timers.lowBatThreshold,
+        critical_battery_threshold: (v) =>
+          buildCam({low_battery_threshold: 99, critical_battery_threshold: v}).timers.criticalBatThreshold,
+        low_battery_hold_secs: (v) => buildCam({hold_secs: 3600, low_battery_hold_secs: v}).timers.lowBatHoldMs / MS,
+        recording_clip_length: (v) =>
+          buildCam({mode: 'custom', power_mode: 'custom', end_early: true, recording_clip_length: v}).hwRecordingConfig
+            .recordingClipLength,
+        recording_retrigger_interval: (v) =>
+          buildCam({mode: 'custom', power_mode: 'custom', recording_retrigger_interval: v}).hwRecordingConfig
+            .recordingRetriggerInterval,
+      };
+
+      /**
+       * @param {string} scopeLabel
+       * @param {Record<string, Record<string, unknown>>} properties
+       * @param {Record<string, (v: number) => number|null>} resolvers
+       */
+      const assertBoundParity = (scopeLabel, properties, resolvers) => {
+        for (const [key, rawProp] of Object.entries(properties)) {
+          const prop = deref(rawProp);
+          if (typeof prop.minimum !== 'number' || typeof prop.maximum !== 'number') {
+            continue;
+          }
+          assert.ok(key in resolvers, scopeLabel + ' numeric property "' + key + '" missing bound parity resolver');
+          const resolve = resolvers[key];
+          assert.equal(
+            resolve(prop.minimum - 2),
+            prop.minimum,
+            scopeLabel + ' "' + key + '" minimum (' + prop.minimum + ') must match src/config.js clamp floor'
+          );
+          assert.equal(
+            resolve(prop.maximum + 2),
+            prop.maximum,
+            scopeLabel + ' "' + key + '" maximum (' + prop.maximum + ') must match src/config.js clamp ceiling'
+          );
+        }
+      };
+      assertBoundParity('top-level', schema.properties, topResolvers);
+      assertBoundParity('camera', schema.definitions.camera.properties, camResolvers);
+
+      // Even-integer requirement for YUV420p dimensions
+      assert.equal(schema.properties.width.multipleOf, 2);
+      assert.equal(schema.properties.height.multipleOf, 2);
+      assert.equal(buildTop({width: 1281}).width, 1280);
+      assert.equal(buildTop({height: 721}).height, 720);
+
+      // Enum parity with src/config.js
+      assert.deepEqual(deref(schema.properties.card_theme).enum, Object.values(CARD_THEMES));
+      assert.deepEqual(
+        new Set(/** @type {string[]} */ (deref(schema.properties.card_position).enum)),
+        new Set(Object.values(CARD_POSITIONS))
+      );
+      assert.deepEqual(deref(schema.properties.sleep_screen).enum, Object.values(SLEEP_SCREENS));
+      assert.deepEqual(new Set(schema.definitions.camera.properties.mode.enum), new Set(Object.values(CAMERA_MODES)));
+      assert.deepEqual(deref(schema.properties.power_mode).enum, Object.values(POWER_MODES));
+      assert.deepEqual(deref(schema.properties.streaming_quality).enum, Object.values(STREAMING_QUALITIES));
+      assert.equal(schema.definitions.camera.properties.station_serial.minLength, 1);
+
+      // Every top-level schema key is accepted by validateConfig and illustrated in deploy/config.example.full.yaml
+      for (const key of Object.keys(schema.properties)) {
+        assert.ok(key in full, 'deploy/config.example.full.yaml missing top-level schema key: ' + key);
+      }
+      const frontDoorbell = full.cameras.find((c) => c.name === 'front_doorbell');
+      assert.ok(frontDoorbell && frontDoorbell.frigate_event_secs === 20);
+    }
+  );
+
+  it('builds frozen CameraConfig instances directly via resolveCameraConfig', () => {
+    // Verify: resolveCameraConfig resolves identity, timers, triggers, card, telemetry, hardware recording,
+    // ignored-option warnings, and CameraCapabilities directly into frozen CameraConfig instances.
+    const rawCam = {
+      serial: 'SN0000000420',
+      name: 'porch_cam',
+      mode: 'custom',
+      power_mode: 'custom',
+      hold_secs: 45,
+      end_early: false,
+      recording_retrigger_interval: 10,
+      streaming_quality: 7,
+      trigger_events: ['person', 'ring'],
+      card_theme: 'glance',
+      card_position: 'top-right',
+      sleep_screen: 'slate',
+      telemetry: {temperature: true},
+    };
+    const built = resolveCameraConfig(rawCam, {preserve_aspect_ratio: false});
+
+    assert.equal(built instanceof CameraConfig, true);
+    assert.equal(Object.isFrozen(built), true);
+    assert.equal(Object.isFrozen(built.getCapabilities()), true);
+    assert.equal('explicitSerial' in rawCam, false, 'resolveCameraConfig must not mutate input rawCam');
+    assert.equal(built.getName(), 'porch_cam');
+    assert.equal(built.getSerial(), 'SN0000000420');
+    assert.equal(built.preserveAspect, false);
+    assert.equal(built.timers.holdMs, 45000);
+    assert.equal(built.hwRecordingConfig.powerWorkingMode, 2);
+    assert.equal(built.hwRecordingConfig.recordingClipLength, 45);
+    assert.equal(built.hwRecordingConfig.streamingQuality, 7);
+    assert.equal(built.triggers.has('person') && built.triggers.has('ring'), true);
+    assert.equal(built.cardConfig.theme, 'glance');
+    assert.equal(built.cardConfig.position, 'top-right');
+    assert.equal(built.cardConfig.sleepScreen, 'slate');
+    assert.equal(built.telemetryConfig.temperature, true);
+    assert.equal(built.getCapabilities().supportsPowerSync, true);
+
+    const surveillanceRtsp = resolveCameraConfig({
+      serial: 'SN0000000421',
+      mode: 'rtsp',
+      power_mode: 'surveillance',
+    });
+    assert.equal(surveillanceRtsp.getName(), 'SN0000000421');
+    assert.equal(surveillanceRtsp.timers.holdMs, 60000);
+    assert.equal(surveillanceRtsp.hwRecordingConfig.powerWorkingMode, 1);
+    assert.equal(surveillanceRtsp.getCapabilities().supportsPowerSync, true);
+
+    const directShorthand = resolveCameraConfig({
+      name: 'direct_only',
+      rtsp_url: 'rtsp://127.0.0.1:8554/ch0#backchannel=0',
+    });
+    assert.equal(directShorthand.rtsp_url, 'rtsp://127.0.0.1:8554/ch0');
+    assert.equal(directShorthand.startupSnapshot, false);
+    assert.equal(directShorthand.getCapabilities().usesEufyWs, false);
+    assert.equal(directShorthand.getCapabilities().supportsRtspPull, true);
+
+    /** @type {string[]} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    try {
+      const warnedCam = resolveCameraConfig({
+        serial: 'SN0000000422',
+        mode: 'p2p',
+        use_rtsp: true,
+        sleep_screen: 'black',
+        startup_snapshot: true,
+      });
+      assert.equal(resolveCameraConfig(warnedCam), warnedCam);
+    } finally {
+      log.warn = origWarn;
+    }
+    assert.equal(warns.filter((w) => w.includes('ignoring use_rtsp=true')).length, 1);
+    assert.equal(warns.filter((w) => w.includes('ignoring startup_snapshot=true')).length, 1);
+
+    const viaResolver = resolveCameraConfig({serial: 'SN0000000423', mode: 'backfill'});
+    assert.equal(resolveCameraConfig(viaResolver), viaResolver);
+  });
+});

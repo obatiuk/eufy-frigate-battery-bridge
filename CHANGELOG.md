@@ -4,6 +4,8 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Improve testability by organizing isolated unit, integration, acceptance, regression, and on-demand performance
+  benchmark suites with unified catalogs and expanded acceptance coverage
 - Improve diagnostic HUD rendering performance and cut per-frame memory allocations by caching sleeping backdrops,
   pre-computing panel masks, and inlining pixel blending
 - Improve code maintainability by consolidating camera domain coordination, replacing single-use builders with pure

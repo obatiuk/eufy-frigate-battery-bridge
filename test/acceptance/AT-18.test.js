@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver, spyCardDraw, spyHudBackdropDraw} = require('../helpers/scenario-driver');
 const {resolveCardConfig} = require('../../src/config');
 const {Camera} = require('../../src/domain/camera');
 const {StatusCard} = require('../../src/domain/status-card');
@@ -23,6 +23,7 @@ const {
   selectEncoderFrame,
   shouldWriteEncoderFrame,
   startEncoder,
+  startMediaTickers,
   stopMediaTickers,
 } = require('../../src/media/encoder');
 const {syncFrigateMotionMasks} = require('../../src/services/frigate-client');
@@ -257,6 +258,181 @@ describe('Locked Acceptance Criterion AT-18 (docs/acceptance/AT-18.md)', () => {
       assert.equal(probeCam.requiresStartupSnapshot(), true);
       const directSnapCam = new Camera({name: 'nursery', rtsp_url: 'rtsp://192.0.2.10/live0'});
       assert.equal(directSnapCam.getCacheFileName(snapAt), 'nursery_snapshot_2026-11-19_18-16-04.jpg');
+
+      // 6. Idle static theme zero-repaint invariant, HUD sleeping backdrop cache, and 10s literal 50 / 150 frame counts
+      driver.dispose();
+      const idlePictureA = Buffer.alloc(1382400, 0x36);
+      const hudBackdropSpy = spyHudBackdropDraw(t);
+      const minimalIdleCam = new Camera(
+        {
+          serial: 'SN0000000081',
+          name: 'minimal_idle_cam',
+          mode: 'p2p',
+          station_serial: 'SN0000000080',
+          card_theme: 'minimal',
+          sleep_screen: 'snapshot',
+        },
+        {frame: idlePictureA, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      const glanceIdleCam = new Camera(
+        {
+          serial: 'SN0000000082',
+          name: 'glance_idle_cam',
+          mode: 'p2p',
+          station_serial: 'SN0000000080',
+          card_theme: 'glance',
+          sleep_screen: 'snapshot',
+        },
+        {frame: idlePictureA, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      const pebblesIdleCam = new Camera(
+        {
+          serial: 'SN0000000083',
+          name: 'pebbles_idle_cam',
+          mode: 'p2p',
+          station_serial: 'SN0000000080',
+          card_theme: 'pebbles',
+          sleep_screen: 'snapshot',
+        },
+        {frame: idlePictureA, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      const noneIdleCam = new Camera(
+        {
+          serial: 'SN0000000084',
+          name: 'none_idle_cam',
+          mode: 'p2p',
+          station_serial: 'SN0000000080',
+          card_theme: 'none',
+          sleep_screen: 'snapshot',
+        },
+        {frame: idlePictureA, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      const hudIdleCam = new Camera(
+        {
+          serial: 'SN0000000085',
+          name: 'hud_idle_cam',
+          mode: 'p2p',
+          station_serial: 'SN0000000080',
+          card_theme: 'hud',
+          sleep_screen: 'snapshot',
+        },
+        {frame: idlePictureA, lastSeen: '12:00'},
+        renderCameraCards
+      );
+
+      const minimalDrawSpy = spyCardDraw(t, minimalIdleCam);
+      const glanceDrawSpy = spyCardDraw(t, glanceIdleCam);
+      const pebblesDrawSpy = spyCardDraw(t, pebblesIdleCam);
+      const noneDrawSpy = spyCardDraw(t, noneIdleCam);
+
+      const idleCams = [minimalIdleCam, glanceIdleCam, pebblesIdleCam, noneIdleCam, hudIdleCam];
+      const tickDriver = await createScenarioDriver(t, idleCams, {now: 200000, startEncoders: true});
+      startMediaTickers(idleCams);
+
+      // Advance past the 1.5s startup keyframe burst before measuring steady-state 10s idle pacing
+      await tickDriver.advance(2000, {stepMs: 67, turns: 1});
+      const minEnc = tickDriver.spawnedEncoders.find((e) => e.cameraName === 'minimal_idle_cam');
+      const hudEnc = tickDriver.spawnedEncoders.find((e) => e.cameraName === 'hud_idle_cam');
+      assert.ok(minEnc);
+      assert.ok(hudEnc);
+
+      const minIdleBefore = minEnc.framesWritten;
+      const hudIdleBefore = hudEnc.framesWritten;
+      await tickDriver.advance(10000, {stepMs: 67, turns: 1});
+      assert.equal(
+        minEnc.framesWritten - minIdleBefore,
+        50,
+        'AT-18: Idle camera must write 50 frames over a simulated 10s clock (5 fps)'
+      );
+      assert.equal(
+        hudEnc.framesWritten - hudIdleBefore,
+        50,
+        'AT-18: Idle HUD camera must write 50 frames over a simulated 10s clock (5 fps)'
+      );
+      assert.equal(
+        minimalDrawSpy.callCount(),
+        0,
+        'AT-18: Static minimal theme renderer must run draw() 0 times across idle ticks'
+      );
+      assert.equal(
+        glanceDrawSpy.callCount(),
+        0,
+        'AT-18: Static glance theme renderer must run draw() 0 times across idle ticks'
+      );
+      assert.equal(
+        pebblesDrawSpy.callCount(),
+        0,
+        'AT-18: Static pebbles theme renderer must run draw() 0 times across idle ticks'
+      );
+      assert.equal(
+        noneDrawSpy.callCount(),
+        0,
+        'AT-18: Static none theme renderer must run draw() 0 times across idle ticks'
+      );
+      assert.equal(
+        hudBackdropSpy.callCount(),
+        1,
+        'AT-18: HUD must recompute drawHudSurface at most once per unchanged sleeping picture'
+      );
+
+      // Wake minimalIdleCam into live P2P, clear the 1.5s session-start burst, and measure 10s live 15 fps pacing
+      tickDriver.wakeCamera(minimalIdleCam, {
+        durationMs: 30000,
+        reason: '10s live pacing check',
+        createEvent: false,
+        delayMs: 0,
+      });
+      await tickDriver.flush();
+      tickDriver.emitDeviceEvent(minimalIdleCam, 'livestream started');
+      const liveSampleFrame = Buffer.alloc(1382400, 0x64);
+      tickDriver.pushDecodedFrame(minimalIdleCam, liveSampleFrame);
+      const warmupStart = tickDriver.now();
+      for (let i = 1; i <= 30; i++) {
+        const targetAt = warmupStart + Math.round((i * 2000) / 30);
+        await tickDriver.advance(targetAt - tickDriver.now(), {turns: 0});
+        liveSampleFrame[0] = 0x64 + (i % 16);
+        tickDriver.pushDecodedFrame(minimalIdleCam, liveSampleFrame);
+      }
+
+      const minLiveBefore = minEnc.framesWritten;
+      const liveWindowStart = tickDriver.now();
+      for (let i = 1; i <= 150; i++) {
+        const targetAt = liveWindowStart + Math.round((i * 10000) / 150);
+        await tickDriver.advance(targetAt - tickDriver.now(), {turns: 0});
+        liveSampleFrame[0] = 0x70 + (i % 32);
+        tickDriver.pushDecodedFrame(minimalIdleCam, liveSampleFrame);
+      }
+      assert.equal(
+        minEnc.framesWritten - minLiveBefore,
+        150,
+        'AT-18: Live camera must write 150 frames over a simulated 10s clock (15 fps)'
+      );
+      stop(minimalIdleCam, '10s live pacing check complete', {preemptedByViewer: false, initiator: 'bridge-test'});
+
+      // Updating hudIdleCam's sleeping picture recomputes drawHudSurface once on sleep, then 0 times across idle ticks
+      await tickDriver.advance(4000, {stepMs: 67, turns: 1});
+      tickDriver.wakeCamera(hudIdleCam, {
+        durationMs: 20000,
+        reason: 'hud sleeping picture update',
+        createEvent: false,
+        delayMs: 0,
+      });
+      await tickDriver.flush();
+      tickDriver.emitDeviceEvent(hudIdleCam, 'livestream started');
+      tickDriver.pushDecodedFrame(hudIdleCam, 0xa8);
+      stop(hudIdleCam, 'hud sleeping picture updated', {preemptedByViewer: false, initiator: 'bridge-test'});
+      const hudCountAfterNewPicture = hudBackdropSpy.callCount();
+      await tickDriver.advance(4000, {stepMs: 67, turns: 1});
+      assert.equal(
+        hudBackdropSpy.callCount(),
+        hudCountAfterNewPicture,
+        'AT-18: Unchanged updated sleeping picture must not recompute drawHudSurface across subsequent idle ticks'
+      );
+      stopMediaTickers();
     }
   );
 });

@@ -9,7 +9,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "test": "node --test --test-reporter=./test/reporter.js 'test/**/*.test.js'"
+    "test": "node --test --test-reporter=./scripts/test-reporter.js 'test/unit/**/*.test.js' 'test/acceptance/*.test.js' 'test/integration/*.test.js' 'test/regression/*.test.js'"
   },
   "dependencies": {
     "js-yaml": "4.3.2",
@@ -24,8 +24,10 @@
     "typescript": "5.8.2"
   },
   "knip": {
+    "node": false,
     "entry": [
-      "test/**/*.js",
+      "test/**/*.test.js",
+      "test/performance/compare.js",
       "scripts/*.js"
     ],
     "project": [

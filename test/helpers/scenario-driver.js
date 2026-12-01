@@ -3,7 +3,7 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Shared black-box acceptance scenario driver (R-15 section 5 item 2):
+ * Shared black-box acceptance scenario driver:
  *   - Feeds inbound Eufy WebSocket events, device property snapshots, go2rtc viewer tables, and HTTP requests
  *     through the real production entry points (`ws-transport`, `event-router`, `pollViewers`, `wakeCameraExternal`,
  *     `createHttpRequestHandler`).
@@ -13,11 +13,15 @@
  */
 'use strict';
 
-require('./test-env');
+const {TEST_TMP_DIR} = require('./test-env');
 
 const EventEmitter = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
 const {PassThrough} = require('node:stream');
 const {flushAsync} = require('./async');
+const yuvCanvas = require('../../src/overlay/yuv-canvas');
+const {rendererFor} = require('../../src/overlay/themes');
 const {configureEncoderHooks, selectEncoderFrame, startEncoder, stopMediaTickers} = require('../../src/media/encoder');
 const {configureDecoderHooks, setDecoderStopHandler, stopDecoder} = require('../../src/media/decoder');
 const {
@@ -143,6 +147,8 @@ const FRIGATE_CREATE_EVENT_RE = /\/api\/events\/([^/?#]+)\/([^/?#]+)\/create$/;
  *   cameraName: string,
  *   kind: 'encoder'|'rtsp'|'p2p-video'|'p2p-audio',
  *   killed: boolean,
+ *   ignoreSigterm: boolean,
+ *   signals: string[],
  *   exitCode: number|null,
  *   signalCode: string|null,
  *   framesWritten: number,
@@ -293,6 +299,8 @@ function createFakeMediaChild(meta) {
   proc.cameraName = meta.cameraName;
   proc.kind = meta.kind;
   proc.killed = false;
+  proc.ignoreSigterm = false;
+  proc.signals = [];
   proc.exitCode = null;
   proc.signalCode = null;
   proc.framesWritten = 0;
@@ -392,6 +400,10 @@ function createFakeMediaChild(meta) {
   };
 
   proc.kill = (signal = 'SIGTERM') => {
+    proc.signals.push(signal);
+    if (proc.ignoreSigterm && signal === 'SIGTERM') {
+      return true;
+    }
     proc.killed = true;
     proc.emitExit(0, signal);
     return true;
@@ -1248,6 +1260,135 @@ async function createScenarioDriver(t, cams, opts = {}) {
   });
 }
 
+/**
+ * @typedef {Readonly<{
+ *   callCount: () => number,
+ *   reset: () => void,
+ *   restore: () => void,
+ * }>} OverlayCallSpy
+ */
+
+/**
+ * Attaches a `t.mock.method` spy onto `cam`'s bound card theme renderer `draw()` method.
+ *
+ * @param {import('node:test').TestContext} t - Node test context.
+ * @param {Camera} cam - Camera whose layout-bound card renderer is spied on.
+ * @returns {OverlayCallSpy}
+ */
+function spyCardDraw(t, cam) {
+  const renderer = rendererFor(cam.getCard().getLayout());
+  const spy = t.mock.method(renderer, 'draw');
+  return Object.freeze({
+    callCount: () => spy.mock.callCount(),
+    reset: () => spy.mock.resetCalls(),
+    restore: () => spy.mock.restore(),
+  });
+}
+
+/**
+ * Attaches a `t.mock.method` spy onto `yuvCanvas.drawHudSurface` to count frosted HUD backdrop computations.
+ *
+ * @param {import('node:test').TestContext} t - Node test context.
+ * @returns {OverlayCallSpy}
+ */
+function spyHudBackdropDraw(t) {
+  const spy = t.mock.method(yuvCanvas, 'drawHudSurface');
+  return Object.freeze({
+    callCount: () => spy.mock.callCount(),
+    reset: () => spy.mock.resetCalls(),
+    restore: () => spy.mock.restore(),
+  });
+}
+
+const SRC_ROOT_PREFIX = path.resolve(__dirname, '..', '..', 'src') + path.sep;
+
+/**
+ * @typedef {{
+ *   Camera: typeof import('../../src/domain/camera').Camera,
+ *   createScenarioDriver: typeof createScenarioDriver,
+ *   stop: typeof import('../../src/services/stream-orchestrator').stop,
+ *   stopDecoder: typeof import('../../src/media/decoder').stopDecoder,
+ * }} IsolatedBridgeModules
+ */
+
+/**
+ * Evaluates `fn` against freshly loaded `src/` modules initialized from an isolated `config.yaml` string
+ * (such as `audio: false`), disposing any created scenario drivers and restoring `require.cache` and
+ * `process.env.BRIDGE_CONFIG` afterward.
+ *
+ * @template T
+ * @param {string} rawConfigYaml - Complete `config.yaml` document for the isolated run.
+ * @param {(mods: IsolatedBridgeModules) => Promise<T>|T} fn - Callback receiving the isolated entry points.
+ * @returns {Promise<T>}
+ */
+async function withBridgeConfig(rawConfigYaml, fn) {
+  const tmpDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'scenario-cfg-'));
+  const cfgPath = path.join(tmpDir, 'config.yaml');
+  fs.writeFileSync(cfgPath, rawConfigYaml, 'utf8');
+  const prevBridgeConfig = process.env.BRIDGE_CONFIG;
+
+  /** @type {Array<[string, NodeModule]>} */
+  const savedCacheEntries = [];
+  for (const [cacheKey, mod] of Object.entries(require.cache)) {
+    if ((cacheKey.startsWith(SRC_ROOT_PREFIX) || cacheKey === __filename) && mod) {
+      savedCacheEntries.push([cacheKey, mod]);
+      delete require.cache[cacheKey];
+    }
+  }
+
+  /** @type {Array<{ dispose: () => void }>} */
+  const createdDrivers = [];
+  process.env.BRIDGE_CONFIG = cfgPath;
+  try {
+    const {Camera: IsolatedCamera} = /** @type {typeof import('../../src/domain/camera')} */ (
+      require('../../src/domain/camera')
+    );
+    const {stopDecoder: isolatedStopDecoder} = /** @type {typeof import('../../src/media/decoder')} */ (
+      require('../../src/media/decoder')
+    );
+    const {stop: isolatedStop} = /** @type {typeof import('../../src/services/stream-orchestrator')} */ (
+      require('../../src/services/stream-orchestrator')
+    );
+    const {createScenarioDriver: rawCreateDriver} =
+      /** @type {{ createScenarioDriver: typeof createScenarioDriver }} */ (require('./scenario-driver'));
+
+    /** @type {typeof createScenarioDriver} */
+    const trackedCreateDriver = async (t, cams, opts) => {
+      const drv = await rawCreateDriver(t, cams, opts);
+      createdDrivers.push(drv);
+      return drv;
+    };
+
+    return await fn({
+      Camera: IsolatedCamera,
+      createScenarioDriver: trackedCreateDriver,
+      stop: isolatedStop,
+      stopDecoder: isolatedStopDecoder,
+    });
+  } finally {
+    for (const drv of createdDrivers) {
+      drv.dispose();
+    }
+    for (const cacheKey of Object.keys(require.cache)) {
+      if (cacheKey.startsWith(SRC_ROOT_PREFIX) || cacheKey === __filename) {
+        delete require.cache[cacheKey];
+      }
+    }
+    for (const [cacheKey, mod] of savedCacheEntries) {
+      require.cache[cacheKey] = mod;
+    }
+    if (prevBridgeConfig === undefined) {
+      delete process.env.BRIDGE_CONFIG;
+    } else {
+      process.env.BRIDGE_CONFIG = prevBridgeConfig;
+    }
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+}
+
 module.exports = {
   createScenarioDriver,
+  spyCardDraw,
+  spyHudBackdropDraw,
+  withBridgeConfig,
 };

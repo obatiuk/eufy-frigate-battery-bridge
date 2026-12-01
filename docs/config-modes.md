@@ -8,7 +8,7 @@ Sync targets when adding, renaming, or changing any option default or bound: `sr
 [config.schema.json](../deploy/config.schema.json),
 [config.example.minimal.yaml](../deploy/config.example.minimal.yaml),
 [config.example.full.yaml](../deploy/config.example.full.yaml), and the configuration tables in
-[README.md](../README.md) (`test/config/config.test.js` enforces schema default parity).
+[README.md](../README.md) (`test/unit/config/builder.test.js` enforces schema default parity).
 
 ## Camera Modes (`resolveCameraMode`) & Defensive Validation
 

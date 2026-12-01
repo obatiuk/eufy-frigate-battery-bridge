@@ -32,7 +32,9 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | [`docs/architecture.md`](docs/architecture.md)                     | module layout, layer rules, state machines, immutable builders                            |
 | [`docs/logging-and-initiators.md`](docs/logging-and-initiators.md) | log lines, stop reasons, `initiator=...` values                                           |
 | [`docs/operations.md`](docs/operations.md)                         | build, test, publish, health check, `SIGUSR1` and `SIGUSR2` diagnostics                   |
-| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, or before changing code listed in an entry's files list                      |
+| [`docs/INTEGRATION.md`](docs/INTEGRATION.md)                       | `test/integration/*`, `IT-01..IT-04` real `ffmpeg`, loopback `HTTP`, and startup tests    |
+| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-28` hot-path and `ffmpeg` benchmarks       |
+| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-63` index, or code listed in an entry's files list                |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)                         | mode matrix, `AT-01..AT-19` index, file map, and subsystem concern map                    |
 | [`docs/acceptance/AT-NN.md`](docs/acceptance/)                     | the behavior locked by acceptance test `AT-NN`                                            |
 | [`README.md`](README.md)                                           | user-facing setup, configuration reference, troubleshooting                               |
@@ -47,7 +49,7 @@ Do not add reference text to this file. Route it:
 | A rule every change must follow (two lines at most) | "Project Rules" below, only if no tool can enforce it                            |
 | A rule a tool can check                             | the tool configuration (`scripts/eslint.config.js`, `scripts/`), not prose       |
 | A user-visible behavior that must never regress     | `docs/acceptance/AT-NN.md`, the index in `docs/ACCEPTANCE.md`, and a locked test |
-| A diagnosed bug and its fix                         | `docs/regression/NN-slug.md` plus one line in `docs/REGRESSION.md`               |
+| A diagnosed bug and its fix                         | `docs/regression/RT-NN-slug.md` plus one line in `docs/REGRESSION.md`            |
 | Domain explanation                                  | the matching document in `docs/`                                                 |
 | Planned work, then finished work                    | `docs/TODO.md`, then one line in `CHANGELOG.md`                                  |
 

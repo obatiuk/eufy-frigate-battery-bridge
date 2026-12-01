@@ -1,0 +1,125 @@
+// @ts-check
+/**
+ * Copyright (c) 2026 obatiuk
+ * SPDX-License-Identifier: MIT
+ *
+ * Unit tests for the frozen cfg singleton, unified public re-exports, source syntax compilation, and .tmp/
+ * isolation (src/config/index.js).
+ */
+'use strict';
+
+const {describe, it} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
+const {clampNum} = require('../../../src/config/constants');
+const {CameraConfig, resolveCameraCapabilities} = require('../../../src/config/camera-config');
+const {resolveBuildInfo, resolveServiceEndpoints, expandConfigEnvVars} = require('../../../src/config/env');
+const {validateConfig} = require('../../../src/config/validation');
+const {BridgeConfigBuilder, resolveCameraConfig} = require('../../../src/config/builder');
+const configIndex = require('../../../src/config/index');
+const configRoot = require('../../../src/config');
+const {CACHE_DIR, resolveConfigFilePath} = require('../../../src/config');
+
+describe('Configuration Entry Point & Workspace Isolation (src/config/index.js)', () => {
+  it('compiles all JavaScript modules in src/ without syntax errors', () => {
+    // Verify: compiles all JavaScript modules in src/ without syntax errors.
+    /** @param {string} dir */
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.name.endsWith('.js')) {
+          assert.doesNotThrow(
+            () => new vm.Script(fs.readFileSync(full, 'utf8'), {filename: full}),
+            'Syntax check failed for ' + full
+          );
+        }
+      }
+    };
+    walk(path.join(REPO_ROOT, 'src'));
+  });
+
+  it('confines test temporary and cache directories to project-local .tmp/ instead of external OS temp folders', () => {
+    // Verify: test execution resolves CACHE_DIR inside <repo>/.tmp instead of external OS temp folders.
+    const projectTmpRoot = path.join(REPO_ROOT, '.tmp');
+    assert.ok(
+      CACHE_DIR === projectTmpRoot || CACHE_DIR.startsWith(projectTmpRoot + path.sep),
+      'Test CACHE_DIR must resolve inside project-local .tmp/ (got ' + CACHE_DIR + ')'
+    );
+  });
+
+  it(
+    'resolves hybrid environment service endpoints ' + '(default derivation, host/port, RTSP auth, and URL overrides)',
+    () => {
+      // Verify default host/port derivation, go2rtc host inheritance, RTSP credential encoding, and URL overrides
+      const defaults = resolveServiceEndpoints({});
+      assert.equal(defaults.eufy_security_ws_url, 'ws://eufy-security-ws:3000');
+      assert.equal(defaults.frigate_url, 'http://frigate:5000');
+      assert.equal(defaults.go2rtc_url, 'http://frigate:1984');
+      assert.equal(defaults.rtsp_publish_url, 'rtsp://frigate:8554/{name}');
+      assert.equal(defaults.ha_webhook_url, '');
+
+      const splitHostPort = resolveServiceEndpoints({
+        EUFY_WS_HOST: 'eufy-ws.internal',
+        EUFY_WS_PORT: '3100',
+        FRIGATE_HOST: 'nvr.internal',
+        FRIGATE_PORT: '5001',
+        GO2RTC_RTSP_USER: 'bridge',
+        GO2RTC_RTSP_PASSWORD: 'p@ss:word/1',
+        HA_WEBHOOK_URL: 'http://ha:8123/api/webhook/test',
+      });
+      assert.equal(splitHostPort.eufy_security_ws_url, 'ws://eufy-ws.internal:3100');
+      assert.equal(splitHostPort.frigate_url, 'http://nvr.internal:5001');
+      assert.equal(splitHostPort.go2rtc_url, 'http://nvr.internal:1984');
+      assert.equal(splitHostPort.rtsp_publish_url, 'rtsp://bridge:p%40ss%3Aword%2F1@nvr.internal:8554/{name}');
+      assert.equal(splitHostPort.ha_webhook_url, 'http://ha:8123/api/webhook/test');
+
+      const overrides = resolveServiceEndpoints({
+        EUFY_WS_URL: 'wss://eufy.example.com/ws',
+        FRIGATE_URL: 'https://frigate.example.com:8971/api/',
+        GO2RTC_URL: 'http://go2rtc-custom:1985/api/',
+        GO2RTC_RTSP_URL: 'rtsps://go2rtc-custom:8555/',
+      });
+      assert.equal(overrides.eufy_security_ws_url, 'wss://eufy.example.com/ws');
+      assert.equal(overrides.frigate_url, 'https://frigate.example.com:8971');
+      assert.equal(overrides.go2rtc_url, 'http://go2rtc-custom:1985');
+      assert.equal(overrides.rtsp_publish_url, 'rtsps://go2rtc-custom:8555/{name}');
+
+      const customYamlPath = path.join(TEST_TMP_DIR, 'custom.yaml');
+      assert.equal(resolveConfigFilePath({BRIDGE_CONFIG: customYamlPath}), customYamlPath);
+      assert.equal(resolveConfigFilePath({}), '/config/config.yaml');
+    }
+  );
+
+  it('resolves build metadata, service endpoints, and env placeholders in env.js', () => {
+    // Verify env.js derives go2rtc host from FRIGATE_HOST and expands ${VAR:-default} placeholders.
+    const build = resolveBuildInfo({BRIDGE_VERSION: '1.2.3', BRIDGE_COMMIT: 'abc1234'});
+    assert.deepEqual(build, {version: '1.2.3', commit: 'abc1234'});
+    const endpoints = resolveServiceEndpoints({FRIGATE_HOST: 'nvr.local'});
+    assert.equal(endpoints.frigate_url, 'http://nvr.local:5000');
+    assert.equal(endpoints.go2rtc_url, 'http://nvr.local:1984');
+    assert.equal(endpoints.rtsp_publish_url, 'rtsp://nvr.local:8554/{name}');
+    assert.deepEqual(expandConfigEnvVars({a: '${CAM_NAME:-front}', b: '$${LITERAL}'}, {}), {
+      a: 'front',
+      b: '${LITERAL}',
+    });
+  });
+
+  it('exposes the frozen cfg singleton and re-exports all modules from src/config/index.js', () => {
+    // Verify require('../../src/config') resolves src/config/index.js and preserves every exported reference.
+    assert.equal(configRoot, configIndex);
+    assert.equal(Object.isFrozen(configRoot.cfg), true);
+    assert.equal(configRoot.CameraConfig, CameraConfig);
+    assert.equal(configRoot.resolveCameraCapabilities, resolveCameraCapabilities);
+    assert.equal(configRoot.BridgeConfigBuilder, BridgeConfigBuilder);
+    assert.equal(configRoot.validateConfig, validateConfig);
+    assert.equal(configRoot.resolveCameraConfig, resolveCameraConfig);
+    assert.equal(configRoot.resolveServiceEndpoints, resolveServiceEndpoints);
+    assert.equal(configRoot.clampNum, clampNum);
+  });
+});

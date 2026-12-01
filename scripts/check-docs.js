@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * Documentation checks run by `make docs-check`: size budgets, relative links, ASCII hyphens, 120 columns, and
- * mechanical parity between ACCEPTANCE.md / docs/acceptance/AT-NN.md and docs/REGRESSION.md / docs/regression/NN-*.md.
+ * mechanical parity across `ACCEPTANCE.md`, `INTEGRATION.md`, `PERFORMANCE.md`, and `REGRESSION.md`.
  * Table alignment is checked separately by prettier.
  */
 'use strict';
@@ -16,11 +16,16 @@ const AGENTS_FILE = 'AGENTS.md';
 const README_FILE = 'README.md';
 const ACCEPTANCE_FILE = 'docs/ACCEPTANCE.md';
 const ACCEPTANCE_TEST_DIR = 'test/acceptance';
-const ACCEPTANCE_HARNESS_FILE = 'test/helpers/acceptance-harness.js';
+const INTEGRATION_FILE = 'docs/INTEGRATION.md';
+const INTEGRATION_TEST_DIR = 'test/integration';
+const PERFORMANCE_FILE = 'docs/PERFORMANCE.md';
+const PERFORMANCE_TEST_DIR = 'test/performance';
 const REGRESSION_INDEX_FILE = 'docs/REGRESSION.md';
 const AGENTS_TARGET_BYTES = 8 * KB;
 const AGENTS_LIMIT_BYTES = 16 * KB;
 const DOC_LIMIT_BYTES = 20 * KB;
+const INTEGRATION_LIMIT_BYTES = 4 * KB;
+const PERFORMANCE_LIMIT_BYTES = 8 * KB;
 const SKILL_LIMIT_BYTES = 4 * KB;
 const README_LIMIT_BYTES = 68 * KB;
 const MAX_LINE = 120;
@@ -35,12 +40,28 @@ const SRC_REQUIRE_REGEX =
   /(?:const|let|var)\s+(\{[^}]*\}|[A-Za-z0-9_$]+)\s*=\s*require\(\s*['"](?:\.\.\/)+src\/([^'"]+)['"]\s*\)/g;
 const UPPER_CONSTANT_REGEX = /^[A-Z][A-Z0-9_]*$/;
 const AT_TEST_TITLE_REGEX = /\bit\(\s*['"](AT-\d{2}):/g;
-const REGRESSION_ENTRY_START_REGEX = /^- \*\*\d+\*\* /;
-const REGRESSION_ENTRY_REGEX = /^- \*\*(\d+)\*\* \[(.+)\]\(([^)]+)\) - (.+?) - (AT-\d{2}(?:, AT-\d{2})*|-)$/;
-const REGRESSION_TEST_TITLE_REGEX = /\bit\(\s*['"]Regression (\d+(?:, \d+)*): /g;
-const UNTAGGED_REGRESSIONS = /** @type {readonly number[]} */ (Object.freeze([]));
+const IT_TABLE_ROW_REGEX = /^\|\s*`(IT-\d{2})`\s*\|\s*(.+?)\s*\|/;
+const TEST_IT_CALL_REGEX = /\bit\(\s*((?:(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")(?:\s*\+\s*)?)+)\s*,/g;
+const TEST_IT_QUOTED_PART_REGEX = /(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")/g;
+const PT_TABLE_ROW_REGEX = /^\|\s*`(PT-\d{2})`\s*\|\s*`(startup|in-memory|digest|media)`\s*\|\s*(.+?)\s*\|/;
+const PT_SCENARIO_EXPORT_REGEX = /\bmodule\.exports\s*=\s*\{\s*SCENARIO\s*\}/;
+const REGRESSION_ENTRY_START_REGEX = /^- \*\*(?:RT-\d+|\d+)\*\* /;
+const REGRESSION_ENTRY_REGEX = /^- \*\*(RT-(\d{2,}))\*\* \[(.+)\]\(([^)]+)\) - (.+?) - (AT-\d{2}(?:, AT-\d{2})*|-)$/;
+const SUITE_TOKEN_REGEX = /\b(?:AT|IT|RT|PT)-\d{2,}\b/g;
+const LEGACY_PERF_TOKEN_REGEX = /\bS-(?:0[1-9]|1[0-8])\b/;
+const LEGACY_REGRESSION_TOKEN_REGEX = /\bRegression\s+\d+\b/;
 const FORBIDDEN_ACCEPTANCE_IMPORTS = new Set(['cfg']);
-const AT_REF_FILES = [/^docs\//, /^\.agents\//];
+const SUITE_REF_FILES = [/^AGENTS\.md$/, /^README\.md$/, /^docs\/.*\.md$/, /^\.agents\/.*\.md$/];
+const LEGACY_BAN_FILES = [
+  /^AGENTS\.md$/,
+  /^README\.md$/,
+  /^CHANGELOG\.md$/,
+  /^Makefile$/,
+  /^docs\/.*\.md$/,
+  /^\.agents\/.*\.md$/,
+  /^test\/.*\.(?:js|ts|json|md)$/,
+  /^scripts\/.*\.(?:js|ts|json|md)$/,
+];
 const PII_FILES = [/\.md$/, /^deploy\//];
 const PII_RULES = [
   {label: 'home path', re: /\/(?:home|Users)\/[A-Za-z0-9_.-]+/},
@@ -51,7 +72,7 @@ const PII_RULES = [
   {label: 'local/internal hostname', re: /\b[a-z0-9-]+\.(?:local|lan|internal|ts\.net|home\.arpa)\b/i},
   {label: 'full T8 serial (use SN0000000001 placeholder)', re: /\bT8[0-9A-Z]{6,}\b/},
 ];
-const SKIP_DIRS = new Set(['.git', '.tmp', '.venv', 'node_modules', 'cache']);
+const SKIP_DIRS = new Set(['.git', '.perf', '.tmp', '.venv', 'node_modules', 'cache']);
 const SKIP_FILES = new Set(['NOTES.md', '.geminiignore']);
 const WIDTH_FILES = [/^AGENTS\.md$/, /^README\.md$/, /^CHANGELOG\.md$/, /^docs\/.*\.md$/, /^\.agents\//];
 const DASH_FILES = [/\.md$/, /^(src|test|scripts)\/.*\.js$/, /^Makefile$/];
@@ -63,19 +84,18 @@ const COMPOSE_HEALTHCHECK_REGEX = /^\s*healthcheck\s*:/;
  * notes.
  *
  * @param {string} dir - Absolute directory path.
- * @param {string} [rootDir=ROOT] - Repository root used to compute relative paths.
  * @returns {string[]}
  */
-function listFiles(dir, rootDir = ROOT) {
+function listFiles(dir) {
   return fs.readdirSync(dir, {withFileTypes: true}).flatMap((entry) => {
     const abs = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      return SKIP_DIRS.has(entry.name) ? [] : listFiles(abs, rootDir);
+      return SKIP_DIRS.has(entry.name) ? [] : listFiles(abs);
     }
     if (SKIP_FILES.has(entry.name)) {
       return [];
     }
-    return [path.relative(rootDir, abs).split(path.sep).join('/')];
+    return [path.relative(ROOT, abs).split(path.sep).join('/')];
   });
 }
 
@@ -250,11 +270,201 @@ function checkAcceptanceTestSuite(validAtIds, acceptanceSources, errs) {
 }
 
 /**
+ * Validates 1:1 parity between `docs/INTEGRATION.md` and `test/integration/IT-NN.test.js` (`it('IT-NN: ...')`).
+ *
+ * @param {string} intDocText - Contents of `docs/INTEGRATION.md`.
+ * @param {Array<{file: string, text: string}>} integrationSources - All `.js` files under `test/integration/`.
+ * @param {string[]} errs - Error accumulator.
+ * @returns {Set<string>} Set of valid `IT-NN` identifiers.
+ */
+function checkIntegrationSuite(intDocText, integrationSources, errs) {
+  /** @type {Array<{id: string, plainTitle: string}>} */
+  const rows = [];
+  for (const line of intDocText.split('\n')) {
+    const match = line.match(IT_TABLE_ROW_REGEX);
+    if (!match) {
+      continue;
+    }
+    rows.push({
+      id: match[1],
+      plainTitle: match[2].trim().replace(/`/g, ''),
+    });
+  }
+
+  if (rows.length === 0) {
+    errs.push(INTEGRATION_FILE + ': missing IT-NN boundary catalog rows');
+    return new Set();
+  }
+
+  /** @type {Set<string>} */
+  const validItIds = new Set();
+  /** @type {Map<string, {id: string, plainTitle: string}>} */
+  const rowById = new Map();
+  rows.forEach((row, idx) => {
+    const expectedId = 'IT-' + String(idx + 1).padStart(2, '0');
+    if (row.id !== expectedId) {
+      errs.push(INTEGRATION_FILE + ': expected contiguous integration ID ' + expectedId + ', found ' + row.id);
+    }
+    if (validItIds.has(row.id)) {
+      errs.push(INTEGRATION_FILE + ': duplicate ' + row.id + ' row in boundary catalog');
+    }
+    validItIds.add(row.id);
+    rowById.set(row.id, row);
+  });
+
+  const byFile = new Map(integrationSources.map((s) => [s.file, s.text]));
+  for (const row of rows) {
+    const expectedFile = INTEGRATION_TEST_DIR + '/' + row.id + '.test.js';
+    if (!byFile.has(expectedFile)) {
+      errs.push(expectedFile + ': missing 1:1 integration test file for ' + row.id);
+    }
+  }
+
+  for (const {file, text} of integrationSources) {
+    const baseMatch = file.match(/^test\/integration\/(IT-\d{2})\.test\.js$/);
+    if (!baseMatch) {
+      errs.push(file + ': unexpected filename in ' + INTEGRATION_TEST_DIR + '/ (expected IT-NN.test.js)');
+      continue;
+    }
+    const fileId = baseMatch[1];
+    const row = rowById.get(fileId);
+    if (!row) {
+      errs.push(file + ': orphan integration test file has no matching row in ' + INTEGRATION_FILE);
+      continue;
+    }
+    const titles = extractItTitles(text);
+    const expectedTitle = row.id + ': ' + row.plainTitle;
+    if (titles.length !== 1 || !titles[0].startsWith(fileId + ': ')) {
+      errs.push(file + ': expected exactly one it("' + fileId + ': ...") test');
+    } else if (titles[0] !== expectedTitle) {
+      errs.push(file + ': it() title "' + titles[0] + '" !== "' + expectedTitle + '" in ' + INTEGRATION_FILE);
+    }
+  }
+
+  return validItIds;
+}
+
+/**
+ * Extracts literal `it(...)` title strings (supporting `+`-concatenated single- or double-quoted literals).
+ *
+ * @param {string} text - Test file source code.
+ * @returns {string[]}
+ */
+function extractItTitles(text) {
+  return [...text.matchAll(TEST_IT_CALL_REGEX)].map((callMatch) =>
+    [...callMatch[1].matchAll(TEST_IT_QUOTED_PART_REGEX)]
+      .map((part) => (part[1] !== undefined ? part[1].replace(/\\'/g, "'") : part[2].replace(/\\"/g, '"')))
+      .join('')
+  );
+}
+
+/**
+ * Validates 1:1 parity across `docs/PERFORMANCE.md`, `test/performance/PT-NN.perf.js`, and `SCENARIOS` in
+ * `test/performance/run.js`.
+ *
+ * @param {string} perfDocText - Contents of `docs/PERFORMANCE.md`.
+ * @param {Array<{file: string, text: string}>} perfSources - All `*.perf.js` files in the repository.
+ * @param {ReadonlyArray<{id: string, group: string, title: string}>} runScenarios - `SCENARIOS` from `run.js`.
+ * @param {string[]} errs - Error accumulator.
+ * @returns {Set<string>} Set of valid `PT-NN` identifiers.
+ */
+function checkPerformanceSuite(perfDocText, perfSources, runScenarios, errs) {
+  /** @type {Array<{id: string, group: string, plainTitle: string}>} */
+  const rows = [];
+  for (const line of perfDocText.split('\n')) {
+    const match = line.match(PT_TABLE_ROW_REGEX);
+    if (!match) {
+      continue;
+    }
+    rows.push({
+      id: match[1],
+      group: match[2],
+      plainTitle: match[3].trim().replace(/`/g, ''),
+    });
+  }
+
+  if (rows.length === 0) {
+    errs.push(PERFORMANCE_FILE + ': missing PT-NN scenario catalog rows');
+    return new Set();
+  }
+
+  /** @type {Set<string>} */
+  const validPtIds = new Set();
+  rows.forEach((row, idx) => {
+    const expectedId = 'PT-' + String(idx + 1).padStart(2, '0');
+    if (row.id !== expectedId) {
+      errs.push(PERFORMANCE_FILE + ': expected contiguous performance ID ' + expectedId + ', found ' + row.id);
+    }
+    if (validPtIds.has(row.id)) {
+      errs.push(PERFORMANCE_FILE + ': duplicate ' + row.id + ' row in scenario catalog');
+    }
+    validPtIds.add(row.id);
+  });
+
+  const byFile = new Map(perfSources.map((s) => [s.file, s.text]));
+  for (const row of rows) {
+    const expectedFile = PERFORMANCE_TEST_DIR + '/' + row.id + '.perf.js';
+    if (!byFile.has(expectedFile)) {
+      errs.push(expectedFile + ': missing 1:1 performance scenario file for ' + row.id);
+    }
+  }
+
+  for (const {file, text} of perfSources) {
+    const baseMatch = file.match(/^test\/performance\/(PT-\d{2})\.perf\.js$/);
+    if (!baseMatch) {
+      errs.push(file + ': unexpected filename in ' + PERFORMANCE_TEST_DIR + '/ (expected PT-NN.perf.js)');
+      continue;
+    }
+    const fileId = baseMatch[1];
+    if (!validPtIds.has(fileId)) {
+      errs.push(file + ': orphan performance scenario file has no matching row in ' + PERFORMANCE_FILE);
+      continue;
+    }
+    if (!PT_SCENARIO_EXPORT_REGEX.test(text)) {
+      errs.push(file + ': expected module.exports = {SCENARIO}');
+    }
+    const idLiteralRe = new RegExp("'" + fileId + "'");
+    if (!idLiteralRe.test(text)) {
+      errs.push(file + ': expected scenario ID literal ' + fileId);
+    }
+  }
+
+  if (runScenarios.length !== rows.length) {
+    errs.push(
+      'test/performance/run.js: expected ' +
+        rows.length +
+        ' SCENARIOS matching ' +
+        PERFORMANCE_FILE +
+        ', found ' +
+        runScenarios.length
+    );
+  }
+  const checkLen = Math.min(rows.length, runScenarios.length);
+  for (let i = 0; i < checkLen; i++) {
+    const row = rows[i];
+    const spec = runScenarios[i];
+    if (spec.id !== row.id) {
+      errs.push('test/performance/run.js: SCENARIOS[' + i + '] expected ' + row.id + ', found ' + spec.id);
+      continue;
+    }
+    if (spec.group !== row.group) {
+      errs.push('test/performance/run.js: ' + row.id + ' group "' + spec.group + '" !== "' + row.group + '"');
+    }
+    if (spec.title !== row.plainTitle) {
+      errs.push('test/performance/run.js: ' + row.id + ' title "' + spec.title + '" !== "' + row.plainTitle + '"');
+    }
+  }
+
+  return validPtIds;
+}
+
+/**
  * Parses one compact docs/REGRESSION.md index entry:
- * `- **NN** [Title](regression/NN-slug.md) - `file.js`, `other.js` - AT-01, AT-02` (`-` when no acceptance test).
+ * `- **RT-NN** [Title](regression/RT-NN-slug.md) - `file.js`, `other.js` - AT-01, AT-02` (`-` when untagged).
  *
  * @param {string} line - One line of docs/REGRESSION.md.
- * @returns {{ok: true, num: number, title: string, rel: string, files: string[], atText: string}|{ok: false}|null}
+ * @returns {{ok: true, id: string, num: number, title: string, rel: string, files: string[], atText: string}
+ *   |{ok: false}|null}
  *   null when the line is not an index entry, `{ok: false}` when it starts like one but is malformed.
  */
 function parseRegressionIndexEntry(line) {
@@ -265,9 +475,13 @@ function parseRegressionIndexEntry(line) {
   if (!match) {
     return {ok: false};
   }
-  const [, num, title, rel, filesText, atText] = match;
+  const [, id, digits, title, rel, filesText, atText] = match;
+  const num = Number(digits);
+  if (id !== 'RT-' + String(num).padStart(2, '0')) {
+    return {ok: false};
+  }
   const files = [...filesText.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-  return {ok: true, num: Number(num), title, rel, files, atText};
+  return {ok: true, id, num, title, rel, files, atText};
 }
 
 /**
@@ -282,6 +496,10 @@ function checkSizeBudget(file, bytes, errs) {
     errs.push(file + ': ' + bytes + ' bytes exceeds the hard limit of ' + AGENTS_LIMIT_BYTES);
   } else if (file === README_FILE && bytes > README_LIMIT_BYTES) {
     errs.push(file + ': ' + bytes + ' bytes exceeds ' + README_LIMIT_BYTES + '; move detail to docs/');
+  } else if (file === INTEGRATION_FILE && bytes > INTEGRATION_LIMIT_BYTES) {
+    errs.push(file + ': ' + bytes + ' bytes exceeds ' + INTEGRATION_LIMIT_BYTES + '; keep single-file catalog compact');
+  } else if (file === PERFORMANCE_FILE && bytes > PERFORMANCE_LIMIT_BYTES) {
+    errs.push(file + ': ' + bytes + ' bytes exceeds ' + PERFORMANCE_LIMIT_BYTES + '; keep single-file catalog compact');
   } else if (file.startsWith('docs/') && file.endsWith('.md') && bytes > DOC_LIMIT_BYTES) {
     errs.push(file + ': ' + bytes + ' bytes exceeds ' + DOC_LIMIT_BYTES + '; split it');
   } else if (file.startsWith('.agents/') && file.endsWith('SKILL.md') && bytes > SKILL_LIMIT_BYTES) {
@@ -313,19 +531,22 @@ function collectSrcBasenames(allFiles) {
 }
 
 /**
- * Validates 1:1 parity between docs/REGRESSION.md and docs/regression/NN-*.md, concise titles, src/ files,
+ * Validates 1:1 parity between docs/REGRESSION.md and docs/regression/RT-NN-*.md, concise titles, src/ files,
  * and AT-NN references.
  *
  * @param {string[]} allFiles - All relative repo file paths.
  * @param {Set<string>} validAtIds - Known AT-NN identifiers.
  * @param {string[]} errs - Error accumulator.
+ * @returns {Set<string>} Set of valid `RT-NN` identifiers.
  */
 function checkRegressionIndex(allFiles, validAtIds, errs) {
   const srcBasenames = collectSrcBasenames(allFiles);
-  const regFiles = allFiles.filter((f) => /^docs\/regression\/\d{2,}-.*\.md$/.test(f)).sort();
+  const regFiles = allFiles.filter((f) => /^docs\/regression\/RT-\d{2,}-[a-z0-9-]+\.md$/.test(f)).sort();
   const regByRel = new Map(regFiles.map((f) => ['regression/' + path.basename(f), f]));
   const indexText = fs.readFileSync(path.join(ROOT, REGRESSION_INDEX_FILE), 'utf8');
   const seenRels = new Set();
+  /** @type {Set<string>} */
+  const validRtIds = new Set();
   let expectedNum = 1;
 
   indexText.split('\n').forEach((line, idx) => {
@@ -336,15 +557,17 @@ function checkRegressionIndex(allFiles, validAtIds, errs) {
     const loc = REGRESSION_INDEX_FILE + ':' + (idx + 1);
     if (!entry.ok) {
       errs.push(
-        loc + ': malformed index entry (expected "- **NN** [Title](regression/NN-slug.md) - `file.js` - AT-NN")'
+        loc + ': malformed index entry (expected "- **RT-NN** [Title](regression/RT-NN-slug.md) - `file.js` - AT-NN")'
       );
       return;
     }
-    const {num, title, rel, files, atText} = entry;
+    const {id, num, title, rel, files, atText} = entry;
+    const expectedId = 'RT-' + String(expectedNum).padStart(2, '0');
     if (num !== expectedNum) {
-      errs.push(loc + ': expected regression #' + expectedNum + ', found #' + num);
+      errs.push(loc + ': expected regression ' + expectedId + ', found ' + id);
     }
     expectedNum = num + 1;
+    validRtIds.add(id);
 
     if (title.length > MAX_REGRESSION_TITLE) {
       errs.push(
@@ -360,16 +583,14 @@ function checkRegressionIndex(allFiles, validAtIds, errs) {
     if (!fullPath) {
       errs.push(loc + ': target regression file docs/' + rel + ' does not exist');
     } else {
-      const fileNum = Number(path.basename(rel).split('-')[0]);
-      if (fileNum !== num) {
-        errs.push(loc + ': entry #' + num + ' links to mismatched file number ' + rel);
+      const relMatch = rel.match(/^regression\/(RT-\d{2,})-[a-z0-9-]+\.md$/);
+      if (!relMatch || relMatch[1] !== id) {
+        errs.push(loc + ': entry ' + id + ' links to mismatched file ID ' + rel);
       }
       const h1 = fs.readFileSync(path.join(ROOT, fullPath), 'utf8').split('\n')[0];
-      const hMatch = h1.match(/^#\s+0*(\d+)\.\s+(.+)$/);
-      if (!hMatch || Number(hMatch[1]) !== num || hMatch[2] !== title) {
-        errs.push(
-          fullPath + ':1: heading must match REGRESSION.md entry #' + num + ' ("# ' + num + '. ' + title + '")'
-        );
+      const expectedH1 = '# `' + id + '`: ' + title;
+      if (h1 !== expectedH1) {
+        errs.push(fullPath + ':1: heading must match REGRESSION.md entry ' + id + ' ("' + expectedH1 + '")');
       }
     }
 
@@ -393,60 +614,91 @@ function checkRegressionIndex(allFiles, validAtIds, errs) {
       errs.push(REGRESSION_INDEX_FILE + ': missing row for ' + fullPath);
     }
   }
+  return validRtIds;
 }
 
 /**
- * Validates that every docs/regression/NN-*.md entry has at least one test titled "Regression NN: ..." (several
- * numbers may share a title: "Regression 11, 24: ...") and that every such tag has an entry. Entries that predate
- * their tests stay in the untagged baseline, which may only shrink.
+ * Validates that every `docs/regression/RT-NN-*.md` entry has matching `it('RT-NN: ...')` tests inside its own
+ * `test/regression/RT-NN-*.test.js` file, every `it()` inside `test/regression/` starts with its file's `RT-NN: `,
+ * and no file outside `test/regression/` uses `RT-NN:` titles.
  *
- * @param {number[]} entryNumbers - Numbers of the existing docs/regression entries.
- * @param {Array<{file: string, text: string}>} testSources - Test files to scan for tagged titles.
- * @param {ReadonlySet<number>} untaggedBaseline - Entries still allowed to have no tagged test.
+ * @param {ReadonlyArray<string>} entryIds - Valid `RT-NN` IDs in `docs/regression/`.
+ * @param {Array<{file: string, text: string}>} testSources - Test files to scan for `it()` titles.
  * @param {string[]} errs - Error accumulator.
  */
-function checkRegressionTags(entryNumbers, testSources, untaggedBaseline, errs) {
-  const entries = new Set(entryNumbers);
+function checkRegressionTags(entryIds, testSources, errs) {
+  const entries = new Set(entryIds);
+  /** @type {Set<string>} */
   const tagged = new Set();
+
   for (const {file, text} of testSources) {
-    for (const match of text.matchAll(REGRESSION_TEST_TITLE_REGEX)) {
-      for (const raw of match[1].split(', ')) {
-        const num = Number(raw);
-        tagged.add(num);
-        if (!entries.has(num)) {
-          const padded = String(num).padStart(2, '0');
-          errs.push(file + ': tag "Regression ' + num + '" has no docs/regression/' + padded + '-*.md entry');
+    const titles = extractItTitles(text);
+    if (file.startsWith('test/regression/')) {
+      const fileMatch = file.match(/^test\/regression\/(RT-\d{2,})-[a-z0-9-]+\.test\.js$/);
+      if (!fileMatch) {
+        continue;
+      }
+      const fileId = fileMatch[1];
+      if (titles.length === 0) {
+        errs.push(file + ': expected at least one it("' + fileId + ': ...") test');
+        continue;
+      }
+      for (const title of titles) {
+        if (!title.startsWith(fileId + ': ')) {
+          errs.push(file + ': expected every it() title to start with "' + fileId + ': ", found "' + title + '"');
+          continue;
         }
+        tagged.add(fileId);
+        if (!entries.has(fileId)) {
+          errs.push(file + ': tag "' + fileId + '" has no docs/regression/' + fileId + '-*.md entry');
+        }
+      }
+      continue;
+    }
+
+    for (const title of titles) {
+      const leakMatch = /^(RT-\d{2,})\b/.exec(title);
+      if (leakMatch) {
+        errs.push(file + ': unexpected ' + leakMatch[1] + ' test outside test/regression/');
       }
     }
   }
-  for (const num of [...entries].sort((a, b) => a - b)) {
-    if (!tagged.has(num) && !untaggedBaseline.has(num)) {
-      errs.push('regression entry ' + num + ' has no test titled "Regression ' + num + ': ..."');
-    } else if (tagged.has(num) && untaggedBaseline.has(num)) {
-      errs.push('regression entry ' + num + ' now has a tagged test; remove it from the untagged baseline');
-    }
-  }
-  for (const num of untaggedBaseline) {
-    if (!entries.has(num)) {
-      errs.push('untagged baseline lists regression entry ' + num + ' but docs/regression has no such entry');
+
+  for (const id of [...entries].sort()) {
+    if (!tagged.has(id)) {
+      errs.push('regression entry ' + id + ' has no test titled "' + id + ': ..."');
     }
   }
 }
 
 /**
- * Validates 1:1 filename parity between `docs/regression/NN-slug.md` and `test/regression/NN-slug.test.js`.
+ * Validates 1:1 filename parity between `docs/regression/RT-NN-slug.md` and `test/regression/RT-NN-slug.test.js`.
  *
  * @param {string[]} allFiles - All relative repo file paths.
  * @param {string[]} errs - Error accumulator.
  */
 function checkRegressionTestFiles(allFiles, errs) {
-  const docStems = new Set(
-    allFiles.filter((f) => /^docs\/regression\/\d{2,}-.*\.md$/.test(f)).map((f) => path.basename(f, '.md'))
-  );
-  const testStems = new Set(
-    allFiles.filter((f) => /^test\/regression\/.*\.test\.js$/.test(f)).map((f) => path.basename(f, '.test.js'))
-  );
+  const rawDocs = allFiles.filter((f) => f.startsWith('docs/regression/') && f.endsWith('.md')).sort();
+  const rawTests = allFiles.filter((f) => f.startsWith('test/regression/') && f.endsWith('.js')).sort();
+  /** @type {Set<string>} */
+  const docStems = new Set();
+  /** @type {Set<string>} */
+  const testStems = new Set();
+
+  for (const f of rawDocs) {
+    if (!/^docs\/regression\/RT-\d{2,}-[a-z0-9-]+\.md$/.test(f)) {
+      errs.push(f + ': unexpected filename in docs/regression/ (expected RT-NN-slug.md)');
+      continue;
+    }
+    docStems.add(path.basename(f, '.md'));
+  }
+  for (const f of rawTests) {
+    if (!/^test\/regression\/RT-\d{2,}-[a-z0-9-]+\.test\.js$/.test(f)) {
+      errs.push(f + ': unexpected filename in test/regression/ (expected RT-NN-slug.test.js)');
+      continue;
+    }
+    testStems.add(path.basename(f, '.test.js'));
+  }
 
   for (const stem of [...docStems].sort()) {
     if (!testStems.has(stem)) {
@@ -457,6 +709,57 @@ function checkRegressionTestFiles(allFiles, errs) {
     if (!docStems.has(stem)) {
       errs.push('test/regression/' + stem + '.test.js: missing matching post-mortem docs/regression/' + stem + '.md');
     }
+  }
+}
+
+/**
+ * Validates all `\b(AT|IT|RT|PT)-\d{2,}\b` tokens across documentation and skill files against known suite IDs.
+ *
+ * @param {Array<{file: string, text: string}>} sources - Documentation and skill files to scan.
+ * @param {ReadonlySet<string>} validSuiteIds - Union of valid AT, IT, RT, and PT identifiers.
+ * @param {string[]} errs - Error accumulator.
+ */
+function checkSuiteIdReferences(sources, validSuiteIds, errs) {
+  for (const {file, text} of sources) {
+    text.split('\n').forEach((line, idx) => {
+      for (const match of line.matchAll(SUITE_TOKEN_REGEX)) {
+        if (!validSuiteIds.has(match[0])) {
+          errs.push(file + ':' + (idx + 1) + ': unknown suite ID reference ' + match[0]);
+        }
+      }
+    });
+  }
+}
+
+/**
+ * Forbids stale `S-NN` performance scenario tokens and unprefixed `Regression N` references across repository
+ * docs, skills, tests, scripts, and Makefile (exempting immutable released `## vX.Y.Z` sections in `CHANGELOG.md`).
+ *
+ * @param {Array<{file: string, text: string}>} sources - Repository text files to scan.
+ * @param {string[]} errs - Error accumulator.
+ */
+function checkLegacySuiteTokens(sources, errs) {
+  for (const {file, text} of sources) {
+    const lines = text.split('\n');
+    let inReleasedChangelog = false;
+    lines.forEach((line, idx) => {
+      if (file === 'CHANGELOG.md' && /^##\s+v\d+\./.test(line)) {
+        inReleasedChangelog = true;
+      }
+      if (inReleasedChangelog) {
+        return;
+      }
+      const perfHit = LEGACY_PERF_TOKEN_REGEX.exec(line);
+      if (perfHit) {
+        errs.push(
+          file + ':' + (idx + 1) + ': stale performance scenario token "' + perfHit[0] + '" (use PT-01..PT-28)'
+        );
+      }
+      const regHit = LEGACY_REGRESSION_TOKEN_REGEX.exec(line);
+      if (regHit) {
+        errs.push(file + ':' + (idx + 1) + ': unprefixed regression reference "' + regHit[0] + '" (use RT-NN)');
+      }
+    });
   }
 }
 
@@ -685,35 +988,76 @@ function runDocsCheck() {
     .filter((f) => /^test\/acceptance\/.*\.test\.js$/.test(f))
     .map((f) => ({file: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8')}));
   checkAcceptanceTestSuite(validAtIds, acceptanceSources, errors);
-  if (files.includes(ACCEPTANCE_HARNESS_FILE)) {
-    checkAcceptanceImports(
-      ACCEPTANCE_HARNESS_FILE,
-      fs.readFileSync(path.join(ROOT, ACCEPTANCE_HARNESS_FILE), 'utf8'),
-      errors
-    );
+  /** @type {Set<string>} */
+  let validItIds = new Set();
+  for (const subfile of files.filter((f) => f.startsWith('docs/integration/'))) {
+    errors.push(subfile + ': unexpected subfile (' + INTEGRATION_FILE + ' is a single-file catalog)');
   }
-  checkRegressionIndex(files, validAtIds, errors);
-  const regressionNumbers = files
-    .filter((f) => /^docs\/regression\/\d{2,}-.*\.md$/.test(f))
-    .map((f) => Number(path.basename(f).split('-')[0]));
+  if (!files.includes(INTEGRATION_FILE)) {
+    errors.push(INTEGRATION_FILE + ': missing single-file integration catalog');
+  } else {
+    const intDocText = fs.readFileSync(path.join(ROOT, INTEGRATION_FILE), 'utf8');
+    const integrationSources = files
+      .filter((f) => f.startsWith(INTEGRATION_TEST_DIR + '/') && f.endsWith('.js'))
+      .map((f) => ({file: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8')}));
+    validItIds = checkIntegrationSuite(intDocText, integrationSources, errors);
+  }
+  /** @type {Set<string>} */
+  let validPtIds = new Set();
+  for (const subfile of files.filter((f) => f.startsWith('docs/performance/'))) {
+    errors.push(subfile + ': unexpected subfile (' + PERFORMANCE_FILE + ' is a single-file catalog)');
+  }
+  if (!files.includes(PERFORMANCE_FILE)) {
+    errors.push(PERFORMANCE_FILE + ': missing single-file performance catalog');
+  } else {
+    const perfDocText = fs.readFileSync(path.join(ROOT, PERFORMANCE_FILE), 'utf8');
+    const perfSources = files
+      .filter((f) => f.endsWith('.perf.js'))
+      .map((f) => ({file: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8')}));
+    const {SCENARIOS: runScenarios} = require('../test/performance/run');
+    validPtIds = checkPerformanceSuite(perfDocText, perfSources, runScenarios, errors);
+  }
+  const validRtIds = checkRegressionIndex(files, validAtIds, errors);
+  const regressionDocIds = files
+    .filter((f) => /^docs\/regression\/RT-\d{2,}-[a-z0-9-]+\.md$/.test(f))
+    .map((f) => path.basename(f).split('-').slice(0, 2).join('-'))
+    .sort();
   const testSources = files
     .filter((f) => /^test\/.*\.test\.js$/.test(f))
     .map((f) => ({file: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8')}));
-  checkRegressionTags(regressionNumbers, testSources, new Set(UNTAGGED_REGRESSIONS), errors);
+  checkRegressionTags(regressionDocIds, testSources, errors);
   checkRegressionTestFiles(files, errors);
   checkPackageVersionAndLockfile(errors);
   for (const file of files.filter((f) => COMPOSE_FILE_REGEX.test(f))) {
     checkComposeHasNoHealthcheck(file, fs.readFileSync(path.join(ROOT, file), 'utf8'), errors);
   }
 
+  const validSuiteIds = new Set([...validAtIds, ...validItIds, ...validRtIds, ...validPtIds]);
+  /** @type {Array<{file: string, text: string}>} */
+  const suiteRefSources = [];
+  /** @type {Array<{file: string, text: string}>} */
+  const legacyBanSources = [];
+
   for (const file of files) {
     const abs = path.join(ROOT, file);
     const bytes = fs.statSync(abs).size;
     checkSizeBudget(file, bytes, errors);
-    if (!matches(file, DASH_FILES) && !matches(file, WIDTH_FILES) && !matches(file, PII_FILES)) {
+    if (
+      !matches(file, DASH_FILES) &&
+      !matches(file, WIDTH_FILES) &&
+      !matches(file, PII_FILES) &&
+      !matches(file, SUITE_REF_FILES) &&
+      !matches(file, LEGACY_BAN_FILES)
+    ) {
       continue;
     }
     const text = fs.readFileSync(abs, 'utf8');
+    if (matches(file, SUITE_REF_FILES)) {
+      suiteRefSources.push({file, text});
+    }
+    if (matches(file, LEGACY_BAN_FILES)) {
+      legacyBanSources.push({file, text});
+    }
     if (matches(file, PII_FILES)) {
       text.split('\n').forEach((line, index) => {
         for (const rule of PII_RULES) {
@@ -729,13 +1073,6 @@ function runDocsCheck() {
           errors.push(file + ':' + (index + 1) + ': use a plain ASCII hyphen instead of an en-dash or em-dash');
         }
       });
-    }
-    if (file.endsWith('.md') && matches(file, AT_REF_FILES)) {
-      for (const atMatch of text.matchAll(AT_TOKEN_REGEX)) {
-        if (!validAtIds.has(atMatch[0])) {
-          errors.push(file + ': unknown acceptance reference ' + atMatch[0]);
-        }
-      }
     }
     if (file.endsWith('.md') && matches(file, WIDTH_FILES)) {
       for (const {no, text: line} of widthLines(text)) {
@@ -753,6 +1090,9 @@ function runDocsCheck() {
     }
   }
 
+  checkSuiteIdReferences(suiteRefSources, validSuiteIds, errors);
+  checkLegacySuiteTokens(legacyBanSources, errors);
+
   const agentsBytes = fs.statSync(path.join(ROOT, AGENTS_FILE)).size;
   if (agentsBytes > AGENTS_TARGET_BYTES) {
     console.log('note: ' + AGENTS_FILE + ' is ' + agentsBytes + ' bytes (target ' + AGENTS_TARGET_BYTES + ')');
@@ -765,21 +1105,4 @@ function runDocsCheck() {
   console.log('docs-check passed');
 }
 
-if (require.main === module) {
-  runDocsCheck();
-}
-
-module.exports = {
-  UNTAGGED_REGRESSIONS,
-  listFiles,
-  parseRegressionIndexEntry,
-  widthLines,
-  checkSizeBudget,
-  collectSrcBasenames,
-  checkAcceptanceTestSuite,
-  checkRegressionTags,
-  checkRegressionTestFiles,
-  checkChangelogReleaseTag,
-  checkChangelogPostRelease,
-  checkComposeHasNoHealthcheck,
-};
+runDocsCheck();

@@ -41,7 +41,7 @@ must strictly enforce the following behavior across all event and wake sources:
 | [AT-02](acceptance/AT-02.md) | `"backfill"` Mode on `P2P`-Only Cameras & Doorbells - Motion, `/api/wake` & Hardware Events While `IDLE`           |
 | [AT-03](acceptance/AT-03.md) | `"backfill"` Mode on `RTSP`-Capable Cameras - Human Frigate Live View vs. `/api/wake`                              |
 | [AT-04](acceptance/AT-04.md) | `"backfill"` Mode on `P2P`-Only Cameras & Doorbells - Human Frigate Live View, `/api/wake` & Stray `RTSP` Recovery |
-| [AT-05](acceptance/AT-05.md) | `"rtsp"`, `"p2p"`, and `"auto"` Modes - Motion Wakes, Direct `rtsp_url` Probes & Stream Adoption                   |
+| [AT-05](acceptance/AT-05.md) | `"rtsp"`, `"p2p"`, and `"auto"` Modes - Motion Wakes, Direct `rtsp_url` Probes, Adoption & `P2P` Decoders          |
 | [AT-06](acceptance/AT-06.md) | Per-Station `P2P` Arbitration vs. Parallel `RTSP` Independence                                                     |
 | [AT-07](acceptance/AT-07.md) | Offline Detection, Deep-Standby Protection & Battery-Swap Recovery                                                 |
 | [AT-08](acceptance/AT-08.md) | Post-Sleep `3s` Guard, Idle Wedged `P2P` Radio Recovery & Service Disruption Resilience                            |
@@ -61,64 +61,64 @@ must strictly enforce the following behavior across all event and wake sources:
 
 The matrix in section 1 always applies. `AT-NN` links are in the index above.
 
-| File                                           | Read these criteria first                                                                 |
-| :--------------------------------------------- | :---------------------------------------------------------------------------------------- |
-| `src/domain/camera.js`                         | Section 3.1 concern map (read the matching concern rows)                                  |
-| `src/domain/camera/camera-summaries.js`        | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-18, AT-19                                    |
-| `src/domain/camera/states.js`                  | Section 3.1 concern map (read the matching concern rows)                                  |
-| `src/domain/camera/debug-hud.js`               | AT-18                                                                                     |
-| `src/domain/camera/frame-pipeline.js`          | AT-05, AT-06, AT-07, AT-08, AT-14, AT-16, AT-18                                           |
-| `src/domain/camera/idle-radio-guard.js`        | AT-01, AT-02, AT-05, AT-08, AT-10                                                         |
-| `src/domain/camera/frigate-activity.js`        | AT-11, AT-12, AT-15, AT-17                                                                |
-| `src/domain/camera/viewer-set.js`              | AT-03, AT-04, AT-09, AT-14                                                                |
-| `src/domain/camera/hardware-trigger-ledger.js` | AT-08, AT-09, AT-11, AT-12                                                                |
-| `src/domain/camera/frigate-event-filing.js`    | AT-11, AT-17                                                                              |
-| `src/domain/camera/audio-queue.js`             | AT-16, AT-18                                                                              |
-| `src/domain/camera/session-lifecycle.js`       | AT-08, AT-09, AT-13, AT-14                                                                |
-| `src/domain/camera/offline-state.js`           | AT-07, AT-08                                                                              |
-| `src/domain/camera/wake-scheduler.js`          | AT-01, AT-02, AT-13, AT-16, AT-17                                                         |
-| `src/domain/camera/stream-session.js`          | AT-05, AT-06, AT-08, AT-09, AT-11, AT-12, AT-13, AT-14, AT-16, AT-18                      |
-| `src/domain/camera/backfill-state.js`          | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17                                    |
-| `src/domain/station.js`                        | AT-06, AT-08, AT-13, AT-16, AT-17                                                         |
-| `src/domain/timers.js`                         | AT-05, AT-06, AT-07, AT-08, AT-16, AT-17, AT-18                                           |
-| `src/domain/backfill-job.js`                   | AT-01, AT-02, AT-03, AT-04, AT-15, AT-16, AT-17                                           |
-| `src/domain/telemetry.js`                      | AT-07, AT-08, AT-10, AT-18, AT-19                                                         |
-| `src/domain/telemetry-visuals.js`              | AT-18, AT-19                                                                              |
-| `src/domain/status-card.js`                    | AT-17, AT-18, AT-19                                                                       |
-| `src/services/stream-orchestrator.js`          | Section 3.1 concern map (read the matching concern rows)                                  |
-| `src/services/orchestrator/context.js`         | AT-07, AT-08, AT-13, AT-14                                                                |
-| `src/services/orchestrator/wake.js`            | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-08, AT-11, AT-13, AT-14, AT-16, AT-17 |
-| `src/services/orchestrator/arbitration.js`     | AT-05, AT-06, AT-09, AT-11, AT-13, AT-14, AT-16                                           |
-| `src/services/orchestrator/backfill-queue.js`  | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17                                    |
-| `src/services/orchestrator/event-router.js`    | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-11, AT-15, AT-16                      |
-| `src/services/orchestrator/housekeeping.js`    | AT-05, AT-06, AT-08, AT-10, AT-11, AT-12, AT-16, AT-17                                    |
-| `src/services/eufy-client.js`                  | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-16, AT-18                             |
-| `src/services/eufy/ws-transport.js`            | AT-05, AT-06, AT-08, AT-16, AT-18                                                         |
-| `src/services/eufy/telemetry-sync.js`          | AT-01, AT-02, AT-05, AT-07, AT-08, AT-10, AT-18                                           |
-| `src/services/eufy/station-recovery.js`        | AT-05, AT-06, AT-08, AT-16, AT-18                                                         |
-| `src/services/frigate-client.js`               | AT-03, AT-04, AT-07, AT-08, AT-09, AT-11, AT-12, AT-14, AT-16, AT-17, AT-18               |
-| `src/services/http-server.js`                  | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-19                                           |
-| `src/services/wake-request.js`                 | AT-01, AT-02, AT-03, AT-04, AT-17                                                         |
-| `src/services/http-responses.js`               | AT-08, AT-17, AT-19                                                                       |
-| `src/services/api-payloads.js`                 | AT-08, AT-19                                                                              |
-| `src/services/frigate-masks.js`                | AT-17, AT-19                                                                              |
-| `src/services/go2rtc-viewers.js`               | AT-03, AT-04, AT-09, AT-14                                                                |
-| `src/services/upstream-health.js`              | AT-08, AT-18                                                                              |
-| `src/services/service-versions.js`             | AT-08                                                                                     |
-| `src/services/ha-notifier.js`                  | AT-17                                                                                     |
-| `src/media/encoder.js`                         | AT-07, AT-08, AT-14, AT-16, AT-18                                                         |
-| `src/media/ffmpeg-args.js`                     | AT-05, AT-06, AT-07, AT-08, AT-14, AT-16, AT-18                                           |
-| `src/media/decoder.js`                         | AT-05, AT-06, AT-16, AT-18                                                                |
-| `src/overlay/*`                                | AT-17, AT-18                                                                              |
-| `src/config/index.js`                          | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-10, AT-12, AT-13, AT-17, AT-18, AT-19 |
-| `src/config/constants.js`                      | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-10, AT-12, AT-13, AT-17, AT-18, AT-19 |
-| `src/config/camera-config.js`                  | AT-05, AT-10, AT-19                                                                       |
-| `src/config/env.js`                            | AT-08, AT-19                                                                              |
-| `src/config/validation.js`                     | AT-05, AT-19                                                                              |
-| `src/config/resolvers.js`                      | AT-01, AT-02, AT-03, AT-04, AT-05, AT-07, AT-10, AT-12, AT-13, AT-18, AT-19               |
-| `src/config/builder.js`                        | AT-05, AT-07, AT-10, AT-12, AT-19                                                         |
-| `src/app.js`                                   | AT-08                                                                                     |
-| `src/logger.js`                                | AT-19                                                                                     |
+| File                                           | Read these criteria first                                                                        |
+| :--------------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| `src/domain/camera.js`                         | Section 3.1 concern map (read the matching concern rows)                                         |
+| `src/domain/camera/camera-summaries.js`        | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-18, AT-19                                           |
+| `src/domain/camera/states.js`                  | Section 3.1 concern map (read the matching concern rows)                                         |
+| `src/domain/camera/debug-hud.js`               | AT-18                                                                                            |
+| `src/domain/camera/frame-pipeline.js`          | AT-05, AT-06, AT-07, AT-08, AT-14, AT-16, AT-18                                                  |
+| `src/domain/camera/idle-radio-guard.js`        | AT-01, AT-02, AT-05, AT-08, AT-10                                                                |
+| `src/domain/camera/frigate-activity.js`        | AT-11, AT-12, AT-15, AT-17                                                                       |
+| `src/domain/camera/viewer-set.js`              | AT-03, AT-04, AT-09, AT-14                                                                       |
+| `src/domain/camera/hardware-trigger-ledger.js` | AT-08, AT-09, AT-11, AT-12                                                                       |
+| `src/domain/camera/frigate-event-filing.js`    | AT-11, AT-17                                                                                     |
+| `src/domain/camera/audio-queue.js`             | AT-16, AT-18                                                                                     |
+| `src/domain/camera/session-lifecycle.js`       | AT-08, AT-09, AT-13, AT-14                                                                       |
+| `src/domain/camera/offline-state.js`           | AT-07, AT-08                                                                                     |
+| `src/domain/camera/wake-scheduler.js`          | AT-01, AT-02, AT-13, AT-16, AT-17                                                                |
+| `src/domain/camera/stream-session.js`          | AT-05, AT-06, AT-08, AT-09, AT-11, AT-12, AT-13, AT-14, AT-16, AT-18                             |
+| `src/domain/camera/backfill-state.js`          | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17                                           |
+| `src/domain/station.js`                        | AT-06, AT-08, AT-13, AT-16, AT-17                                                                |
+| `src/domain/timers.js`                         | AT-05, AT-06, AT-07, AT-08, AT-16, AT-17, AT-18                                                  |
+| `src/domain/backfill-job.js`                   | AT-01, AT-02, AT-03, AT-04, AT-15, AT-16, AT-17                                                  |
+| `src/domain/telemetry.js`                      | AT-07, AT-08, AT-10, AT-18, AT-19                                                                |
+| `src/domain/telemetry-visuals.js`              | AT-18, AT-19                                                                                     |
+| `src/domain/status-card.js`                    | AT-17, AT-18, AT-19                                                                              |
+| `src/services/stream-orchestrator.js`          | Section 3.1 concern map (read the matching concern rows)                                         |
+| `src/services/orchestrator/context.js`         | AT-07, AT-08, AT-13, AT-14                                                                       |
+| `src/services/orchestrator/wake.js`            | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-08, AT-11, AT-13, AT-14, AT-16, AT-17        |
+| `src/services/orchestrator/arbitration.js`     | AT-05, AT-06, AT-09, AT-11, AT-13, AT-14, AT-16                                                  |
+| `src/services/orchestrator/backfill-queue.js`  | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17                                           |
+| `src/services/orchestrator/event-router.js`    | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-11, AT-15, AT-16                             |
+| `src/services/orchestrator/housekeeping.js`    | AT-05, AT-06, AT-08, AT-10, AT-11, AT-12, AT-16, AT-17                                           |
+| `src/services/eufy-client.js`                  | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-16, AT-18                                    |
+| `src/services/eufy/ws-transport.js`            | AT-05, AT-06, AT-08, AT-16, AT-18                                                                |
+| `src/services/eufy/telemetry-sync.js`          | AT-01, AT-02, AT-05, AT-07, AT-08, AT-10, AT-18                                                  |
+| `src/services/eufy/station-recovery.js`        | AT-05, AT-06, AT-08, AT-16, AT-18                                                                |
+| `src/services/frigate-client.js`               | AT-03, AT-04, AT-07, AT-08, AT-09, AT-11, AT-12, AT-14, AT-16, AT-17, AT-18                      |
+| `src/services/http-server.js`                  | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-19                                                  |
+| `src/services/wake-request.js`                 | AT-01, AT-02, AT-03, AT-04, AT-17                                                                |
+| `src/services/http-responses.js`               | AT-08, AT-17, AT-19                                                                              |
+| `src/services/api-payloads.js`                 | AT-08, AT-19                                                                                     |
+| `src/services/frigate-masks.js`                | AT-17, AT-19                                                                                     |
+| `src/services/go2rtc-viewers.js`               | AT-03, AT-04, AT-09, AT-14                                                                       |
+| `src/services/upstream-health.js`              | AT-08, AT-18                                                                                     |
+| `src/services/service-versions.js`             | AT-08                                                                                            |
+| `src/services/ha-notifier.js`                  | AT-17                                                                                            |
+| `src/media/encoder.js`                         | AT-07, AT-08, AT-14, AT-16, AT-18                                                                |
+| `src/media/ffmpeg-args.js`                     | AT-05, AT-06, AT-07, AT-08, AT-14, AT-16, AT-18                                                  |
+| `src/media/decoder.js`                         | AT-05, AT-06, AT-16, AT-18                                                                       |
+| `src/overlay/*`                                | AT-17, AT-18                                                                                     |
+| `src/config/index.js`                          | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-10, AT-12, AT-13, AT-16, AT-17, AT-18, AT-19 |
+| `src/config/constants.js`                      | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-10, AT-12, AT-13, AT-16, AT-17, AT-18, AT-19 |
+| `src/config/camera-config.js`                  | AT-05, AT-10, AT-19                                                                              |
+| `src/config/env.js`                            | AT-08, AT-19                                                                                     |
+| `src/config/validation.js`                     | AT-05, AT-19                                                                                     |
+| `src/config/resolvers.js`                      | AT-01, AT-02, AT-03, AT-04, AT-05, AT-07, AT-10, AT-12, AT-13, AT-18, AT-19                      |
+| `src/config/builder.js`                        | AT-05, AT-07, AT-10, AT-12, AT-16, AT-19                                                         |
+| `src/app.js`                                   | AT-08                                                                                            |
+| `src/logger.js`                                | AT-19                                                                                            |
 
 ### 3.1 Concern Map for `camera.js` and `stream-orchestrator.js`
 

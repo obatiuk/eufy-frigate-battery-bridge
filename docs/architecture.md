@@ -15,8 +15,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── CHANGELOG.md                            # Finished work, newest first
 ├── .github/workflows/release.yml           # GitHub Actions CI checks, :dev image on main/master, :v* + :latest on tags
 ├── .agents/skills/                         # Project skill bridge-change-workflow (procedures)
-├── docs/                                   # Topic docs, ACCEPTANCE.md, REGRESSION.md, TODO.md, acceptance/, regression/, images/
-├── scripts/                                # check-docs.js, check-commit-msg.js, eslint.config.js, eslint-suppressions.json, tsconfig.json, js-yaml.d.ts
+├── docs/                                   # Topic docs, ACCEPTANCE/INTEGRATION/PERFORMANCE/REGRESSION catalogs & subfiles
+├── scripts/                                # check-docs.js, check-commit-msg.js, test-reporter.js & eslint/ts config
 ├── deploy/
 │   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 test/build -> alpine:3.23 runtime (/app/)
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
@@ -94,22 +94,21 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │           ├── event-router.js             # Frozen Eufy device event dispatch table, stream adoption & RTSP re-wake
 │           └── housekeeping.js             # 500ms tick: early sleep, Frigate hold extension, probes & watchdogs
 └── test/
-    ├── camera-coupling.test.js             # Type-checked guard forbidding direct Camera field access outside camera.js
-    ├── logger.test.js                      # Structured Alloy/Loki logger & timestamp formatting tests (mirrors src/logger.js)
-    ├── reporter.js / reporter.test.js      # Concise node:test reporter (fails skipped/todo/empty runs)
-    ├── test-hygiene.test.js                # Enforces no fixed waits, isolated test-env, <=2100 lines, package mirror & 1:1 suites
-    ├── helpers/                            # acceptance-harness.js, async.js, card-frames.js, fixtures.js, *-mocks.js, test-env.js
-    ├── scripts/                            # check-docs.test.js & check-docs-regression.test.js (docs budget, parity & release checks)
-    ├── config/                             # config, env, resolvers & modules tests (mirrors src/config/*)
-    ├── domain/                             # camera, status-card, station, timers, telemetry, telemetry-visuals & backfill-job tests
-    │   └── camera/                         # coordination, summaries, frame-pipeline, frigate-activity, idle-radio-guard & FSM tests
-    ├── overlay/                            # card-renderer & snapshot-cache tests (mirrors src/overlay/*)
-    ├── media/                              # encoder & decoder tests (mirrors src/media/*)
-    ├── services/                           # eufy-client, frigate-client, http-server, service-versions, orchestrator & wake tests
-    │   ├── eufy/                           # modules.test.js for ws-transport, telemetry-sync & station-recovery (mirrors src/services/eufy/*)
-    │   └── orchestrator/                   # modules.test.js for context, wake, arbitration, backfill-queue, event-router & housekeeping
-    ├── acceptance/                         # AT-01..AT-19.test.js: locked 1:1 acceptance suite mirroring docs/acceptance/AT-NN.md
-    └── regression/                         # NN-slug.test.js: 1:1 per-case regression suite mirroring docs/regression/NN-slug.md
+    ├── helpers/                            # async, card-frames, fixtures, *-mocks, scenario-driver & test-env
+    ├── unit/                               # Unprefixed 1:1 src/ unit suite (0 subprocesses/sockets)
+    │   ├── logger.test.js                  # Structured Alloy/Loki logger & timestamp tests (mirrors src/logger.js)
+    │   ├── config/                         # 1:1 tests: index, constants, camera-config, env, validation, resolvers, builder
+    │   ├── domain/                         # 1:1 tests: camera, status-card, station, timers, telemetry*, backfill-job
+    │   │   └── camera/                     # 1:1 tests: summaries, HUD, frame/audio, guards, filing, session, backfill
+    │   ├── overlay/                        # 1:1 yuv-canvas, card-renderer & snapshot-cache + card-golden & themes/renderers
+    │   ├── media/                          # 1:1 tests: ffmpeg-args, encoder & decoder
+    │   └── services/                       # 1:1 tests: eufy-client, frigate-*, go2rtc-viewers, ha-notifier, http-*, wake
+    │       ├── eufy/                       # 1:1 tests: ws-transport, telemetry-sync & station-recovery
+    │       └── orchestrator/               # 1:1 tests: context, wake, arbitration, backfill-queue, event-router, housekeeping
+    ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
+    ├── acceptance/                         # AT-01..AT-19.test.js: locked 1:1 acceptance suite (ACCEPTANCE.md)
+    ├── regression/                         # RT-01..RT-63-slug.test.js: 1:1 regression suite (REGRESSION.md)
+    └── performance/                        # PT-01..PT-28.perf.js, run.js, compare.js & harness/ (PERFORMANCE.md)
 ```
 
 ### Modular Dependency Flow
@@ -176,12 +175,17 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   routes run over frozen `*_SPECS` / `*_RULES` / `*_GUARDS` tables.
 - **Wire-Boundary Narrowers & Strict Typing (`scripts/tsconfig.json`):** Untrusted `unknown` YAML, HTTP JSON, and WS
   payloads narrow once at I/O boundaries via pure type guards and discriminated result parsers, enabling `tsc` with
-  `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`, `scripts/`, and unlocked `test/**/*.js`
-  (`test/acceptance/*.test.js` stays excluded as locked specification suites).
-- **Aggregate Encapsulation & Sub-Model Getters:** Direct field access on `Camera` (`src/` and `test/`) and composed
-  domain models (outside owning modules) is forbidden. Cross-sub-model coordination lives on `Camera` itself;
-  single-subsystem callers use typed read-only getters (`getSession()`, `getFrames()`, `getTelemetry()`, `getCard()`,
-  `getEventFiling()`, `getBackfill()`).
+  `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`, `scripts/`, and `test/**/*.js` (including
+  `test/performance/` and `test/acceptance/`).
+- **Aggregate Encapsulation & Sub-Model Getters:** `Camera` and its composed domain sub-models encapsulate internal
+  fields behind domain methods. Cross-sub-model coordination lives on `Camera` itself (`coordinator` never gets a
+  getter), while single-subsystem callers reach composed sub-models via typed read-only getters (`getSession()`,
+  `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
+  `this.<member>.<method>(...)` pass-through wrappers.
+- **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
+  2-char `*T-NN` IDs (`AT-01..AT-19`, `IT-01..IT-04`, `RT-01..RT-63`, `PT-01..PT-28`; slugless except
+  `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
+  `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 
 ### Tested Hardware Stack
 

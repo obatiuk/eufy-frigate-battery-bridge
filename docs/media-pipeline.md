@@ -79,7 +79,7 @@ h264_qsv -bf 0 -global_quality 19 -maxrate 3500k -bufsize 3500k`
   - When `audio: true`, spawns a standalone lightweight `AAC` `ffmpeg` child (`-probesize 1024 -analyzeduration 0 -f aac
 -i pipe:0 -ar <RATE> -ac 1 -f s16le pipe:1`) paired with the video child inside a `P2pDecoderPair` (`audioStdin` /
     `audioStdout`, wired before `attachDecoder()` drains pre-keyframe packets) so sparse `8-16 kbps` `HomeBase 3` `AAC`
-    bursts can never stall the video muxer scheduler mid-clip (`Regression 63`). Single-input `RTSP` pull decoders
+    bursts can never stall the video muxer scheduler mid-clip (`RT-63`). Single-input `RTSP` pull decoders
     retain `-af asetpts=N/(SR*10)/TB` (`DEC_PCM_PTS_FILTER`) on `pipe:4`.
 - **Keyframe Gate, In-Band Codec Switches & Clean EOF Tail Drain (`onVideo`, `flushDecoderInput`,
   `handleP2pDecoderExit`):**

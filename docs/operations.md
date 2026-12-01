@@ -1,6 +1,6 @@
 # Operations: commands and diagnostic scripts
 
-Read when: you need a build, test, publish, health check, or signal-driven diagnostic command.
+Read when: you need a build, test, performance benchmark, publish, health check, or signal-driven diagnostic command.
 
 ## Key Commands
 
@@ -13,17 +13,25 @@ Read when: you need a build, test, publish, health check, or signal-driven diagn
   `.venv/node_modules/.bin/tsc --project scripts/tsconfig.json` with `noUnusedLocals`, `noUnusedParameters`, and
   `allowUnreachableCode: false`, plus `.venv/node_modules/.bin/knip` for unused files, exports, and dependencies)
 - **Run Syntax Check & Test Suites:** `make test` (auto-creates `.venv` if missing, checks JavaScript syntax across
-  `src/`, `test/reporter.js`, and `test/**/*.test.js` via `.venv/node/bin/node --check`, and runs all unit, regression,
-  and locked acceptance tests via `.venv/node/bin/node --test --test-reporter=./test/reporter.js 'test/**/*.test.js'`;
-  the reporter fails the run on skipped, todo, and empty runs, except the `typescript is not installed` skip of the
-  coupling check)
-- **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked 1:1 acceptance suite in
-  `test/acceptance/*.test.js`)
-- **Run Regression Tests Only:** `make test-regression` (runs the ordered regression suite in
-  `test/regression/*.test.js`)
+  `src/`, `scripts/`, `test/performance/`, and `test/**/*.test.js` via `.venv/node/bin/node --check`, and runs the unit,
+  integration, acceptance, and regression suites with `--test-reporter=./scripts/test-reporter.js`; the reporter fails
+  the run on any skipped, todo, or empty test run)
+- **Run Unit Tests Only:** `make test-unit` (runs pure in-memory `1:1` `src/` unit tests in `test/unit/**/*.test.js`
+  with `0` subprocesses or sockets and no ID prefix)
+- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-04` real `ffmpeg` pipe and
+  loopback `127.0.0.1:0` `HTTP` / startup boundary suite in `test/integration/IT-NN.test.js`; see
+  [`docs/INTEGRATION.md`](INTEGRATION.md))
+- **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-19` acceptance suite in
+  `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-63` `it('RT-NN: ...')` suite in
+  `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
-- **Build Image Locally:** `make docker-build` (runs `make check` and executes `node --test` with `test/reporter.js`
-  inside the `node:22-alpine3.23` builder stage before building the minimal `alpine:3.23` Node 22 runtime image, which
+- **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
+  `PT-01..PT-28` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
+  [`docs/PERFORMANCE.md`](PERFORMANCE.md))
+- **Build Image Locally:** `make docker-build` (runs `make check` and executes `node --test` with
+  `scripts/test-reporter.js` across `unit`, `integration`, `acceptance`, and `regression` inside the
+  `node:22-alpine3.23` builder stage before building the minimal `alpine:3.23` Node 22 runtime image, which
   sets a default `NODE_OPTIONS="--max-old-space-size=128"` V8 heap ceiling overridable at container runtime)
 - **Publish Locally:** `make publish` (builds and tags `localhost/eufy-frigate-battery-bridge:latest`; skips remote push
   when `REGISTRY` is empty)
@@ -202,14 +210,19 @@ podman exec eufy-frigate-battery-bridge node -e '
 - `make format`: `prettier --write` (`120` columns, single quotes, 2-space indent) across `src/`, `scripts/`, `test/`,
   `deploy/`, `package.json`, and all Markdown documentation.
 - `make lint`: `eslint` across `src/`, `scripts/`, and `test/` (`max-len` 120 everywhere, plus `max-params` 3,
-  `no-magic-numbers`, `complexity` 25, and `max-lines` 1,500 on `src/`) and `prettier --check` on code and JSON/YAML
-  files. Existing structural violations are recorded in `scripts/eslint-suppressions.json`; only new ones fail.
+  `no-magic-numbers`, `complexity` 25, and `max-lines` 1,500 on `src/`, 2,300 on `src/domain/camera.js`) and
+  `prettier --check` on code and JSON/YAML files. Existing structural violations are recorded in
+  `scripts/eslint-suppressions.json`; only new ones fail.
 - `make lint-prune`: remove suppressions that no longer occur after a cleanup. `make lint-baseline` re-records all
   current violations (use only when deliberately accepting them).
-- `make docs-check`: size budgets (`AGENTS.md` 8 KB target / 16 KB hard limit, `docs/` 20 KB each, `README.md` 68 KB,
-  `.agents/**/SKILL.md` 4 KB), relative links, ASCII hyphens, 120 columns, PII redaction (`*.md` and `deploy/`),
-  `ACCEPTANCE.md` / `AT-NN.md` / `test/acceptance/AT-NN.test.js` 1:1 & literal-assertion parity, `REGRESSION.md` /
-  `test/regression/NN-slug.test.js` parity, and `prettier --check` tables.
+- `make docs-check`: size budgets (`AGENTS.md` 8 KB target / 16 KB hard limit, `docs/` 20 KB each, `INTEGRATION.md`
+  4 KB, `PERFORMANCE.md` 8 KB, `README.md` 68 KB, `.agents/**/SKILL.md` 4 KB), relative links, ASCII hyphens, 120
+  columns, PII redaction (`*.md` and `deploy/`), `1:1` parity across all four 2-character `*T-NN` catalogs
+  (`ACCEPTANCE.md` / `AT-NN.md` / `test/acceptance/AT-NN.test.js` + literal-assertion check, `INTEGRATION.md` /
+  `test/integration/IT-NN.test.js`, `PERFORMANCE.md` / `test/performance/PT-NN.perf.js` / `run.js`, and
+  `REGRESSION.md` / `RT-NN-slug.md` / `test/regression/RT-NN-slug.test.js` - disjoint from 1-character `R-NN` / `F-NN`
+  / `S-NN` brain, audit, and `Makefile` spine IDs), cross-file `*T-NN` token validation, zero-legacy `S-NN` /
+  unprefixed `Regression` bans, and `prettier --check` tables.
 - `make format-docs`: `prettier --write` for `AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/`, and `.agents/`.
 - `make commit-msg-check MSG=<file>`: validate a commit message (`<= 6` bullets, `<= 8` lines total, `<= 120` columns,
   no subject line, blank line + `Co-authored-by:` trailer, no Markdown escapes, no en/em-dashes, no home-directory

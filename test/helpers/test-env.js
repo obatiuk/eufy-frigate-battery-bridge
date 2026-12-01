@@ -74,5 +74,4 @@ module.exports = {
   REPO_ROOT,
   TEST_TMP_DIR,
   TEST_CACHE_DIR,
-  initTestEnv,
 };

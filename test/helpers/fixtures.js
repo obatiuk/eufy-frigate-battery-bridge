@@ -3,8 +3,8 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Fluent raw-config and Eufy property-bag fixture builders for unlocked unit tests under test/config/,
- * test/domain/, and test/services/. Never import this module inside locked test/acceptance/AT-NN.test.js suites.
+ * Fluent raw-config and Eufy property-bag fixture builders for unlocked unit tests under test/unit/.
+ * Never import this module inside locked test/acceptance/AT-NN.test.js suites.
  */
 'use strict';
 
@@ -83,17 +83,6 @@ class CameraRawConfigBuilder {
   }
 
   /**
-   * Starts a raw Eufy battery doorbell configuration fixture (`T8214*` P2P-only serial).
-   *
-   * @param {string} [serial='T8214T0000000001'] - Doorbell hardware serial placeholder.
-   * @param {string} [name='doorbell'] - Optional doorbell name.
-   * @returns {CameraRawConfigBuilder}
-   */
-  static doorbell(serial = 'T8214T0000000001', name = 'doorbell') {
-    return CameraRawConfigBuilder.eufy(serial, name);
-  }
-
-  /**
    * Starts a raw standalone direct-RTSP camera configuration fixture (`rtsp_url` without Eufy WS).
    *
    * @param {string} [name='direct_cam'] - Camera name.
@@ -102,22 +91,6 @@ class CameraRawConfigBuilder {
    */
   static directRtsp(name = 'direct_cam', rtspUrl = 'rtsp://127.0.0.1:8554/live0') {
     return new CameraRawConfigBuilder({name, mode: 'rtsp', rtsp_url: rtspUrl});
-  }
-
-  /**
-   * Sets camera identity and HomeBase station pairing fields.
-   *
-   * @param {{ serial?: string, name?: string, title?: string, stationSerial?: string }} [opts={}] - Identity fields.
-   * @returns {this}
-   */
-  withIdentity(opts = {}) {
-    assignDefinedEntries(this._raw, [
-      ['serial', opts.serial],
-      ['name', opts.name],
-      ['title', opts.title],
-      ['station_serial', opts.stationSerial],
-    ]);
-    return this;
   }
 
   /**
@@ -160,27 +133,6 @@ class CameraRawConfigBuilder {
       ['idle_timeout_secs', opts.idleTimeoutSecs],
       ['view_linger_secs', opts.viewLingerSecs],
       ['view_max_secs', opts.viewMaxSecs],
-    ]);
-    return this;
-  }
-
-  /**
-   * Sets low-battery and critical-battery economy thresholds and overrides.
-   *
-   * @param {{
-   *   lowBatteryThreshold?: number,
-   *   criticalBatteryThreshold?: number,
-   *   lowBatteryHoldSecs?: number,
-   *   lowBatteryWakeOnView?: boolean
-   * }} [opts={}] - Raw battery economy options.
-   * @returns {this}
-   */
-  withBatterySaver(opts = {}) {
-    assignDefinedEntries(this._raw, [
-      ['low_battery_threshold', opts.lowBatteryThreshold],
-      ['critical_battery_threshold', opts.criticalBatteryThreshold],
-      ['low_battery_hold_secs', opts.lowBatteryHoldSecs],
-      ['low_battery_wake_on_view', opts.lowBatteryWakeOnView],
     ]);
     return this;
   }
@@ -243,30 +195,6 @@ class CameraRawConfigBuilder {
       ['startup_snapshot', opts.startupSnapshot],
       ['auto_frigate_mask', opts.autoFrigateMask],
     ]);
-    return this;
-  }
-
-  /**
-   * Sets the camera `telemetry` visibility block (boolean or object).
-   *
-   * @param {boolean|Record<string, unknown>} telemetry - Raw telemetry configuration.
-   * @returns {this}
-   */
-  withTelemetry(telemetry) {
-    this._raw.telemetry = typeof telemetry === 'boolean' ? telemetry : {...telemetry};
-    return this;
-  }
-
-  /**
-   * Merges arbitrary raw camera configuration keys (for ignored-option or schema-validation tests).
-   *
-   * @param {Record<string, unknown>} [extra={}] - Additional raw keys to set.
-   * @returns {this}
-   */
-  withOverrides(extra = {}) {
-    for (const [key, value] of Object.entries(extra)) {
-      this._raw[key] = value;
-    }
     return this;
   }
 

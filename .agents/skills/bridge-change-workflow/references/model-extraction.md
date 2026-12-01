@@ -7,8 +7,8 @@ large module.
 
 1. Pick a slice that owns several fields plus the rules about them, needs only a few methods from callers, and is
    testable alone. Measure first: `grep -n "this\.<field>" src/domain/camera.js`.
-2. Test first: write `test/domain/camera/<model>.test.js` from today's behavior (literal values, no `Camera`). Run
-   `.venv/node/bin/node --test test/domain/camera/<model>.test.js` and confirm it fails with `Cannot find module`.
+2. Test first: write `test/unit/domain/camera/<model>.test.js` from today's behavior (literal values, no `Camera`). Run
+   `.venv/node/bin/node --test test/unit/domain/camera/<model>.test.js` and confirm it fails with `Cannot find module`.
 3. Implement `src/domain/camera/<model>.js` (`// @ts-check`, JSDoc, at most 3 parameters or one options object, a
    callback for logging, `/** @type {string} */` on state fields). Tests pass.
 4. Wire `this.<owner> = new Model(...)` in `camera.js`, drop unused imports and constants (`tsc` has `noUnusedLocals`),
@@ -21,19 +21,22 @@ large module.
 6. `make check`, then update `docs/architecture.md`, the file map in `docs/ACCEPTANCE.md`, `CHANGELOG.md`, and
    `docs/TODO.md` when applicable (keep every line at `<= 120` columns; `make format-docs` does not rewrap prose).
 
-## Sub-model routing & slice rules
+## Encapsulation & slice rules
 
-- **Sanctioned sub-model getters:** Single-subsystem callers reach their encapsulated sub-model through typed
-  read-only `Camera` getters (`getSession()`, `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`,
-  `getBackfill()`; never expose a `coordinator` getter). Direct instance-field access on `Camera` (across `src/` and
-  `test/`) and on composed domain models (outside their owning `src/` files) stays banned.
-- **No pass-through forwarders:** Do not add single-statement `this.<member>.<method>(...)` wrappers or white-box `set*`
-  mutators on `Camera`.
-- **Codemod slice exemption:** Structural extraction and hot-path steps keep `<= 3` `src/` files per commit and
-  never mix structural moves with hot-path changes in `pushFrameToEncoder`, `yuv-canvas`, or P2P message handlers. A
-  step whose call-site rewrite comes from an AST codemod in `.tmp/` (hoisting `const x = cam.getX();` once per function
-  or attach/handler setup - never per chunk or frame - and deleting now-uncalled `Camera` forwarders with their JSDoc)
-  may touch any number of files when it changes no behavior and no hot-path logic.
+- **Sanctioned sub-model getters:** Single-subsystem callers reach their encapsulated sub-model through typed read-only
+  `Camera` getters (`getSession()`, `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`).
+  Cross-sub-model coordination lives on `Camera` itself (`coordinator` never gets a getter). Direct instance-field
+  access on `Camera` (across `src/` and `test/`) and on composed domain sub-models (outside their owning `src/` files)
+  stays banned.
+- **No pass-through forwarders or white-box mutators:** Never add a new single-statement `this.<member>.<method>(...)`
+  forwarder or white-box `set*` mutator on `Camera`.
+- **Codemod slice exemption:** Structural extraction and hot-path steps keep `<= 3` `src/` files per commit and never
+  mix structural moves with hot-path changes in `pushFrameToEncoder`, `yuv-canvas`, or P2P message handlers. A step
+  whose call-site rewrite comes from a temporary AST codemod in `.tmp/` (hoisting `const x = cam.getX();` once per
+  function or attach/handler setup - never per chunk or frame - and deleting now-uncalled `Camera` forwarders with their
+  JSDoc) may touch any number of files when it changes no behavior and no hot-path logic.
+- **Strict `1:1` unit test mirroring:** Every new `src/<rel>.js` module pairs with `test/unit/<rel>.test.js` with zero
+  multi-module grab-bags or orphan test files.
 
 ## Traps found so far
 
@@ -43,4 +46,7 @@ large module.
   explicitly approves a requirement change (updating `docs/acceptance/AT-NN.md` and `test/acceptance/AT-NN.test.js`
   together).
 - `eventActive` and `eventPriority` stay on `Camera` (session semantics).
-- `.tmp/` is ignored scratch space (AST codemods and measuring scripts live there and are not committed).
+- `.dockerignore` excludes `test/performance/` from the Dockerfile builder stage, and `scripts/test-reporter.js`
+  tolerates zero skips anywhere.
+- `.tmp/` is ignored scratch space (temporary AST codemods, drift snapshots, and measuring scripts live there or in
+  `~/.agents/artifacts/` and are never committed).
