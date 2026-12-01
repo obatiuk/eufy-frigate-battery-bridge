@@ -87,6 +87,40 @@ describe('Camera & Telemetry Domain Models', () => {
     );
   });
 
+  it('isolates direct rtsp_url cameras from HomeBase station isOnStation checks', () => {
+    // Verify: direct rtsp_url cameras never match isOnStation even with explicit station_serial,
+    // while Eufy-managed (P2P and Eufy rtsp) cameras on that station still return true.
+    const directRtspCam = new Camera({
+      name: 'direct_rtsp_cam',
+      rtsp_url: 'rtsp://admin:secret@192.168.1.50:554/live0',
+      station_serial: 'T8030P0000000001',
+    });
+    const p2pCam = new Camera({
+      serial: 'T8161T0000000010',
+      mode: 'p2p',
+      station_serial: 'T8030P0000000001',
+    });
+    const eufyRtspCam = new Camera({
+      serial: 'T8161T0000000011',
+      mode: 'rtsp',
+      station_serial: 'T8030P0000000001',
+    });
+    eufyRtspCam.updateDiscoveredRtspConfig('T8030P0000000001', 'rtsp://192.168.1.51/live0');
+
+    // Direct RTSP camera with explicit station_serial must NOT match isOnStation
+    assert.equal(directRtspCam.isOnStation('T8030P0000000001'), false);
+    assert.equal(directRtspCam.isOnStation(''), false);
+    assert.equal(directRtspCam.isOnStation('OTHER_STATION'), false);
+
+    // P2P and Eufy-managed rtsp cameras on the same station MUST match isOnStation
+    assert.equal(p2pCam.isOnStation('T8030P0000000001'), true);
+    assert.equal(eufyRtspCam.isOnStation('T8030P0000000001'), true);
+
+    // Non-matching station serial returns false for Eufy cameras
+    assert.equal(p2pCam.isOnStation('T8030P0000000099'), false);
+    assert.equal(eufyRtspCam.isOnStation('T8030P0000000099'), false);
+  });
+
   it('isolates station idle checks so active RTSP cameras never block P2P backfill downloads', () => {
     // Verify: isolates station idle checks so active RTSP cameras never block P2P backfill downloads.
     const rtspCam = new Camera({

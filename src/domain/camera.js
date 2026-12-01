@@ -1791,7 +1791,10 @@ class Camera {
    * @returns {boolean}
    */
   isOnStation(stationSerial = '') {
-    return Boolean(!this.stationSerial || !stationSerial || this.stationSerial === stationSerial);
+    if (!this.usesEufyWs() || !stationSerial) {
+      return false;
+    }
+    return this.getStationSerial() === stationSerial;
   }
 
   /** @returns {boolean} */

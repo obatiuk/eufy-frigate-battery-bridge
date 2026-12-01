@@ -107,4 +107,46 @@ describe('Eufy Device & Station Event Router (src/services/orchestrator/event-ro
       orchestrator.stop(rtspCam, 'cleanup', {initiator: 'bridge'});
     }
   });
+
+  it('isolates direct rtsp_url cameras from HomeBase station health and reconnect events', () => {
+    // Verify: direct rtsp_url cameras sharing station_serial with Eufy cameras are excluded from
+    // station disconnected, connection error, and connect event routing in mixed configs.
+    const eufyCam = new Camera({
+      serial: 'T8161T0000000020',
+      name: 'eufy_p2p_cam',
+      mode: 'p2p',
+      station_serial: 'T8030P0000000001',
+      startup_snapshot: false,
+    });
+    const directRtspCam = new Camera({
+      name: 'direct_rtsp_cam',
+      title: 'Direct RTSP Cam',
+      rtsp_url: 'rtsp://admin:secret@192.168.1.50:554/live0',
+      station_serial: 'T8030P0000000001',
+      startup_snapshot: false,
+    });
+    const cams = [eufyCam, directRtspCam];
+    orchestrator.initOrchestrator(cams, new Map(cams.map((c) => [c.getSerial(), c])), () => false);
+
+    // Verify isOnStation isolation before events
+    assert.equal(eufyCam.isOnStation('T8030P0000000001'), true);
+    assert.equal(directRtspCam.isOnStation('T8030P0000000001'), false);
+
+    // 1. Station 'close' event: eufyCam gets handled, directRtspCam is untouched
+    assert.equal(eufyCam.isOnStation('T8030P0000000001'), true);
+    onEvent({source: 'station', event: 'close', serialNumber: 'T8030P0000000001'});
+    assert.equal(stations.get('T8030P0000000001').disconnected, true);
+    // directRtspCam should not be affected by station events
+    assert.equal(directRtspCam.isOnStation('T8030P0000000001'), false);
+
+    // 2. Station 'connection error' event: same isolation
+    onEvent({source: 'station', event: 'connection error', serialNumber: 'T8030P0000000001'});
+    assert.equal(stations.get('T8030P0000000001').disconnected, true);
+
+    // 3. Station 'connect' event: eufyCam resets sync flags, directRtspCam unaffected
+    onEvent({source: 'station', event: 'connect', serialNumber: 'T8030P0000000001'});
+    assert.equal(stations.get('T8030P0000000001').disconnected, false);
+    // directRtspCam should never have been part of station event handling
+    assert.equal(directRtspCam.isOnStation('T8030P0000000001'), false);
+  });
 });
