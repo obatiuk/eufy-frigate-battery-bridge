@@ -551,6 +551,9 @@ If a camera does not wake, stream, or report battery status the way you expect, 
 - **Live `P2P` streams start slowly or stutter:**
   High `2K` / `4K` `P2P` streams can bog down over weak Wi-Fi. Set `streaming_quality: medium` on that camera in
   `config.yaml` (or lower streaming quality in the Eufy app) for much snappier `P2P` starts.
+- **`2K` `4:3` or dual-lens doorbells look softer than in the Eufy app:**
+  Fitting `4:3` (`2048x1536`) or stacked dual-lens video inside the default `1280x720` (`16:9`) canvas downscales with
+  sidebars; raise top-level `width` / `height` (for example `1920` / `1440` or `1920` / `1080`) for sharper detail.
 
 ### Battery Life, Offline Cameras & GPU Encoding
 

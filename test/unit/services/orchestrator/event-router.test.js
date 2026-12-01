@@ -61,4 +61,50 @@ describe('Eufy Device & Station Event Router (src/services/orchestrator/event-ro
     handleRtspStreamDropped(cam, 1, 'eof while idle');
     assert.equal(cam.isSessionActive(), false);
   });
+
+  it('calls cam.shouldExtendFrigateEvent(now) without hardcoded LIVE_FPS on retrigger and RTSP drop', (t) => {
+    // Verify: handleStreamStartedOrRetriggered and handleRtspStreamDropped delegate Frigate event extension checks
+    // to cam.shouldExtendFrigateEvent(now) without passing a hardcoded LIVE_FPS override.
+    const t0 = Date.now() - 10_000;
+    const p2pCam = new Camera({
+      serial: 'SN0000000932',
+      name: 'retrigger_p2p_cam',
+      mode: 'p2p',
+      startup_snapshot: false,
+    });
+    const rtspCam = new Camera({
+      serial: 'SN0000000933',
+      name: 'drop_rtsp_cam',
+      mode: 'rtsp',
+      use_rtsp: true,
+      startup_snapshot: false,
+    });
+    const cams = [p2pCam, rtspCam];
+    orchestrator.initOrchestrator(cams, new Map(cams.map((c) => [c.getSerial(), c])), () => false);
+
+    p2pCam.beginSession('p2p', t0, true);
+    p2pCam.getSession().setGotVideo(true);
+    p2pCam.getSession().setMotionUntil(Date.now() + 20_000);
+    const p2pExtendSpy = t.mock.method(p2pCam, 'shouldExtendFrigateEvent');
+
+    rtspCam.applyTelemetryProperties({rtspStream: true, rtspStreamUrl: 'rtsp://192.0.2.20/live0'}, false, t0);
+    rtspCam.beginSession('rtsp', t0, false);
+    rtspCam.getSession().setGotVideo(true);
+    rtspCam.getSession().setMotionUntil(Date.now() + 25_000);
+    rtspCam.confirmFrigateObjectDetected(Date.now());
+    const rtspExtendSpy = t.mock.method(rtspCam, 'shouldExtendFrigateEvent');
+
+    try {
+      onEvent({source: 'device', event: 'livestream started', serialNumber: p2pCam.getSerial()});
+      assert.equal(p2pExtendSpy.mock.callCount(), 1);
+      assert.equal(p2pExtendSpy.mock.calls[0].arguments.length, 1);
+
+      handleRtspStreamDropped(rtspCam, 1, 'connection reset');
+      assert.equal(rtspExtendSpy.mock.callCount(), 1);
+      assert.equal(rtspExtendSpy.mock.calls[0].arguments.length, 1);
+    } finally {
+      orchestrator.stop(p2pCam, 'cleanup', {initiator: 'bridge'});
+      orchestrator.stop(rtspCam, 'cleanup', {initiator: 'bridge'});
+    }
+  });
 });

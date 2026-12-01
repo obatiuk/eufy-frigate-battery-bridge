@@ -191,8 +191,8 @@ describe('RT-25: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbo
       const rtspArgs = buildRtspDecoderArgs('rtsp://192.0.2.20/live0', buildScaleFilter(false));
       assert.equal(rtspArgs[rtspArgs.indexOf('-filter_threads') + 1], '1');
       assert.equal(rtspArgs[rtspArgs.indexOf('-filter_complex_threads') + 1], '1');
-      assert.equal(rtspArgs[rtspArgs.indexOf('-probesize') + 1], '524288');
-      assert.equal(rtspArgs[rtspArgs.indexOf('-analyzeduration') + 1], '1000000');
+      assert.equal(rtspArgs[rtspArgs.indexOf('-probesize') + 1], '131072');
+      assert.equal(rtspArgs[rtspArgs.indexOf('-analyzeduration') + 1], '100000');
       assert.equal(rtspArgs[rtspArgs.indexOf('-thread_queue_size') + 1], '32');
       const rtspThreadsIdx = rtspArgs.indexOf('-threads');
       assert.ok(

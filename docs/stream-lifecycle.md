@@ -95,10 +95,12 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   buffered in `FramePipeline`'s `liveFrames` (`bufferLiveFrame`, `consumeNextLiveFrame`) and drained both on the
   `15 fps` ticker and immediately on decoded frame arrival (`handleDecodedRtspFrame`, `handleDecodedP2pFrame`) so
   continuous `15 fps` streams never drift into a standing queue backlog, while `RTSP` pull decoders decimate `> 15 fps`
-  inputs via a non-duplicating Bresenham VFR `select` filter (`buildRtspVideoFilter`), live viewer keyframe bursts
-  (`inBurst`) pace encoder writes at `15 fps` for sub-second `MSE` keyframe attach, and `enc.stdin.on('drain')`
-  immediately flushes any pending `frameNew` frame (`hasUnflushedFrame`) that arrived while the `1.38 MB` raw YUV420p
-  pipe buffer was full.
+  inputs via a non-duplicating Bresenham VFR `select` filter (`buildRtspVideoFilter`), `.zxvideo` backfill downloads
+  honor `metadata.videoFPS` (`<= LIVE_FPS` native rate or zero-copy Bresenham decimation to `LIVE_FPS` before pool
+  buffer acquisition) and pace buffered frames on cumulative `1000 / playbackFps` wallclock deadlines (`RT-65`), live
+  viewer keyframe bursts (`inBurst`) pace encoder writes at `15 fps` for sub-second `MSE` keyframe attach, and
+  `enc.stdin.on('drain')` flushes pending `frameNew` frames or arms the exact next backfill frame deadline once the
+  `1.38 MB` raw `YUV420p` pipe drains.
 - **Immediate Snapshot Persistence (`lastFrame`, `/config/cache`):** `FramePipeline`'s `lastFrame` (`cam.setLastFrame`)
   and `Telemetry`'s `lastSeen` (`cam.touchLastSeen`) update in RAM on the first decoded frame of every live/backfill
   session (`lastFrame` also updates after `2s` on first-boot `startup_snapshot` probes). Clean un-overlayed `JPEG`

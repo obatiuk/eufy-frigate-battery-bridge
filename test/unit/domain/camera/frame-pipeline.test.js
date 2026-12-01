@@ -17,6 +17,8 @@ const {FRAME} = require('../../../../src/config');
 const {
   DEFAULT_LIVE_FRAME_PACE_MS,
   MAX_LIVE_BURST_FRAMES,
+  computeMinEncoderWriteIntervalMs,
+  computeRawvideoThreadQueueSize,
   FramePipeline,
 } = require('../../../../src/domain/camera/frame-pipeline');
 
@@ -208,6 +210,18 @@ describe('FramePipeline hot-path buffers and frame state', () => {
     fp.markFrameEncoded(nextLive, 1100);
     assert.equal(fp.canAdvanceDownloadFrame(1120, DEFAULT_LIVE_FRAME_PACE_MS, true), false);
     assert.equal(fp.canAdvanceDownloadFrame(1170, DEFAULT_LIVE_FRAME_PACE_MS, true), true);
+
+    assert.equal(computeMinEncoderWriteIntervalMs(5), 50);
+    assert.equal(computeMinEncoderWriteIntervalMs(15), 17);
+    assert.equal(computeMinEncoderWriteIntervalMs(60), 6);
+    assert.equal(computeRawvideoThreadQueueSize(5), 2);
+    assert.equal(computeRawvideoThreadQueueSize(15), 2);
+    assert.equal(computeRawvideoThreadQueueSize(30), 4);
+    assert.equal(computeRawvideoThreadQueueSize(60), 8);
+
+    fp.recordEncoderStdinDrain(1180);
+    assert.equal(fp.getRemainingMinWriteSpacingMs(1185, 15), 12);
+    assert.equal(fp.getRemainingMinWriteSpacingMs(1197, 15), 0);
   });
 });
 
@@ -346,5 +360,40 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
     assert.equal(summary.consumer_connected, true);
     assert.equal(summary.target_fps, 15);
     assert.equal(summary.last_write_ago_secs, 0.5);
+
+    // Backfill at 10 fps uses 10 fps frame cadence (96ms) while keeping persistent encoder LIVE_FPS (15 -> 17ms)
+    // minimum write spacing so post-drain wakeups at +20ms are never rejected as < 25ms.
+    fp.writeVideoFrame(frame, frame, 8000);
+    assert.equal(
+      fp.shouldWriteEncoderFrame(
+        8070,
+        {
+          isLive: true,
+          stateChanged: false,
+          inBurst: false,
+          liveFps: 15,
+          idleFps: 5,
+        },
+        10
+      ),
+      false,
+      '10 fps backfill cadence (96ms) must hold steady frames at +70ms even when persistent encoder liveFps is 15'
+    );
+    fp.recordEncoderStdinDrain(8080);
+    assert.equal(
+      fp.shouldWriteEncoderFrame(
+        8100,
+        {
+          isLive: true,
+          stateChanged: true,
+          inBurst: false,
+          liveFps: 15,
+          idleFps: 5,
+        },
+        10
+      ),
+      true,
+      '10 fps backfill frame 20ms after stdin drain must clear persistent 15 fps rawvideo min spacing (17ms)'
+    );
   });
 });

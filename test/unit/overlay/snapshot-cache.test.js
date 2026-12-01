@@ -363,9 +363,17 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
   it('routes snapshot JPEG decode and encode CLI arrays through FfmpegArgsBuilder stages', (t) => {
     // Verify: routes buildDecodeJpegArgs and buildEncodeJpegArgs through FfmpegArgsBuilder while preserving
     // exact CLI argument arrays.
+    const buildExpectedDecVf = (/** @type {number} */ w, /** @type {number} */ h) =>
+      'scale=' +
+      w +
+      ':' +
+      h +
+      ':flags=lanczos+accurate_rnd+full_chroma_int:in_range=pc:out_range=pc,format=yuv420p,' +
+      'setparams=range=pc:colorspace=bt470bg:color_primaries=bt709:color_trc=bt709,' +
+      'colorspace=all=bt709:range=tv:dither=none';
     assert.deepEqual(new FfmpegArgsBuilder().withSingleFrameScaledYuvOutput({width: 1280, height: 720}).build(), [
       '-vf',
-      'scale=1280:720:flags=lanczos',
+      buildExpectedDecVf(1280, 720),
       '-pix_fmt',
       'yuv420p',
       '-frames:v',
@@ -374,9 +382,11 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
       'rawvideo',
       'pipe:1',
     ]);
+    const expectedJpegVf =
+      'colorspace=space=bt470bg:primaries=bt709:trc=bt709:range=pc:iall=bt709:irange=tv:dither=none,format=yuvj420p';
     assert.deepEqual(
       new FfmpegArgsBuilder().withSingleFrameJpegOutput('/config/cache/out.jpg', {threads: '1', quality: '2'}).build(),
-      ['-threads', '1', '-frames:v', '1', '-q:v', '2', '/config/cache/out.jpg']
+      ['-vf', expectedJpegVf, '-threads', '1', '-frames:v', '1', '-q:v', '2', '/config/cache/out.jpg']
     );
 
     const decSpy = t.mock.method(FfmpegArgsBuilder.prototype, 'withSingleFrameScaledYuvOutput');
@@ -397,7 +407,7 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
       '-i',
       '/config/cache/snap.jpg',
       '-vf',
-      'scale=' + W + ':' + H + ':flags=lanczos',
+      buildExpectedDecVf(W, H),
       '-pix_fmt',
       'yuv420p',
       '-frames:v',
@@ -422,10 +432,20 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
       'rawvideo',
       '-pix_fmt',
       'yuv420p',
+      '-color_range',
+      'tv',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
       '-s',
       W + 'x' + H,
       '-i',
       'pipe:0',
+      '-vf',
+      expectedJpegVf,
       '-threads',
       '1',
       '-frames:v',
@@ -434,5 +454,215 @@ describe('Snapshot Cache Event-Loop Safety & Timestamped Naming (src/overlay/sna
       '2',
       '/config/cache/snap.tmp.jpg',
     ]);
+  });
+
+  it('preserves BT.709 tv luma and U/V chroma across 5x JFIF save/load round-trips without drift', async (t) => {
+    // Verify: saveCachedFrame and loadCachedFrame pass symmetric BT.709 tv <-> JFIF BT.601 pc scale flags so JFIF
+    // files on disk store standard BT.601 pc bytes and 1x..5x save/load cycles preserve BT.709 tv luma and chroma.
+    const childProcess = require('node:child_process');
+    const yLen = W * H;
+    const uLen = (W >> 1) * (H >> 1);
+
+    /**
+     * Converts an RGB tuple to YUV under either BT.709 tv or BT.601 pc.
+     *
+     * @param {[number, number, number]} rgb
+     * @param {'bt709'|'bt601'} matrix
+     * @param {'tv'|'pc'} range
+     * @returns {[number, number, number]}
+     */
+    const rgbToYuv = ([r, g, b], matrix, range) => {
+      const kr = matrix === 'bt709' ? 0.2126 : 0.299;
+      const kb = matrix === 'bt709' ? 0.0722 : 0.114;
+      const kg = 1 - kr - kb;
+      const yn = (kr * r + kg * g + kb * b) / 255;
+      const pb = (b / 255 - yn) / (2 * (1 - kb));
+      const pr = (r / 255 - yn) / (2 * (1 - kr));
+      if (range === 'pc') {
+        return [
+          Math.max(0, Math.min(255, Math.round(yn * 255))),
+          Math.max(0, Math.min(255, Math.round(128 + pb * 255))),
+          Math.max(0, Math.min(255, Math.round(128 + pr * 255))),
+        ];
+      }
+      return [
+        Math.max(16, Math.min(235, Math.round(16 + yn * 219))),
+        Math.max(16, Math.min(240, Math.round(128 + pb * 224))),
+        Math.max(16, Math.min(240, Math.round(128 + pr * 224))),
+      ];
+    };
+
+    /**
+     * Converts a YUV tuple to RGB under either BT.709 or BT.601 and tv or pc range.
+     *
+     * @param {number} yVal
+     * @param {number} uVal
+     * @param {number} vVal
+     * @param {'bt709'|'bt601'} matrix
+     * @param {'tv'|'pc'} range
+     * @returns {[number, number, number]}
+     */
+    const yuvToRgb = (yVal, uVal, vVal, matrix, range) => {
+      const kr = matrix === 'bt709' ? 0.2126 : 0.299;
+      const kb = matrix === 'bt709' ? 0.0722 : 0.114;
+      const kg = 1 - kr - kb;
+      const yn = range === 'pc' ? yVal / 255 : (yVal - 16) / 219;
+      const pb = range === 'pc' ? (uVal - 128) / 255 : (uVal - 128) / 224;
+      const pr = range === 'pc' ? (vVal - 128) / 255 : (vVal - 128) / 224;
+      const r = yn + 2 * (1 - kr) * pr;
+      const b = yn + 2 * (1 - kb) * pb;
+      const g = (yn - kr * r - kb * b) / kg;
+      return [
+        Math.max(0, Math.min(255, Math.round(r * 255))),
+        Math.max(0, Math.min(255, Math.round(g * 255))),
+        Math.max(0, Math.min(255, Math.round(b * 255))),
+      ];
+    };
+
+    /**
+     * Applies an FFmpeg -vf scale matrix/range transform to a planar YUV420p buffer.
+     *
+     * @param {Buffer} src
+     * @param {'bt709'|'bt601'} inMatrix
+     * @param {'tv'|'pc'} inRange
+     * @param {'bt709'|'bt601'} outMatrix
+     * @param {'tv'|'pc'} outRange
+     * @returns {Buffer}
+     */
+    const convertPlanarYuv = (src, inMatrix, inRange, outMatrix, outRange) => {
+      if (inMatrix === outMatrix && inRange === outRange) {
+        return Buffer.from(src);
+      }
+      const dst = Buffer.allocUnsafe(FRAME);
+      for (let cy = 0; cy < H >> 1; cy++) {
+        for (let cx = 0; cx < W >> 1; cx++) {
+          const cIdx = cy * (W >> 1) + cx;
+          const u = src[yLen + cIdx];
+          const v = src[yLen + uLen + cIdx];
+          let uSum = 0;
+          let vSum = 0;
+          for (let dy = 0; dy < 2; dy++) {
+            for (let dx = 0; dx < 2; dx++) {
+              const pIdx = (cy * 2 + dy) * W + (cx * 2 + dx);
+              const rgb = yuvToRgb(src[pIdx], u, v, inMatrix, inRange);
+              const [ny, nu, nv] = rgbToYuv(rgb, outMatrix, outRange);
+              dst[pIdx] = ny;
+              uSum += nu;
+              vSum += nv;
+            }
+          }
+          dst[yLen + cIdx] = Math.round(uSum / 4);
+          dst[yLen + uLen + cIdx] = Math.round(vSum / 4);
+        }
+      }
+      return dst;
+    };
+
+    const barRgbs = /** @type {Array<[number, number, number]>} */ ([
+      [191, 191, 191],
+      [191, 191, 0],
+      [0, 191, 191],
+      [0, 191, 0],
+      [191, 0, 191],
+      [191, 0, 0],
+      [0, 0, 191],
+    ]);
+    const refYuv = Buffer.alloc(FRAME);
+    for (let barIdx = 0; barIdx < barRgbs.length; barIdx++) {
+      const [by, bu, bv] = rgbToYuv(barRgbs[barIdx], 'bt709', 'tv');
+      const x0 = Math.floor((barIdx * W) / 7) & ~1;
+      const x1 = Math.floor(((barIdx + 1) * W) / 7) & ~1;
+      for (let py = 0; py < H; py++) {
+        refYuv.fill(by, py * W + x0, py * W + x1);
+      }
+      for (let cy = 0; cy < H >> 1; cy++) {
+        refYuv.fill(bu, yLen + cy * (W >> 1) + (x0 >> 1), yLen + cy * (W >> 1) + (x1 >> 1));
+        refYuv.fill(bv, yLen + uLen + cy * (W >> 1) + (x0 >> 1), yLen + uLen + cy * (W >> 1) + (x1 >> 1));
+      }
+    }
+
+    t.mock.method(childProcess, 'spawn', (/** @type {string} */ _cmd, /** @type {string[]} */ args) => {
+      const proc = createFakeFfmpegProcess();
+      const vfArg = args[args.indexOf('-vf') + 1] || '';
+      const isEncode = args.includes('pipe:0');
+      if (isEncode) {
+        proc.stdin.end = (/** @type {Buffer|undefined} */ finalChunk) => {
+          const rawIn = finalChunk ? Buffer.from(finalChunk) : Buffer.alloc(0);
+          const inMat =
+            vfArg.includes('in_color_matrix=bt709') || vfArg.includes('iall=bt709') || args.includes('bt709')
+              ? 'bt709'
+              : 'bt601';
+          const inRng =
+            vfArg.includes('in_range=tv') || vfArg.includes('irange=tv') || args.includes('tv') ? 'tv' : 'pc';
+          const outMat = vfArg.includes('out_color_matrix=bt601') || vfArg.includes('space=bt470bg') ? 'bt601' : inMat;
+          const outRng =
+            vfArg.includes('out_range=pc') || vfArg.includes('range=pc') || vfArg.includes('yuvj420p') ? 'pc' : inRng;
+          const jfifBuf = convertPlanarYuv(rawIn, inMat, inRng, outMat, outRng);
+          const outPath = args[args.length - 1];
+          fs.writeFileSync(outPath, jfifBuf);
+          queueMicrotask(() => finishFakeFfmpegProcess(proc, {status: 0}));
+        };
+      } else {
+        // JFIF carries no color-matrix tag, so mjpeg always decodes on-disk files as bt601 + pc.
+        const inPath = args[args.indexOf('-i') + 1];
+        const jfifIn = fs.readFileSync(inPath);
+        const outMat =
+          vfArg.includes('out_color_matrix=bt709') || vfArg.includes('colorspace=all=bt709') ? 'bt709' : 'bt601';
+        const outRng = vfArg.includes('out_range=tv') || vfArg.includes('range=tv') ? 'tv' : 'pc';
+        const yuvOut = convertPlanarYuv(jfifIn, 'bt601', 'pc', outMat, outRng);
+        queueMicrotask(() => finishFakeFfmpegProcess(proc, {status: 0, stdout: yuvOut}));
+      }
+      return /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (proc));
+    });
+
+    const cam = new Camera({serial: 'T8161T0000009998', name: 'snap_color_cam'});
+    const baseAtMs = new Date(2026, 10, 19, 12, 0, 0).getTime();
+    let currentFrame = Buffer.from(refYuv);
+    let lastSavedPath = '';
+
+    try {
+      for (let cycle = 1; cycle <= 5; cycle++) {
+        cam.recordDecodedFrame(currentFrame, currentFrame, {now: baseAtMs + cycle * 1000, lastSeenHm: '12:00'});
+        await saveCachedFrame(cam);
+        const loaded = await loadCachedFrame(cam);
+        assert.ok(loaded.frame, 'Expected decoded snapshot frame at cycle ' + cycle);
+        lastSavedPath = loaded.filePath;
+        currentFrame = Buffer.from(loaded.frame);
+
+        if (cycle === 1) {
+          const diskJfif = fs.readFileSync(loaded.filePath);
+          const cx = Math.floor((5.5 * W) / 7) & ~1;
+          const cy = Math.floor(H * 0.25) & ~1;
+          const cIdx = (cy >> 1) * (W >> 1) + (cx >> 1);
+          const diskRgb = yuvToRgb(
+            diskJfif[cy * W + cx],
+            diskJfif[yLen + cIdx],
+            diskJfif[yLen + uLen + cIdx],
+            'bt601',
+            'pc'
+          );
+          assert.equal(Math.abs(diskRgb[0] - 191) <= 2 && diskRgb[1] <= 3 && diskRgb[2] <= 3, true);
+        }
+
+        let barMaxY = 0;
+        let barMaxU = 0;
+        let barMaxV = 0;
+        for (let barIdx = 0; barIdx < barRgbs.length; barIdx++) {
+          const cx = Math.floor(((barIdx + 0.5) * W) / 7) & ~1;
+          const cy = Math.floor(H * 0.25) & ~1;
+          const cIdx = (cy >> 1) * (W >> 1) + (cx >> 1);
+          barMaxY = Math.max(barMaxY, Math.abs(currentFrame[cy * W + cx] - refYuv[cy * W + cx]));
+          barMaxU = Math.max(barMaxU, Math.abs(currentFrame[yLen + cIdx] - refYuv[yLen + cIdx]));
+          barMaxV = Math.max(barMaxV, Math.abs(currentFrame[yLen + uLen + cIdx] - refYuv[yLen + uLen + cIdx]));
+        }
+        assert.equal(barMaxY <= 2, true, 'Cycle ' + cycle + ' luma bar drift exceeded 2: ' + barMaxY);
+        assert.equal(barMaxU <= 2, true, 'Cycle ' + cycle + ' U chroma bar drift exceeded 2: ' + barMaxU);
+        assert.equal(barMaxV <= 2, true, 'Cycle ' + cycle + ' V chroma bar drift exceeded 2: ' + barMaxV);
+      }
+    } finally {
+      if (lastSavedPath) {
+        fs.rmSync(lastSavedPath, {force: true});
+      }
+    }
   });
 });

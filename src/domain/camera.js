@@ -84,6 +84,7 @@ const {
 } = require('./camera/camera-summaries');
 
 const MS_PER_SECOND = 1000;
+const MIN_WAKE_DELAY_MS = 1;
 const HOMEBASE_3_SERIAL_PREFIX = 'T8030';
 const DEFAULT_MIN_CLEAN_VIDEO_MS = 3000;
 const DEFAULT_MID_STREAM_GRACE_MS = 3000;
@@ -663,7 +664,7 @@ class Camera {
     const closedMode = this.session.getMode() || STREAM_MODES.P2P;
     const isDownload = closedMode === STREAM_MODES.DOWNLOAD;
     const backfillSummary = isDownload
-      ? this.backfill.formatSleepSummary(effectiveNow, this.session.getLastVideoAt(), LIVE_FPS)
+      ? this.backfill.formatSleepSummary(effectiveNow, this.session.getLastVideoAt())
       : '';
     const sleepMsg = this.session.formatSleepLog({initiator, why, effectiveNow, hadVideo, backfillSummary});
 
@@ -784,6 +785,11 @@ class Camera {
   /** @returns {boolean} */
   isBackfillPlayback() {
     return this.session.isBackfillPlayback();
+  }
+
+  /** @returns {boolean} */
+  hasBufferedBackfillFrames() {
+    return this.session.isBackfillPlayback() ? this.backfill.hasBufferedFrames() : false;
   }
 
   /** @returns {boolean} */
@@ -1454,12 +1460,16 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} frameIntervalMs - Minimum interval between download frames in milliseconds.
+   * @param {number} [frameIntervalMs] - Optional explicit minimum interval between download frames in milliseconds.
    * @returns {boolean}
    */
-  canAdvanceDownloadFrame(now, frameIntervalMs) {
+  canAdvanceDownloadFrame(now, frameIntervalMs = undefined) {
     const hasBuffered = Boolean(this.isBackfillPlayback() && this.backfill.hasBufferedFrames());
-    return this.frames.canAdvanceDownloadFrame(now, frameIntervalMs, hasBuffered);
+    const useClipClock =
+      frameIntervalMs === undefined ||
+      (frameIntervalMs === DEFAULT_LIVE_FRAME_PACE_MS && this.backfill.getPlaybackFps() < LIVE_FPS);
+    const effectiveIntervalMs = useClipClock ? this.backfill.getFramePaceMs() : frameIntervalMs;
+    return this.frames.canAdvanceDownloadFrame(now, effectiveIntervalMs, hasBuffered);
   }
 
   /**
@@ -2234,12 +2244,14 @@ class Camera {
 
   /**
    * @param {number} bufferedCount - Total buffered decoded frames and pending video packets remaining.
-   * @param {number} [fps=LIVE_FPS] - Playback frame rate in frames per second.
+   * @param {number} [fps] - Optional playback frame rate override in frames per second.
    * @returns {string}
    */
-  formatBackfillTransferCompleteLog(bufferedCount, fps = LIVE_FPS) {
+  formatBackfillTransferCompleteLog(bufferedCount, fps = undefined) {
+    const clipFps = this.backfill.getPlaybackFps();
+    const resolvedFps = fps === undefined || (fps === LIVE_FPS && clipFps < LIVE_FPS) ? clipFps : fps;
     return this.backfill.formatTransferCompleteLog(bufferedCount, this.session.getPendingVideoPacketCount(), {
-      fps,
+      fps: resolvedFps,
       sessionId: this.session.getId(),
     });
   }
@@ -2394,6 +2406,14 @@ class Camera {
   }
 
   /**
+   * @returns {boolean}
+   */
+  acceptBackfillDecodedFrame() {
+    const hasCurrent = this.frames.hasCurrentFrame();
+    return this.backfill.acceptDecodedFrame(hasCurrent);
+  }
+
+  /**
    * @param {Uint8Array} frameCopy - Independent Buffer copy of the decoded frame.
    * @param {number} maxBufferFrames - Maximum frames to hold in downloadFrames.
    * @returns {boolean}
@@ -2414,16 +2434,15 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [frameIntervalMs=DEFAULT_LIVE_FRAME_PACE_MS] - Minimum interval between download frames.
+   * @param {number} [frameIntervalMs] - Optional explicit minimum interval between download frames.
    * @param {string|boolean} [lastSeenHm=''] - Formatted HH:MM timestamp string, or `true` to format lazily.
    * @returns {Uint8Array|null}
    */
-  consumeNextDownloadFrame(now, frameIntervalMs = DEFAULT_LIVE_FRAME_PACE_MS, lastSeenHm = '') {
-    const hasBuffered = Boolean(this.session.isBackfillPlayback() && this.backfill.hasBufferedFrames());
-    if (!this.frames.canAdvanceDownloadFrame(now, frameIntervalMs, hasBuffered)) {
+  consumeNextDownloadFrame(now, frameIntervalMs = undefined, lastSeenHm = '') {
+    if (!this.canAdvanceDownloadFrame(now, frameIntervalMs)) {
       return null;
     }
-    const nextBuf = this.backfill.consumeBufferedFrame();
+    const nextBuf = this.backfill.consumeBufferedFrame(now);
     if (!nextBuf) {
       return null;
     }
@@ -2508,8 +2527,8 @@ class Camera {
    * @returns {boolean}
    */
   shouldWriteEncoderFrame(now, opts) {
-    const isBackfill = this.isBackfillPlayback();
-    return this.frames.shouldWriteEncoderFrame(now, opts, isBackfill);
+    const backfillFps = this.isBackfillPlayback() ? this.backfill.getPlaybackFps() : 0;
+    return this.frames.shouldWriteEncoderFrame(now, opts, backfillFps);
   }
 
   /**
@@ -2522,15 +2541,41 @@ class Camera {
 
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [frameIntervalMs=DEFAULT_LIVE_FRAME_PACE_MS] - Minimum interval between frames in ms.
+   * @param {number} [frameIntervalMs] - Optional explicit minimum interval between frames in ms.
    * @returns {boolean}
    */
-  shouldDrainEncoderOnReady(now = Date.now(), frameIntervalMs = DEFAULT_LIVE_FRAME_PACE_MS) {
+  shouldDrainEncoderOnReady(now = Date.now(), frameIntervalMs = undefined) {
+    const liveIntervalMs = frameIntervalMs ?? DEFAULT_LIVE_FRAME_PACE_MS;
     return Boolean(
-      this.frames.isFrameNew() ||
+      (this.frames.isFrameNew() && this.frames.hasClearedMinWriteSpacing(now, LIVE_FPS)) ||
       this.canAdvanceDownloadFrame(now, frameIntervalMs) ||
-      this.frames.canAdvanceLiveFrame(now, frameIntervalMs, this.isActiveLiveSession())
+      this.frames.canAdvanceLiveFrame(now, liveIntervalMs, this.isActiveLiveSession())
     );
+  }
+
+  /**
+   * Purely computes the delay in milliseconds until the next buffered frame or deferred `frameNew` can be written to
+   * encoder stdin (`0` when no frame is pending).
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [livePaceMs=DEFAULT_LIVE_FRAME_PACE_MS] - Target live frame interval in milliseconds.
+   * @returns {number}
+   */
+  resolveEncoderWakeDelayMs(now = Date.now(), livePaceMs = DEFAULT_LIVE_FRAME_PACE_MS) {
+    const spacingWaitMs = this.frames.getRemainingMinWriteSpacingMs(now, LIVE_FPS);
+    if (this.frames.isFrameNew()) {
+      return Math.max(MIN_WAKE_DELAY_MS, spacingWaitMs);
+    }
+    if (this.hasBufferedBackfillFrames()) {
+      const paceWaitMs = Math.max(0, this.backfill.getFramePaceMs() - (now - this.frames.getLastWriteAt()));
+      const targetWaitMs = Math.max(0, this.backfill.resolveNextFrameAt(now) - now);
+      return Math.max(MIN_WAKE_DELAY_MS, spacingWaitMs, paceWaitMs, targetWaitMs);
+    }
+    if (this.isActiveLiveSession() && this.frames.getBufferedLiveFrameCount() > 0) {
+      const paceWaitMs = Math.max(0, livePaceMs - (now - this.frames.getLastWriteAt()));
+      return Math.max(MIN_WAKE_DELAY_MS, spacingWaitMs, paceWaitMs);
+    }
+    return 0;
   }
 
   /** @returns {boolean} */
@@ -2648,11 +2693,12 @@ class Camera {
 
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [sourceFps=0] - Source video frame rate reported by eufy-security-ws packet metadata.
    * @returns {{ isFirstVideo: boolean, elapsedSec: string }}
    */
-  markP2pVideoPacketReceived(now) {
+  markP2pVideoPacketReceived(now, sourceFps = 0) {
     if (this.session.isBackfillPlayback()) {
-      this.backfill.recordVideoPacket();
+      this.backfill.recordVideoPacket(sourceFps);
     } else {
       this.telemetry.markDeviceOnline();
     }
@@ -2701,11 +2747,11 @@ class Camera {
 
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [liveFps=LIVE_FPS] - Output playback frame rate.
+   * @param {number} [liveFps] - Optional output playback frame rate override.
    * @param {number} [marginMs] - Minimum extension margin in milliseconds.
    * @returns {boolean}
    */
-  shouldExtendFrigateEvent(now = Date.now(), liveFps = LIVE_FPS, marginMs = DEFAULT_EVENT_EXTEND_MARGIN_MS) {
+  shouldExtendFrigateEvent(now = Date.now(), liveFps = undefined, marginMs = DEFAULT_EVENT_EXTEND_MARGIN_MS) {
     if (
       !this.session.isActive() ||
       this.eventFiling.hasPendingDispatch() ||
@@ -2732,16 +2778,18 @@ class Camera {
   }
 
   /**
-   * @param {number} [liveFps=LIVE_FPS] - Output playback frame rate.
+   * @param {number} [liveFps] - Optional output playback frame rate override.
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {number}
    */
-  getEffectiveEventDurationSecs(liveFps = LIVE_FPS, now = Date.now()) {
+  getEffectiveEventDurationSecs(liveFps = undefined, now = Date.now()) {
     const configuredEventSecs = this.getConfiguredEventSecs();
     if (this.session.isBackfillPlayback()) {
+      const clipFps = this.backfill.getPlaybackFps();
+      const backfillFps = liveFps === undefined || (liveFps === LIVE_FPS && clipFps < LIVE_FPS) ? clipFps : liveFps;
       const remainingFrames = this.backfill.computeRemainingFrames(this.session.getPendingVideoPacketCount());
       return (
-        Math.max(configuredEventSecs, Math.ceil(remainingFrames / Math.max(1, liveFps))) +
+        Math.max(configuredEventSecs, Math.ceil(remainingFrames / Math.max(1, backfillFps))) +
         DOWNLOAD_EVENT_DURATION_MARGIN_SECS
       );
     }
@@ -2753,10 +2801,10 @@ class Camera {
 
   /**
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [liveFps=LIVE_FPS] - Output playback frame rate for backfill duration scaling.
+   * @param {number} [liveFps] - Optional output playback frame rate override for backfill duration scaling.
    * @returns {ReturnType<import('./camera/frigate-event-filing').FrigateEventFiling['complete']>}
    */
-  completeFrigateEventFiling(now = Date.now(), liveFps = LIVE_FPS) {
+  completeFrigateEventFiling(now = Date.now(), liveFps = undefined) {
     return this.eventFiling.complete(now, this.getEffectiveEventDurationSecs(liveFps, now));
   }
 

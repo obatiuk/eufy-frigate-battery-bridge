@@ -274,4 +274,206 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     assert.equal(bf.activeClip, null);
     assert.equal(bf.hasContinuation(), false);
   });
+
+  it(
+    'tracks source videoFPS for 10 fps night-vision pacing, 20/30 fps Bresenham decimation, ' +
+      'and wallclock deadlines',
+    () => {
+      // Verify: BackfillState paces < LIVE_FPS clips natively (e.g. 10 fps night vision), decimates > LIVE_FPS clips
+      // (20/30 fps -> 15 fps) from Frame 0 without inflating remaining frame estimates, and computes drift-free
+      // wallclock target timestamps that re-anchor cleanly after transfer pauses.
+      const bf10 = makeBackfill({alwaysBackfill: true});
+      bf10.prepareDownload(
+        {
+          storagePath: '/night_10fps.zxvideo',
+          cipherId: 1,
+          clipMs: 1000,
+          event: 'motion detected',
+          personName: '',
+          reason: 'motion detected',
+        },
+        5000
+      );
+      for (let i = 0; i < 60; i++) {
+        bf10.recordVideoPacket(10);
+      }
+      assert.equal(bf10.getPlaybackFps(), 10);
+      assert.equal(bf10.getFramePaceMs(), 96);
+      bf10.markPlaybackStarted(10_000);
+      bf10.recordFirstActiveFrame();
+      bf10.bufferFrame(true, Buffer.alloc(4), 100);
+      bf10.bufferFrame(true, Buffer.alloc(4), 100);
+      assert.equal(bf10.resolveNextFrameAt(10_005), 10_100, 'Frame 1 on 10 fps clip targets +100ms');
+      assert.equal(
+        bf10.formatTransferCompleteLog(59, 0, {sessionId: 1}).includes('at 10 fps') &&
+          bf10.formatTransferCompleteLog(59, 0, {sessionId: 1}).includes('estClipDuration=6.0s'),
+        true,
+        'Transfer complete log on 10 fps 60-packet clip must report 10 fps and 6.0s duration'
+      );
+
+      // Re-anchoring after a >2-frame transfer stall prevents fast-forwarding buffered frames
+      assert.equal(bf10.resolveNextFrameAt(10_800), 10_800);
+      bf10.consumeBufferedFrame(10_800);
+      assert.equal(bf10.resolveNextFrameAt(10_810), 10_900, 'Subsequent frame steps +100ms from re-anchored clock');
+
+      // 20 fps source clip (120 frames = 6.0s) decimates cleanly to 90 frames at 15 fps (Frame 0 always kept)
+      const bf20 = makeBackfill({alwaysBackfill: true});
+      bf20.prepareDownload(
+        {
+          storagePath: '/day_20fps.zxvideo',
+          cipherId: 2,
+          clipMs: 2000,
+          event: 'person detected',
+          personName: '',
+          reason: 'person detected',
+        },
+        6000
+      );
+      for (let i = 0; i < 120; i++) {
+        bf20.recordVideoPacket(20);
+      }
+      assert.equal(bf20.getPlaybackFps(), 15);
+      let kept = 0;
+      for (let i = 0; i < 120; i++) {
+        const hasCurrent = i > 0;
+        if (bf20.acceptDecodedFrame(hasCurrent)) {
+          kept++;
+          if (!hasCurrent) {
+            bf20.markPlaybackStarted(20_000);
+            bf20.recordFirstActiveFrame();
+          } else {
+            bf20.bufferFrame(true, Buffer.alloc(4), 200);
+          }
+        }
+      }
+      assert.equal(kept, 90, '120 frames at 20 fps must Bresenham-decimate to 90 frames at 15 fps');
+      assert.equal(bf20.decodedFrames, 90);
+      while (bf20.consumeBufferedFrame()) {
+        // Drain all 89 buffered frames so playedFrames === 90.
+      }
+      assert.equal(
+        bf20.computeRemainingFrames(0),
+        1,
+        'computeRemainingFrames must scale 20 fps packet count to 15 fps output frames (0 buffered + 1 active, not 30)'
+      );
+    }
+  );
+
+  it('queues per-frame playback FPS across mid-clip metadata.videoFPS transitions and re-anchors deadlines', () => {
+    // Verify: mid-clip metadata.videoFPS transitions (15 fps -> 10 fps and 10 fps -> 15 fps) during 6x burst arrival
+    // preserve the earlier segment's playbackFps while queued frames drain and re-anchor playbackAnchorAt /
+    // playbackAnchorFrame at consumption time without jumping +2s into the future or fast-forwarding.
+    const bf = makeBackfill({alwaysBackfill: true});
+    bf.prepareDownload(
+      {
+        storagePath: '/mixed_15_to_10fps.zxvideo',
+        cipherId: 3,
+        clipMs: 3000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      9000
+    );
+
+    // 60 packets arrive at 15 fps; Frame 0 + 9 frames play out while 20 frames sit buffered and 30 remain in decoder
+    for (let i = 0; i < 60; i++) {
+      bf.recordVideoPacket(15);
+    }
+    for (let i = 0; i < 30; i++) {
+      const hasCurrent = i > 0;
+      assert.equal(bf.acceptDecodedFrame(hasCurrent), true);
+      if (!hasCurrent) {
+        bf.markPlaybackStarted(10_000);
+        bf.recordFirstActiveFrame();
+      } else {
+        bf.bufferFrame(true, Buffer.alloc(4, i), 200);
+      }
+    }
+    for (let step = 1; step <= 9; step++) {
+      const tickNow = 10_000 + Math.round((step * 1000) / 15);
+      bf.consumeBufferedFrame(tickNow);
+    }
+    assert.equal(bf.playedFrames, 10);
+    assert.equal(bf.frames.length, 20);
+    assert.equal(bf.getPlaybackFps(), 15);
+
+    // Now 60 IR night-vision packets arrive in a 6x burst with videoFPS = 10 while 50 15-fps frames remain unplayed!
+    for (let i = 0; i < 60; i++) {
+      bf.recordVideoPacket(10);
+    }
+    assert.equal(
+      bf.getPlaybackFps(),
+      15,
+      'Arrival of 10 fps burst packets must not overwrite playbackFps while 15 fps frames remain queued'
+    );
+    assert.equal(bf.getFramePaceMs(), 62);
+
+    // Decode remaining 30 15-fps frames + first 20 10-fps frames into bf.frames
+    for (let i = 30; i < 80; i++) {
+      assert.equal(bf.acceptDecodedFrame(true), true);
+      bf.bufferFrame(true, Buffer.alloc(4, i), 200);
+    }
+    assert.equal(bf.getPlaybackFps(), 15);
+
+    // Consume remaining 50 15-fps frames (playedFrames 10 -> 60, ending at t = 13_933)
+    let last15At = 10_600;
+    for (let step = 10; step < 60; step++) {
+      const expectedAt = 10_000 + Math.round((step * 1000) / 15);
+      assert.equal(bf.getPlaybackFps(), 15, 'Frame ' + step + ' must still pace at 15 fps');
+      assert.equal(bf.resolveNextFrameAt(expectedAt - 20), expectedAt);
+      bf.consumeBufferedFrame(expectedAt);
+      last15At = expectedAt;
+    }
+    assert.equal(bf.playedFrames, 60);
+    assert.equal(last15At, 13_933);
+
+    // Frame 60 (first 10 fps frame) is now at the head of bf.frames: playbackFps switches to 10 and re-anchors cleanly
+    assert.equal(bf.getPlaybackFps(), 10, 'Head of queue at Frame 60 must switch playbackFps to 10');
+    assert.equal(bf.getFramePaceMs(), 96);
+    assert.equal(
+      bf.resolveNextFrameAt(13_935),
+      14_033,
+      'Re-anchored 10 fps deadline must step +100ms from 13_933 (14_033), never jumping +2s to 16_000'
+    );
+    bf.consumeBufferedFrame(14_033);
+    assert.equal(bf.resolveNextFrameAt(14_040), 14_133);
+
+    // Reverse transition: 10 fps -> 15 fps after 30 frames re-anchors without fast-forwarding past frames
+    const bfRev = makeBackfill({alwaysBackfill: true});
+    bfRev.prepareDownload(
+      {
+        storagePath: '/mixed_10_to_15fps.zxvideo',
+        cipherId: 4,
+        clipMs: 4000,
+        event: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+      },
+      9500
+    );
+    for (let i = 0; i < 30; i++) bfRev.recordVideoPacket(10);
+    for (let i = 0; i < 30; i++) bfRev.recordVideoPacket(15);
+    for (let i = 0; i < 60; i++) {
+      const hasCurrent = i > 0;
+      assert.equal(bfRev.acceptDecodedFrame(hasCurrent), true);
+      if (!hasCurrent) {
+        bfRev.markPlaybackStarted(20_000);
+        bfRev.recordFirstActiveFrame();
+      } else {
+        bfRev.bufferFrame(true, Buffer.alloc(4, i), 200);
+      }
+    }
+    assert.equal(bfRev.getPlaybackFps(), 10);
+    let last10At = 20_000;
+    for (let step = 1; step < 30; step++) {
+      const expectedAt = 20_000 + step * 100;
+      assert.equal(bfRev.getPlaybackFps(), 10);
+      bfRev.consumeBufferedFrame(expectedAt);
+      last10At = expectedAt;
+    }
+    assert.equal(last10At, 22_900);
+    assert.equal(bfRev.getPlaybackFps(), 15);
+    assert.equal(bfRev.resolveNextFrameAt(22_905), 22_967);
+  });
 });

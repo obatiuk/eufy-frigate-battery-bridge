@@ -25,16 +25,29 @@ const {
   HWACCEL_DEVICE,
 } = require('../config');
 const {log, formatErrorMessage} = require('../logger');
-const {DEFAULT_ENCODER_WEDGED_TIMEOUT_MS} = require('../domain/camera/frame-pipeline');
+const {
+  DEFAULT_LIVE_FRAME_PACE_MS,
+  DEFAULT_ENCODER_WEDGED_TIMEOUT_MS,
+  RAWVIDEO_TIMEBASE_MULTIPLIER,
+  computeMinEncoderWriteIntervalMs,
+  computeRawvideoThreadQueueSize,
+} = require('../domain/camera/frame-pipeline');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
 const {renderLiveFrameWithCard} = require('../overlay/card-renderer');
-const {FfmpegArgsBuilder} = require('./ffmpeg-args');
+const {DEFAULT_VIDEO_COLOR_RANGE, DEFAULT_VIDEO_COLOR_SPACE, FfmpegArgsBuilder} = require('./ffmpeg-args');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
 const DOWNLOAD_PACE_LEAD_MS = 4;
 const FRESH_FRAME_MAX_AGE_MS = 2000;
-const LIVE_HEARTBEAT_WRITE_MS = 500;
+const LIVE_HEARTBEAT_WRITE_MS = 200;
+const LIVE_BURST_CATCHUP_MIN_QUEUE = 2;
+const CATCHUP_PACE_NUMERATOR_MS = 300;
+const LIVE_BURST_CATCHUP_PACE_MS = Math.min(
+  DEFAULT_LIVE_FRAME_PACE_MS,
+  Math.max(computeMinEncoderWriteIntervalMs(LIVE_FPS), Math.round(CATCHUP_PACE_NUMERATOR_MS / LIVE_FPS))
+);
+const RTP_VIDEO_ENC_TIME_BASE = '1/90000';
 const HWACCEL_FAIL_WINDOW_MS = 5000;
 const HWACCEL_FALLBACK_RESTART_MS = 1000;
 const ENCODER_DROP_MIN_UPTIME_MS = 10000;
@@ -80,16 +93,23 @@ const HWACCEL_FAILURE_STDERR_REGEX = new RegExp(
 );
 const MIN_GOP_FRAMES = 4;
 const AUDIO_BITRATE = '32k';
-const RAWVIDEO_THREAD_QUEUE_SIZE = '2';
+const RAW_PIPE_PROBESIZE_BYTES = '32';
+const ZERO_ANALYZE_DURATION = '0';
+const RAWVIDEO_THREAD_QUEUE_SIZE = String(computeRawvideoThreadQueueSize(LIVE_FPS, AUDIO_TICK));
 const AUDIO_PIPE_THREAD_QUEUE_SIZE = '8';
+const MIN_MUX_INTERLEAVE_DELTA_US = '1';
 
 /** @type {(() => void)|null} */
 let onEncoderDropCallback = null;
 let isShuttingDownFn = () => false;
 /** @type {typeof spawn} */
 let encoderSpawnFn = spawn;
-/** @type {WeakMap<Camera, { failures: number, retryTimer: ManagedTimer }>} */
+/** @type {WeakMap<Camera, { failures: number, retryTimer: ManagedTimer, drainTimer: ManagedTimer }>} */
 const encoderRetryStateByCam = new WeakMap();
+/** @type {WeakSet<Camera>} */
+const managedEncoderCams = new WeakSet();
+/** @type {Set<ManagedTimer>} */
+const activeDrainTimers = new Set();
 
 /**
  * Registers lifecycle callbacks used by the encoder manager when an established
@@ -116,22 +136,22 @@ function configureEncoderHooks(hooks = {}) {
 }
 
 /**
- * Returns or initializes the per-camera encoder spawn retry backoff state.
+ * Returns or initializes the per-camera encoder spawn retry and post-drain timer state.
  *
  * @param {Camera} cam - Camera state object.
- * @returns {{ failures: number, retryTimer: ManagedTimer }}
+ * @returns {{ failures: number, retryTimer: ManagedTimer, drainTimer: ManagedTimer }}
  */
 function getEncoderRetryState(cam) {
   let state = encoderRetryStateByCam.get(cam);
   if (!state) {
-    state = {failures: 0, retryTimer: new ManagedTimer()};
+    state = {failures: 0, retryTimer: new ManagedTimer(), drainTimer: new ManagedTimer()};
     encoderRetryStateByCam.set(cam, state);
   }
   return state;
 }
 
 /**
- * Clears any pending encoder restart backoff timer for a camera.
+ * Clears any pending encoder restart backoff and post-drain flush timers for a camera.
  *
  * @param {Camera} cam - Camera state object.
  */
@@ -139,6 +159,8 @@ function clearEncoderRetryTimer(cam) {
   const state = encoderRetryStateByCam.get(cam);
   if (state) {
     state.retryTimer.clear();
+    state.drainTimer.clear();
+    activeDrainTimers.delete(state.drainTimer);
   }
 }
 
@@ -177,8 +199,20 @@ function scheduleEncoderRestartBackoff(cam, resetBackoff) {
  * @param {number} now - Current epoch timestamp in milliseconds.
  */
 function advanceDownloadPlaybackFrame(cam, now) {
-  const frameIntervalMs = Math.floor(MS_PER_SECOND / LIVE_FPS) - DOWNLOAD_PACE_LEAD_MS;
-  cam.consumeNextDownloadFrame(now, frameIntervalMs, true);
+  cam.consumeNextDownloadFrame(now, undefined, true);
+}
+
+/**
+ * Resolves the target live frame pace interval for a camera (`LIVE_BURST_CATCHUP_PACE_MS` during multi-frame bursts,
+ * else `DEFAULT_LIVE_FRAME_PACE_MS`).
+ *
+ * @param {Camera} cam - Camera state object.
+ * @returns {number}
+ */
+function resolveLiveFramePaceMs(cam) {
+  return cam.getFrames().getBufferedLiveFrameCount() >= LIVE_BURST_CATCHUP_MIN_QUEUE
+    ? LIVE_BURST_CATCHUP_PACE_MS
+    : DEFAULT_LIVE_FRAME_PACE_MS;
 }
 
 /**
@@ -189,8 +223,48 @@ function advanceDownloadPlaybackFrame(cam, now) {
  * @param {number} now - Current epoch timestamp in milliseconds.
  */
 function advanceLivePlaybackFrame(cam, now) {
-  const frameIntervalMs = Math.floor(MS_PER_SECOND / LIVE_FPS) - DOWNLOAD_PACE_LEAD_MS;
-  cam.consumeNextLiveFrame(now, frameIntervalMs, true);
+  cam.consumeNextLiveFrame(now, resolveLiveFramePaceMs(cam), true);
+}
+
+/**
+ * Arms a camera's post-drain / burst catch-up timer to flush the next ready frame after `waitMs`.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} waitMs - Delay in milliseconds before invoking `pushFrameToEncoder`.
+ */
+function armEncoderDrainTimer(cam, waitMs) {
+  const frames = cam.getFrames();
+  const drainTimer = getEncoderRetryState(cam).drainTimer;
+  activeDrainTimers.add(drainTimer);
+  drainTimer.after(waitMs, () => {
+    activeDrainTimers.delete(drainTimer);
+    if (frames.hasEncoderProcess() && !isShuttingDownFn()) {
+      pushFrameToEncoder(cam, Date.now());
+    }
+  });
+}
+
+/**
+ * Flushes ready frames on encoder stdin `'drain'` or schedules a bounded post-drain wakeup once minimum write/catch-up
+ * spacing clears.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} drainNow - Epoch timestamp when stdin emitted `'drain'`.
+ */
+function handleEncoderStdinDrain(cam, drainNow) {
+  const frames = cam.getFrames();
+  frames.recordEncoderStdinDrain(drainNow);
+  const paceMs = resolveLiveFramePaceMs(cam);
+  const readyIntervalMs = cam.isBackfillPlayback() ? undefined : paceMs;
+  if (cam.shouldDrainEncoderOnReady(drainNow, readyIntervalMs)) {
+    pushFrameToEncoder(cam, drainNow);
+    return;
+  }
+  const waitMs = cam.resolveEncoderWakeDelayMs(drainNow, paceMs);
+  if (waitMs <= 0 || !cam.shouldDrainEncoderOnReady(drainNow + waitMs, readyIntervalMs)) {
+    return;
+  }
+  armEncoderDrainTimer(cam, waitMs);
 }
 
 /**
@@ -286,6 +360,16 @@ function pushFrameToEncoder(cam, now = Date.now()) {
     const card = cam.getCard();
     const outFrame = (isLive || card.hasDynamicOverlay()) && frame ? renderLiveFrameWithCard(cam, frame, now) : frame;
     frames.writeVideoFrame(outFrame, frame, now);
+    if (managedEncoderCams.has(cam) && !frames.isEncoderStdinBackpressured()) {
+      if (frames.getBufferedLiveFrameCount() >= LIVE_BURST_CATCHUP_MIN_QUEUE) {
+        armEncoderDrainTimer(cam, LIVE_BURST_CATCHUP_PACE_MS);
+      } else if (cam.hasBufferedBackfillFrames()) {
+        const waitMs = cam.resolveEncoderWakeDelayMs(now, LIVE_BURST_CATCHUP_PACE_MS);
+        if (waitMs > 0) {
+          armEncoderDrainTimer(cam, waitMs);
+        }
+      }
+    }
   }
 }
 
@@ -309,19 +393,35 @@ function buildVideoCodecArgs(hwMode, gop) {
  */
 function buildEncoderArgs(cam, hwMode = '') {
   const gop = String(Math.max(MIN_GOP_FRAMES, LIVE_FPS));
+  const rawInputFps = LIVE_FPS * RAWVIDEO_TIMEBASE_MULTIPLIER;
   const builder = new FfmpegArgsBuilder()
     .hideBanner('warning')
     .withSingleFilterThreads()
     .withHwDevice(hwMode, HWACCEL_DEVICE)
-    .withRawYuvInput({wallclockTimestamps: true, threadQueueSize: RAWVIDEO_THREAD_QUEUE_SIZE})
-    .withSilentOrPipeAudioInput(AUDIO, {sampleRate: RATE, threadQueueSize: AUDIO_PIPE_THREAD_QUEUE_SIZE})
+    .withRawYuvInput({
+      probesize: RAW_PIPE_PROBESIZE_BYTES,
+      analyzeduration: ZERO_ANALYZE_DURATION,
+      wallclockTimestamps: true,
+      threadQueueSize: RAWVIDEO_THREAD_QUEUE_SIZE,
+      framerate: rawInputFps,
+      colorRange: DEFAULT_VIDEO_COLOR_RANGE,
+      colorSpace: DEFAULT_VIDEO_COLOR_SPACE,
+    })
+    .withSilentOrPipeAudioInput(AUDIO, {
+      probesize: RAW_PIPE_PROBESIZE_BYTES,
+      analyzeduration: ZERO_ANALYZE_DURATION,
+      sampleRate: RATE,
+      threadQueueSize: AUDIO_PIPE_THREAD_QUEUE_SIZE,
+    })
     .option('-fps_mode', 'passthrough')
-    .withH264Codec(hwMode, gop);
+    .option('-enc_time_base', RTP_VIDEO_ENC_TIME_BASE)
+    .withH264Codec(hwMode, gop, RAWVIDEO_TIMEBASE_MULTIPLIER);
 
   if (AUDIO) {
     builder.option('-af', 'aresample=async=1').option('-c:a', 'aac').option('-b:a', AUDIO_BITRATE);
   }
   builder
+    .option('-max_interleave_delta', MIN_MUX_INTERLEAVE_DELTA_US)
     .option('-f', 'rtsp')
     .option('-rtsp_transport', 'tcp')
     .output(cfg.rtsp_publish_url.replace('{name}', () => cam.getName()));
@@ -336,6 +436,7 @@ function buildEncoderArgs(cam, hwMode = '') {
  * @returns {boolean} True if an active encoder process was stopped or newly marked paused for offline.
  */
 function stopEncoder(cam) {
+  managedEncoderCams.delete(cam);
   clearEncoderRetryTimer(cam);
   const frames = cam.getFrames();
   const hadProcess = frames.hasEncoderProcess();
@@ -451,7 +552,11 @@ function startEncoder(cam, allowOfflineSeed = false) {
     return;
   }
 
+  managedEncoderCams.add(cam);
   cam.attachEncoder(enc, spawnAt);
+  if (AUDIO) {
+    cam.writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
+  }
   pushFrameToEncoder(cam, spawnAt);
 
   const stderrCollector = FfmpegArgsBuilder.attachStderrTailCollector(enc, STDERR_TAIL_MAX_CHARS);
@@ -468,6 +573,12 @@ function startEncoder(cam, allowOfflineSeed = false) {
       return;
     }
     settled = true;
+    managedEncoderCams.delete(cam);
+    const retryState = encoderRetryStateByCam.get(cam);
+    if (retryState) {
+      retryState.drainTimer.clear();
+      activeDrainTimers.delete(retryState.drainTimer);
+    }
     const wasAttached = frames.detachEncoderIfMatch(enc);
     if (isShuttingDownFn() || !wasAttached || (telemetry.isDeviceOffline() && !cam.isSeedingOfflineSnapshot())) {
       return;
@@ -513,12 +624,7 @@ function startEncoder(cam, allowOfflineSeed = false) {
   });
   if (enc.stdin) {
     enc.stdin.on('error', ignoreEncoderPipeError);
-    enc.stdin.on('drain', () => {
-      const frameIntervalMs = Math.floor(MS_PER_SECOND / LIVE_FPS) - DOWNLOAD_PACE_LEAD_MS;
-      if (cam.shouldDrainEncoderOnReady(Date.now(), frameIntervalMs)) {
-        pushFrameToEncoder(cam);
-      }
-    });
+    enc.stdin.on('drain', () => handleEncoderStdinDrain(cam, Date.now()));
   }
   const audioStdin = AUDIO && enc.stdio ? enc.stdio[3] : null;
   if (audioStdin && typeof audioStdin.on === 'function') {
@@ -535,6 +641,7 @@ function startEncoder(cam, allowOfflineSeed = false) {
 }
 
 const videoTickerTimer = new ManagedTimer();
+const liveCatchupTimer = new ManagedTimer();
 const audioTickerTimer = new ManagedTimer();
 
 /**
@@ -542,11 +649,16 @@ const audioTickerTimer = new ManagedTimer();
  */
 function stopMediaTickers() {
   videoTickerTimer.clear();
+  liveCatchupTimer.clear();
   audioTickerTimer.clear();
+  for (const timer of activeDrainTimers) {
+    timer.clear();
+  }
+  activeDrainTimers.clear();
 }
 
 /**
- * Starts the periodic video frame ticker (at LIVE_FPS) and 100ms PCM audio ticker
+ * Starts the periodic video frame ticker (at LIVE_FPS, with mid-tick burst catch-up) and 64ms PCM audio ticker
  * across all configured cameras.
  *
  * @param {Camera[]} cams - Array of Camera instances.
@@ -554,10 +666,37 @@ function stopMediaTickers() {
 function startMediaTickers(cams) {
   stopMediaTickers();
   const videoTickIntervalMs = Math.round(MS_PER_SECOND / LIVE_FPS);
+  const catchupDelayMs = Math.max(1, Math.floor(videoTickIntervalMs / 2));
   const runVideoFrameTick = () => {
     const tickTimestamp = Date.now();
+    let needsCatchup = false;
     for (let i = 0; i < cams.length; i++) {
       pushFrameToEncoder(cams[i], tickTimestamp);
+      const camFrames = cams[i].getFrames();
+      const queuedLive = camFrames.getBufferedLiveFrameCount();
+      const hasBackfill = cams[i].hasBufferedBackfillFrames();
+      if (
+        queuedLive >= LIVE_BURST_CATCHUP_MIN_QUEUE ||
+        camFrames.isFrameNew() ||
+        ((queuedLive > 0 || hasBackfill) && !camFrames.hasClearedMinWriteSpacing(tickTimestamp))
+      ) {
+        needsCatchup = true;
+      }
+    }
+    if (needsCatchup) {
+      liveCatchupTimer.after(catchupDelayMs, () => {
+        const catchupTimestamp = Date.now();
+        for (let i = 0; i < cams.length; i++) {
+          const camFrames = cams[i].getFrames();
+          if (
+            camFrames.getBufferedLiveFrameCount() > 0 ||
+            cams[i].hasBufferedBackfillFrames() ||
+            camFrames.isFrameNew()
+          ) {
+            pushFrameToEncoder(cams[i], catchupTimestamp);
+          }
+        }
+      });
     }
   };
   videoTickerTimer.every(videoTickIntervalMs, runVideoFrameTick);

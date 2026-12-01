@@ -752,7 +752,7 @@ function checkLegacySuiteTokens(sources, errs) {
       const perfHit = LEGACY_PERF_TOKEN_REGEX.exec(line);
       if (perfHit) {
         errs.push(
-          file + ':' + (idx + 1) + ': stale performance scenario token "' + perfHit[0] + '" (use PT-01..PT-28)'
+          file + ':' + (idx + 1) + ': stale performance scenario token "' + perfHit[0] + '" (use PT-01..PT-32)'
         );
       }
       const regHit = LEGACY_REGRESSION_TOKEN_REGEX.exec(line);

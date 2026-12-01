@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {LIVE_FPS, STREAM_MODES, sleep, getEventPriority} = require('../../config');
+const {STREAM_MODES, sleep, getEventPriority} = require('../../config');
 const {log} = require('../../logger');
 const {WAKE_KINDS} = require('../../domain/camera');
 const {ManagedTimer} = require('../../domain/timers');
@@ -320,7 +320,7 @@ function handleStreamStartedOrRetriggered(cam, label) {
   const eventFiling = cam.getEventFiling();
   if (session.isMidStreamRetrigger(now, MID_STREAM_RETRIGGER_GRACE_MS)) {
     const {extended, extendMs, holdSecs} = cam.extendActiveHold(now, undefined, true);
-    if (cam.shouldExtendFrigateEvent(now, LIVE_FPS)) {
+    if (cam.shouldExtendFrigateEvent(now)) {
       frigateEvent(cam, session.getReason(), eventFiling.getPerson());
     }
     if (extended) {
@@ -463,7 +463,7 @@ function handleRtspStreamDropped(cam, code, reasonText) {
   stopDecoder(cam);
   const remainingSecs = cam.beginRtspRewake(now, RTSP_REWAKE_MIN_HOLD_MS);
   const eventFiling = cam.getEventFiling();
-  if (cam.shouldExtendFrigateEvent(now, LIVE_FPS)) {
+  if (cam.shouldExtendFrigateEvent(now)) {
     frigateEvent(cam, session.getReason(), eventFiling.getPerson());
   }
   renderCameraCards(cam);

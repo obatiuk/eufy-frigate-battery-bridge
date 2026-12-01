@@ -42,6 +42,46 @@ describe('FfmpegArgsBuilder & Media CLI Arguments (src/media/ffmpeg-args.js)', (
     const swCodec = buildVideoCodecArgs('', '15');
     assert.ok(swCodec.includes('libx264'));
     assert.ok(swCodec.includes('zerolatency'));
+    const x264ParamsIdx = swCodec.indexOf('-x264-params');
+    assert.notEqual(x264ParamsIdx, -1, 'libx264 must enable VFR timestamp-based VBV via -x264-params force-cfr=0');
+    assert.equal(swCodec[x264ParamsIdx + 1], 'force-cfr=0');
+
+    const scaledNvenc = new FfmpegArgsBuilder().withH264Codec('nvenc', '15', 6).build();
+    assert.equal(scaledNvenc[scaledNvenc.indexOf('-maxrate') + 1], '21000k');
+    assert.equal(scaledNvenc[scaledNvenc.indexOf('-bufsize') + 1], '3500k');
+
+    const scaledQsv = new FfmpegArgsBuilder().withH264Codec('qsv', '15', 6).build();
+    assert.equal(scaledQsv[scaledQsv.indexOf('-maxrate') + 1], '21000k');
+    assert.equal(scaledQsv[scaledQsv.indexOf('-bufsize') + 1], '3500k');
+
+    const scaledV4l2 = new FfmpegArgsBuilder().withH264Codec('v4l2m2m', '15', 6).build();
+    assert.equal(scaledV4l2[scaledV4l2.indexOf('-b:v') + 1], '18000k');
+
+    const nvencFullArgs = buildEncoderArgs(cam, 'nvenc');
+    assert.equal(
+      nvencFullArgs[nvencFullArgs.indexOf('-maxrate') + 1],
+      '21000k',
+      'buildEncoderArgs must scale CFR hardware -maxrate by the 6x rawvideo timebase multiplier'
+    );
+    assert.equal(nvencFullArgs[nvencFullArgs.indexOf('-bufsize') + 1], '3500k');
+
+    const swFullArgs = buildEncoderArgs(cam, '');
+    assert.equal(swFullArgs[swFullArgs.indexOf('-maxrate') + 1], '3500k');
+    assert.equal(swFullArgs[swFullArgs.indexOf('-x264-params') + 1], 'force-cfr=0');
+    const pipe0Pos = swFullArgs.indexOf('pipe:0');
+    const pipe3Pos = swFullArgs.indexOf('pipe:3');
+    const firstProbePos = swFullArgs.indexOf('-probesize');
+    const secondProbePos = swFullArgs.indexOf('-probesize', firstProbePos + 1);
+    assert.equal(
+      firstProbePos > 0 && firstProbePos < pipe0Pos && swFullArgs[firstProbePos + 1] === '32',
+      true,
+      'buildEncoderArgs must set -probesize 32 before pipe:0 so avformat_find_stream_info never buffers multi-MB frames'
+    );
+    assert.equal(
+      secondProbePos > pipe0Pos && secondProbePos < pipe3Pos && swFullArgs[secondProbePos + 1] === '32',
+      true,
+      'buildEncoderArgs must set -probesize 32 before pipe:3 so video and audio wallclock start_time stay aligned'
+    );
 
     const vaapiFullArgs = buildEncoderArgs(cam, 'vaapi');
     assert.ok(vaapiFullArgs.includes('-init_hw_device'));
@@ -49,6 +89,7 @@ describe('FfmpegArgsBuilder & Media CLI Arguments (src/media/ffmpeg-args.js)', (
 
     const qsvFullArgs = buildEncoderArgs(cam, 'qsv');
     assert.ok(qsvFullArgs.includes('-filter_hw_device'));
+    assert.equal(qsvFullArgs[qsvFullArgs.indexOf('-maxrate') + 1], '21000k');
   });
 
   it('assembles hardware device, raw YUV/audio pipe inputs, and H.264 codec stages via FfmpegArgsBuilder', (t) => {
@@ -70,15 +111,17 @@ describe('FfmpegArgsBuilder & Media CLI Arguments (src/media/ffmpeg-args.js)', (
 
     assert.deepEqual(
       new FfmpegArgsBuilder()
-        .withRawYuvInput({wallclockTimestamps: true, threadQueueSize: '2', width: 1280, height: 720})
+        .withRawYuvInput({wallclockTimestamps: true, threadQueueSize: '16', framerate: 90, width: 1280, height: 720})
         .build(),
       [
         '-use_wallclock_as_timestamps',
         '1',
         '-thread_queue_size',
-        '2',
+        '16',
         '-f',
         'rawvideo',
+        '-framerate',
+        '90',
         '-pix_fmt',
         'yuv420p',
         '-s',
@@ -141,11 +184,27 @@ describe('FfmpegArgsBuilder & Media CLI Arguments (src/media/ffmpeg-args.js)', (
   it('builds aspect-preserving or exact-fill scale filters and P2P/RTSP decoder CLI arguments', () => {
     // Verify: builds aspect-preserving or exact-fill scale filters and P2P/RTSP decoder CLI arguments.
     const paddedScale = buildScaleFilter(true);
+    assert.ok(
+      paddedScale.startsWith("colorspace=all=bt709:iall=bt709:fast=1:enable='gte(w\\,1280)+gte(h\\,720)',scale="),
+      'Aspect-preserving decoder scale filter must tag >=720p untagged streams as BT.709 ahead of swscale'
+    );
     assert.ok(paddedScale.includes('force_original_aspect_ratio=decrease'));
+    assert.ok(
+      paddedScale.includes('out_color_matrix=bt709:out_range=tv'),
+      'Aspect-preserving decoder scale filter must normalize full-range camera frames to BT.709 limited (tv) range'
+    );
     assert.ok(paddedScale.includes('pad='));
 
     const fillScale = buildScaleFilter(false);
+    assert.ok(
+      fillScale.startsWith("colorspace=all=bt709:iall=bt709:fast=1:enable='gte(w\\,1280)+gte(h\\,720)',scale="),
+      'Exact-fill decoder scale filter must tag >=720p untagged streams as BT.709 ahead of swscale'
+    );
     assert.ok(!fillScale.includes('pad='));
+    assert.ok(
+      fillScale.includes('out_color_matrix=bt709:out_range=tv'),
+      'Exact-fill decoder scale filter must normalize full-range camera frames to BT.709 limited (tv) range'
+    );
 
     const p2pArgs = buildP2pDecoderArgs('hevc', paddedScale);
     assert.ok(p2pArgs.includes('hevc'));
@@ -254,5 +313,50 @@ describe('FfmpegArgsBuilder & Media CLI Arguments (src/media/ffmpeg-args.js)', (
     assert.equal(tail.getRaw().length <= 24, true);
     assert.equal(tail.getLastLine(), 'final fatal err');
     assert.equal(tail.getSummary().includes('final fatal err'), true);
+  });
+
+  it('signals BT.709 limited-range VUI metadata and scales VBV bitrate/bufsize above 1280x720', () => {
+    // Verify: raw YUV inputs accept explicit colorRange/colorSpace, H.264 encoders emit BT.709 tv VUI tags across all
+    // hwaccel modes, and VBV bitrates/bufsizes scale proportionally for higher-resolution canvases (e.g. 2K 2048x1536).
+    const taggedRawIn = new FfmpegArgsBuilder()
+      .withRawYuvInput({width: 1280, height: 720, colorRange: 'tv', colorSpace: 'bt709'})
+      .build();
+    assert.deepEqual(taggedRawIn, [
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'yuv420p',
+      '-color_range',
+      'tv',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
+      '-s',
+      '1280x720',
+      '-i',
+      'pipe:0',
+    ]);
+
+    for (const mode of ['', 'vaapi', 'qsv', 'nvenc', 'v4l2m2m']) {
+      const codecArgs = buildVideoCodecArgs(mode, '15');
+      assert.equal(codecArgs[codecArgs.indexOf('-color_range') + 1], 'tv');
+      assert.equal(codecArgs[codecArgs.indexOf('-colorspace') + 1], 'bt709');
+      assert.equal(codecArgs[codecArgs.indexOf('-color_primaries') + 1], 'bt709');
+      assert.equal(codecArgs[codecArgs.indexOf('-color_trc') + 1], 'bt709');
+    }
+
+    // 2048x1536 (3,145,728 px) is 3.4133x 1280x720 (921,600 px) -> ~11947k software VBV and ~71680k 6x CFR NVENC
+    const sw2k = new FfmpegArgsBuilder().withH264Codec('', '15', {width: 2048, height: 1536}).build();
+    assert.equal(sw2k[sw2k.indexOf('-maxrate') + 1], '11947k');
+    assert.equal(sw2k[sw2k.indexOf('-bufsize') + 1], '11947k');
+
+    const nvenc2k = new FfmpegArgsBuilder()
+      .withH264Codec('nvenc', '15', {rateMultiplier: 6, width: 2048, height: 1536})
+      .build();
+    assert.equal(nvenc2k[nvenc2k.indexOf('-maxrate') + 1], '71680k');
+    assert.equal(nvenc2k[nvenc2k.indexOf('-bufsize') + 1], '11947k');
   });
 });

@@ -12,7 +12,18 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
-const {FRAME, W, H} = require('../../../src/config');
+const {
+  FRAME,
+  W,
+  H,
+  COLOR_WHITE,
+  COLOR_RED,
+  COLOR_GREY,
+  COLOR_GREEN,
+  COLOR_BLUE,
+  COLOR_YELLOW,
+  COLOR_PURPLE,
+} = require('../../../src/config');
 const {Camera} = require('../../../src/domain/camera');
 const {
   blendYuvPixel,
@@ -136,5 +147,85 @@ describe('YUV420p Canvas, Blur & Crystal/HUD Surfaces (src/overlay/yuv-canvas.js
     drawMonospaceText(syntaxBuf, {x: 40, y: 40, syntaxHighlight: true}, 'WS:OK | BAT:85%');
     assert.equal(plainBuf.equals(untouched), false);
     assert.equal(plainBuf.equals(syntaxBuf), false);
+  });
+
+  it('encodes all 7 semantic COLOR_* swatches in limited-range ITU-R BT.709 within +-2 RGB channels', () => {
+    // Verify: fillYuvRect and blendYuvPixel use limited-range BT.709 (tv) RGB->YUV coefficients matching withH264Codec
+    // VUI metadata so all 7 semantic COLOR_* swatches invert back within +-2 per RGB channel under ITU-R BT.709 tv.
+    const swatches = /** @type {const} */ ([
+      ['COLOR_WHITE', COLOR_WHITE],
+      ['COLOR_RED', COLOR_RED],
+      ['COLOR_GREY', COLOR_GREY],
+      ['COLOR_GREEN', COLOR_GREEN],
+      ['COLOR_BLUE', COLOR_BLUE],
+      ['COLOR_YELLOW', COLOR_YELLOW],
+      ['COLOR_PURPLE', COLOR_PURPLE],
+    ]);
+
+    const canvas = Buffer.alloc(FRAME, 0x10);
+    canvas.fill(0x80, W * H);
+    const swatchSize = 64;
+    const swatchTop = 64;
+    const swatchStepX = 128;
+    const yLen = W * H;
+    const uLen = (W >> 1) * (H >> 1);
+
+    /**
+     * Converts limited-range ITU-R BT.709 YCbCr (16..235 / 16..240) back to clamped 8-bit RGB.
+     *
+     * @param {number} yVal
+     * @param {number} uVal
+     * @param {number} vVal
+     * @returns {[number, number, number]}
+     */
+    const bt709TvToRgb = (yVal, uVal, vVal) => {
+      const yNorm = (yVal - 16) / 219;
+      const cb = (uVal - 128) / 224;
+      const cr = (vVal - 128) / 224;
+      const r = Math.max(0, Math.min(255, Math.round((yNorm + 1.5748 * cr) * 255)));
+      const g = Math.max(0, Math.min(255, Math.round((yNorm - 0.187324 * cb - 0.468124 * cr) * 255)));
+      const b = Math.max(0, Math.min(255, Math.round((yNorm + 1.8556 * cb) * 255)));
+      return [r, g, b];
+    };
+
+    for (let idx = 0; idx < swatches.length; idx++) {
+      const [name, expectedRgb] = swatches[idx];
+      const sx = 64 + idx * swatchStepX;
+      fillYuvRect(canvas, sx, swatchTop, swatchSize, swatchSize, expectedRgb[0], expectedRgb[1], expectedRgb[2], 1);
+      const blendCheck = Buffer.alloc(FRAME, 0x10);
+      blendCheck.fill(0x80, W * H);
+      for (let py = 0; py < 4; py++) {
+        for (let px = 0; px < 4; px++) {
+          blendYuvPixel(blendCheck, sx + px, swatchTop + py, expectedRgb[0], expectedRgb[1], expectedRgb[2], 1);
+        }
+      }
+      const cx = sx + (swatchSize >> 1);
+      const cy = swatchTop + (swatchSize >> 1);
+      const cIdx = (cy >> 1) * (W >> 1) + (cx >> 1);
+      const yVal = canvas[cy * W + cx];
+      const uVal = canvas[yLen + cIdx];
+      const vVal = canvas[yLen + uLen + cIdx];
+
+      const bIdx = (swatchTop >> 1) * (W >> 1) + (sx >> 1);
+      assert.equal(blendCheck[swatchTop * W + sx], yVal);
+      assert.equal(blendCheck[yLen + bIdx], uVal);
+      assert.equal(blendCheck[yLen + uLen + bIdx], vVal);
+
+      const actualRgb = bt709TvToRgb(yVal, uVal, vVal);
+      for (let ch = 0; ch < 3; ch++) {
+        assert.equal(
+          Math.abs(actualRgb[ch] - expectedRgb[ch]) <= 2,
+          true,
+          name +
+            ' channel ' +
+            ch +
+            ' shifted under BT.709 tv inverse: expected [' +
+            expectedRgb.join(',') +
+            '], got [' +
+            actualRgb.join(',') +
+            ']'
+        );
+      }
+    }
   });
 });

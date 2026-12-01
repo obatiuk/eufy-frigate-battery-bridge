@@ -7,8 +7,9 @@
  *   - Runs every (scenario, run) sequentially in a fresh Node child process with --expose-gc and pinned
  *     64 MB semi-spaces, scrubbed external service env vars, and stubbed globalThis.fetch.
  *   - Saves <UTC-ts>-<sha>[-dirty]-<step>-<label>.json plus an INDEX.jsonl line under --out.
- *   - Covers PT-01 (cold module load), PT-02..PT-16 (overlay + visual SHA-1 digests), PT-17..PT-19 (ingest),
- *     PT-20..PT-25 (API payloads + services + housekeeping + AudioQueue), and PT-26..PT-28 (real-ffmpeg P2P decode).
+ *   - Covers PT-01 (cold module load), PT-02..PT-16 (overlay + visual SHA-1 digests), PT-17..PT-19 & PT-29 (ingest),
+ *     PT-20..PT-25 (API payloads + services + housekeeping + AudioQueue), and PT-26..PT-28 & PT-30..PT-32
+ *     (real-ffmpeg P2P/RTSP decode, persistent RTSP encoder pacing, and HomeBase backfill mux pacing).
  */
 'use strict';
 
@@ -48,6 +49,10 @@ const {SCENARIO: PT_25} = require('./PT-25.perf');
 const {SCENARIO: PT_26} = require('./PT-26.perf');
 const {SCENARIO: PT_27} = require('./PT-27.perf');
 const {SCENARIO: PT_28} = require('./PT-28.perf');
+const {SCENARIO: PT_29} = require('./PT-29.perf');
+const {SCENARIO: PT_30} = require('./PT-30.perf');
+const {SCENARIO: PT_31} = require('./PT-31.perf');
+const {SCENARIO: PT_32} = require('./PT-32.perf');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_REPORT_DIR = path.join(ROOT, '.perf', 'reports');
@@ -140,6 +145,10 @@ const SCENARIOS = Object.freeze([
   PT_26,
   PT_27,
   PT_28,
+  PT_29,
+  PT_30,
+  PT_31,
+  PT_32,
 ]);
 
 /**
@@ -363,6 +372,46 @@ function printRunSummary(report, reportPath) {
             ' s | procs=' +
             metrics.processCount.median
         );
+      } else if (metrics.rtpStepJitterMs) {
+        const fpsSuffix = metrics.effectiveFps ? ' | fps=' + metrics.effectiveFps.median.toFixed(TWO_DECIMALS) : '';
+        lines.push(
+          '  ' +
+            id.padEnd(16) +
+            ' firstFrame=' +
+            metrics.firstFrameMs.median +
+            ' ms | steadyGap=' +
+            metrics.maxSteadyGapMs.median +
+            ' ms | maxGap=' +
+            metrics.maxGapMs.median +
+            ' ms | rtpJitter=' +
+            metrics.rtpStepJitterMs.median +
+            ' ms | clumped=' +
+            metrics.clumpedFrames.median +
+            '/' +
+            metrics.framesOut.median +
+            ' | dtsWarn=' +
+            metrics.nonMonotonicDtsCount.median +
+            fpsSuffix
+        );
+      } else if (metrics.burstDroppedFrames) {
+        lines.push(
+          '  ' +
+            id.padEnd(16) +
+            ' firstFrame=' +
+            metrics.firstFrameMs.median +
+            ' ms | maxGap=' +
+            metrics.maxGapMs.median +
+            ' ms | frames=' +
+            metrics.framesOut.median +
+            '/' +
+            metrics.expectedFrames.median +
+            ' | burstDrop=' +
+            metrics.burstDroppedFrames.median +
+            ' | filterDrop=' +
+            metrics.filterDroppedFrames.median +
+            ' | queue=' +
+            metrics.standingQueueFrames.median
+        );
       } else {
         lines.push(
           '  ' +
@@ -384,7 +433,17 @@ function printRunSummary(report, reportPath) {
       }
     } else {
       const marker = scen.lowerBound ? '*' : '';
-      const poolSuffix = metrics.poolSize ? ' | poolSize=' + metrics.poolSize.median : '';
+      const extraParts = [];
+      if (metrics.standingQueueFrames) {
+        extraParts.push('queue=' + metrics.standingQueueFrames.median);
+      }
+      if (metrics.droppedFramesPerBurst) {
+        extraParts.push('burstDrop=' + metrics.droppedFramesPerBurst.median);
+      }
+      if (metrics.poolSize) {
+        extraParts.push('poolSize=' + metrics.poolSize.median);
+      }
+      const extraSuffix = extraParts.length > 0 ? ' | ' + extraParts.join(' | ') : '';
       lines.push(
         '  ' +
           id.padEnd(16) +
@@ -399,7 +458,7 @@ function printRunSummary(report, reportPath) {
           metrics.cpuUsPerIter.median.toFixed(TWO_DECIMALS) +
           ' us | maxGcs=' +
           String(scen.maxGcs) +
-          poolSuffix
+          extraSuffix
       );
     }
   }
@@ -449,12 +508,17 @@ async function main(argv) {
   const resolvedOutDir = path.resolve(outDir);
   assertWritableReportDir(resolvedOutDir);
 
+  const filterNeedles = filter
+    .split('|')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
   const selected = SCENARIOS.filter((spec) => {
-    if (!filter) {
+    if (filterNeedles.length === 0) {
       return true;
     }
-    const needle = filter.toLowerCase();
-    return spec.id.toLowerCase().includes(needle) || spec.title.toLowerCase().includes(needle);
+    const idLower = spec.id.toLowerCase();
+    const titleLower = spec.title.toLowerCase();
+    return filterNeedles.some((needle) => idLower.includes(needle) || titleLower.includes(needle));
   });
 
   if (selected.length === 0) {

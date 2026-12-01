@@ -26,10 +26,41 @@ const QSV_EXTRA_HW_FRAMES = '8';
 const NVENC_CQ = '19';
 const SOFTWARE_CRF = '19';
 const SOFTWARE_ENCODER_THREADS = '2';
-const MAX_VIDEO_BITRATE = '3500k';
-const VIDEO_BUFSIZE = '3500k';
-const V4L2_VIDEO_BITRATE = '3000k';
+const DEFAULT_VBV_RATE_MULTIPLIER = 1;
+const BASE_CANVAS_WIDTH = 1280;
+const BASE_CANVAS_HEIGHT = 720;
+const BASE_CANVAS_PIXELS = BASE_CANVAS_WIDTH * BASE_CANVAS_HEIGHT;
+const BASE_MAX_VIDEO_BITRATE_KBPS = 3500;
+const BASE_V4L2_VIDEO_BITRATE_KBPS = 3000;
+const DEFAULT_VIDEO_COLOR_RANGE = 'tv';
+const DEFAULT_VIDEO_COLOR_SPACE = 'bt709';
+const HD_BT709_COLORSPACE_PREFIX = "colorspace=all=bt709:iall=bt709:fast=1:enable='gte(w\\,1280)+gte(h\\,720)',";
+const SCALE_BT709_TV_OPTIONS = ':out_color_matrix=bt709:out_range=tv';
+const SNAPSHOT_SWS_ACCURATE_FLAGS = 'lanczos+accurate_rnd+full_chroma_int';
+const SNAPSHOT_DECODE_COLOR_TAIL =
+  ':in_range=pc:out_range=pc,format=yuv420p,' +
+  'setparams=range=pc:colorspace=bt470bg:color_primaries=bt709:color_trc=bt709,' +
+  'colorspace=all=bt709:range=tv:dither=none';
+const SNAPSHOT_JPEG_COLOR_FILTER =
+  'colorspace=space=bt470bg:primaries=bt709:trc=bt709:range=pc:iall=bt709:irange=tv:dither=none,format=yuvj420p';
+const X264_VFR_PARAMS = 'force-cfr=0';
 const DEC_PCM_PTS_FILTER = 'asetpts=N/(SR*10)/TB';
+
+/**
+ * Resolves VBV rate-multiplier and pixel-area scaling factors for software and CFR hardware H.264 encoders.
+ *
+ * @param {number|{ rateMultiplier?: number, width?: number, height?: number }} [vbvOpts] - VBV rate/resolution options.
+ * @returns {{ rateScale: number, resScale: number }}
+ */
+function resolveVbvScales(vbvOpts = DEFAULT_VBV_RATE_MULTIPLIER) {
+  const isObj = typeof vbvOpts === 'object' && vbvOpts !== null;
+  const rawRate = isObj ? Number(vbvOpts.rateMultiplier ?? DEFAULT_VBV_RATE_MULTIPLIER) : Number(vbvOpts);
+  const rateScale = Number.isFinite(rawRate) && rawRate >= 1 ? Math.round(rawRate) : DEFAULT_VBV_RATE_MULTIPLIER;
+  const width = (isObj ? Number(vbvOpts.width) : 0) || W;
+  const height = (isObj ? Number(vbvOpts.height) : 0) || H;
+  const resScale = Math.max(1, (width * height) / BASE_CANVAS_PIXELS);
+  return {rateScale, resScale};
+}
 
 /**
  * Fluent builder for constructing immutable FFmpeg CLI argument arrays across encoder, decoder, and snapshot modules.
@@ -91,14 +122,25 @@ class FfmpegArgsBuilder {
    * Appends raw YUV420p stdin (`pipe:0`) video input flags.
    *
    * @param {{
+   *   probesize?: string|number,
+   *   analyzeduration?: string|number,
    *   wallclockTimestamps?: boolean,
    *   threadQueueSize?: string|number,
+   *   framerate?: string|number,
+   *   colorRange?: string,
+   *   colorSpace?: string,
    *   width?: number,
    *   height?: number,
    * }} [opts={}] - Raw YUV420p input options.
    * @returns {this}
    */
   withRawYuvInput(opts = {}) {
+    if (opts.probesize !== undefined && opts.probesize !== null && opts.probesize !== '') {
+      this._args.push('-probesize', String(opts.probesize));
+    }
+    if (opts.analyzeduration !== undefined && opts.analyzeduration !== null && opts.analyzeduration !== '') {
+      this._args.push('-analyzeduration', String(opts.analyzeduration));
+    }
     if (opts.wallclockTimestamps) {
       this._args.push('-use_wallclock_as_timestamps', WALLCLOCK_TIMESTAMPS_ENABLED);
     }
@@ -107,7 +149,19 @@ class FfmpegArgsBuilder {
     }
     const width = opts.width ?? W;
     const height = opts.height ?? H;
-    this._args.push('-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', width + 'x' + height, '-i', 'pipe:0');
+    this._args.push('-f', 'rawvideo');
+    if (opts.framerate !== undefined && opts.framerate !== null && opts.framerate !== '') {
+      this._args.push('-framerate', String(opts.framerate));
+    }
+    this._args.push('-pix_fmt', 'yuv420p');
+    if (opts.colorRange) {
+      this._args.push('-color_range', String(opts.colorRange));
+    }
+    if (opts.colorSpace) {
+      const cs = String(opts.colorSpace);
+      this._args.push('-colorspace', cs, '-color_primaries', cs, '-color_trc', cs);
+    }
+    this._args.push('-s', width + 'x' + height, '-i', 'pipe:0');
     return this;
   }
 
@@ -115,12 +169,23 @@ class FfmpegArgsBuilder {
    * Appends mono s16le PCM audio pipe (`pipe:3`) input and A/V stream mappings when audio is enabled.
    *
    * @param {boolean} enabled - Whether audio pipe input is enabled.
-   * @param {{ sampleRate?: number, threadQueueSize?: string|number }} [opts={}] - Audio pipe options.
+   * @param {{
+   *   probesize?: string|number,
+   *   analyzeduration?: string|number,
+   *   sampleRate?: number,
+   *   threadQueueSize?: string|number,
+   * }} [opts={}] - Audio pipe options.
    * @returns {this}
    */
   withSilentOrPipeAudioInput(enabled, opts = {}) {
     if (!enabled) {
       return this;
+    }
+    if (opts.probesize !== undefined && opts.probesize !== null && opts.probesize !== '') {
+      this._args.push('-probesize', String(opts.probesize));
+    }
+    if (opts.analyzeduration !== undefined && opts.analyzeduration !== null && opts.analyzeduration !== '') {
+      this._args.push('-analyzeduration', String(opts.analyzeduration));
     }
     const sampleRate = opts.sampleRate ?? RATE;
     const threadQueueSize = opts.threadQueueSize ?? DEFAULT_AUDIO_PIPE_QUEUE_SIZE;
@@ -150,10 +215,17 @@ class FfmpegArgsBuilder {
    *
    * @param {string} hwMode - Hardware acceleration mode ('vaapi', 'qsv', 'nvenc', 'v4l2m2m', or '').
    * @param {string|number} gop - Keyframe interval (GOP size).
+   * @param {number|{ rateMultiplier?: number, width?: number, height?: number }} [vbvOpts=DEFAULT_VBV_RATE_MULTIPLIER]
+   *   - Rawvideo timebase over-sampling factor and optional canvas dimensions for VBV scaling.
    * @returns {this}
    */
-  withH264Codec(hwMode, gop) {
+  withH264Codec(hwMode, gop, vbvOpts = DEFAULT_VBV_RATE_MULTIPLIER) {
     const gopStr = String(gop);
+    const {rateScale, resScale} = resolveVbvScales(vbvOpts);
+    const swMaxVideoBitrate = Math.round(BASE_MAX_VIDEO_BITRATE_KBPS * resScale) + 'k';
+    const videoBufsize = swMaxVideoBitrate;
+    const hwMaxVideoBitrate = Math.round(BASE_MAX_VIDEO_BITRATE_KBPS * resScale * rateScale) + 'k';
+    const v4l2VideoBitrate = Math.round(BASE_V4L2_VIDEO_BITRATE_KBPS * resScale * rateScale) + 'k';
     switch (hwMode) {
       case HWACCEL_MODES.VAAPI:
         this._args.push(
@@ -182,9 +254,9 @@ class FfmpegArgsBuilder {
           '-global_quality',
           QSV_GLOBAL_QUALITY,
           '-maxrate',
-          MAX_VIDEO_BITRATE,
+          hwMaxVideoBitrate,
           '-bufsize',
-          VIDEO_BUFSIZE,
+          videoBufsize,
           '-g',
           gopStr
         );
@@ -202,15 +274,15 @@ class FfmpegArgsBuilder {
           '-cq',
           NVENC_CQ,
           '-maxrate',
-          MAX_VIDEO_BITRATE,
+          hwMaxVideoBitrate,
           '-bufsize',
-          VIDEO_BUFSIZE,
+          videoBufsize,
           '-g',
           gopStr
         );
         break;
       case HWACCEL_MODES.V4L2M2M:
-        this._args.push('-c:v', 'h264_v4l2m2m', '-pix_fmt', 'yuv420p', '-b:v', V4L2_VIDEO_BITRATE, '-g', gopStr);
+        this._args.push('-c:v', 'h264_v4l2m2m', '-pix_fmt', 'yuv420p', '-b:v', v4l2VideoBitrate, '-g', gopStr);
         break;
       default:
         this._args.push(
@@ -227,14 +299,26 @@ class FfmpegArgsBuilder {
           '-crf',
           SOFTWARE_CRF,
           '-maxrate',
-          MAX_VIDEO_BITRATE,
+          swMaxVideoBitrate,
           '-bufsize',
-          VIDEO_BUFSIZE,
+          videoBufsize,
+          '-x264-params',
+          X264_VFR_PARAMS,
           '-g',
           gopStr
         );
         break;
     }
+    this._args.push(
+      '-color_range',
+      DEFAULT_VIDEO_COLOR_RANGE,
+      '-colorspace',
+      DEFAULT_VIDEO_COLOR_SPACE,
+      '-color_primaries',
+      DEFAULT_VIDEO_COLOR_SPACE,
+      '-color_trc',
+      DEFAULT_VIDEO_COLOR_SPACE
+    );
     return this;
   }
 
@@ -249,7 +333,7 @@ class FfmpegArgsBuilder {
     const height = opts.height ?? H;
     this._args.push(
       '-vf',
-      'scale=' + width + ':' + height + ':flags=lanczos',
+      'scale=' + width + ':' + height + ':flags=' + SNAPSHOT_SWS_ACCURATE_FLAGS + SNAPSHOT_DECODE_COLOR_TAIL,
       '-pix_fmt',
       'yuv420p',
       '-frames:v',
@@ -262,7 +346,9 @@ class FfmpegArgsBuilder {
   }
 
   /**
-   * Appends single-frame high-quality JPEG file output flags for snapshot encoding.
+   * Appends single-frame high-quality JPEG file output flags for snapshot encoding, converting
+   * limited-range BT.709 YUV420p into standard full-range BT.601 JFIF YUVJ420p so both on-disk
+   * JPEGs and save/load round-trips stay symmetric with withSingleFrameScaledYuvOutput.
    *
    * @param {string} targetFile - Destination JPEG path.
    * @param {{ threads?: string|number, quality?: string|number }} [opts={}] - JPEG output options.
@@ -272,6 +358,8 @@ class FfmpegArgsBuilder {
     const threads = opts.threads ?? DEFAULT_SNAPSHOT_THREADS;
     const quality = opts.quality ?? DEFAULT_JPEG_QUALITY;
     this._args.push(
+      '-vf',
+      SNAPSHOT_JPEG_COLOR_FILTER,
       '-threads',
       String(threads),
       '-frames:v',
@@ -414,4 +502,10 @@ class FfmpegArgsBuilder {
   }
 }
 
-module.exports = {FfmpegArgsBuilder};
+module.exports = {
+  DEFAULT_VIDEO_COLOR_RANGE,
+  DEFAULT_VIDEO_COLOR_SPACE,
+  HD_BT709_COLORSPACE_PREFIX,
+  SCALE_BT709_TV_OPTIONS,
+  FfmpegArgsBuilder,
+};

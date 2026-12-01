@@ -22,7 +22,7 @@ const {
   formatErrorMessage,
   extractFfmpegStderrLines,
 } = require('../logger');
-const {FfmpegArgsBuilder} = require('../media/ffmpeg-args');
+const {DEFAULT_VIDEO_COLOR_RANGE, DEFAULT_VIDEO_COLOR_SPACE, FfmpegArgsBuilder} = require('../media/ffmpeg-args');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
@@ -81,7 +81,7 @@ function buildEncodeJpegArgs(targetFile) {
     .hideBanner()
     .option('-filter_threads', SNAPSHOT_FFMPEG_THREADS)
     .flag('-y')
-    .withRawYuvInput()
+    .withRawYuvInput({colorRange: DEFAULT_VIDEO_COLOR_RANGE, colorSpace: DEFAULT_VIDEO_COLOR_SPACE})
     .withSingleFrameJpegOutput(targetFile, {threads: SNAPSHOT_FFMPEG_THREADS, quality: JPEG_ENCODER_QUALITY})
     .build();
 }

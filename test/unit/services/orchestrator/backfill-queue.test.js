@@ -238,4 +238,66 @@ describe('HomeBase Backfill Queue & Database Matching (src/services/orchestrator
       log.error = origError;
     }
   });
+
+  it('extends 10 fps backfill Frigate events and logs 10 fps clip duration on download finished', (t) => {
+    // Verify: handleDownloadFinishedEvent omits hardcoded LIVE_FPS overrides when checking Frigate event extensions
+    // and transfer-complete logs, extending 600-packet 10 fps clips to 66s and logging estClipDuration=60.0s.
+    const {FRAME} = require('../../../../src/config');
+    const {handleDownloadFinishedEvent} = require('../../../../src/services/orchestrator/backfill-queue');
+    const now = Date.now();
+    const bfCam = new Camera({
+      serial: 'SN0000000909',
+      name: 'night_dl_done_cam',
+      mode: 'backfill',
+      station_serial: 'T8030P0000000099',
+      startup_snapshot: false,
+    });
+    initOrchestrator([bfCam], new Map([[bfCam.getSerial(), bfCam]]), () => false);
+    bfCam.beginBackfillDownload(
+      {
+        storagePath: '/zx/night_done_600_10fps.zxvideo',
+        cipherId: 4,
+        clipMs: now - 70_000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      now - 500
+    );
+    for (let i = 0; i < 600; i++) {
+      bfCam.markP2pVideoPacketReceived(now - 400, 10);
+    }
+    const frame0 = Buffer.alloc(FRAME, 0x11);
+    bfCam.recordDecodedFrame(frame0, frame0, {now: now - 350, lastSeenHm: '01:00'});
+    bfCam.bufferDownloadFrame(Buffer.alloc(FRAME, 0x12), 1000);
+    bfCam.tryUpgradeOrQueueFrigateEvent('person', '', now - 400);
+    bfCam.getEventFiling().beginSnapshotWait();
+    bfCam.getEventFiling().complete(now - 100, 46);
+
+    const extendSpy = t.mock.method(bfCam, 'shouldExtendFrigateEvent');
+    const logFmtSpy = t.mock.method(bfCam, 'formatBackfillTransferCompleteLog');
+    /** @type {string[]} */
+    const debugs = [];
+    const origDebug = log.debug;
+    log.debug = (_scope, msg) => debugs.push(String(msg));
+
+    try {
+      handleDownloadFinishedEvent(bfCam);
+      assert.equal(extendSpy.mock.callCount() >= 1, true);
+      assert.equal(
+        extendSpy.mock.calls.every((c) => c.arguments.length === 1),
+        true
+      );
+      assert.equal(logFmtSpy.mock.callCount(), 1);
+      assert.equal(logFmtSpy.mock.calls[0].arguments.length, 1);
+      assert.equal(bfCam.getEventFiling().hasPendingDispatch(), true);
+      assert.equal(
+        debugs.some((m) => m.includes('at 10 fps') && m.includes('estClipDuration=60.0s')),
+        true
+      );
+    } finally {
+      log.debug = origDebug;
+      bfCam.getEventFiling().abort('test cleanup');
+    }
+  });
 });

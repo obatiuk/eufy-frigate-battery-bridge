@@ -33,7 +33,7 @@ const GROUP_TITLES = Object.freeze({
   digest: 'Visual Digest',
 });
 const BYTE_LOWER_BOUND_METRICS = new Set(['bytesPerIter', 'totalKB']);
-const HIGHER_IS_BETTER_METRICS = new Set(['framesBeforeEof']);
+const HIGHER_IS_BETTER_METRICS = new Set(['framesBeforeEof', 'framesOut']);
 
 /**
  * @typedef {{
@@ -151,27 +151,34 @@ function resolveScenarioGroup(id, scenario) {
   if (id === 'PT-16') {
     return 'digest';
   }
-  if (id === 'PT-26' || id === 'PT-27' || id === 'PT-28') {
+  if (id === 'PT-26' || id === 'PT-27' || id === 'PT-28' || id === 'PT-30' || id === 'PT-31' || id === 'PT-32') {
     return 'media';
   }
   return 'in-memory';
 }
 
 /**
- * Checks whether a scenario ID or title matches an optional case-insensitive substring filter.
+ * Checks whether a scenario ID or title matches an optional case-insensitive substring or `|`-delimited filter.
  *
  * @param {string} id - Scenario identifier.
  * @param {Record<string, unknown>} scenario - Scenario payload.
- * @param {string} filter - Substring filter (empty matches all).
+ * @param {string} filter - Substring or `|`-delimited filter (empty matches all).
  * @returns {boolean}
  */
 function matchesScenarioFilter(id, scenario, filter) {
   if (!filter) {
     return true;
   }
-  const needle = filter.toLowerCase();
+  const needles = filter
+    .split('|')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (needles.length === 0) {
+    return true;
+  }
+  const idLower = id.toLowerCase();
   const title = typeof scenario.title === 'string' ? scenario.title.toLowerCase() : '';
-  return id.toLowerCase().includes(needle) || title.includes(needle);
+  return needles.some((needle) => idLower.includes(needle) || title.includes(needle));
 }
 
 /**

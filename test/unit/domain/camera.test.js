@@ -1600,4 +1600,201 @@ describe('Camera cross-sub-model coordination', () => {
     assert.equal(enabled.cam.canTurnOffStuckIdleLight(141_000), true);
     assert.equal(enabledTriggerSpy.mock.callCount() >= 2, true);
   });
+
+  it('computes wallclock-aligned backfill and live post-write encoder wake delays', () => {
+    // Verify: Camera exposes hasBufferedBackfillFrames and resolveEncoderWakeDelayMs so encoder drain/post-write
+    // timers wake on exact wallclock backfill deadlines (10 fps and 15 fps) without premature 62ms off-by-1 drops.
+    const {cam} = createCameraHarness({mode: 'backfill', card_show_on_live: false});
+    cam.attachEncoder(
+      {
+        stdin: {
+          writable: true,
+          writableNeedDrain: false,
+          write() {
+            return true;
+          },
+        },
+      },
+      10_000
+    );
+    assert.equal(cam.hasBufferedBackfillFrames(), false);
+    assert.equal(cam.resolveEncoderWakeDelayMs(10_005, 62), 0);
+
+    cam.beginBackfillDownload(
+      {
+        storagePath: '/zx/wake_delay.zxvideo',
+        cipherId: 1,
+        clipMs: 5000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      10_000
+    );
+    cam.markP2pVideoPacketReceived(10_050, 15);
+    const frame0 = Buffer.alloc(FRAME, 0x21);
+    const frame1 = Buffer.alloc(FRAME, 0x22);
+    cam.recordDecodedFrame(frame0, frame0, {now: 10_100, lastSeenHm: '12:00'});
+    cam.getFrames().writeVideoFrame(frame0, frame0, 10_100);
+    cam.bufferDownloadFrame(frame1, 100);
+    assert.equal(cam.hasBufferedBackfillFrames(), true);
+    // Frame 0 started at 10_100 -> Frame 1 ideal target at 15 fps is 10_167; 3ms after write (10_103), delay is 64ms
+    assert.equal(cam.resolveEncoderWakeDelayMs(10_103, 62), 64);
+  });
+
+  it('gates post-drain frameNew on min write spacing and honors 10 fps backfill event durations and logs', () => {
+    // Verify: (1) shouldDrainEncoderOnReady returns false when frameNew is set inside the 17ms post-drain min-spacing
+    // guard so handleEncoderStdinDrain arms drainTimer via resolveEncoderWakeDelayMs instead of stranding Frame 0;
+    // (2) 10 fps backfill clips use persistent LIVE_FPS (17ms) min-write spacing and compute 66s Frigate event
+    // durations and 10 fps transfer-complete logs even when callers omit liveFps or pass LIVE_FPS (15).
+    const {EventEmitter} = require('node:events');
+    const {
+      configureEncoderHooks,
+      pushFrameToEncoder,
+      startEncoder,
+      stopEncoder,
+      stopMediaTickers,
+    } = require('../../../src/media/encoder');
+
+    mock.timers.enable({apis: ['setTimeout', 'Date'], now: 10_000});
+    /** @type {Uint8Array[]} */
+    const writtenFrames = [];
+    const fakeStdin = Object.assign(new EventEmitter(), {
+      writable: true,
+      writableNeedDrain: false,
+      /** @param {Uint8Array} chunk */
+      write(chunk) {
+        writtenFrames.push(chunk);
+        this.writableNeedDrain = true;
+        return false;
+      },
+      end() {},
+    });
+    const fakeAudio = Object.assign(new EventEmitter(), {
+      writable: true,
+      writableNeedDrain: false,
+      write() {
+        return true;
+      },
+      end() {},
+    });
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 7777,
+      exitCode: /** @type {number|null} */ (null),
+      signalCode: null,
+      stdin: fakeStdin,
+      stderr: new EventEmitter(),
+      stdio: [fakeStdin, null, new EventEmitter(), fakeAudio],
+      kill() {
+        this.exitCode = 0;
+        return true;
+      },
+    });
+    configureEncoderHooks({
+      spawn: /** @type {typeof import('node:child_process').spawn} */ (/** @type {unknown} */ (() => fakeProc)),
+    });
+
+    const {cam} = createCameraHarness({mode: 'p2p', use_rtsp: false, card_show_on_live: false});
+    try {
+      cam.beginSession('p2p', 10_000, true);
+      startEncoder(cam);
+      // Waking card written at t=10_000 and backpressured stdin
+      assert.equal(writtenFrames.length, 1);
+
+      // Frame 0 decodes at t=10_005 while stdin is still backpressured
+      mock.timers.tick(5);
+      const frame0 = Buffer.alloc(FRAME, 0x5a);
+      cam.recordDecodedFrame(frame0, frame0, {now: 10_005, lastSeenHm: '12:00'});
+      pushFrameToEncoder(cam, 10_005);
+      assert.equal(writtenFrames.length, 1);
+      assert.equal(cam.getFrames().isFrameNew(), true);
+
+      // Stdin drains at t=10_010 (< 17ms min write spacing): must NOT prematurely return ready and strand frameNew
+      mock.timers.tick(5);
+      fakeStdin.writableNeedDrain = false;
+      fakeStdin.emit('drain');
+      assert.equal(writtenFrames.length, 1);
+      assert.equal(cam.shouldDrainEncoderOnReady(10_010), false);
+      assert.equal(cam.resolveEncoderWakeDelayMs(10_010), 17);
+      assert.equal(cam.getFrames().isFrameNew(), true);
+
+      // Armed drainTimer fires 17ms later at t=10_027 and flushes Frame 0 cleanly without any ticker
+      mock.timers.tick(17);
+      assert.equal(writtenFrames.length, 2);
+      assert.equal(writtenFrames[1], frame0);
+      assert.equal(cam.getFrames().isFrameNew(), false);
+    } finally {
+      stopMediaTickers();
+      stopEncoder(cam);
+      cam.stopEncoderProcess();
+      configureEncoderHooks({spawn: null});
+    }
+
+    // 10 fps night-vision backfill clip: 600 packets = 60.0s clip -> 66s Frigate event duration (not 46s)
+    const {cam: bfCam} = createCameraHarness({mode: 'backfill', card_show_on_live: false});
+    bfCam.attachEncoder(
+      {
+        stdin: {
+          writable: true,
+          writableNeedDrain: false,
+          write() {
+            return true;
+          },
+        },
+      },
+      20_000
+    );
+    bfCam.beginBackfillDownload(
+      {
+        storagePath: '/zx/night_600pkts_10fps.zxvideo',
+        cipherId: 9,
+        clipMs: 15_000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      20_000
+    );
+    for (let i = 0; i < 600; i++) {
+      bfCam.markP2pVideoPacketReceived(20_010, 10);
+    }
+    const bfFrame0 = Buffer.alloc(FRAME, 0x31);
+    const bfFrame1 = Buffer.alloc(FRAME, 0x32);
+    bfCam.recordDecodedFrame(bfFrame0, bfFrame0, {now: 20_100, lastSeenHm: '01:00'});
+    bfCam.getFrames().writeVideoFrame(bfFrame0, bfFrame0, 20_100);
+    bfCam.bufferDownloadFrame(bfFrame1, 1000);
+
+    // Drain at +80ms (20_180): wake delay to 20_200 (+100ms 10 fps target) is 20ms (uses 17ms 15 fps rawvideo spacing)
+    bfCam.getFrames().recordEncoderStdinDrain(20_180);
+    assert.equal(bfCam.resolveEncoderWakeDelayMs(20_180), 20);
+    assert.equal(bfCam.canAdvanceDownloadFrame(20_200), true);
+    assert.equal(bfCam.shouldWriteEncoderFrame(20_200, {isLive: true, stateChanged: true, inBurst: false}), true);
+
+    assert.equal(bfCam.getEffectiveEventDurationSecs(undefined, 20_100), 66);
+    assert.equal(bfCam.getEffectiveEventDurationSecs(15, 20_100), 66);
+
+    // Simulate an earlier initial filing with a 46s window (what hardcoded 15 fps computed for 600 packets: 40 + 6).
+    // Both shouldExtendFrigateEvent(now, 15) and shouldExtendFrigateEvent(now) must detect the 66s clip and extend.
+    bfCam.tryUpgradeOrQueueFrigateEvent('person', '', 20_100);
+    bfCam.getEventFiling().beginSnapshotWait();
+    bfCam.getEventFiling().complete(20_900, 46);
+    assert.equal(bfCam.getEventFiling().getUntil(), 20_900 + 46_000);
+    assert.equal(bfCam.shouldExtendFrigateEvent(20_900, 15), true);
+    assert.equal(bfCam.shouldExtendFrigateEvent(20_900), true);
+
+    const extReq = bfCam.tryUpgradeOrQueueFrigateEvent('person', '', 20_900);
+    assert.equal(extReq.status, 'queued');
+    bfCam.getEventFiling().beginSnapshotWait();
+    const filed = bfCam.completeFrigateEventFiling(20_900, 15);
+    assert.equal(filed.durationSecs, 66);
+    assert.equal(bfCam.getEventFiling().getUntil(), 20_900 + 66_000);
+    assert.equal(bfCam.shouldExtendFrigateEvent(20_900, 15), false);
+    assert.equal(bfCam.shouldExtendFrigateEvent(20_900), false);
+
+    const remaining = bfCam.markDownloadFinished(21_000);
+    const log1 = bfCam.formatBackfillTransferCompleteLog(remaining);
+    const log2 = bfCam.formatBackfillTransferCompleteLog(remaining, 15);
+    assert.equal(log1.includes('at 10 fps') && log1.includes('estClipDuration=60.0s'), true);
+    assert.equal(log2.includes('at 10 fps') && log2.includes('estClipDuration=60.0s'), true);
+  });
 });

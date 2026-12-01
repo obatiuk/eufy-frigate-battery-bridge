@@ -37,16 +37,21 @@ const SMOOTHSTEP_A = 3;
 const SMOOTHSTEP_B = 2;
 const CHROMA_ODD_WEIGHT = 0.5;
 const CHROMA_QUAD_AVG = 0.25;
-const LUMA_COEFF_R = 0.257;
-const LUMA_COEFF_G = 0.504;
-const LUMA_COEFF_B = 0.098;
+const BT709_KR = 0.2126;
+const BT709_KG = 0.7152;
+const BT709_KB = 0.0722;
+const TV_LUMA_SPAN = 219;
+const TV_CHROMA_HALF_SPAN = 112;
+const LUMA_COEFF_R = (TV_LUMA_SPAN / MAX_CHANNEL_BYTE) * BT709_KR;
+const LUMA_COEFF_G = (TV_LUMA_SPAN / MAX_CHANNEL_BYTE) * BT709_KG;
+const LUMA_COEFF_B = (TV_LUMA_SPAN / MAX_CHANNEL_BYTE) * BT709_KB;
 const LUMA_OFFSET = 16;
-const CHROMA_U_R = -0.148;
-const CHROMA_U_G = -0.291;
-const CHROMA_U_B = 0.439;
-const CHROMA_V_R = 0.439;
-const CHROMA_V_G = -0.368;
-const CHROMA_V_B = -0.071;
+const CHROMA_U_R = (-TV_CHROMA_HALF_SPAN / MAX_CHANNEL_BYTE) * (BT709_KR / (1 - BT709_KB));
+const CHROMA_U_G = (-TV_CHROMA_HALF_SPAN / MAX_CHANNEL_BYTE) * (BT709_KG / (1 - BT709_KB));
+const CHROMA_U_B = TV_CHROMA_HALF_SPAN / MAX_CHANNEL_BYTE;
+const CHROMA_V_R = TV_CHROMA_HALF_SPAN / MAX_CHANNEL_BYTE;
+const CHROMA_V_G = (-TV_CHROMA_HALF_SPAN / MAX_CHANNEL_BYTE) * (BT709_KG / (1 - BT709_KR));
+const CHROMA_V_B = (-TV_CHROMA_HALF_SPAN / MAX_CHANNEL_BYTE) * (BT709_KB / (1 - BT709_KR));
 const CHROMA_OFFSET = 128;
 
 const HUD_CORNER_RADIUS_PX = 6;
@@ -295,7 +300,7 @@ function extractBlurredRegion(canvas, rx0, ry0, rw, rh) {
 }
 
 /**
- * Converts RGB (0..255) to floating-point BT.601 [y, u, v] values.
+ * Converts RGB (0..255) to floating-point limited-range BT.709 (tv) [y, u, v] values.
  *
  * @param {number} r - Red component.
  * @param {number} g - Green component.

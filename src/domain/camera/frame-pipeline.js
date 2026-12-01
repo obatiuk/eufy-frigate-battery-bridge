@@ -13,6 +13,7 @@ const {
   FRAME,
   LIVE_FPS,
   IDLE_FPS,
+  AUDIO_TICK,
   KEYFRAME_BURST_MS,
   SHORT_KEYFRAME_BURST_MS,
   ACTIVE_HWACCEL,
@@ -26,12 +27,18 @@ const TENTHS_ROUNDING_FACTOR = 10;
 const INITIAL_KEYFRAME_BURST_MS = 2000;
 const DOWNLOAD_POOL_EXTRA_SLOTS = 2;
 const DOWNLOAD_POOL_MAX_BUFFERS = DOWNLOAD_FRAME_HIGH_WATERMARK + DOWNLOAD_POOL_EXTRA_SLOTS;
-const MAX_LIVE_BURST_FRAMES = 12;
-const DEFAULT_LIVE_FRAME_PACE_MS = 62;
+const MAX_LIVE_BURST_FRAMES = 30;
+const DEFAULT_DOWNLOAD_PACE_LEAD_MS = 4;
+const DEFAULT_LIVE_FRAME_PACE_MS = Math.max(1, Math.floor(MS_PER_SECOND / LIVE_FPS) - DEFAULT_DOWNLOAD_PACE_LEAD_MS);
+const RAWVIDEO_TIMEBASE_MULTIPLIER = 6;
+const MIN_WRITE_TICK_NUMERATOR = 3;
+const MIN_WRITE_TICK_DENOMINATOR = 2;
+const MIN_ENCODER_WRITE_INTERVAL_MS = 6;
+const MIN_RAWVIDEO_THREAD_QUEUE_SIZE = 2;
+const RAWVIDEO_QUEUE_CATCHUP_FACTOR = 2;
 const DEFAULT_ENCODER_WEDGED_TIMEOUT_MS = 10000;
 const ENCODER_SIGKILL_DELAY_MS = 2000;
-const DEFAULT_DOWNLOAD_PACE_LEAD_MS = 4;
-const DEFAULT_LIVE_HEARTBEAT_WRITE_MS = 500;
+const DEFAULT_LIVE_HEARTBEAT_WRITE_MS = 200;
 const ENCODER_AUDIO_PIPE_INDEX = 3;
 const SOFTWARE_VIDEO_CODEC = 'libx264';
 const HW_VIDEO_CODEC_PREFIX = 'h264_';
@@ -55,6 +62,38 @@ const LIVE_FRAME_DROPPED = Object.freeze({buffered: true, dropped: true});
  */
 function roundTenths(val) {
   return Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
+}
+
+/**
+ * Computes the minimum safe millisecond spacing between consecutive encoder stdin video writes so two frames
+ * never quantize into the same `1 / (liveFps * RAWVIDEO_TIMEBASE_MULTIPLIER)` wallclock PTS tick.
+ *
+ * @param {number} [liveFps=LIVE_FPS] - Configured live output frame rate.
+ * @returns {number}
+ */
+function computeMinEncoderWriteIntervalMs(liveFps = LIVE_FPS) {
+  return Math.max(
+    MIN_ENCODER_WRITE_INTERVAL_MS,
+    Math.ceil(
+      (MS_PER_SECOND * MIN_WRITE_TICK_NUMERATOR) /
+        (Math.max(1, liveFps) * RAWVIDEO_TIMEBASE_MULTIPLIER * MIN_WRITE_TICK_DENOMINATOR)
+    )
+  );
+}
+
+/**
+ * Computes the FFmpeg `rawvideo` `-thread_queue_size` needed to buffer `2x` `liveFps` burst catch-up across one
+ * `64ms` `AAC` mux-interleave tick (`2` at `<=15 fps`, scaling up to `8` at `60 fps`).
+ *
+ * @param {number} [liveFps=LIVE_FPS] - Configured live output frame rate.
+ * @param {number} [audioTickMs=AUDIO_TICK] - PCM audio tick interval in milliseconds.
+ * @returns {number}
+ */
+function computeRawvideoThreadQueueSize(liveFps = LIVE_FPS, audioTickMs = AUDIO_TICK) {
+  return Math.max(
+    MIN_RAWVIDEO_THREAD_QUEUE_SIZE,
+    Math.ceil((Math.max(1, liveFps) * RAWVIDEO_QUEUE_CATCHUP_FACTOR * audioTickMs) / MS_PER_SECOND)
+  );
 }
 
 /**
@@ -105,6 +144,7 @@ class FramePipeline {
     this.frameAt = 0;
     this.frameNew = false;
     this.lastWrite = startNow;
+    this.lastDrainAt = 0;
     /** @type {Uint8Array|null} */
     this.lastSent = null;
     this.fpsWindowStartAt = 0;
@@ -520,7 +560,11 @@ class FramePipeline {
    */
   canAdvanceLiveFrame(now, frameIntervalMs, isActiveLive) {
     return Boolean(
-      isActiveLive && this.liveFrames.length > 0 && !this.frameNew && now - this.lastWrite >= frameIntervalMs
+      isActiveLive &&
+      this.liveFrames.length > 0 &&
+      !this.frameNew &&
+      now - this.lastWrite >= frameIntervalMs &&
+      this.hasClearedMinWriteSpacing(now)
     );
   }
 
@@ -557,7 +601,12 @@ class FramePipeline {
    * @returns {boolean}
    */
   canAdvanceDownloadFrame(now, frameIntervalMs, hasBufferedDownload) {
-    return Boolean(hasBufferedDownload && !this.frameNew && now - this.lastWrite >= frameIntervalMs);
+    return Boolean(
+      hasBufferedDownload &&
+      !this.frameNew &&
+      now - this.lastWrite >= frameIntervalMs &&
+      this.hasClearedMinWriteSpacing(now)
+    );
   }
 
   /**
@@ -661,7 +710,51 @@ class FramePipeline {
     this.encoderConsumerConnected = false;
     this.lastSent = null;
     this.lastWrite = now;
+    this.lastDrainAt = 0;
     this.burstUntil = now + KEYFRAME_BURST_MS;
+  }
+
+  /**
+   * Records when a backpressured encoder stdin pipe finished draining into FFmpeg (`ff_read_packet` stamps wallclock
+   * `PTS` at end-of-frame read) so the next write honors minimum inter-frame wallclock PTS spacing without shifting
+   * normal frame-cadence `lastWrite` anchors.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   */
+  recordEncoderStdinDrain(now = Date.now()) {
+    if (now > this.lastDrainAt) {
+      this.lastDrainAt = now;
+    }
+  }
+
+  /**
+   * Returns the remaining milliseconds required before the next encoder stdin write can safely proceed without
+   * colliding in FFmpeg's `rawvideo` input timebase (`0` when ready immediately).
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [liveFps=LIVE_FPS] - Target live frame rate.
+   * @returns {number}
+   */
+  getRemainingMinWriteSpacingMs(now, liveFps = LIVE_FPS) {
+    if (this.lastSent === null) {
+      return 0;
+    }
+    const minIntervalMs = computeMinEncoderWriteIntervalMs(liveFps);
+    const sinceWrite = minIntervalMs - (now - this.lastWrite);
+    const sinceDrain = this.lastDrainAt > 0 ? minIntervalMs - (now - this.lastDrainAt) : 0;
+    return Math.max(0, sinceWrite, sinceDrain);
+  }
+
+  /**
+   * Returns true when enough wallclock time has elapsed since the previous frame write and any recent stdin drain
+   * to avoid colliding in FFmpeg's `rawvideo` input timebase.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [liveFps=LIVE_FPS] - Target live frame rate.
+   * @returns {boolean}
+   */
+  hasClearedMinWriteSpacing(now, liveFps = LIVE_FPS) {
+    return this.getRemainingMinWriteSpacingMs(now, liveFps) <= 0;
   }
 
   /**
@@ -843,17 +936,23 @@ class FramePipeline {
    *   downloadPaceLeadMs?: number,
    *   liveHeartbeatWriteMs?: number,
    * }} opts - Frame pacing parameters.
-   * @param {boolean} [isBackfill] - Optional explicit backfill playback flag overriding `opts.isBackfill`.
+   * @param {boolean|number} [backfillOrFps] - Explicit backfill flag or positive backfill playback FPS.
    * @returns {boolean}
    */
-  shouldWriteEncoderFrame(now, opts, isBackfill = undefined) {
+  shouldWriteEncoderFrame(now, opts, backfillOrFps = undefined) {
     const liveFps = opts.liveFps ?? LIVE_FPS;
+    if (!this.hasClearedMinWriteSpacing(now, liveFps)) {
+      return false;
+    }
     const idleFps = opts.idleFps ?? IDLE_FPS;
-    const backfill = isBackfill ?? Boolean(opts.isBackfill);
+    const hasExplicitBackfillFps = typeof backfillOrFps === 'number' && backfillOrFps > 0;
+    const backfill =
+      typeof backfillOrFps === 'number' ? hasExplicitBackfillFps : (backfillOrFps ?? Boolean(opts.isBackfill));
+    const cadenceFps = hasExplicitBackfillFps ? backfillOrFps : liveFps;
     const downloadPaceLeadMs = opts.downloadPaceLeadMs ?? DEFAULT_DOWNLOAD_PACE_LEAD_MS;
     const liveHeartbeatWriteMs = opts.liveHeartbeatWriteMs ?? DEFAULT_LIVE_HEARTBEAT_WRITE_MS;
     const elapsedMs = now - this.lastWrite;
-    const livePaceMs = Math.floor(MS_PER_SECOND / liveFps) - downloadPaceLeadMs;
+    const livePaceMs = Math.floor(MS_PER_SECOND / cadenceFps) - downloadPaceLeadMs;
     const liveBurstMs = Math.ceil(MS_PER_SECOND / liveFps);
     const liveIntervalMs = backfill ? livePaceMs : opts.inBurst ? liveBurstMs : liveHeartbeatWriteMs;
     const idleIntervalMs = opts.inBurst ? livePaceMs : MS_PER_SECOND / idleFps;
@@ -877,7 +976,7 @@ class FramePipeline {
   }
 
   /**
-   * Writes one 100ms PCM audio chunk to encoder stdio[3] only when writable and not backpressured.
+   * Writes one 64ms PCM audio chunk to encoder stdio[3] only when writable and not backpressured.
    *
    * @param {() => Uint8Array} produceChunk - Lazy callback producing the PCM or silence chunk.
    * @returns {boolean} True when written to the audio pipe.
@@ -977,5 +1076,8 @@ module.exports = {
   DEFAULT_LIVE_FRAME_PACE_MS,
   MAX_LIVE_BURST_FRAMES,
   DEFAULT_ENCODER_WEDGED_TIMEOUT_MS,
+  RAWVIDEO_TIMEBASE_MULTIPLIER,
+  computeMinEncoderWriteIntervalMs,
+  computeRawvideoThreadQueueSize,
   FramePipeline,
 };

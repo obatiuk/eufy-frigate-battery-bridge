@@ -21,7 +21,8 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
     (`4x4` subpixel) cubic Hermite `smoothstep` edge anti-aliasing, `0.5px` tangent inset, `2x2` YUV420p quad chroma
     averaging, 3-pass luma/chroma box blur with `0.82` chroma damping, `54%` Smoked Obsidian `#080b12` tint on
     non-jewel capsules, `11%` top-lit white frost sheen, and strictly `0px` outer hairline or white border rim).
-  - Icons and HUD text render purely in JavaScript with zero `ffmpeg` subprocesses or external `.ttf` files via
+  - Icons and HUD text render purely in JavaScript in limited-range ITU-R `BT.709` (`tv`) `YUV420p` (matching
+    `withH264Codec` VUI color metadata) with zero `ffmpeg` subprocesses or external `.ttf` files via
     `src/overlay/ui-glyphs.js` and `src/overlay/yuv-canvas.js`: 16x-subpixel `smoothstep` analytical SDF vector sprites
     and linear deflate-compressed 4-bit nibble alpha atlases for solid-filled **Lucide** (`ISC`) status icons
     (`standby` crescent moon, `live` play triangle, `backfill` rewind double-triangles, and `waking` lightning bolt

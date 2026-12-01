@@ -234,4 +234,79 @@ describe('Frigate HTTP Client & Facade (src/services/frigate-client.js)', () => 
       }
     }
   );
+
+  it('files 10 fps 600-packet backfill Frigate events with 66s duration without hardcoded LIVE_FPS', async (t) => {
+    // Verify: postFrigateCreateEvent delegates duration computation to cam.completeFrigateEventFiling(now) without
+    // passing a hardcoded LIVE_FPS override, filing 66s (not 46s) on a 600-packet 10 fps night-vision backfill clip.
+    const {flushAsync} = require('../../helpers/async');
+    const {FRAME} = require('../../../src/config');
+    const {frigateEvent} = require('../../../src/services/frigate-client');
+
+    mock.timers.enable({apis: ['setTimeout', 'Date'], now: 50_000});
+    const cam = new Camera({serial: 'SN0000000479', name: 'night_bf_cam', mode: 'backfill', startup_snapshot: false});
+    cam.beginBackfillDownload(
+      {
+        storagePath: '/zx/night_600_10fps.zxvideo',
+        cipherId: 3,
+        clipMs: 40_000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      50_000
+    );
+    for (let i = 0; i < 600; i++) {
+      cam.markP2pVideoPacketReceived(50_010, 10);
+    }
+    const frameBuf = Buffer.alloc(FRAME, 0x22);
+    cam.recordDecodedFrame(frameBuf, frameBuf, {now: 50_020, lastSeenHm: '02:00'});
+    mock.timers.tick(900);
+    cam.recordDecodedFrame(frameBuf, frameBuf, {now: 50_920, lastSeenHm: '02:00'});
+
+    const completeSpy = t.mock.method(cam, 'completeFrigateEventFiling');
+    /** @type {Array<Record<string, unknown>>} */
+    const postedBodies = [];
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url, init) => {
+        if (String(url).endsWith('/create') && init && typeof init.body === 'string') {
+          postedBodies.push(JSON.parse(init.body));
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {event_id: 'ev-66s'};
+              },
+            })
+          );
+        }
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return [];
+            },
+          })
+        );
+      }
+    );
+
+    try {
+      frigateEvent(cam, 'person detected', '');
+      mock.timers.tick(650);
+      await flushAsync(8);
+
+      assert.equal(completeSpy.mock.callCount(), 1);
+      assert.equal(completeSpy.mock.calls[0].arguments.length, 1);
+      assert.equal(postedBodies.length, 1);
+      assert.equal(postedBodies[0].duration, 66);
+      mock.timers.tick(1600);
+      await flushAsync(6);
+    } finally {
+      global.fetch = origFetch;
+      cam.getEventFiling().abort('test cleanup');
+    }
+  });
 });

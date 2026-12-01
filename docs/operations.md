@@ -23,11 +23,11 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-19` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-63` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-65` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
-  `PT-01..PT-28` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
+  `PT-01..PT-32` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
   [`docs/PERFORMANCE.md`](PERFORMANCE.md))
 - **Build Image Locally:** `make docker-build` (runs `make check` and executes `node --test` with
   `scripts/test-reporter.js` across `unit`, `integration`, `acceptance`, and `regression` inside the

@@ -4,6 +4,18 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Improve `HomeBase 3` backfill and live stream color accuracy, bitrate headroom, and playback smoothness by normalizing
+  full-range and untagged high-definition camera feeds, status cards, diagnostic HUD overlays, and cached `JPEG`
+  snapshots to limited-range `BT.709` without multi-cycle chroma drift, scaling encoder rate caps proportionally for
+  higher-resolution canvases, flushing encoded `RTSP` video packets without `128ms` audio-interleave clumping, pacing
+  buffered backfill frames on drift-free wallclock deadlines across pipe backpressure drains and mid-clip framerate
+  shifts, and matching source clip framerates and Frigate event durations for `10 fps` night-vision and `20 - 30 fps`
+  recordings
+- Fix choppy live `RTSP` video freezes and timestamp jumps across Live View and recorded clips by shrinking initial
+  `RTSP` decoder probe buffering, expanding and smoothly catching up Wi-Fi `TCP` burst queues without head drops across
+  all configured live frame rates, resynchronizing sub-2-second backward `RTCP` timestamp shifts in the framerate
+  filter, and aligning persistent `RTSP` encoder rawvideo timebases, variable-rate bitrate control, and `64ms` `AAC`
+  audio ticks
 - Improve testability by organizing isolated unit, integration, acceptance, regression, and on-demand performance
   benchmark suites with unified catalogs and expanded acceptance coverage
 - Improve diagnostic HUD rendering performance and cut per-frame memory allocations by caching sleeping backdrops,

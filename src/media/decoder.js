@@ -26,15 +26,15 @@ const {log, formatLocalHm, formatErrorMessage} = require('../logger');
 const {Camera} = require('../domain/camera');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
 const {pushFrameToEncoder} = require('./encoder');
-const {FfmpegArgsBuilder} = require('./ffmpeg-args');
+const {HD_BT709_COLORSPACE_PREFIX, SCALE_BT709_TV_OPTIONS, FfmpegArgsBuilder} = require('./ffmpeg-args');
 
 /** @typedef {import("../domain/camera").Camera} CameraInstance */
 
 const P2P_VIDEO_PROBESIZE_BYTES = '32768';
 const P2P_AUDIO_PROBESIZE_BYTES = '1024';
 const P2P_PIPE_THREAD_QUEUE_SIZE = '16';
-const RTSP_PROBESIZE_BYTES = '524288';
-const RTSP_ANALYZEDURATION_US = '1000000';
+const RTSP_PROBESIZE_BYTES = '131072';
+const RTSP_ANALYZEDURATION_US = '100000';
 const RTSP_THREAD_QUEUE_SIZE = '32';
 const DECODER_VIDEO_THREADS = '2';
 const RTSP_SOCKET_TIMEOUT_US = '5000000';
@@ -211,14 +211,17 @@ function setRtspDropHandler(fn) {
  */
 function buildScaleFilter(preserveAspect) {
   if (!preserveAspect) {
-    return 'scale=' + W + ':' + H + ':flags=lanczos';
+    return HD_BT709_COLORSPACE_PREFIX + 'scale=' + W + ':' + H + ':flags=lanczos' + SCALE_BT709_TV_OPTIONS;
   }
   return (
+    HD_BT709_COLORSPACE_PREFIX +
     'scale=' +
     W +
     ':' +
     H +
-    ':flags=lanczos:force_original_aspect_ratio=decrease,pad=' +
+    ':flags=lanczos:force_original_aspect_ratio=decrease' +
+    SCALE_BT709_TV_OPTIONS +
+    ',pad=' +
     W +
     ':' +
     H +
@@ -304,9 +307,9 @@ function buildP2pAudioDecoderArgs() {
  */
 function buildRtspVideoFilter(scaleFilter) {
   return (
-    "select='if(isnan(t),1,if(not(ld(1))+lt(t,ld(0)-2),st(1,1)*0+st(0,t+1/" +
+    "select='if(isnan(t),1,if(not(ld(1))+lt(t,ld(2)-0.004),st(1,1)*0+st(0,t+1/" +
     LIVE_FPS +
-    ')+1,if(gte(t,ld(0)-0.004),st(0,max(t-0.5/' +
+    ')*0+st(2,t)*0+1,st(2,t)*0+if(gte(t,ld(0)-0.004),st(0,max(t-0.5/' +
     LIVE_FPS +
     ',ld(0))+1/' +
     LIVE_FPS +
@@ -393,6 +396,9 @@ function handleDecodedP2pFrame(cam, rawBuf, now) {
   const session = cam.getSession();
   const frames = cam.getFrames();
   if (session.isBackfillPlayback()) {
+    if (!cam.acceptBackfillDecodedFrame()) {
+      return;
+    }
     const frameCopy = frames.acquireDownloadFrameBuffer(rawBuf);
     if (!cam.bufferDownloadFrame(frameCopy, LIVE_FPS * MAX_DOWNLOAD_BUFFER_SECS)) {
       commitDecodedFrame(cam, frameCopy, now);
@@ -400,6 +406,9 @@ function handleDecodedP2pFrame(cam, rawBuf, now) {
     return;
   }
 
+  if (frames.getBufferedLiveFrameCount() > 0) {
+    pushFrameToEncoder(cam, now);
+  }
   if (cam.bufferLiveFrame(rawBuf, now)) {
     pushFrameToEncoder(cam, now);
   } else {
@@ -441,6 +450,9 @@ function handleDecodedRtspFrame(cam, rawBuf, nowOrMeta) {
     log.debug(cam, 'RTSP video resumed ' + elapsedSec + ' s after mid-session re-wake (session=' + sessionId + ')');
   }
   const frames = cam.getFrames();
+  if (frames.getBufferedLiveFrameCount() > 0) {
+    pushFrameToEncoder(cam, now);
+  }
   if (cam.bufferLiveFrame(rawBuf, now)) {
     pushFrameToEncoder(cam, now);
   } else {
@@ -1207,6 +1219,7 @@ function onVideo(targetCam, videoEvent) {
   const codec = meta.videoCodec || 'H265';
   const width = Number(meta.videoWidth) || 0;
   const height = Number(meta.videoHeight) || 0;
+  const sourceFps = Number(meta.videoFPS) || 0;
 
   if (session.hasCodecChanged(codec)) {
     log.info(
@@ -1239,7 +1252,7 @@ function onVideo(targetCam, videoEvent) {
     startDecoder(targetCam);
   }
   session.enqueueOrWriteVideoPacket(packetBytes);
-  const {isFirstVideo, elapsedSec} = targetCam.markP2pVideoPacketReceived(packetNow);
+  const {isFirstVideo, elapsedSec} = targetCam.markP2pVideoPacketReceived(packetNow, sourceFps);
   if (isFirstVideo) {
     log.info(
       targetCam,

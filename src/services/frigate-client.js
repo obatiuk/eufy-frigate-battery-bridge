@@ -16,7 +16,6 @@ const {
   SNAP_DELAY_MS,
   INSTANT_EVENT_SNAPSHOT,
   KEYFRAME_BURST_MS,
-  LIVE_FPS,
   STREAM_MODES,
   sleep,
 } = require('../config');
@@ -220,7 +219,7 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
         return null;
       }
     }
-    const {finalLabel, finalPerson, subLabel, durationSecs} = cam.completeFrigateEventFiling(Date.now(), LIVE_FPS);
+    const {finalLabel, finalPerson, subLabel, durationSecs} = cam.completeFrigateEventFiling(Date.now());
     committed = true;
     const createUrl = cfg.frigate_url + '/api/events/' + cam.getName() + '/' + finalLabel + '/create';
     const createBody = {

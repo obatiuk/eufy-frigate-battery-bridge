@@ -185,4 +185,55 @@ describe('Stream Orchestrator Housekeeping Loop (src/services/orchestrator/house
       stop(viewCam, 'cleanup', {initiator: 'bridge'});
     }
   });
+
+  it('calls cam.shouldExtendFrigateEvent(extNow) without hardcoded LIVE_FPS during hold extension', async (t) => {
+    // Verify: evaluateActiveHoldExtension delegates event duration checks to cam.shouldExtendFrigateEvent(extNow)
+    // without passing a hardcoded LIVE_FPS override.
+    const {FRAME} = require('../../../../src/config');
+    const t0 = Date.now();
+    const cam = new Camera({
+      serial: 'SN0000000908',
+      name: 'hold_ext_cam',
+      mode: 'p2p',
+      hold_secs: 30,
+      startup_snapshot: false,
+    });
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false);
+    cam.beginSession('p2p', t0, true);
+    cam.getSession().setGotVideo(true);
+    cam.getSession().setMotionUntil(t0 + 30_000);
+    const frameBuf = Buffer.alloc(FRAME, 0x33);
+    cam.recordDecodedFrame(frameBuf, frameBuf, {now: t0 + 28_500, lastSeenHm: '03:00'});
+    cam.tryUpgradeOrQueueFrigateEvent('person', '', t0);
+    cam.getEventFiling().beginSnapshotWait();
+    cam.getEventFiling().complete(t0, 5);
+
+    const extendSpy = t.mock.method(cam, 'shouldExtendFrigateEvent');
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async () =>
+        /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return [
+                {id: 'ev-active', label: 'person', data: {type: 'object'}, start_time: t0 / 1000, end_time: null},
+              ];
+            },
+          })
+        )
+    );
+
+    try {
+      runHousekeepingTick(t0 + 29_500);
+      await flushAsync(6);
+      assert.equal(extendSpy.mock.callCount(), 1);
+      assert.equal(extendSpy.mock.calls[0].arguments.length, 1);
+    } finally {
+      global.fetch = origFetch;
+      cam.getEventFiling().abort('test cleanup');
+      stop(cam, 'cleanup', {initiator: 'bridge'});
+    }
+  });
 });

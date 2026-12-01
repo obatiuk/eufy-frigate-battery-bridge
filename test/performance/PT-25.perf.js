@@ -3,7 +3,7 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * PT-25: 100ms audio tick (AudioQueue append + consume).
+ * PT-25: 64ms audio tick (AudioQueue append + consume).
  */
 'use strict';
 
@@ -19,7 +19,7 @@ const DOWNLOAD_MAX_AUDIO_SECS = 120;
 /** @type {import('./harness/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-25',
-  title: '100ms audio tick (AudioQueue append + consume)',
+  title: '64ms audio tick (AudioQueue append + consume)',
   group: 'in-memory',
   kind: 'in-memory',
   warmup: 400,

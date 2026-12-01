@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {BACKFILL_DELAY_MS, LIVE_FPS, STREAM_MODES} = require('../../config');
+const {BACKFILL_DELAY_MS, STREAM_MODES} = require('../../config');
 const {log, formatErrorMessage} = require('../../logger');
 const {Camera} = require('../../domain/camera');
 const {stations} = require('../../domain/station');
@@ -241,11 +241,11 @@ function handleDownloadFinishedEvent(cam) {
   stations.get(cam.getStationKey()).releaseWakeSlot();
   arbitrate(now);
   void processBackfillQueue(now);
-  if (cam.shouldExtendFrigateEvent(now, LIVE_FPS)) {
+  if (cam.shouldExtendFrigateEvent(now)) {
     frigateEvent(cam, cam.getBackfillEventLabel(), cam.getBackfillEventPerson());
   }
   if (bufferedCount > 0) {
-    log.debug(cam, cam.formatBackfillTransferCompleteLog(bufferedCount, LIVE_FPS));
+    log.debug(cam, cam.formatBackfillTransferCompleteLog(bufferedCount));
     return;
   }
   log.debug(

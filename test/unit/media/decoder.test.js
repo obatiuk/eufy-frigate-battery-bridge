@@ -1113,4 +1113,92 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       assert.deepEqual(spawned[1].signals, ['SIGTERM', 'SIGKILL'], 'Audio child escalates to SIGKILL after 2s');
     }
   });
+
+  it('honors metadata.videoFPS during backfill for 10 fps night-vision pacing and 20 fps decimation', () => {
+    // Verify: onVideo forwards metadata.videoFPS so 10 fps night-vision backfill clips pace at 100ms/frame (1.0x)
+    // while 20 fps backfill clips decimate to 15 fps (3 of 4 frames) before copying 1.38 MB frame buffers.
+    const nightCam = new Camera(
+      {serial: 'SN0000000210', name: 'night_doorbell', mode: 'backfill', card_show_on_live: false},
+      {frame: null, lastSeen: ''},
+      renderCameraCards
+    );
+    /** @type {number[]} */
+    const nightEncoded = [];
+    nightCam.attachEncoder(
+      {
+        stdin: {
+          writable: true,
+          writableNeedDrain: false,
+          write(/** @type {Uint8Array} */ buf) {
+            nightEncoded.push(buf[0]);
+            return true;
+          },
+        },
+      },
+      20_000
+    );
+    nightCam.beginBackfillDownload(
+      {
+        storagePath: '/zx/night.zxvideo',
+        cipherId: 1,
+        clipMs: 15_000,
+        event: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+      },
+      20_000
+    );
+    nightCam.getSession().attachDecoder({stdin: {writable: true, write: () => true, end() {}}});
+    const pkt = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c, 0x01]);
+    onVideo(nightCam, {buffer: pkt, metadata: {videoCodec: 'H265', videoWidth: 2048, videoHeight: 1536, videoFPS: 10}});
+
+    const raw = Buffer.alloc(FRAME, 0);
+    for (let i = 0; i < 3; i++) {
+      raw.fill(0x30 + i);
+      handleDecodedP2pFrame(nightCam, raw, 20_100 + i);
+    }
+    assert.deepEqual(nightEncoded, [0x30]);
+    // At +67ms (15 fps tick), a 10 fps night-vision clip must NOT advance early to 1.5x fast-forward!
+    pushFrameToEncoder(nightCam, 20_167);
+    assert.deepEqual(nightEncoded, [0x30], '10 fps night-vision backfill clip must not advance at +67ms');
+    pushFrameToEncoder(nightCam, 20_200);
+    assert.deepEqual(nightEncoded, [0x30, 0x31], '10 fps night-vision backfill clip advances at +100ms');
+
+    // 20 fps clip: 8 decoded frames -> Frame 0 committed + 5 buffered (6 total = 3/4 of 8)
+    const fastCam = new Camera(
+      {serial: 'SN0000000211', name: 'fast_doorbell', mode: 'backfill', card_show_on_live: false},
+      {frame: null, lastSeen: ''},
+      renderCameraCards
+    );
+    fastCam.attachEncoder(
+      {
+        stdin: {
+          writable: true,
+          writableNeedDrain: false,
+          write() {
+            return true;
+          },
+        },
+      },
+      30_000
+    );
+    fastCam.beginBackfillDownload(
+      {
+        storagePath: '/zx/fast20.zxvideo',
+        cipherId: 2,
+        clipMs: 25_000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      30_000
+    );
+    fastCam.getSession().attachDecoder({stdin: {writable: true, write: () => true, end() {}}});
+    onVideo(fastCam, {buffer: pkt, metadata: {videoCodec: 'H265', videoWidth: 2048, videoHeight: 1536, videoFPS: 20}});
+    for (let i = 0; i < 8; i++) {
+      raw.fill(0x50 + i);
+      handleDecodedP2pFrame(fastCam, raw, 30_100 + i);
+    }
+    assert.equal(fastCam.getBackfill().getBufferedFrames().length, 5, '8 frames at 20 fps -> Frame 0 + 5 buffered');
+  });
 });

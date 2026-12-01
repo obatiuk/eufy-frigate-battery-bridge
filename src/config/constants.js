@@ -457,9 +457,9 @@ const COLOR_BLUE = Object.freeze([BLUE_R, BLUE_G, BLUE_B]);
 const COLOR_YELLOW = Object.freeze([YELLOW_R, YELLOW_G, YELLOW_B]);
 const COLOR_PURPLE = Object.freeze([PURPLE_R, PURPLE_G, PURPLE_B]);
 
-// Audio configuration: 16 kHz, 16-bit signed little-endian mono PCM sent in 100 ms chunks.
+// Audio configuration: 16 kHz, 16-bit signed little-endian mono PCM sent in 64 ms (1024-sample AAC frame) chunks.
 const RATE = 16000;
-const AUDIO_TICK = 100;
+const AUDIO_TICK = 64;
 const AUDIO_CHUNK = (RATE * 2 * AUDIO_TICK) / MS_PER_SECOND;
 const SILENCE = Buffer.alloc(AUDIO_CHUNK, 0);
 

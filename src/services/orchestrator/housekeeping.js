@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {LIVE_FPS, STREAM_MODES} = require('../../config');
+const {STREAM_MODES} = require('../../config');
 const {log, formatErrorMessage} = require('../../logger');
 const {WAKE_KINDS, DOWNLOAD_COMPLETED_INITIATOR} = require('../../domain/camera');
 const {stopDecoder} = require('../../media/decoder');
@@ -123,7 +123,7 @@ async function evaluateActiveHoldExtension(cam, clockNow) {
     }
 
     const {extended, extendMs, holdSecs} = cam.extendActiveHold(extNow);
-    if (cam.shouldExtendFrigateEvent(extNow, LIVE_FPS)) {
+    if (cam.shouldExtendFrigateEvent(extNow)) {
       frigateEvent(cam, session.getReason(), eventFiling.getPerson());
     }
     if (!extended) {
