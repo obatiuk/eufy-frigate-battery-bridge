@@ -146,13 +146,49 @@ function blendYuvPixel(yuvBuf, x, y, r, g, b, alpha) {
  * @param {number} alpha - Opacity (0..1).
  */
 function fillYuvRect(yuvBuf, rx, ry, rw, rh, r, g, b, alpha) {
+  if (alpha <= 0) {
+    return;
+  }
   const x0 = Math.max(0, Math.round(rx));
   const y0 = Math.max(0, Math.round(ry));
   const x1 = Math.min(W, Math.round(rx + rw));
   const y1 = Math.min(H, Math.round(ry + rh));
+  if (x0 >= x1 || y0 >= y1) {
+    return;
+  }
+  const a = alpha > 1 ? 1 : alpha;
+  const invA = 1 - a;
+  const oddChromaA = a * CHROMA_ODD_WEIGHT;
+  const invOddChromaA = 1 - oddChromaA;
+  const yVal = (LUMA_COEFF_R * r + LUMA_COEFF_G * g + LUMA_COEFF_B * b + LUMA_OFFSET + HALF_PIXEL) | 0;
+  const uVal = (CHROMA_U_R * r + CHROMA_U_G * g + CHROMA_U_B * b + CHROMA_OFFSET + HALF_PIXEL) | 0;
+  const vVal = (CHROMA_V_R * r + CHROMA_V_G * g + CHROMA_V_B * b + CHROMA_OFFSET + HALF_PIXEL) | 0;
+  const yTerm = yVal * a;
+  const uEvenTerm = uVal * a;
+  const vEvenTerm = vVal * a;
+  const uOddTerm = uVal * oddChromaA;
+  const vOddTerm = vVal * oddChromaA;
+  const halfW = W >> 1;
+  const lumaBytes = W * H;
+  const chromaBytes = halfW * (H >> 1);
+
   for (let y = y0; y < y1; y++) {
+    const rowOff = y * W;
+    const chromaRowOff = lumaBytes + (y >> 1) * halfW;
+    const yEven = (y & 1) === 0;
     for (let x = x0; x < x1; x++) {
-      blendYuvPixel(yuvBuf, x, y, r, g, b, alpha);
+      const yIdx = rowOff + x;
+      yuvBuf[yIdx] = (yuvBuf[yIdx] * invA + yTerm + HALF_PIXEL) | 0;
+
+      const uIdx = chromaRowOff + (x >> 1);
+      const vIdx = uIdx + chromaBytes;
+      if (yEven && (x & 1) === 0) {
+        yuvBuf[uIdx] = (yuvBuf[uIdx] * invA + uEvenTerm + HALF_PIXEL) | 0;
+        yuvBuf[vIdx] = (yuvBuf[vIdx] * invA + vEvenTerm + HALF_PIXEL) | 0;
+      } else {
+        yuvBuf[uIdx] = (yuvBuf[uIdx] * invOddChromaA + uOddTerm + HALF_PIXEL) | 0;
+        yuvBuf[vIdx] = (yuvBuf[vIdx] * invOddChromaA + vOddTerm + HALF_PIXEL) | 0;
+      }
     }
   }
 }
@@ -561,6 +597,250 @@ function drawCrystalSurface(canvas, bounds, opts = DEFAULT_CRYSTAL_OPTS) {
   }
 }
 
+const HUD_MASK_OUTSIDE = 0;
+const HUD_MASK_INTERIOR = 1;
+const HUD_MASK_EDGE = 2;
+const HUD_SCRIM_Y =
+  (LUMA_COEFF_R * HUD_SCRIM_R + LUMA_COEFF_G * HUD_SCRIM_G + LUMA_COEFF_B * HUD_SCRIM_B + LUMA_OFFSET + HALF_PIXEL) | 0;
+const HUD_SCRIM_U =
+  (CHROMA_U_R * HUD_SCRIM_R + CHROMA_U_G * HUD_SCRIM_G + CHROMA_U_B * HUD_SCRIM_B + CHROMA_OFFSET + HALF_PIXEL) | 0;
+const HUD_SCRIM_V =
+  (CHROMA_V_R * HUD_SCRIM_R + CHROMA_V_G * HUD_SCRIM_G + CHROMA_V_B * HUD_SCRIM_B + CHROMA_OFFSET + HALF_PIXEL) | 0;
+const HUD_SCRIM_INV_ALPHA = 1 - HUD_SCRIM_ALPHA;
+const HUD_SCRIM_ODD_ALPHA = HUD_SCRIM_ALPHA * CHROMA_ODD_WEIGHT;
+const HUD_SCRIM_INV_ODD_ALPHA = 1 - HUD_SCRIM_ODD_ALPHA;
+const HUD_SCRIM_Y_TERM = HUD_SCRIM_Y * HUD_SCRIM_ALPHA;
+const HUD_SCRIM_U_EVEN_TERM = HUD_SCRIM_U * HUD_SCRIM_ALPHA;
+const HUD_SCRIM_V_EVEN_TERM = HUD_SCRIM_V * HUD_SCRIM_ALPHA;
+const HUD_SCRIM_U_ODD_TERM = HUD_SCRIM_U * HUD_SCRIM_ODD_ALPHA;
+const HUD_SCRIM_V_ODD_TERM = HUD_SCRIM_V * HUD_SCRIM_ODD_ALPHA;
+const HUD_WHITE_Y =
+  (LUMA_COEFF_R * MAX_CHANNEL_BYTE +
+    LUMA_COEFF_G * MAX_CHANNEL_BYTE +
+    LUMA_COEFF_B * MAX_CHANNEL_BYTE +
+    LUMA_OFFSET +
+    HALF_PIXEL) |
+  0;
+const HUD_WHITE_U =
+  (CHROMA_U_R * MAX_CHANNEL_BYTE +
+    CHROMA_U_G * MAX_CHANNEL_BYTE +
+    CHROMA_U_B * MAX_CHANNEL_BYTE +
+    CHROMA_OFFSET +
+    HALF_PIXEL) |
+  0;
+const HUD_WHITE_V =
+  (CHROMA_V_R * MAX_CHANNEL_BYTE +
+    CHROMA_V_G * MAX_CHANNEL_BYTE +
+    CHROMA_V_B * MAX_CHANNEL_BYTE +
+    CHROMA_OFFSET +
+    HALF_PIXEL) |
+  0;
+
+/**
+ * @typedef {Readonly<{
+ *   boxX: number,
+ *   boxY: number,
+ *   boxW: number,
+ *   boxH: number,
+ *   rx0: number,
+ *   ry0: number,
+ *   rw: number,
+ *   rh: number,
+ *   kinds: Uint8Array,
+ *   edgeAlphas: Float64Array
+ * }>} HudSurfaceMask
+ */
+
+/** @type {WeakMap<object, HudSurfaceMask>} */
+const hudSurfaceMaskByBounds = new WeakMap();
+
+/**
+ * Pre-computes the rounded-rectangle pixel coverage classification and exact edge anti-aliasing weights for a HUD box.
+ *
+ * @param {{ boxX: number, boxY: number, boxW: number, boxH: number }} bounds - HUD bounding box.
+ * @returns {HudSurfaceMask}
+ */
+function buildHudSurfaceMask(bounds) {
+  const {boxX, boxY, boxW, boxH} = bounds;
+  const pad = ROUNDED_BOX_BLUR_PAD_PX;
+  const rx0 = Math.max(0, (boxX - pad) & ~1);
+  const ry0 = Math.max(0, (boxY - pad) & ~1);
+  const rx1 = Math.min(W, (boxX + boxW + pad + 1) & ~1);
+  const ry1 = Math.min(H, (boxY + boxH + pad + 1) & ~1);
+  const rw = rx1 - rx0;
+  const rh = ry1 - ry0;
+
+  const hx = boxW / 2;
+  const hy = boxH / 2;
+  const rSafe = Math.min(HUD_CORNER_RADIUS_PX, hx, hy);
+  const innerHalfW = hx - rSafe;
+  const innerHalfH = hy - rSafe;
+  const kinds = new Uint8Array(boxW * boxH);
+  /** @type {number[]} */
+  const edgePairs = [];
+
+  for (let py = 0; py < boxH; py++) {
+    const qy = Math.abs(py + HALF_PIXEL - hy) - innerHalfH;
+    const qyPos = Math.max(qy, 0);
+    const qyPosSq = qyPos * qyPos;
+    const rowOff = py * boxW;
+    const gy = boxY + py;
+    for (let px = 0; px < boxW; px++) {
+      const gx = boxX + px;
+      const idx = rowOff + px;
+      if (gx < rx0 || gx >= rx1 || gy < ry0 || gy >= ry1) {
+        kinds[idx] = HUD_MASK_OUTSIDE;
+        continue;
+      }
+      const qx = Math.abs(px + HALF_PIXEL - hx) - innerHalfW;
+      const qxPos = Math.max(qx, 0);
+      const sdf = Math.sqrt(qxPos * qxPos + qyPosSq) + Math.min(Math.max(qx, qy), 0) - rSafe;
+      const cov = Math.min(1, Math.max(0, HALF_PIXEL - sdf));
+      if (cov <= 0) {
+        kinds[idx] = HUD_MASK_OUTSIDE;
+        continue;
+      }
+      const innerCov = Math.min(1, Math.max(0, HALF_PIXEL - (sdf + HUD_RIM_WIDTH_PX)));
+      const rimCov = cov - innerCov;
+      if (cov === 1 && rimCov === 0) {
+        kinds[idx] = HUD_MASK_INTERIOR;
+      } else {
+        kinds[idx] = HUD_MASK_EDGE;
+        edgePairs.push(cov, rimCov);
+      }
+    }
+  }
+
+  return Object.freeze({
+    boxX,
+    boxY,
+    boxW,
+    boxH,
+    rx0,
+    ry0,
+    rw,
+    rh,
+    kinds,
+    edgeAlphas: new Float64Array(edgePairs),
+  });
+}
+
+/**
+ * Returns the cached pre-computed HUD surface coverage mask for bounds, building it on first use.
+ *
+ * @param {{ boxX: number, boxY: number, boxW: number, boxH: number }} bounds - HUD bounding box.
+ * @returns {HudSurfaceMask}
+ */
+function getHudSurfaceMask(bounds) {
+  let mask = hudSurfaceMaskByBounds.get(bounds);
+  if (!mask) {
+    mask = buildHudSurfaceMask(bounds);
+    hudSurfaceMaskByBounds.set(bounds, mask);
+  }
+  return mask;
+}
+
+/**
+ * Composites the normalized blurred backdrop, deep-slate matte scrim, and 1px white border onto canvas without
+ * per-pixel HeapNumber boxing.
+ *
+ * @param {Uint8Array} canvas - Target YUV420p frame buffer.
+ * @param {HudSurfaceMask} mask - Pre-computed HUD coverage mask.
+ * @param {{ buf: Uint8Array, lumaSize: number, chromaSize: number, cw: number }|null} blurred - Optional blur planes.
+ */
+function paintHudSurfaceScrim(canvas, mask, blurred) {
+  const {boxX, boxY, boxW, boxH, rx0, ry0, rw, kinds, edgeAlphas} = mask;
+  const halfW = W >> 1;
+  const lumaBytes = W * H;
+  const chromaBytes = halfW * (H >> 1);
+  let edgeCursor = 0;
+
+  for (let py = 0; py < boxH; py++) {
+    const gy = boxY + py;
+    const ly = gy - ry0;
+    const yRowOff = gy * W;
+    const cRowOff = lumaBytes + (gy >> 1) * halfW;
+    const maskRowOff = py * boxW;
+    const yEven = (gy & 1) === 0;
+    for (let px = 0; px < boxW; px++) {
+      const kind = kinds[maskRowOff + px];
+      if (kind === HUD_MASK_OUTSIDE) {
+        continue;
+      }
+      const gx = boxX + px;
+      const yIdx = yRowOff + gx;
+      const uIdx = cRowOff + (gx >> 1);
+      const vIdx = uIdx + chromaBytes;
+      const isEven = yEven && (gx & 1) === 0;
+
+      if (kind === HUD_MASK_INTERIOR) {
+        if (blurred) {
+          const lx = gx - rx0;
+          const rawY = blurred.buf[ly * rw + lx];
+          const normY = Math.min(HUD_MAX_BLUR_LUMA, rawY * HUD_LUMA_SCALE + HUD_LUMA_LIFT);
+          canvas[yIdx] = (normY + HALF_PIXEL) | 0;
+          if (isEven) {
+            const rOff = (ly >> 1) * blurred.cw + (lx >> 1);
+            const bU = NEUTRAL_CHROMA + (blurred.buf[blurred.lumaSize + rOff] - NEUTRAL_CHROMA) * HUD_CHROMA_DAMP;
+            const bV =
+              NEUTRAL_CHROMA +
+              (blurred.buf[blurred.lumaSize + blurred.chromaSize + rOff] - NEUTRAL_CHROMA) * HUD_CHROMA_DAMP;
+            canvas[uIdx] = (bU + HALF_PIXEL) | 0;
+            canvas[vIdx] = (bV + HALF_PIXEL) | 0;
+          }
+        }
+        canvas[yIdx] = (canvas[yIdx] * HUD_SCRIM_INV_ALPHA + HUD_SCRIM_Y_TERM + HALF_PIXEL) | 0;
+        if (isEven) {
+          canvas[uIdx] = (canvas[uIdx] * HUD_SCRIM_INV_ALPHA + HUD_SCRIM_U_EVEN_TERM + HALF_PIXEL) | 0;
+          canvas[vIdx] = (canvas[vIdx] * HUD_SCRIM_INV_ALPHA + HUD_SCRIM_V_EVEN_TERM + HALF_PIXEL) | 0;
+        } else {
+          canvas[uIdx] = (canvas[uIdx] * HUD_SCRIM_INV_ODD_ALPHA + HUD_SCRIM_U_ODD_TERM + HALF_PIXEL) | 0;
+          canvas[vIdx] = (canvas[vIdx] * HUD_SCRIM_INV_ODD_ALPHA + HUD_SCRIM_V_ODD_TERM + HALF_PIXEL) | 0;
+        }
+        continue;
+      }
+
+      const cov = edgeAlphas[edgeCursor];
+      const rimCov = edgeAlphas[edgeCursor + 1];
+      edgeCursor += 2;
+      if (blurred) {
+        const lx = gx - rx0;
+        const invCov = 1 - cov;
+        const rawY = blurred.buf[ly * rw + lx];
+        const normY = Math.min(HUD_MAX_BLUR_LUMA, rawY * HUD_LUMA_SCALE + HUD_LUMA_LIFT);
+        canvas[yIdx] = (canvas[yIdx] * invCov + normY * cov + HALF_PIXEL) | 0;
+        if (isEven) {
+          const rOff = (ly >> 1) * blurred.cw + (lx >> 1);
+          const bU = NEUTRAL_CHROMA + (blurred.buf[blurred.lumaSize + rOff] - NEUTRAL_CHROMA) * HUD_CHROMA_DAMP;
+          const bV =
+            NEUTRAL_CHROMA +
+            (blurred.buf[blurred.lumaSize + blurred.chromaSize + rOff] - NEUTRAL_CHROMA) * HUD_CHROMA_DAMP;
+          canvas[uIdx] = (canvas[uIdx] * invCov + bU * cov + HALF_PIXEL) | 0;
+          canvas[vIdx] = (canvas[vIdx] * invCov + bV * cov + HALF_PIXEL) | 0;
+        }
+      }
+
+      const sA = HUD_SCRIM_ALPHA * cov;
+      const invSA = 1 - sA;
+      const sChromaA = isEven ? sA : sA * CHROMA_ODD_WEIGHT;
+      const invSChromaA = 1 - sChromaA;
+      canvas[yIdx] = (canvas[yIdx] * invSA + HUD_SCRIM_Y * sA + HALF_PIXEL) | 0;
+      canvas[uIdx] = (canvas[uIdx] * invSChromaA + HUD_SCRIM_U * sChromaA + HALF_PIXEL) | 0;
+      canvas[vIdx] = (canvas[vIdx] * invSChromaA + HUD_SCRIM_V * sChromaA + HALF_PIXEL) | 0;
+
+      if (rimCov > 0) {
+        const rA = HUD_BORDER_ALPHA * rimCov;
+        const invRA = 1 - rA;
+        const rChromaA = isEven ? rA : rA * CHROMA_ODD_WEIGHT;
+        const invRChromaA = 1 - rChromaA;
+        canvas[yIdx] = (canvas[yIdx] * invRA + HUD_WHITE_Y * rA + HALF_PIXEL) | 0;
+        canvas[uIdx] = (canvas[uIdx] * invRChromaA + HUD_WHITE_U * rChromaA + HALF_PIXEL) | 0;
+        canvas[vIdx] = (canvas[vIdx] * invRChromaA + HUD_WHITE_V * rChromaA + HALF_PIXEL) | 0;
+      }
+    }
+  }
+}
+
 /**
  * Renders the high-contrast diagnostic HUD surface (6px rounded deep-slate matte scrim,
  * normalized backdrop luma, 92% chroma desaturation, 1px crisp white border, alternating
@@ -571,70 +851,10 @@ function drawCrystalSurface(canvas, bounds, opts = DEFAULT_CRYSTAL_OPTS) {
  * @param {boolean} [blurBackdrop=true] - Whether to blur and normalize the underlying video region.
  */
 function drawHudSurface(canvas, bounds, blurBackdrop = true) {
-  const {boxX, boxY, boxW, boxH} = bounds;
-  const pad = ROUNDED_BOX_BLUR_PAD_PX;
-  const rx0 = Math.max(0, (boxX - pad) & ~1);
-  const ry0 = Math.max(0, (boxY - pad) & ~1);
-  const rx1 = Math.min(W, (boxX + boxW + pad + 1) & ~1);
-  const ry1 = Math.min(H, (boxY + boxH + pad + 1) & ~1);
-  const rw = rx1 - rx0;
-  const rh = ry1 - ry0;
+  const mask = getHudSurfaceMask(bounds);
+  const {boxX, boxY, boxW, boxH, rx0, ry0, rw, rh} = mask;
   const blurred = blurBackdrop ? extractBlurredRegion(canvas, rx0, ry0, rw, rh) : null;
-
-  const hx = boxW / 2;
-  const hy = boxH / 2;
-  const rSafe = Math.min(HUD_CORNER_RADIUS_PX, hx, hy);
-  const innerHalfW = hx - rSafe;
-  const innerHalfH = hy - rSafe;
-
-  for (let py = 0; py < boxH; py++) {
-    const qy = Math.abs(py + HALF_PIXEL - hy) - innerHalfH;
-    const qyPos = Math.max(qy, 0);
-    const qyPosSq = qyPos * qyPos;
-    for (let px = 0; px < boxW; px++) {
-      const gx = boxX + px;
-      const gy = boxY + py;
-      if (gx < rx0 || gx >= rx1 || gy < ry0 || gy >= ry1) {
-        continue;
-      }
-      const qx = Math.abs(px + HALF_PIXEL - hx) - innerHalfW;
-      const qxPos = Math.max(qx, 0);
-      const sdf = Math.sqrt(qxPos * qxPos + qyPosSq) + Math.min(Math.max(qx, qy), 0) - rSafe;
-      const cov = Math.min(1, Math.max(0, HALF_PIXEL - sdf));
-      if (cov <= 0) {
-        continue;
-      }
-
-      if (blurred) {
-        const lx = gx - rx0;
-        const ly = gy - ry0;
-        const yIdx = gy * W + gx;
-        const rawY = blurred.buf[ly * rw + lx];
-        const normY = Math.min(HUD_MAX_BLUR_LUMA, rawY * HUD_LUMA_SCALE + HUD_LUMA_LIFT);
-        canvas[yIdx] = (canvas[yIdx] * (1 - cov) + normY * cov + HALF_PIXEL) | 0;
-
-        if ((gx & 1) === 0 && (gy & 1) === 0) {
-          const cOff = (gy >> 1) * (W >> 1) + (gx >> 1);
-          const uIdx = W * H + cOff;
-          const vIdx = uIdx + (W >> 1) * (H >> 1);
-          const rOff = (ly >> 1) * blurred.cw + (lx >> 1);
-          const bU = NEUTRAL_CHROMA + (blurred.buf[blurred.lumaSize + rOff] - NEUTRAL_CHROMA) * HUD_CHROMA_DAMP;
-          const bV =
-            NEUTRAL_CHROMA +
-            (blurred.buf[blurred.lumaSize + blurred.chromaSize + rOff] - NEUTRAL_CHROMA) * HUD_CHROMA_DAMP;
-          canvas[uIdx] = (canvas[uIdx] * (1 - cov) + bU * cov + HALF_PIXEL) | 0;
-          canvas[vIdx] = (canvas[vIdx] * (1 - cov) + bV * cov + HALF_PIXEL) | 0;
-        }
-      }
-
-      blendYuvPixel(canvas, gx, gy, HUD_SCRIM_R, HUD_SCRIM_G, HUD_SCRIM_B, HUD_SCRIM_ALPHA * cov);
-      const innerCov = Math.min(1, Math.max(0, HALF_PIXEL - (sdf + HUD_RIM_WIDTH_PX)));
-      const rimCov = cov - innerCov;
-      if (rimCov > 0) {
-        blendYuvPixel(canvas, gx, gy, MAX_CHANNEL_BYTE, MAX_CHANNEL_BYTE, MAX_CHANNEL_BYTE, HUD_BORDER_ALPHA * rimCov);
-      }
-    }
-  }
+  paintHudSurfaceScrim(canvas, mask, blurred);
 
   fillYuvRect(
     canvas,
@@ -769,13 +989,151 @@ function buildMonoGlyphByCode() {
   return Object.freeze(table);
 }
 
+const HALO_SAMPLE_COUNT = 5;
+const HALO_DX = new Int8Array([-1, 1, 0, 0, 1]);
+const HALO_DY = new Int8Array([0, 0, -1, 1, 1]);
+const HUD_HALO_Y =
+  (LUMA_COEFF_R * HUD_HALO_R + LUMA_COEFF_G * HUD_HALO_G + LUMA_COEFF_B * HUD_HALO_B + LUMA_OFFSET + HALF_PIXEL) | 0;
+const HUD_HALO_U =
+  (CHROMA_U_R * HUD_HALO_R + CHROMA_U_G * HUD_HALO_G + CHROMA_U_B * HUD_HALO_B + CHROMA_OFFSET + HALF_PIXEL) | 0;
+const HUD_HALO_V =
+  (CHROMA_V_R * HUD_HALO_R + CHROMA_V_G * HUD_HALO_G + CHROMA_V_B * HUD_HALO_B + CHROMA_OFFSET + HALF_PIXEL) | 0;
+
+/**
+ * @typedef {Readonly<{
+ *   fgY: number,
+ *   fgU: number,
+ *   fgV: number,
+ *   haloAlphas: Float64Array
+ * }>} HudTextStyle
+ */
+
+/**
+ * Pre-computes YUV foreground channels and unboxed 5-sample halo alphas for a HUD text style.
+ *
+ * @param {readonly number[]} rgb - Foreground [r, g, b].
+ * @param {number} haloAlpha - Base halo alpha (0..1).
+ * @returns {HudTextStyle}
+ */
+function makeHudTextStyle(rgb, haloAlpha) {
+  const r = rgb[0];
+  const g = rgb[1];
+  const b = rgb[2];
+  return Object.freeze({
+    fgY: (LUMA_COEFF_R * r + LUMA_COEFF_G * g + LUMA_COEFF_B * b + LUMA_OFFSET + HALF_PIXEL) | 0,
+    fgU: (CHROMA_U_R * r + CHROMA_U_G * g + CHROMA_U_B * b + CHROMA_OFFSET + HALF_PIXEL) | 0,
+    fgV: (CHROMA_V_R * r + CHROMA_V_G * g + CHROMA_V_B * b + CHROMA_OFFSET + HALF_PIXEL) | 0,
+    haloAlphas: new Float64Array([
+      haloAlpha * HUD_HALO_SIDE_WEIGHT,
+      haloAlpha * HUD_HALO_TRAIL_WEIGHT,
+      haloAlpha * HUD_HALO_SIDE_WEIGHT,
+      haloAlpha * HUD_HALO_TRAIL_WEIGHT,
+      haloAlpha,
+    ]),
+  });
+}
+
 const MONO_GLYPH_BY_CODE = buildMonoGlyphByCode();
-const HUD_PLAIN_STYLE = Object.freeze({rgb: HUD_VAL_RGB, haloAlpha: HUD_PLAIN_HALO_ALPHA});
-const HUD_PIPE_STYLE = Object.freeze({rgb: HUD_PIPE_RGB, haloAlpha: HUD_PIPE_HALO_ALPHA});
-const HUD_KEY_STYLE = Object.freeze({rgb: HUD_KEY_RGB, haloAlpha: HUD_KEY_HALO_ALPHA});
-const HUD_VAL_STYLE = Object.freeze({rgb: HUD_VAL_RGB, haloAlpha: HUD_VAL_HALO_ALPHA});
+const HUD_PLAIN_STYLE = makeHudTextStyle(HUD_VAL_RGB, HUD_PLAIN_HALO_ALPHA);
+const HUD_PIPE_STYLE = makeHudTextStyle(HUD_PIPE_RGB, HUD_PIPE_HALO_ALPHA);
+const HUD_KEY_STYLE = makeHudTextStyle(HUD_KEY_RGB, HUD_KEY_HALO_ALPHA);
+const HUD_VAL_STYLE = makeHudTextStyle(HUD_VAL_RGB, HUD_VAL_HALO_ALPHA);
 /** @type {{ x: number, y: number, glyph: ReadonlyArray<number>|null }} */
 const monoGlyphScratch = {x: 0, y: 0, glyph: null};
+
+/**
+ * Blends the 5-sample dark luma/chroma halo around every lit stroke pixel of a 5x9 glyph without HeapNumber boxing.
+ *
+ * @param {Uint8Array} canvas - Target YUV420p frame buffer.
+ * @param {{ x: number, y: number, glyph: ReadonlyArray<number>|null }} cell - Character position and resolved glyph.
+ * @param {Float64Array} haloAlphas - Pre-computed 5-sample halo alpha weights.
+ */
+function drawGlyphHaloPass(canvas, cell, haloAlphas) {
+  const glyph = /** @type {ReadonlyArray<number>} */ (cell.glyph);
+  const halfW = W >> 1;
+  const lumaBytes = W * H;
+  const chromaBytes = halfW * (H >> 1);
+  for (let row = 0; row < MONO_GLYPH_H; row++) {
+    const bits = glyph[row];
+    if (!bits) {
+      continue;
+    }
+    const gy = cell.y + row;
+    for (let col = 0; col < MONO_GLYPH_W; col++) {
+      if ((bits & (1 << (MONO_GLYPH_W - 1 - col))) === 0) {
+        continue;
+      }
+      const gx = cell.x + col;
+      for (let k = 0; k < HALO_SAMPLE_COUNT; k++) {
+        const hx = gx + HALO_DX[k];
+        const hy = gy + HALO_DY[k];
+        if (hx < 0 || hx >= W || hy < 0 || hy >= H) {
+          continue;
+        }
+        const a = haloAlphas[k];
+        const invA = 1 - a;
+        const yIdx = hy * W + hx;
+        canvas[yIdx] = (canvas[yIdx] * invA + HUD_HALO_Y * a + HALF_PIXEL) | 0;
+
+        const chromaA = (hx & 1) === 0 && (hy & 1) === 0 ? a : a * CHROMA_ODD_WEIGHT;
+        const invChromaA = 1 - chromaA;
+        const uIdx = lumaBytes + (hy >> 1) * halfW + (hx >> 1);
+        const vIdx = uIdx + chromaBytes;
+        canvas[uIdx] = (canvas[uIdx] * invChromaA + HUD_HALO_U * chromaA + HALF_PIXEL) | 0;
+        canvas[vIdx] = (canvas[vIdx] * invChromaA + HUD_HALO_V * chromaA + HALF_PIXEL) | 0;
+      }
+    }
+  }
+}
+
+/**
+ * Paints the opaque foreground stroke pixels of a 5x9 glyph directly in YUV420p without function-call overhead.
+ *
+ * @param {Uint8Array} canvas - Target YUV420p frame buffer.
+ * @param {{ x: number, y: number, glyph: ReadonlyArray<number>|null }} cell - Character position and resolved glyph.
+ * @param {HudTextStyle} style - Pre-computed foreground YUV channels.
+ */
+function drawGlyphFgPass(canvas, cell, style) {
+  const glyph = /** @type {ReadonlyArray<number>} */ (cell.glyph);
+  const {fgY, fgU, fgV} = style;
+  const fgUOddTerm = fgU * CHROMA_ODD_WEIGHT;
+  const fgVOddTerm = fgV * CHROMA_ODD_WEIGHT;
+  const halfW = W >> 1;
+  const lumaBytes = W * H;
+  const chromaBytes = halfW * (H >> 1);
+  for (let row = 0; row < MONO_GLYPH_H; row++) {
+    const bits = glyph[row];
+    if (!bits) {
+      continue;
+    }
+    const gy = cell.y + row;
+    if (gy < 0 || gy >= H) {
+      continue;
+    }
+    const yRowOff = gy * W;
+    const cRowOff = lumaBytes + (gy >> 1) * halfW;
+    const yEven = (gy & 1) === 0;
+    for (let col = 0; col < MONO_GLYPH_W; col++) {
+      if ((bits & (1 << (MONO_GLYPH_W - 1 - col))) === 0) {
+        continue;
+      }
+      const gx = cell.x + col;
+      if (gx < 0 || gx >= W) {
+        continue;
+      }
+      canvas[yRowOff + gx] = fgY;
+      const uIdx = cRowOff + (gx >> 1);
+      const vIdx = uIdx + chromaBytes;
+      if (yEven && (gx & 1) === 0) {
+        canvas[uIdx] = fgU;
+        canvas[vIdx] = fgV;
+      } else {
+        canvas[uIdx] = (canvas[uIdx] * CHROMA_ODD_WEIGHT + fgUOddTerm + HALF_PIXEL) | 0;
+        canvas[vIdx] = (canvas[vIdx] * CHROMA_ODD_WEIGHT + fgVOddTerm + HALF_PIXEL) | 0;
+      }
+    }
+  }
+}
 
 /**
  * Draws a single 5x9 monospace glyph with a 5-sample dark luma halo so H.264 4:2:0 subsampling
@@ -783,47 +1141,14 @@ const monoGlyphScratch = {x: 0, y: 0, glyph: null};
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
  * @param {{ x: number, y: number, glyph: ReadonlyArray<number>|null }} cell - Character position and resolved glyph.
- * @param {{ rgb: readonly number[], haloAlpha: number }} style - Foreground RGB and halo alpha.
+ * @param {HudTextStyle} style - Pre-computed foreground YUV and halo alphas.
  */
 function drawHaloMonoChar(canvas, cell, style) {
-  const {glyph} = cell;
-  if (!glyph || cell.x + MONO_GLYPH_W >= W) {
+  if (!cell.glyph || cell.x + MONO_GLYPH_W >= W) {
     return;
   }
-  const {haloAlpha} = style;
-  for (let row = 0; row < MONO_GLYPH_H; row++) {
-    const bits = glyph[row];
-    if (!bits) {
-      continue;
-    }
-    const gy = cell.y + row;
-    for (let col = 0; col < MONO_GLYPH_W; col++) {
-      if ((bits & (1 << (MONO_GLYPH_W - 1 - col))) !== 0) {
-        const gx = cell.x + col;
-        blendYuvPixel(canvas, gx - 1, gy, HUD_HALO_R, HUD_HALO_G, HUD_HALO_B, haloAlpha * HUD_HALO_SIDE_WEIGHT);
-        blendYuvPixel(canvas, gx + 1, gy, HUD_HALO_R, HUD_HALO_G, HUD_HALO_B, haloAlpha * HUD_HALO_TRAIL_WEIGHT);
-        blendYuvPixel(canvas, gx, gy - 1, HUD_HALO_R, HUD_HALO_G, HUD_HALO_B, haloAlpha * HUD_HALO_SIDE_WEIGHT);
-        blendYuvPixel(canvas, gx, gy + 1, HUD_HALO_R, HUD_HALO_G, HUD_HALO_B, haloAlpha * HUD_HALO_TRAIL_WEIGHT);
-        blendYuvPixel(canvas, gx + 1, gy + 1, HUD_HALO_R, HUD_HALO_G, HUD_HALO_B, haloAlpha);
-      }
-    }
-  }
-  const {rgb} = style;
-  const r = rgb[0];
-  const g = rgb[1];
-  const b = rgb[2];
-  for (let row = 0; row < MONO_GLYPH_H; row++) {
-    const bits = glyph[row];
-    if (!bits) {
-      continue;
-    }
-    const gy = cell.y + row;
-    for (let col = 0; col < MONO_GLYPH_W; col++) {
-      if ((bits & (1 << (MONO_GLYPH_W - 1 - col))) !== 0) {
-        blendYuvPixel(canvas, cell.x + col, gy, r, g, b, 1);
-      }
-    }
-  }
+  drawGlyphHaloPass(canvas, cell, style.haloAlphas);
+  drawGlyphFgPass(canvas, cell, style);
 }
 
 /**

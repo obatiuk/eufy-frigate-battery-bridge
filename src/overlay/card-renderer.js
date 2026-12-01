@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {FRAME, SHORT_KEYFRAME_BURST_MS, CARD_STATUS_TITLES} = require('../config');
+const {FRAME, SHORT_KEYFRAME_BURST_MS, CARD_STATUS_TITLES, SLEEP_SCREENS} = require('../config');
 const {evaluateTelemetryState} = require('../domain/telemetry');
 const {prepareBackgroundCanvas} = require('./yuv-canvas');
 const {rendererFor} = require('./themes');
@@ -20,12 +20,36 @@ const {rendererFor} = require('./themes');
 /** @typedef {import("./themes").CardStatus} CardStatus */
 
 const DEFAULT_LIVE_OVERLAY_MAX_AGE_MS = 2000;
+const SOLID_BLACK_BACKDROP = Object.freeze({screen: SLEEP_SCREENS.BLACK});
+const SOLID_SLATE_BACKDROP = Object.freeze({screen: SLEEP_SCREENS.SLATE});
 /** @type {WeakMap<EvaluatedTelemetryVisualState, Readonly<CardStatus>>} */
 const liveCardStatusByVisual = new WeakMap();
-/** @type {{ canvas: Uint8Array|null, backdrop: boolean }} */
-const dynamicBackdropScratch = {canvas: null, backdrop: true};
-/** @type {{ visual: EvaluatedTelemetryVisualState|null, backdrop: boolean, hud: DebugHudModel|null }} */
-const dynamicHudStatusScratch = {visual: null, backdrop: true, hud: null};
+/** @type {{ canvas: Uint8Array|null, backdrop: boolean, sleepingSource: object|null }} */
+const dynamicBackdropScratch = {canvas: null, backdrop: true, sleepingSource: null};
+/**
+ * @type {{
+ *   visual: EvaluatedTelemetryVisualState|null,
+ *   backdrop: boolean,
+ *   hud: DebugHudModel|null,
+ *   sleepingSource: object|null
+ * }}
+ */
+const dynamicHudStatusScratch = {visual: null, backdrop: true, hud: null, sleepingSource: null};
+
+/**
+ * Resolves the stable cache identity for a sleeping card background (the snapshot Buffer or solid screen sentinel).
+ *
+ * @param {{ sleepScreen: string }} cardCfg - Resolved card configuration.
+ * @param {Uint8Array|null} lastFrame - Cached camera snapshot buffer, if any.
+ * @param {boolean} hasBackground - Whether lastFrame is rendered as a snapshot backdrop.
+ * @returns {object}
+ */
+function resolveSleepingSource(cardCfg, lastFrame, hasBackground) {
+  if (hasBackground && lastFrame) {
+    return lastFrame;
+  }
+  return cardCfg.sleepScreen === SLEEP_SCREENS.BLACK ? SOLID_BLACK_BACKDROP : SOLID_SLATE_BACKDROP;
+}
 
 /**
  * Snapshots everything one render pass needs from a camera: its card context and the prepared sleeping background.
@@ -33,12 +57,15 @@ const dynamicHudStatusScratch = {visual: null, backdrop: true, hud: null};
  * @param {Camera} cam - Camera domain instance.
  * @returns {Readonly<{
  *   ctx: ReturnType<Camera["prepareCardRenderContext"]>,
- *   background: { baseCanvas: Uint8Array, hasBackground: boolean }
+ *   background: { baseCanvas: Uint8Array, hasBackground: boolean },
+ *   sleepingSource: object
  * }>}
  */
 function captureCardScene(cam) {
   const ctx = cam.prepareCardRenderContext();
-  return Object.freeze({ctx, background: prepareBackgroundCanvas(ctx.cardConfig, ctx.lastFrame)});
+  const background = prepareBackgroundCanvas(ctx.cardConfig, ctx.lastFrame);
+  const sleepingSource = resolveSleepingSource(ctx.cardConfig, ctx.lastFrame, background.hasBackground);
+  return Object.freeze({ctx, background, sleepingSource});
 }
 
 /**
@@ -51,15 +78,17 @@ function captureCardScene(cam) {
  * @returns {Uint8Array} Raw YUV420p frame buffer of length FRAME.
  */
 function paintStatusCard(titleText, scene, targetBuf) {
-  const {ctx, background} = scene;
+  const {ctx, background, sleepingSource} = scene;
   const canvas = Buffer.isBuffer(targetBuf) && targetBuf.length === FRAME ? targetBuf : Buffer.allocUnsafe(FRAME);
   canvas.set(background.baseCanvas);
   const renderer = rendererFor(ctx.cardLayout);
-  renderer.draw(canvas, {
+  const cardStatus = {
     visual: evaluateTelemetryState(titleText, ctx.status),
     backdrop: background.hasBackground,
     hud: renderer.needsHud ? ctx.buildHud(titleText) : null,
-  });
+    sleepingSource,
+  };
+  renderer.draw(canvas, cardStatus);
   return canvas;
 }
 
@@ -88,25 +117,40 @@ function renderCameraCards(cam) {
 
 /**
  * Picks the picture a repainting (dynamic) card is composited onto: the live frame while video is flowing, otherwise
- * the prepared sleeping background.
+ * the prepared sleeping background (avoiding an extra 1.38 MB scratch copy when lastFrame is a valid snapshot).
  *
  * @param {Camera} cam - Camera domain instance.
  * @param {Uint8Array} rawFrame - Source YUV420p frame buffer.
  * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {{ canvas: Uint8Array, backdrop: boolean }}
+ * @returns {{ canvas: Uint8Array, backdrop: boolean, sleepingSource: object|null }}
  */
 function resolveDynamicBackdrop(cam, rawFrame, now) {
   if (cam.isStreamingLive(now, DEFAULT_LIVE_OVERLAY_MAX_AGE_MS)) {
     dynamicBackdropScratch.canvas = rawFrame;
     dynamicBackdropScratch.backdrop = true;
-    return /** @type {{ canvas: Uint8Array, backdrop: boolean }} */ (dynamicBackdropScratch);
+    dynamicBackdropScratch.sleepingSource = null;
+    return /** @type {{ canvas: Uint8Array, backdrop: boolean, sleepingSource: object|null }} */ (
+      dynamicBackdropScratch
+    );
   }
   const card = cam.getCard();
   const frames = cam.getFrames();
-  const {baseCanvas, hasBackground} = prepareBackgroundCanvas(card.getConfig(), frames.getLastFrame());
+  const cardCfg = card.getConfig();
+  const lastFrame = frames.getLastFrame();
+  if (cardCfg.sleepScreen === SLEEP_SCREENS.SNAPSHOT && Buffer.isBuffer(lastFrame) && lastFrame.length === FRAME) {
+    dynamicBackdropScratch.canvas = lastFrame;
+    dynamicBackdropScratch.backdrop = true;
+    dynamicBackdropScratch.sleepingSource = lastFrame;
+    return /** @type {{ canvas: Uint8Array, backdrop: boolean, sleepingSource: object|null }} */ (
+      dynamicBackdropScratch
+    );
+  }
+  const {baseCanvas} = prepareBackgroundCanvas(cardCfg, null);
   dynamicBackdropScratch.canvas = baseCanvas;
-  dynamicBackdropScratch.backdrop = hasBackground;
-  return /** @type {{ canvas: Uint8Array, backdrop: boolean }} */ (dynamicBackdropScratch);
+  dynamicBackdropScratch.backdrop = false;
+  dynamicBackdropScratch.sleepingSource =
+    cardCfg.sleepScreen === SLEEP_SCREENS.BLACK ? SOLID_BLACK_BACKDROP : SOLID_SLATE_BACKDROP;
+  return /** @type {{ canvas: Uint8Array, backdrop: boolean, sleepingSource: object|null }} */ (dynamicBackdropScratch);
 }
 
 /**
@@ -142,6 +186,7 @@ function renderLiveFrameWithCard(cam, rawFrame, now = Date.now()) {
   dynamicHudStatusScratch.visual = st;
   dynamicHudStatusScratch.backdrop = backdrop;
   dynamicHudStatusScratch.hud = renderer.needsHud ? cam.buildDebugHud(now) : null;
+  dynamicHudStatusScratch.sleepingSource = base ? base.sleepingSource : null;
   renderer.draw(out, /** @type {import('./themes').CardStatus} */ (dynamicHudStatusScratch));
   return out;
 }

@@ -848,7 +848,12 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     // Verify F-04: extractBlurredRegion and prepareBackgroundCanvas reuse scratch/frozen descriptors, Telemetry caches
     // evaluated visual states until mutated, getClockHandsSprite caches frozen sprites, and minimal/glance/pebbles
     // render byte-identical live overlay frames using cached slot/style descriptors and ring buffers.
-    const {extractBlurredRegion, prepareBackgroundCanvas, drawCrystalSurface} = require('../../src/overlay/yuv-canvas');
+    const {
+      extractBlurredRegion,
+      prepareBackgroundCanvas,
+      drawCrystalSurface,
+      drawHudSurface,
+    } = require('../../src/overlay/yuv-canvas');
     const {getClockHandsSprite} = require('../../src/overlay/ui-glyphs');
     const {drawGlyphSlots, drawWhiteStatusGlyphSlots} = require('../../src/overlay/card-glyphs');
     const {Telemetry} = require('../../src/domain/telemetry');
@@ -891,6 +896,13 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     drawCrystalSurface(crystalDefaultBuf, {boxX: 24, boxY: 24, boxW: 140, boxH: 44});
     drawCrystalSurface(crystalEmptyOptsBuf, {boxX: 24, boxY: 24, boxW: 140, boxH: 44}, {});
     assert.equal(crystalDefaultBuf.equals(crystalEmptyOptsBuf), true);
+
+    const hudSurfaceBounds = Object.freeze({boxX: 24, boxY: 620, boxW: 832, boxH: 76});
+    const hudSurfaceFirstBuf = Buffer.from(rawFrame);
+    const hudSurfaceCachedMaskBuf = Buffer.from(rawFrame);
+    drawHudSurface(hudSurfaceFirstBuf, hudSurfaceBounds, true);
+    drawHudSurface(hudSurfaceCachedMaskBuf, hudSurfaceBounds, true);
+    assert.equal(hudSurfaceFirstBuf.equals(hudSurfaceCachedMaskBuf), true);
 
     const cams = [
       new Camera(
@@ -942,5 +954,99 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     drawGlyphSlots(directStBuf, pebblesLayout, liveVisA);
     drawWhiteStatusGlyphSlots(whiteFastBuf, pebblesLayout, liveVisA);
     assert.equal(directStBuf.equals(whiteFastBuf), false);
+  });
+
+  it('caches the frosted HUD backdrop per unchanged sleeping picture while repainting text and live video', (t) => {
+    // Verify sleeping HUD cards compute drawHudSurface at most once per unchanged sleeping picture across
+    // asleep/waking/busy states and idle dynamic ticks, repaint dynamic HUD text rows as time advances, invalidate
+    // when lastFrame changes to a new snapshot, and recompute on every live video frame.
+    const yuvCanvas = require('../../src/overlay/yuv-canvas');
+    const drawSurfaceSpy = t.mock.method(yuvCanvas, 'drawHudSurface');
+
+    const snapA = Buffer.alloc(FRAME, 0x28);
+    snapA.fill(0x80, 1280 * 720);
+    const snapB = Buffer.alloc(FRAME, 0xc4);
+    snapB.fill(0x80, 1280 * 720);
+
+    const baseNow = Date.now();
+    const hudCam = new Camera(
+      {serial: 'SN0000000099', card_theme: 'hud', card_position: 'bottom-left', sleep_screen: 'snapshot'},
+      {frame: snapA, lastSeen: '15:00'},
+      renderCameraCards
+    );
+    hudCam.applyTelemetryProperties(
+      {state: 1, battery: 82, chargingStatus: 2, wifiRssi: -59, temperature: 21},
+      false,
+      baseNow + 1000
+    );
+    renderCameraCards(hudCam);
+    void hudCam.getCard().getWakingBuffer();
+    void hudCam.getCard().getBusyBuffer();
+
+    const asleepBuf = hudCam.getAsleepCardBuffer();
+    const idleTickAt1s = Buffer.from(renderLiveFrameWithCard(hudCam, asleepBuf, baseNow + 1000));
+    const idleTickAt1sRepeat = Buffer.from(renderLiveFrameWithCard(hudCam, asleepBuf, baseNow + 1000));
+    for (let i = 1; i <= 4; i++) {
+      renderLiveFrameWithCard(hudCam, asleepBuf, baseNow + 1000 + i * 200);
+    }
+    const idleTickAt5s = Buffer.from(renderLiveFrameWithCard(hudCam, asleepBuf, baseNow + 5000));
+
+    assert.equal(
+      drawSurfaceSpy.mock.callCount(),
+      1,
+      'Unchanged sleeping picture must compute frosted HUD surface exactly once across cards and idle ticks'
+    );
+    assert.equal(idleTickAt1s.equals(idleTickAt1sRepeat), true, 'Same-instant idle HUD ticks must be byte-identical');
+    assert.equal(
+      idleTickAt1s.equals(idleTickAt5s),
+      false,
+      'Dynamic HUD elapsed-time text rows must still repaint across idle ticks over the cached surface'
+    );
+    assert.equal(snapA[0], 0x28, 'Sleeping snapshot buffer must never be mutated in place');
+
+    // Updating the sleeping snapshot to a new Buffer must invalidate the cached HUD surface once, then reuse it.
+    hudCam.recordDecodedFrame(snapB, snapB, {now: baseNow + 6000, lastSeenHm: '15:01'});
+    renderCameraCards(hudCam);
+    const idleSnapB1 = Buffer.from(renderLiveFrameWithCard(hudCam, hudCam.getAsleepCardBuffer(), baseNow + 10000));
+    const idleSnapB2 = Buffer.from(renderLiveFrameWithCard(hudCam, hudCam.getAsleepCardBuffer(), baseNow + 10200));
+    void idleSnapB2;
+    assert.equal(
+      drawSurfaceSpy.mock.callCount(),
+      2,
+      'New sleeping snapshot buffer must recompute the frosted HUD surface once and cache it for subsequent ticks'
+    );
+    const bounds = hudCam.getCard().getBounds();
+    assert.ok(bounds);
+    const scrimSampleIdx = (bounds.boxY + 4) * 1280 + (bounds.boxX + 40);
+    assert.notEqual(
+      idleTickAt1s[scrimSampleIdx],
+      idleSnapB1[scrimSampleIdx],
+      'Updated sleeping snapshot must alter normalized blurred luma beneath the HUD scrim'
+    );
+
+    // Live video frames must recompute the frosted HUD surface on each frame without corrupting the sleeping cache.
+    hudCam.getSession().setActive(true);
+    hudCam.getSession().setMode('p2p');
+    hudCam.getSession().setFirstFrameAt(baseNow + 11000);
+    hudCam.getSession().setGotVideo(true);
+    const liveFrame1 = Buffer.alloc(FRAME, 0x35);
+    liveFrame1.fill(0x80, 1280 * 720);
+    const liveFrame2 = Buffer.alloc(FRAME, 0xb8);
+    liveFrame2.fill(0x80, 1280 * 720);
+    const liveOut1 = Buffer.from(renderLiveFrameWithCard(hudCam, liveFrame1, baseNow + 11500));
+    const liveOut2 = Buffer.from(renderLiveFrameWithCard(hudCam, liveFrame2, baseNow + 11567));
+    assert.equal(drawSurfaceSpy.mock.callCount(), 4, 'Live HUD overlays must blur each live video frame');
+    assert.notEqual(liveOut1[scrimSampleIdx], liveOut2[scrimSampleIdx]);
+
+    // Returning to sleep with snapB unchanged must reuse the cached snapB HUD surface without recomputing.
+    hudCam.getSession().setActive(false);
+    hudCam.getFrames().setCurrentFrame(null);
+    renderLiveFrameWithCard(hudCam, hudCam.getAsleepCardBuffer(), baseNow + 15000);
+    renderLiveFrameWithCard(hudCam, hudCam.getAsleepCardBuffer(), baseNow + 15200);
+    assert.equal(
+      drawSurfaceSpy.mock.callCount(),
+      4,
+      'Returning to sleep on unchanged lastFrame must reuse the cached sleeping HUD surface'
+    );
   });
 });
