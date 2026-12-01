@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {runRtspEncoderPacingBenchmark} = require('./harness/rtsp-pipeline-runner');
+const {runRtspEncoderPacingBenchmark} = require('./helpers/rtsp-pipeline-runner');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-31',
   title: 'Real ffmpeg persistent RTSP encoder pacing + mux jitter',

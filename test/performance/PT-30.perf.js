@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {runRtspPullDecodeBenchmark} = require('./harness/rtsp-pipeline-runner');
+const {runRtspPullDecodeBenchmark} = require('./helpers/rtsp-pipeline-runner');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-30',
   title: 'Real ffmpeg live RTSP pull decode + burst/resync',

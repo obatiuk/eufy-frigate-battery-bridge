@@ -7,11 +7,11 @@
  */
 'use strict';
 
-const {createSixCameraTopology} = require('./harness/fixtures');
+const {createSixCameraTopology} = require('./helpers/fixtures');
 
 const HOUSEKEEPING_STEP_MS = 500;
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-24',
   title: 'Idle runHousekeepingTick (6 cams, 500ms)',

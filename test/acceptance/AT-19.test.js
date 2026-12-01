@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {TEST_TMP_DIR: testTmpDir} = require('../helpers/test-env');
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {
   validateConfig,
   loadConfigFile,

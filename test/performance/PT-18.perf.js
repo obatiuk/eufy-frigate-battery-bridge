@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {LIVE_TICK_MS, createBackfillCamera} = require('./harness/fixtures');
+const {LIVE_TICK_MS, createBackfillCamera} = require('./helpers/fixtures');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-18',
   title: 'Backfill frame buffering + paced playback',

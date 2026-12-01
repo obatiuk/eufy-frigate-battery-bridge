@@ -986,7 +986,7 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       // Verify: DETECTION_CHANNEL_SPECS drives parsing, application, presence, status summaries, enabled categories,
       // and disabled trigger warnings across raw scalar and schema-wrapped {value} property bags.
       const {DETECTION_CHANNEL_SPECS} = require('../../../src/domain/telemetry');
-      const {CameraRawConfigBuilder, EufyPropertyBagBuilder} = require('../../helpers/fixtures');
+      const {CameraRawConfigBuilder, EufyPropertyBagBuilder} = require('../helpers/fixtures');
 
       assert.equal(Array.isArray(DETECTION_CHANNEL_SPECS), true);
       assert.equal(Object.isFrozen(DETECTION_CHANNEL_SPECS), true);

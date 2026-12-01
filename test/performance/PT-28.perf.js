@@ -7,10 +7,10 @@
  */
 'use strict';
 
-const {DEFAULT_CLIP_DURATION_SEC} = require('./harness/media-fixtures');
-const {runP2pDecodeBenchmark} = require('./harness/p2p-decode-runner');
+const {DEFAULT_CLIP_DURATION_SEC} = require('./helpers/media-fixtures');
+const {runP2pDecodeBenchmark} = require('./helpers/p2p-decode-runner');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-28',
   title: 'Real ffmpeg resource footprint',

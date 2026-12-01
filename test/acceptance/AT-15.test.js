@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {BridgeConfigBuilder} = require('../../src/config');
 const {BackfillJob} = require('../../src/domain/backfill-job');
 const {Camera} = require('../../src/domain/camera');

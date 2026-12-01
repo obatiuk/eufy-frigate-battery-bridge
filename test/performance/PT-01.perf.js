@@ -9,7 +9,7 @@
 
 const path = require('node:path');
 const v8 = require('node:v8');
-const {runGcTwice} = require('./harness/measure');
+const {runGcTwice} = require('./helpers/measure');
 
 const SRC_DIR = path.resolve(__dirname, '..', '..', 'src');
 const BYTES_PER_KB = 1024;
@@ -28,7 +28,7 @@ const CORE_STARTUP_MODULES = Object.freeze([
   'services/eufy-client',
 ]);
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-01',
   title: 'Cold module load + retained heap',

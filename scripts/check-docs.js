@@ -176,7 +176,7 @@ function checkAcceptanceIndex(allFiles, errs) {
  * Forbids importing or referencing constants, enums, or singleton config thresholds from `src/` in an acceptance file
  * (acceptance assertions must lock literal specification values).
  *
- * @param {string} file - Relative repo path of the acceptance test or harness file.
+ * @param {string} file - Relative repo path of the acceptance test file.
  * @param {string} testText - File contents.
  * @param {string[]} errs - Error accumulator.
  */
@@ -679,7 +679,9 @@ function checkRegressionTags(entryIds, testSources, errs) {
  */
 function checkRegressionTestFiles(allFiles, errs) {
   const rawDocs = allFiles.filter((f) => f.startsWith('docs/regression/') && f.endsWith('.md')).sort();
-  const rawTests = allFiles.filter((f) => f.startsWith('test/regression/') && f.endsWith('.js')).sort();
+  const rawTests = allFiles
+    .filter((f) => f.startsWith('test/regression/') && !f.startsWith('test/regression/helpers/') && f.endsWith('.js'))
+    .sort();
   /** @type {Set<string>} */
   const docStems = new Set();
   /** @type {Set<string>} */
@@ -985,7 +987,10 @@ function runDocsCheck() {
   const matches = (file, patterns) => patterns.some((p) => p.test(file));
   const validAtIds = checkAcceptanceIndex(files, errors);
   const acceptanceSources = files
-    .filter((f) => /^test\/acceptance\/.*\.test\.js$/.test(f))
+    .filter(
+      (f) =>
+        f.startsWith(ACCEPTANCE_TEST_DIR + '/') && !f.startsWith(ACCEPTANCE_TEST_DIR + '/helpers/') && f.endsWith('.js')
+    )
     .map((f) => ({file: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8')}));
   checkAcceptanceTestSuite(validAtIds, acceptanceSources, errors);
   /** @type {Set<string>} */
@@ -998,7 +1003,12 @@ function runDocsCheck() {
   } else {
     const intDocText = fs.readFileSync(path.join(ROOT, INTEGRATION_FILE), 'utf8');
     const integrationSources = files
-      .filter((f) => f.startsWith(INTEGRATION_TEST_DIR + '/') && f.endsWith('.js'))
+      .filter(
+        (f) =>
+          f.startsWith(INTEGRATION_TEST_DIR + '/') &&
+          !f.startsWith(INTEGRATION_TEST_DIR + '/helpers/') &&
+          f.endsWith('.js')
+      )
       .map((f) => ({file: f, text: fs.readFileSync(path.join(ROOT, f), 'utf8')}));
     validItIds = checkIntegrationSuite(intDocText, integrationSources, errors);
   }

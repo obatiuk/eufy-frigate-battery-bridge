@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {LIVE_TICK_MS, createLiveP2pCamera} = require('./harness/fixtures');
+const {LIVE_TICK_MS, createLiveP2pCamera} = require('./helpers/fixtures');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-02',
   title: 'Live overlay (minimal)',

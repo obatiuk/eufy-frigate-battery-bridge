@@ -20,7 +20,7 @@ Report-only (`*.perf.js`, excluded by `.dockerignore`); never runs inside `make 
 
 ## 2. Sampler & Real-`ffmpeg` Methodology
 
-1. **Zero-GC Child Sampler (`harness/measure.js`):** Each `(scenario, run)` executes in an isolated
+1. **Zero-GC Child Sampler (`helpers/measure.js`):** Each `(scenario, run)` executes in an isolated
    `node --expose-gc --min-semi-space-size=64 --max-semi-space-size=64` child with scrubbed upstream env vars and an
    offline `fetch` stub. After warmup (`400` iters, `100` for `hud`), it runs `global.gc()` twice and records
    `heapUsed`, `hrtime`, and `cpuUsage()` while counting V8 GCs (`>=...*` lower bound if GCs persist after `3` halving

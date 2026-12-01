@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver, spyCardDraw, spyHudBackdropDraw} = require('../helpers/scenario-driver');
+const {createScenarioDriver, spyCardDraw, spyHudBackdropDraw} = require('./helpers/scenario-driver');
 const {resolveCardConfig} = require('../../src/config');
 const {Camera} = require('../../src/domain/camera');
 const {StatusCard} = require('../../src/domain/status-card');

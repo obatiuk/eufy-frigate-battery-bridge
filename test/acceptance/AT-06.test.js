@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 
 describe('Locked Acceptance Criterion AT-06 (docs/acceptance/AT-06.md)', () => {

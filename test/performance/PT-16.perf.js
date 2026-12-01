@@ -8,7 +8,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const {BASE_NOW_MS, LIVE_TICK_MS, IDLE_TICK_MS, createBackdropFrame, createIdleCamera} = require('./harness/fixtures');
+const {BASE_NOW_MS, LIVE_TICK_MS, IDLE_TICK_MS, createBackdropFrame, createIdleCamera} = require('./helpers/fixtures');
 
 const DIGEST_THEMES = Object.freeze(['minimal', 'glance', 'pebbles', 'hud', 'none']);
 const DIGEST_WAKE_OFFSET_MS = 1_000;
@@ -23,7 +23,7 @@ const DIGEST_CLIP_MS = 15_000;
 const DIGEST_MOTION_PRIORITY = 10;
 const DIGEST_BURST_STEP_MS = 10;
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-16',
   title: 'Rendered frame SHA-1 visual digest per theme',

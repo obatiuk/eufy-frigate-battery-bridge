@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const {createSixCameraTopology} = require('./harness/fixtures');
+const {createSixCameraTopology} = require('./helpers/fixtures');
 
 const RECORDER_PORT_BASE = 40_000;
 const EXTRA_RECORDER_ID = 90;
@@ -35,7 +35,7 @@ function buildRecorderConsumer(index) {
   });
 }
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-23',
   title: 'pollViewers (6 cams, 2 recorders each)',

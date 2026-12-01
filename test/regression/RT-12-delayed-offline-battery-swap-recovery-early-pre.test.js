@@ -12,7 +12,8 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
-const {installDefaultFetchStub, createOfflineRecoveryHarness} = require('../helpers/service-mocks');
+const {installDefaultFetchStub} = require('../helpers/service-mocks');
+const {createOfflineRecoveryHarness} = require('./helpers/offline-recovery');
 const {Camera} = require('../../src/domain/camera');
 const {configureEufyClientHooks, fetchAllCameraTelemetry} = require('../../src/services/eufy-client');
 const {wakeCameraExternal} = require('../../src/services/stream-orchestrator');

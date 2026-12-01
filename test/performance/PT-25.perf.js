@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const {createLiveP2pCamera} = require('./harness/fixtures');
+const {createLiveP2pCamera} = require('./helpers/fixtures');
 
 const PCM_POOL_MULTIPLIER = 3;
 const PCM_SAMPLE_FILL_BYTE = 0x2a;
@@ -16,7 +16,7 @@ const PCM_APPEND_JITTER_MASK = 7;
 const BYTES_PER_SAMPLE = 2;
 const DOWNLOAD_MAX_AUDIO_SECS = 120;
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-25',
   title: '64ms audio tick (AudioQueue append + consume)',

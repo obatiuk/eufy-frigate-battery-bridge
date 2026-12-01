@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {IDLE_TICK_MS, createLiveP2pCamera} = require('./harness/fixtures');
+const {IDLE_TICK_MS, createLiveP2pCamera} = require('./helpers/fixtures');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-15',
   title: 'HUD model build (cam.buildDebugHud)',

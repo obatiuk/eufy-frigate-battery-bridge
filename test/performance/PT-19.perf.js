@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const {createMockDecoderChild, createLiveP2pCamera} = require('./harness/fixtures');
+const {createMockDecoderChild, createLiveP2pCamera} = require('./helpers/fixtures');
 
 const GOP_FRAME_INTERVAL = 30;
 const BYTES_PER_KB = 1024;
@@ -61,7 +61,7 @@ function buildSerializedWsVideoEvent(serialNumber, isKeyframe) {
   });
 }
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-19',
   title: 'Inbound WS video event (220 KB keyframe / 12 KB P-frame)',

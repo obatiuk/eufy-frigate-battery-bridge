@@ -11,7 +11,7 @@ const {spawn} = require('node:child_process');
 const net = require('node:net');
 const {setTimeout: delay} = require('node:timers/promises');
 
-const {createBackdropFrame, createIdleCamera} = require('./harness/fixtures');
+const {createBackdropFrame, createIdleCamera} = require('./helpers/fixtures');
 const {
   AAC_SAMPLES_PER_FRAME,
   CLIP_FPS,
@@ -19,7 +19,7 @@ const {
   ensureCachedMediaClip,
   hasFfmpegAvailable,
   resolveFfmpegBin,
-} = require('./harness/media-fixtures');
+} = require('./helpers/media-fixtures');
 
 const LOOPBACK_HOST = '127.0.0.1';
 const MS_PER_SEC = 1_000;
@@ -296,7 +296,7 @@ async function runBackfillMuxBenchmark(opts = {}) {
   }
 }
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-32',
   title: 'Real ffmpeg HomeBase backfill decode + RTSP mux pacing',

@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {createSixCameraTopology} = require('./harness/fixtures');
+const {createSixCameraTopology} = require('./helpers/fixtures');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-21',
   title: '/api/status + /api/config (6 cams, post-wake)',

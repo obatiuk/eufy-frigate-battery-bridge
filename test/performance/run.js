@@ -19,8 +19,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 
-const {SAMPLER_FLAGS, measureSample, summarizeMetricSamples, aggregateScenarioRuns} = require('./harness/measure');
-const {PERF_CONFIG_YAML} = require('./harness/fixtures');
+const {SAMPLER_FLAGS, measureSample, summarizeMetricSamples, aggregateScenarioRuns} = require('./helpers/measure');
+const {PERF_CONFIG_YAML} = require('./helpers/fixtures');
 const {SCENARIO: PT_01} = require('./PT-01.perf');
 const {SCENARIO: PT_02} = require('./PT-02.perf');
 const {SCENARIO: PT_03} = require('./PT-03.perf');
@@ -113,7 +113,7 @@ function installOfflineFetchStub() {
     );
 }
 
-/** @typedef {import('./harness/fixtures').PerfScenarioSpec} PerfScenarioSpec */
+/** @typedef {import('./helpers/fixtures').PerfScenarioSpec} PerfScenarioSpec */
 
 /** @type {readonly PerfScenarioSpec[]} */
 const SCENARIOS = Object.freeze([
@@ -621,7 +621,7 @@ async function main(argv) {
         samples: rawSamples,
       };
     } else {
-      const heapSamples = /** @type {import('./harness/measure').SampleResult[]} */ (
+      const heapSamples = /** @type {import('./helpers/measure').SampleResult[]} */ (
         /** @type {unknown} */ (rawSamples)
       );
       const aggregated = aggregateScenarioRuns(heapSamples, {

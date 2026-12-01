@@ -13,22 +13,27 @@
  */
 'use strict';
 
-const {TEST_TMP_DIR} = require('./test-env');
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
 
 const EventEmitter = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const {PassThrough} = require('node:stream');
-const {flushAsync} = require('./async');
-const yuvCanvas = require('../../src/overlay/yuv-canvas');
-const {rendererFor} = require('../../src/overlay/themes');
-const {configureEncoderHooks, selectEncoderFrame, startEncoder, stopMediaTickers} = require('../../src/media/encoder');
-const {configureDecoderHooks, setDecoderStopHandler, stopDecoder} = require('../../src/media/decoder');
+const {flushAsync} = require('../../helpers/async');
+const yuvCanvas = require('../../../src/overlay/yuv-canvas');
+const {rendererFor} = require('../../../src/overlay/themes');
+const {
+  configureEncoderHooks,
+  selectEncoderFrame,
+  startEncoder,
+  stopMediaTickers,
+} = require('../../../src/media/encoder');
+const {configureDecoderHooks, setDecoderStopHandler, stopDecoder} = require('../../../src/media/decoder');
 const {
   syncFrigateMotionMasks,
   handleEncoderReconnectMaskSync,
   pollViewers,
-} = require('../../src/services/frigate-client');
+} = require('../../../src/services/frigate-client');
 const {
   resetEufyWsSession,
   configureEufyClientHooks,
@@ -39,7 +44,7 @@ const {
   applyDeviceProperties,
   fetchAllCameraTelemetry,
   isWsReady,
-} = require('../../src/services/eufy-client');
+} = require('../../../src/services/eufy-client');
 const {
   resetOrchestratorContext,
   initOrchestrator,
@@ -49,14 +54,14 @@ const {
   onEvent,
   runHousekeepingTick,
   stopHousekeepingLoop,
-} = require('../../src/services/stream-orchestrator');
-const {createHttpRequestHandler} = require('../../src/services/http-server');
-const {buildConfigPayload, buildStatusPayload} = require('../../src/services/api-payloads');
-const {stopUpstreamVersionChecks} = require('../../src/services/service-versions');
+} = require('../../../src/services/stream-orchestrator');
+const {createHttpRequestHandler} = require('../../../src/services/http-server');
+const {buildConfigPayload, buildStatusPayload} = require('../../../src/services/api-payloads');
+const {stopUpstreamVersionChecks} = require('../../../src/services/service-versions');
 
-/** @typedef {import('../../src/domain/camera').Camera} Camera */
-/** @typedef {import('../../src/services/eufy/ws-transport').EufyWsEventPayload} EufyWsEventPayload */
-/** @typedef {import('../../src/domain/camera/camera-summaries').CameraStatusSummary} CameraStatusSummary */
+/** @typedef {import('../../../src/domain/camera').Camera} Camera */
+/** @typedef {import('../../../src/services/eufy/ws-transport').EufyWsEventPayload} EufyWsEventPayload */
+/** @typedef {import('../../../src/domain/camera/camera-summaries').CameraStatusSummary} CameraStatusSummary */
 /** @typedef {ReturnType<typeof buildStatusPayload>['stations'][number]} StationStatusSummary */
 
 const DEFAULT_INITIAL_NOW_MS = 1_000_000;
@@ -735,7 +740,7 @@ async function createScenarioDriver(t, cams, opts = {}) {
         void syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown});
       }
     },
-    WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+    WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
       /** @type {unknown} */ (
         function MockScenarioWs() {
           activeSocket = new ScenarioWs();
@@ -1300,14 +1305,14 @@ function spyHudBackdropDraw(t) {
   });
 }
 
-const SRC_ROOT_PREFIX = path.resolve(__dirname, '..', '..', 'src') + path.sep;
+const SRC_ROOT_PREFIX = path.join(REPO_ROOT, 'src') + path.sep;
 
 /**
  * @typedef {{
- *   Camera: typeof import('../../src/domain/camera').Camera,
+ *   Camera: typeof import('../../../src/domain/camera').Camera,
  *   createScenarioDriver: typeof createScenarioDriver,
- *   stop: typeof import('../../src/services/stream-orchestrator').stop,
- *   stopDecoder: typeof import('../../src/media/decoder').stopDecoder,
+ *   stop: typeof import('../../../src/services/stream-orchestrator').stop,
+ *   stopDecoder: typeof import('../../../src/media/decoder').stopDecoder,
  * }} IsolatedBridgeModules
  */
 
@@ -1340,14 +1345,14 @@ async function withBridgeConfig(rawConfigYaml, fn) {
   const createdDrivers = [];
   process.env.BRIDGE_CONFIG = cfgPath;
   try {
-    const {Camera: IsolatedCamera} = /** @type {typeof import('../../src/domain/camera')} */ (
-      require('../../src/domain/camera')
+    const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+      require('../../../src/domain/camera')
     );
-    const {stopDecoder: isolatedStopDecoder} = /** @type {typeof import('../../src/media/decoder')} */ (
-      require('../../src/media/decoder')
+    const {stopDecoder: isolatedStopDecoder} = /** @type {typeof import('../../../src/media/decoder')} */ (
+      require('../../../src/media/decoder')
     );
-    const {stop: isolatedStop} = /** @type {typeof import('../../src/services/stream-orchestrator')} */ (
-      require('../../src/services/stream-orchestrator')
+    const {stop: isolatedStop} = /** @type {typeof import('../../../src/services/stream-orchestrator')} */ (
+      require('../../../src/services/stream-orchestrator')
     );
     const {createScenarioDriver: rawCreateDriver} =
       /** @type {{ createScenarioDriver: typeof createScenarioDriver }} */ (require('./scenario-driver'));

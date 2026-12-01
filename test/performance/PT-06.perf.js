@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {IDLE_TICK_MS, createIdleCamera} = require('./harness/fixtures');
+const {IDLE_TICK_MS, createIdleCamera} = require('./helpers/fixtures');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-06',
   title: 'Idle dynamic hud overlay',

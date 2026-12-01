@@ -1094,7 +1094,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       warnIgnoredCameraCardOptions,
       warnIgnoredTopLevelOptions,
     } = require('../../../src/config/resolvers');
-    const {CameraRawConfigBuilder} = require('../../helpers/fixtures');
+    const {CameraRawConfigBuilder} = require('../helpers/fixtures');
 
     assert.equal(Array.isArray(IGNORED_CAMERA_OPTION_RULES), true);
     assert.equal(Object.isFrozen(IGNORED_CAMERA_OPTION_RULES), true);

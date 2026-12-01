@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
-const {CARD_VARIANTS, digestCardFrames} = require('../../helpers/card-frames');
+const {CARD_VARIANTS, digestCardFrames} = require('../helpers/card-frames');
 
 const THEMES = ['minimal', 'glance', 'pebbles', 'hud', 'none'];
 const POSITIONS = ['bottom-left', 'top-right', 'center'];

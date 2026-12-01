@@ -13,7 +13,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {createScenarioDriver, withBridgeConfig} = require('../helpers/scenario-driver');
+const {createScenarioDriver, withBridgeConfig} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {pushFrameToEncoder, startEncoder, stopMediaTickers} = require('../../src/media/encoder');

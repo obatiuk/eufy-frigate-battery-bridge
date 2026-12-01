@@ -94,8 +94,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │           ├── event-router.js             # Frozen Eufy device event dispatch table, stream adoption & RTSP re-wake
 │           └── housekeeping.js             # 500ms tick: early sleep, Frigate hold extension, probes & watchdogs
 └── test/
-    ├── helpers/                            # async, card-frames, fixtures, *-mocks, scenario-driver & test-env
-    ├── unit/                               # Unprefixed 1:1 src/ unit suite (0 subprocesses/sockets)
+    ├── helpers/                            # Shared cross-suite helpers: async, media-mocks, service-mocks & test-env
+    ├── unit/                               # Unprefixed 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
+    │   ├── helpers/                        # Unit-only fixtures & card-frames golden digest helpers
     │   ├── logger.test.js                  # Structured Alloy/Loki logger & timestamp tests (mirrors src/logger.js)
     │   ├── config/                         # 1:1 tests: index, constants, camera-config, env, validation, resolvers, builder
     │   ├── domain/                         # 1:1 tests: camera, status-card, station, timers, telemetry*, backfill-job
@@ -106,9 +107,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     │       ├── eufy/                       # 1:1 tests: ws-transport, telemetry-sync & station-recovery
     │       └── orchestrator/               # 1:1 tests: context, wake, arbitration, backfill-queue, event-router, housekeeping
     ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
-    ├── acceptance/                         # AT-01..AT-19.test.js: locked 1:1 acceptance suite (ACCEPTANCE.md)
-    ├── regression/                         # RT-01..RT-65-slug.test.js: 1:1 regression suite (REGRESSION.md)
-    └── performance/                        # PT-01..PT-32.perf.js, run.js, compare.js & harness/ (PERFORMANCE.md)
+    ├── acceptance/                         # AT-01..AT-19.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
+    ├── regression/                         # RT-01..RT-65-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    └── performance/                        # PT-01..PT-32.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
 ### Modular Dependency Flow

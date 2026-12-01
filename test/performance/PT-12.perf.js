@@ -7,9 +7,9 @@
  */
 'use strict';
 
-const {createIdleCamera} = require('./harness/fixtures');
+const {createIdleCamera} = require('./helpers/fixtures');
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-12',
   title: 'Status card repaint asleep/waking/busy (glance)',

@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const {createIdleCamera} = require('./harness/fixtures');
+const {createIdleCamera} = require('./helpers/fixtures');
 
 const LIVE_HOLD_MS = 60_000;
 const STARTUP_PROBE_BURST_FRAMES = 15;
@@ -31,7 +31,7 @@ function computeExact15FpsTimestamp(baseMs, frameIndex) {
   return baseMs + Math.round((frameIndex * FRAME_CYCLE_MS) / FRAME_CYCLE_THREE);
 }
 
-/** @type {import('./harness/fixtures').PerfScenarioSpec} */
+/** @type {import('./helpers/fixtures').PerfScenarioSpec} */
 const SCENARIO = Object.freeze({
   id: 'PT-29',
   title: 'Live RTSP burst buffering + ticker drain',

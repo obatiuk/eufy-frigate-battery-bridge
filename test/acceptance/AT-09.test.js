@@ -19,7 +19,7 @@ const at09ConfigPath = path.join(TEST_TMP_DIR, 'at09-config.yaml');
 fs.writeFileSync(at09ConfigPath, 'view_cooldown_secs: 180\ncameras:\n  - serial: T8161T0000000000\n    mode: rtsp\n');
 process.env.BRIDGE_CONFIG = at09ConfigPath;
 
-const {createScenarioDriver} = require('../helpers/scenario-driver');
+const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {classifyViewerAction} = require('../../src/services/frigate-client');
 

@@ -4,6 +4,7 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Scope single-suite test and benchmark helpers into per-category helper folders while keeping cross-suite stubs shared
 - Improve `HomeBase 3` backfill and live stream color accuracy, bitrate headroom, and playback smoothness by normalizing
   full-range and untagged high-definition camera feeds, status cards, diagnostic HUD overlays, and cached `JPEG`
   snapshots to limited-range `BT.709` without multi-cycle chroma drift, scaling encoder rate caps proportionally for

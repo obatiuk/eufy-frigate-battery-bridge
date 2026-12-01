@@ -11,9 +11,9 @@
 const crypto = require('node:crypto');
 const {mock} = require('node:test');
 
-const {FRAME} = require('../../src/config');
-const {Camera} = require('../../src/domain/camera');
-const {renderCameraCards, renderLiveFrameWithCard} = require('../../src/overlay/card-renderer');
+const {FRAME} = require('../../../src/config');
+const {Camera} = require('../../../src/domain/camera');
+const {renderCameraCards, renderLiveFrameWithCard} = require('../../../src/overlay/card-renderer');
 
 const FRAME_W = 1280;
 const FRAME_H = 720;
