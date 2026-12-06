@@ -2,6 +2,11 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
+## dev
+
+- Add optional Bearer token authentication for HTTP API endpoints while keeping container liveness probes
+  unauthenticated, require JSON content types on wake POST requests with a body, and document host loopback binding
+
 ## v0.0.5
 
 - Improve internet outage resilience for local cameras and `HomeBase` stations by syncing `Frigate` masks immediately

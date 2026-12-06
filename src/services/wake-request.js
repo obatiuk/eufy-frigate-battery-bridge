@@ -38,6 +38,10 @@ const TRUE_STRING = 'true';
 const FALSE_STRING = 'false';
 const DIRECT_RTSP_UNSUPPORTED_ERROR = 'Direct rtsp_url camera(s) connect automatically and do not support /api/wake';
 const ALL_OFFLINE_ERROR = 'Target camera(s) offline; telemetry refresh requested';
+const HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE = 415;
+const UNSUPPORTED_MEDIA_TYPE_ERROR_CODE = 'UNSUPPORTED_MEDIA_TYPE';
+const JSON_MEDIA_TYPE = 'application/json';
+const UNSUPPORTED_MEDIA_TYPE_ERROR = 'Content-Type must be application/json';
 
 /**
  * Normalizes a camera identifier or title into a lowercase alphanumeric slug for flexible matching.
@@ -127,6 +131,23 @@ function hasOversizedContentLengthHeader(req) {
   }
   const declaredBytes = Number(rawLen);
   return Number.isFinite(declaredBytes) && declaredBytes > MAX_JSON_BODY_BYTES;
+}
+
+/**
+ * Returns true when req declares a Content-Type header whose media type is application/json
+ * (allowing optional parameters such as ; charset=utf-8).
+ *
+ * @param {import('node:http').IncomingMessage} req - Incoming HTTP request.
+ * @returns {boolean}
+ */
+function hasJsonContentType(req) {
+  const rawHeader = req && req.headers ? req.headers['content-type'] : undefined;
+  if (typeof rawHeader !== 'string') {
+    return false;
+  }
+  const semiIdx = rawHeader.indexOf(';');
+  const mediaType = (semiIdx === -1 ? rawHeader : rawHeader.slice(0, semiIdx)).trim().toLowerCase();
+  return mediaType === JSON_MEDIA_TYPE;
 }
 
 /**
@@ -260,6 +281,15 @@ function readJsonBody(req) {
     };
 
     const onEnd = () => {
+      if (totalBytes > 0 && !hasJsonContentType(req)) {
+        finish({
+          ok: false,
+          statusCode: HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
+          errorCode: UNSUPPORTED_MEDIA_TYPE_ERROR_CODE,
+          error: UNSUPPORTED_MEDIA_TYPE_ERROR,
+        });
+        return;
+      }
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       finish(parseRawJsonObject(raw));
     };

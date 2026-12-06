@@ -1217,7 +1217,11 @@ async function createScenarioDriver(t, cams, opts = {}) {
     failRtspProbe,
     playBackfillClip,
     async requestHttp(/** @type {string} */ method, /** @type {string} */ url, /** @type {string|null} */ body = null) {
-      const req = Object.assign(new PassThrough(), {method, url});
+      const req = Object.assign(new PassThrough(), {
+        method,
+        url,
+        headers: body !== null ? {'content-type': 'application/json'} : {},
+      });
       /** @type {Record<string, string>} */
       const headers = {};
       let status = 0;

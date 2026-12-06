@@ -532,4 +532,113 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
     assert.equal(afterCloseGet.status, 200);
     assert.deepEqual(JSON.parse(afterCloseGet.body), {ok: true, enabled: false});
   });
+
+  it('enforces Bearer token auth on /api/* when BRIDGE_HTTP_TOKEN is set while keeping /healthz open', async () => {
+    // Verify: Bearer token auth protects all /api/* routes when configured while leaving /healthz and /health open.
+    const {PassThrough} = require('node:stream');
+    let wakeCalls = 0;
+    const prevToken = process.env.BRIDGE_HTTP_TOKEN;
+    process.env.BRIDGE_HTTP_TOKEN = 'unit-secret-token-42';
+    /** @type {ReturnType<typeof createHttpRequestHandler>} */
+    let handler;
+    try {
+      handler = createHttpRequestHandler([], {
+        wakeCameraExternal: () => {
+          wakeCalls += 1;
+          return {status: 'waking'};
+        },
+        isShuttingDown: () => false,
+      });
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env.BRIDGE_HTTP_TOKEN;
+      } else {
+        process.env.BRIDGE_HTTP_TOKEN = prevToken;
+      }
+    }
+
+    /**
+     * @param {string} method - HTTP method.
+     * @param {string} url - Request URL.
+     * @param {Record<string, string>} [reqHeaders={}] - Request headers.
+     */
+    const invoke = async (method, url, reqHeaders = {}) => {
+      const req = Object.assign(new PassThrough(), {method, url, headers: reqHeaders});
+      /** @type {Record<string, string>} */
+      const headers = {};
+      let status = 0;
+      let body = '';
+      const done = new Promise((resolve) => {
+        const res = {
+          setHeader(/** @type {string} */ k, /** @type {unknown} */ v) {
+            headers[String(k).toLowerCase()] = String(v);
+          },
+          writeHead(/** @type {number} */ code, /** @type {Record<string, unknown>} */ hdrs = {}) {
+            status = code;
+            for (const [k, v] of Object.entries(hdrs)) {
+              headers[String(k).toLowerCase()] = String(v);
+            }
+          },
+          end(/** @type {unknown} */ chunk = '') {
+            body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+            resolve(null);
+          },
+        };
+        void handler(
+          /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+          /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+        );
+      });
+      req.end();
+      await done;
+      return {status, headers, body};
+    };
+
+    // Liveness probes remain unauthenticated (including absolute-URI /health fallback)
+    assert.equal((await invoke('GET', '/healthz')).status, 200);
+    assert.equal((await invoke('HEAD', '/health')).status, 200);
+    assert.equal((await invoke('GET', 'http://127.0.0.1:8080/health')).status, 200);
+
+    // Unauthenticated /api/* endpoints fail with 401 + WWW-Authenticate: Bearer before route/method dispatch
+    for (const [method, url] of [
+      ['GET', '/api/config'],
+      ['GET', '/api/status'],
+      ['GET', '/api/trace/summary'],
+      ['POST', '/api/wake/all'],
+      ['POST', '/api/status'],
+      ['GET', '/api/unknown'],
+    ]) {
+      const unauth = await invoke(method, url);
+      assert.equal(unauth.status, 401, method + ' ' + url + ' must require Bearer auth');
+      assert.equal(unauth.headers['www-authenticate'], 'Bearer');
+      assert.equal(JSON.parse(unauth.body).error_code, 'UNAUTHORIZED');
+    }
+
+    const unauthHead = await invoke('HEAD', '/api/status');
+    assert.equal(unauthHead.status, 401);
+    assert.equal(unauthHead.headers['www-authenticate'], 'Bearer');
+    assert.equal(unauthHead.body, '');
+
+    // Wrong scheme, empty token, trailing tokens, and wrong token values all return 401
+    for (const authHeader of [
+      'Basic dXNlcjpwYXNz',
+      'Bearer',
+      'Bearer ',
+      'Bearer unit-secret-token-42 extra',
+      'Bearer wrong-token',
+      'Bearer unit-secret-token-4',
+    ]) {
+      const badAuth = await invoke('GET', '/api/config', {authorization: authHeader});
+      assert.equal(badAuth.status, 401, 'Must reject Authorization: ' + authHeader);
+    }
+    assert.equal(wakeCalls, 0);
+
+    // Valid Bearer token (case-insensitive scheme) grants access to /api/*
+    const okCfg = await invoke('GET', '/api/config', {authorization: 'Bearer unit-secret-token-42'});
+    assert.equal(okCfg.status, 200);
+    const okStatus = await invoke('GET', '/api/status', {authorization: 'bearer unit-secret-token-42'});
+    assert.equal(okStatus.status, 200);
+    const okTrace = await invoke('GET', '/api/trace/summary', {authorization: 'BEARER unit-secret-token-42'});
+    assert.equal(okTrace.status, 200);
+  });
 });

@@ -27,22 +27,29 @@ installDefaultFetchStub();
  * @param {string} method - HTTP method.
  * @param {string} reqPath - Request target path and query.
  * @param {string} [body=''] - Optional request payload.
+ * @param {{ headers?: Record<string, string>, omitDefaultContentType?: boolean }} [opts={}] - Request header overrides.
  * @returns {Promise<{ status: number, headers: http.IncomingHttpHeaders, body: string }>}
  */
-function sendLoopbackRequest(port, method, reqPath, body = '') {
+function sendLoopbackRequest(port, method, reqPath, body = '', opts = {}) {
   return new Promise((resolve, reject) => {
+    /** @type {Record<string, string|number>} */
+    const reqHeaders = {};
+    if (body) {
+      if (!opts.omitDefaultContentType) {
+        reqHeaders['Content-Type'] = 'application/json';
+      }
+      reqHeaders['Content-Length'] = Buffer.byteLength(body);
+    }
+    if (opts.headers) {
+      Object.assign(reqHeaders, opts.headers);
+    }
     const req = http.request(
       {
         hostname: '127.0.0.1',
         port,
         method,
         path: reqPath,
-        headers: body
-          ? {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(body),
-            }
-          : undefined,
+        headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
       },
       (res) => {
         let raw = '';
@@ -177,6 +184,30 @@ describe('Loopback TCP HTTP Server Integration (src/services/http-server.js)', (
           createEvent: false,
         });
 
+        const plainWake = await sendLoopbackRequest(port, 'POST', '/api/wake/all', JSON.stringify({duration: 30}), {
+          headers: {'Content-Type': 'text/plain'},
+        });
+        assert.equal(plainWake.status, 415);
+        assert.equal(JSON.parse(plainWake.body).error_code, 'UNSUPPORTED_MEDIA_TYPE');
+        assert.equal(wakes.length, 1);
+
+        const missingCtWake = await sendLoopbackRequest(port, 'POST', '/api/wake/all', JSON.stringify({duration: 30}), {
+          omitDefaultContentType: true,
+        });
+        assert.equal(missingCtWake.status, 415);
+        assert.equal(JSON.parse(missingCtWake.body).error_code, 'UNSUPPORTED_MEDIA_TYPE');
+        assert.equal(wakes.length, 1);
+
+        const charsetWake = await sendLoopbackRequest(port, 'POST', '/api/wake/all', JSON.stringify({duration: 30}), {
+          headers: {'Content-Type': 'application/json; charset=utf-8'},
+        });
+        assert.equal(charsetWake.status, 200);
+        assert.equal(wakes.length, 2);
+
+        const emptyPostWake = await sendLoopbackRequest(port, 'POST', '/api/wake/all');
+        assert.equal(emptyPostWake.status, 200);
+        assert.equal(wakes.length, 3);
+
         const postStatus = await sendLoopbackRequest(port, 'POST', '/api/status');
         assert.equal(postStatus.status, 405);
         assert.equal(postStatus.headers.allow, 'GET, HEAD');
@@ -196,6 +227,60 @@ describe('Loopback TCP HTTP Server Integration (src/services/http-server.js)', (
         const downStatus = await sendLoopbackRequest(port, 'GET', '/api/status');
         assert.equal(downStatus.status, 503);
         assert.equal(JSON.parse(downStatus.body).shutting_down, true);
+
+        // Verify optional Bearer token auth on a dedicated loopback server keeps /healthz open and guards /api/*
+        const authServer = http.createServer(
+          createHttpRequestHandler([driveway, crib], {
+            wakeCameraExternal: (cam) => ({camera: cam.getName(), status: 'waking', mode: 'rtsp'}),
+            isShuttingDown: () => false,
+            httpToken: 'loopback-secret-token',
+          })
+        );
+        await /** @type {Promise<void>} */ (
+          new Promise((resolve) => authServer.listen(0, '127.0.0.1', () => resolve()))
+        );
+        const authPort = /** @type {import('node:net').AddressInfo} */ (authServer.address()).port;
+        try {
+          const authHealth = await sendLoopbackRequest(authPort, 'GET', '/healthz');
+          assert.equal(authHealth.status, 200);
+          assert.equal(authHealth.body, '{"ok":true}');
+
+          const unauthCfg = await sendLoopbackRequest(authPort, 'GET', '/api/config');
+          assert.equal(unauthCfg.status, 401);
+          assert.equal(unauthCfg.headers['www-authenticate'], 'Bearer');
+          assert.equal(JSON.parse(unauthCfg.body).error_code, 'UNAUTHORIZED');
+
+          const unauthWake = await sendLoopbackRequest(
+            authPort,
+            'POST',
+            '/api/wake/all',
+            JSON.stringify({duration: 20})
+          );
+          assert.equal(unauthWake.status, 401);
+          assert.equal(unauthWake.headers['www-authenticate'], 'Bearer');
+
+          const wrongTokenStatus = await sendLoopbackRequest(authPort, 'GET', '/api/status', '', {
+            headers: {Authorization: 'Bearer wrong-token'},
+          });
+          assert.equal(wrongTokenStatus.status, 401);
+
+          const authedCfg = await sendLoopbackRequest(authPort, 'GET', '/api/config', '', {
+            headers: {Authorization: 'Bearer loopback-secret-token'},
+          });
+          assert.equal(authedCfg.status, 200);
+
+          const authedWake = await sendLoopbackRequest(
+            authPort,
+            'POST',
+            '/api/wake/all',
+            JSON.stringify({duration: 20}),
+            {headers: {Authorization: 'Bearer loopback-secret-token'}}
+          );
+          assert.equal(authedWake.status, 200);
+        } finally {
+          authServer.closeAllConnections();
+          await /** @type {Promise<void>} */ (new Promise((resolve) => authServer.close(() => resolve())));
+        }
       } finally {
         resetEufyWsSession();
         server.closeAllConnections();

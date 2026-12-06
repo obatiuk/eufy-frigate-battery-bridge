@@ -64,10 +64,12 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   (`GET`/`HEAD /api/trace/summary`; returns `{ok: true, enabled: false}` when `BRIDGE_TRACE_DIR` is unset, or segment,
   written/dropped record, rotation, `window_active`, `anomalies`, and latched `active_error` counters when enabled)
 - **Trigger External Camera Pre-Wake:**
-  `curl -s -X POST http://127.0.0.1:8080/api/wake/all -d '{"reason":"test","duration":30}'` (also accepts `GET` query
+  `curl -s -X POST http://127.0.0.1:8080/api/wake/all -H "Content-Type: application/json" -d '{"reason":"test","duration":30}'`
+  (add `-H "Authorization: Bearer <token>"` on `/api/*` when `BRIDGE_HTTP_TOKEN` is set; also accepts `GET` query
   parameters `duration`, `reason`, `create_event` on `/api/wake` or `/api/wake/:cameras`; skips direct `rtsp_url`
   cameras with `status: "unsupported"` in `all`/mixed targets and returns `422` when targeted directly, failing
-  atomically on unknown camera tokens, malformed/`> 16 KB`/`> 5s` stalled bodies, or disconnected/offline targets)
+  atomically on unknown camera tokens, non-JSON `Content-Type` (`415`), malformed/`> 16 KB`/`> 5s` stalled bodies, or
+  disconnected/offline targets)
 - **Trigger Test Frigate Event:** `podman kill -s USR2 eufy-frigate-battery-bridge` (files a `"test"` event on the first
   non-direct Eufy camera without waking it, and sends an `HA_WEBHOOK_URL` notification if configured)
 - **Trigger Test Backfill Download:** `podman kill -s USR1 eufy-frigate-battery-bridge` (picks the first non-`RTSP` Eufy

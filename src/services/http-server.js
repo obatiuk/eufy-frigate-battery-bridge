@@ -13,8 +13,10 @@
  */
 'use strict';
 
+const crypto = require('node:crypto');
 const http = require('node:http');
 const {HTTP_PORT} = require('../config');
+const {resolveRuntimeEnv} = require('../config/env');
 const {Camera} = require('../domain/camera');
 const {log, formatErrorMessage} = require('../logger');
 const {getTraceSummary} = require('../trace');
@@ -28,6 +30,7 @@ const {
   HTTP_STATUS_SERVICE_UNAVAILABLE,
   ERROR_CODES,
   sendJson,
+  sendJsonClose,
   sendJsonHead,
 } = require('./http-responses');
 const {
@@ -66,9 +69,16 @@ const ALLOWED_WAKE_METHODS_HEADER = 'POST, GET';
 const ALLOWED_READONLY_METHODS_HEADER = 'GET, HEAD';
 const WAKE_PATH_EXACT = '/api/wake';
 const WAKE_PATH_PREFIX = '/api/wake/';
+const API_PATH_EXACT = '/api';
+const API_PATH_PREFIX = '/api/';
 const CONFIG_PATH = '/api/config';
 const STATUS_PATH = '/api/status';
 const TRACE_SUMMARY_PATH = '/api/trace/summary';
+const HTTP_STATUS_UNAUTHORIZED = 401;
+const UNAUTHORIZED_ERROR_CODE = 'UNAUTHORIZED';
+const BEARER_WWW_AUTHENTICATE_HEADER = 'Bearer';
+const BEARER_AUTH_REGEX = /^Bearer[ \t]+(\S+)$/i;
+const TOKEN_HASH_ALGORITHM = 'sha256';
 
 /**
  * @typedef {{
@@ -88,6 +98,7 @@ const TRACE_SUMMARY_PATH = '/api/trace/summary';
  *     req: { durationMs: number, reason: string, createEvent: boolean, delayMs?: number }
  *   ) => Record<string, unknown>,
  *   isShuttingDown?: () => boolean,
+ *   httpToken?: string,
  * }} HttpServerHooks
  */
 
@@ -138,6 +149,65 @@ function isHealthPathname(pathname) {
  */
 function isWakePathname(pathname) {
   return pathname === WAKE_PATH_EXACT ? true : pathname.startsWith(WAKE_PATH_PREFIX);
+}
+
+/**
+ * Returns true if pathname targets a protected `/api` or `/api/*` endpoint.
+ *
+ * @param {string} pathname - Normalized URL pathname.
+ * @returns {boolean}
+ */
+function isApiPathname(pathname) {
+  return pathname === API_PATH_EXACT ? true : pathname.startsWith(API_PATH_PREFIX);
+}
+
+/**
+ * Computes a fixed-length SHA-256 digest for constant-time Bearer token verification without leaking token length.
+ *
+ * @param {string} token - Raw Bearer token string.
+ * @returns {Buffer}
+ */
+function hashBearerToken(token) {
+  return crypto.createHash(TOKEN_HASH_ALGORITHM).update(token, 'utf8').digest();
+}
+
+/**
+ * Returns true when req presents a valid `Authorization: Bearer <token>` matching expectedTokenDigest.
+ *
+ * @param {http.IncomingMessage} req - Incoming HTTP request.
+ * @param {Buffer|null} expectedTokenDigest - Precomputed SHA-256 digest of BRIDGE_HTTP_TOKEN, or null when auth is off.
+ * @returns {boolean}
+ */
+function isAuthorizedBearerRequest(req, expectedTokenDigest) {
+  if (!expectedTokenDigest) {
+    return true;
+  }
+  const rawAuth = req && req.headers ? req.headers.authorization : undefined;
+  if (typeof rawAuth !== 'string') {
+    return false;
+  }
+  const match = BEARER_AUTH_REGEX.exec(rawAuth.trim());
+  return match ? crypto.timingSafeEqual(hashBearerToken(match[1]), expectedTokenDigest) : false;
+}
+
+/**
+ * Writes a 401 Unauthorized response with `WWW-Authenticate: Bearer` (empty body on HEAD, `Connection: close`
+ * otherwise so unauthenticated uploads do not linger).
+ *
+ * @param {http.IncomingMessage} req - Incoming HTTP request.
+ * @param {http.ServerResponse} res - Outgoing HTTP response.
+ */
+function writeUnauthorizedResponse(req, res) {
+  res.setHeader('WWW-Authenticate', BEARER_WWW_AUTHENTICATE_HEADER);
+  if (req.method === HTTP_METHODS.HEAD) {
+    sendJsonHead(res, HTTP_STATUS_UNAUTHORIZED);
+  } else {
+    sendJsonClose(res, HTTP_STATUS_UNAUTHORIZED, {
+      ok: false,
+      error_code: UNAUTHORIZED_ERROR_CODE,
+      error: 'Unauthorized',
+    });
+  }
 }
 
 /**
@@ -290,6 +360,9 @@ const HTTP_ROUTE_SPECS = Object.freeze([
  */
 function createHttpRequestHandler(cams, hooks) {
   const {wakeCameraExternal, isShuttingDown} = hooks;
+  const expectedToken =
+    hooks.httpToken !== undefined ? String(hooks.httpToken).trim() : resolveRuntimeEnv(process.env).httpToken;
+  const expectedTokenDigest = expectedToken ? hashBearerToken(expectedToken) : null;
   /**
    * @param {http.IncomingMessage} req - Incoming HTTP request.
    * @param {http.ServerResponse} res - Outgoing HTTP response.
@@ -307,6 +380,12 @@ function createHttpRequestHandler(cams, hooks) {
           error: 'Malformed request URL',
         });
         return;
+      }
+      if (expectedTokenDigest && isApiPathname(urlObj.pathname)) {
+        if (!isAuthorizedBearerRequest(req, expectedTokenDigest)) {
+          writeUnauthorizedResponse(req, res);
+          return;
+        }
       }
       const matchedRoute = HTTP_ROUTE_SPECS.find((route) => route.match(urlObj.pathname));
       if (!matchedRoute) {
@@ -354,6 +433,9 @@ function startHttpServer(cams, hooks) {
   }
 
   let serverListening = false;
+  const authEnabled = Boolean(
+    hooks.httpToken !== undefined ? String(hooks.httpToken).trim() : resolveRuntimeEnv(process.env).httpToken
+  );
   httpServer = http.createServer(createHttpRequestHandler(cams, hooks));
 
   httpServer.on('error', (err) => {
@@ -367,7 +449,11 @@ function startHttpServer(cams, hooks) {
     serverListening = true;
     log.info(
       'bridge',
-      'HTTP server listening on 0.0.0.0:' + HTTP_PORT + ' (/api/wake/:cameras, /api/config, /api/status, /healthz)'
+      'HTTP server listening on 0.0.0.0:' +
+        HTTP_PORT +
+        ' (/api/wake/:cameras, /api/config, /api/status, /healthz' +
+        (authEnabled ? '; Bearer auth enabled on /api/*' : '') +
+        ')'
     );
   });
 }

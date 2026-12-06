@@ -56,6 +56,7 @@ const INTEGER_PORT_REGEX = /^\d+$/;
 const TRAILING_SLASHES_REGEX = /\/+$/;
 const TRAILING_API_PATH_REGEX = /\/api$/i;
 const ENV_VAR_EXPR_REGEX = /^[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?$/;
+const INVALID_HTTP_TOKEN_REGEX = /[\s\u0000-\u001f\u007f]/;
 const ENV_ESCAPED_OPEN_TOKEN = '$${';
 const ENV_DOLLAR_CHAR = '$';
 const ENV_DEFAULT_SEPARATOR = ':-';
@@ -450,12 +451,31 @@ function parseEnvTraceKeepRuns(env) {
 }
 
 /**
+ * Reads and validates optional BRIDGE_HTTP_TOKEN for Bearer authentication on /api/* endpoints.
+ * Rejects tokens containing internal whitespace or ASCII control characters without echoing the token value.
+ *
+ * @param {Record<string, string|undefined>} env - Environment dictionary.
+ * @returns {string}
+ */
+function parseEnvHttpToken(env) {
+  const rawToken = readEnvString(env, 'BRIDGE_HTTP_TOKEN');
+  if (!rawToken) {
+    return '';
+  }
+  if (INVALID_HTTP_TOKEN_REGEX.test(rawToken)) {
+    throw new Error('BRIDGE_HTTP_TOKEN must not contain whitespace or control characters');
+  }
+  return rawToken;
+}
+
+/**
  * Resolves bridge container runtime settings from BRIDGE_* environment variables.
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
  * @returns {Readonly<{
  *   logLevel: string,
  *   httpPort: number,
+ *   httpToken: string,
  *   cacheDir: string,
  *   hwaccelMode: string,
  *   hwaccelDevice: string,
@@ -474,6 +494,7 @@ function resolveRuntimeEnv(env = process.env) {
       minPort: MIN_HTTP_LISTEN_PORT,
       fallbackPort: DEFAULT_HTTP_PORT,
     }),
+    httpToken: parseEnvHttpToken(env),
     cacheDir: readEnvString(env, 'BRIDGE_CACHE_DIR') || DEFAULT_CACHE_DIR,
     hwaccelMode: parseHwaccelMode(readEnvString(env, 'BRIDGE_HWACCEL')),
     hwaccelDevice: explicitHwDevice || DEFAULT_HWACCEL_DEVICE,

@@ -69,7 +69,11 @@ describe('RT-28: Invalid `/api/wake` Targets, Malformed Payloads & Direct `rtsp_
         /** @type {string} */ url,
         /** @type {string|null} */ body = null
       ) => {
-        const req = Object.assign(new PassThrough(), {method, url});
+        const req = Object.assign(new PassThrough(), {
+          method,
+          url,
+          headers: body !== null ? {'content-type': 'application/json'} : {},
+        });
         /** @type {Record<string, string|number|readonly string[]>} */
         const resHeaders = {};
         let statusCode = 0;

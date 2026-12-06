@@ -44,10 +44,11 @@ function parse(body, query = '') {
  *
  * @param {Array<string|Buffer>} chunks - Body chunks.
  * @param {boolean} [fail=false] - Emit an error instead of end.
+ * @param {Record<string, string|undefined>|undefined} [headers] - Optional request headers override.
  * @returns {Promise<Awaited<ReturnType<typeof readJsonBody>>>}
  */
-function readBody(chunks, fail = false) {
-  const req = new EventEmitter();
+function readBody(chunks, fail = false, headers = chunks.length > 0 ? {'content-type': 'application/json'} : {}) {
+  const req = Object.assign(new EventEmitter(), {headers});
   const pending = readJsonBody(/** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)));
   for (const chunk of chunks) {
     req.emit('data', chunk);
@@ -151,6 +152,33 @@ describe('readJsonBody', () => {
     // Verify: treats an empty body as an empty object and parses a JSON object.
     assert.deepEqual(await readBody([]), {ok: true, body: {}});
     assert.deepEqual(await readBody(['{"duration":', '30}']), {ok: true, body: {duration: 30}});
+  });
+
+  it('requires Content-Type: application/json for non-empty POST bodies and allows empty bodies', async () => {
+    // Verify: non-empty POST bodies require application/json (with optional charset), while empty bodies do not.
+    assert.deepEqual(await readBody([], false, {}), {ok: true, body: {}});
+    assert.deepEqual(await readBody([], false, {'content-type': 'text/plain'}), {ok: true, body: {}});
+    assert.deepEqual(await readBody(['{"duration":20}'], false, {'content-type': 'APPLICATION/JSON; charset=utf-8'}), {
+      ok: true,
+      body: {duration: 20},
+    });
+
+    for (const headers of [
+      {},
+      {'content-type': ''},
+      {'content-type': 'text/plain'},
+      {'content-type': 'text/plain; charset=utf-8'},
+      {'content-type': 'application/x-www-form-urlencoded'},
+      {'content-type': 'application/json-patch+json'},
+    ]) {
+      const rejected = await readBody(['{"duration":20}'], false, headers);
+      assert.equal(rejected.ok, false);
+      if (!rejected.ok) {
+        assert.equal(rejected.statusCode, 415);
+        assert.equal(rejected.errorCode, 'UNSUPPORTED_MEDIA_TYPE');
+        assert.equal(rejected.error, 'Content-Type must be application/json');
+      }
+    }
   });
 
   it('rejects invalid JSON and non-object JSON with 400', async () => {

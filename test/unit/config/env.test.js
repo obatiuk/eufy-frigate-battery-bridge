@@ -235,4 +235,23 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
     assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: '-2'}), /BRIDGE_TRACE_KEEP_RUNS/);
     assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: 'abc'}), /BRIDGE_TRACE_KEEP_RUNS/);
   });
+
+  it('resolves optional BRIDGE_HTTP_TOKEN, trims whitespace, and rejects control or internal whitespace chars', () => {
+    // Verify: resolveRuntimeEnv parses optional BRIDGE_HTTP_TOKEN and rejects whitespace/control chars without leaks.
+    assert.equal(resolveRuntimeEnv({}).httpToken, '');
+    assert.equal(resolveRuntimeEnv({BRIDGE_HTTP_TOKEN: '   '}).httpToken, '');
+    assert.equal(resolveRuntimeEnv({BRIDGE_HTTP_TOKEN: '  tok_12345_abc  '}).httpToken, 'tok_12345_abc');
+
+    for (const invalidToken of ['bad token', 'bad\ttoken', 'bad\ntoken', 'bad\rtoken', 'bad\x00token']) {
+      assert.throws(
+        () => resolveRuntimeEnv({BRIDGE_HTTP_TOKEN: invalidToken}),
+        (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          assert.match(msg, /BRIDGE_HTTP_TOKEN/);
+          assert.equal(msg.includes('bad'), false, 'Error message must not leak secret token bytes');
+          return true;
+        }
+      );
+    }
+  });
 });

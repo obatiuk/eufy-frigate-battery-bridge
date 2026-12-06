@@ -48,9 +48,6 @@ feed automatically:
   Motion Detection toggles untouched by default, mirrors your camera's recording timer automatically, masks its own
   corner status card in Frigate, and warns you in the logs if a motion category you want is turned off in the Eufy app.
 
-How the bridge brings video into Frigate - and how much or how little you want to customize - is covered section by
-section below.
-
 ## Table of Contents
 
 Read straight through from top to bottom for a first-time setup, or jump directly to any section:
@@ -214,8 +211,9 @@ networks:
     external: true
 ```
 
-Ports default automatically (`3000` for `eufy-security-ws`, `5000` for Frigate, and `1984` / `8554` for Frigate's
-built-in `go2rtc`), so you only need extra environment variables if your services use custom ports or separate hosts.
+Ports default automatically (`3000` for `eufy-security-ws`, `5000` for Frigate, `1984` / `8554` for `go2rtc`). Keep
+`127.0.0.1:8080:8080` bound to host loopback; if you expose port `8080` beyond localhost, set `BRIDGE_HTTP_TOKEN` to
+require `Authorization: Bearer <token>` on `/api/*` (`/healthz` stays open for container probes).
 
 ### Step 2: Create `config.yaml` (Start Simple, Add Only What You Need)
 
@@ -471,28 +469,28 @@ automation:
 
 **How `/api/wake` behaves across camera modes and error states:**
 
-- **Flexible targets:** Pass a camera `name`, `serial`, slugified `title` (`front_doorbell`), a comma-separated list,
-  or `all`. If any camera name in the list is unknown, the whole request fails atomically (`404`) before waking
-  anything.
-- **Smart pacing & events:** Wakes `RTSP` cameras first, spaces `HomeBase` wakes by `2.5` seconds, ignores duplicate
-  bursts, and records a Frigate event by default (pass `"create_event": false` for a view-only wake).
-- **`"backfill"` and direct `rtsp_url` cameras:** Wakes idle `"backfill"` cameras live (because `HomeBase 3` only saves
-  recorded clips when the camera's own sensor triggers), waits politely if a clip recording or backfill is already in
-  progress (`status: "backfill"`), and skips standalone `rtsp_url` cameras in `all`/mixed lists (`status:
-"unsupported"`, or returns `422` if targeted alone).
-- **Success payload (`200 OK`):** Returns `{ "ok": true, "results": [...] }` with `camera`, `title`, `status`
-  (`"waking"`, `"scheduled"`, `"extended"`, `"backfill"`, or `"unsupported"` / `"offline"` / `"unavailable"` in mixed
-  lists), `mode`, `hold_secs`, and `delay_ms`.
+- **Auth & JSON body:** When `BRIDGE_HTTP_TOKEN` is set, send `Authorization: Bearer <token>` on all `/api/*` calls
+  (`/healthz` and `/health` stay open). `POST /api/wake` requests with a body require `Content-Type: application/json`.
+- **Flexible targets & pacing:** Pass a camera `name`, `serial`, slugified `title`, comma list, or `all` (any unknown
+  target fails atomically with `404`). Wakes `RTSP` first, spaces `HomeBase` wakes by `2.5s`, ignores bursts, and files
+  a Frigate event unless `"create_event": false`.
+- **`"backfill"` and direct `rtsp_url` cameras:** Wakes idle `"backfill"` cameras live, queues/keeps `"backfill"` if a
+  clip recording or backfill is active, and skips direct `rtsp_url` cameras in `all`/mixed lists (`"unsupported"`, or
+  `422` when targeted alone).
+- **Success (`200 OK`):** `{ "ok": true, "results": [...] }` with `camera`, `title`, `status`, `mode`, `hold_secs`, and
+  `delay_ms`.
 
 | `HTTP` Status | `error_code`              | When Returned                                                                                              |
 | :------------ | :------------------------ | :--------------------------------------------------------------------------------------------------------- |
 | `200`         | -                         | At least one wakeable camera was woken, scheduled, extended, or queued for backfill                        |
 | `400`         | `INVALID_TARGET_ENCODING` | Malformed percent-encoding in the URL camera target (for example `/api/wake/%`)                            |
 | `400`         | `INVALID_REQUEST`         | Invalid or non-object `JSON` body, non-positive/non-numeric `duration`, or invalid `create_event`/`reason` |
+| `401`         | `UNAUTHORIZED`            | Missing or invalid `Authorization: Bearer <token>` when `BRIDGE_HTTP_TOKEN` is configured                  |
 | `404`         | `CAMERA_NOT_FOUND`        | No camera matched or one or more comma-separated targets do not exist (returns `unknown` + `available`)    |
 | `405`         | `METHOD_NOT_ALLOWED`      | Unsupported `HTTP` method on `/api/wake*` (includes `Allow: POST, GET`)                                    |
 | `408`         | `REQUEST_TIMEOUT`         | `POST` request body upload stalled for more than `5` seconds (closes connection)                           |
 | `413`         | `PAYLOAD_TOO_LARGE`       | `POST` request body exceeds `16384` bytes (rejected immediately and closes connection)                     |
+| `415`         | `UNSUPPORTED_MEDIA_TYPE`  | `POST` request includes a body without `Content-Type: application/json`                                    |
 | `422`         | `UNSUPPORTED_OPERATION`   | Targeted exclusively at direct `rtsp_url` camera(s) (`results[].status: "unsupported"`)                    |
 | `503`         | `WS_DISCONNECTED`         | `eufy-security-ws` is disconnected while targeting Eufy camera(s)                                          |
 | `503`         | `BRIDGE_SHUTTING_DOWN`    | Bridge is shutting down                                                                                    |
@@ -507,8 +505,6 @@ event so your phone gets an instant alert first and the event picture a moment l
    when `HomeBase 3` identifies a familiar face).
 2. **Once Frigate creates the event:** Sends the same fields plus `event_id`, `review_id`, and `no_video` so your
    automation can attach the Frigate event snapshot image.
-
-If a camera does not wake, stream, or report battery status the way you expect, check the common questions below.
 
 ## Troubleshooting & Common Questions
 
@@ -591,9 +587,6 @@ If a camera does not wake, stream, or report battery status the way you expect, 
   showing session state (`IDLE`, `WK_RTSP`, `WK_P2P`, `LIVE`, `BF_HSHK`, `BF_PLAY`, `BF_TAIL`, `COOLDWN`), FPS, service
   links, battery/Wi-Fi, hardware settings, and active timers.
 
-Already running an older `config.json` setup from the original fork? Follow the migration steps below, or continue on
-to the [Complete Settings Reference](#complete-settings-reference).
-
 ## Migrating from the Original Configuration
 
 If you are upgrading from an older
@@ -656,9 +649,6 @@ cameras:
     mode: rtsp
 ```
 
-Every container environment variable and `config.yaml` option available for tuning your setup is listed in the
-reference below.
-
 ## Complete Settings Reference
 
 Settings are split cleanly between two places so container networking stays separate from your camera list:
@@ -680,6 +670,7 @@ Settings are split cleanly between two places so container networking stays sepa
 | `BRIDGE_CONFIG`         |    `/config/config.yaml`    | Path to `config.yaml` (falls back to `./config.yaml` when `/config/config.yaml` is absent)                            |
 | `BRIDGE_LOG_LEVEL`      |           `info`            | Log verbosity (`info`, `debug`, `warn` / `warning`, or `error`)                                                       |
 | `BRIDGE_HTTP_PORT`      |           `8080`            | `HTTP` listen port (`0 - 65535`, `0` disables) for `/healthz`, `/api/status`, `/api/config`, and `/api/wake/:cameras` |
+| `BRIDGE_HTTP_TOKEN`     |              -              | Optional Bearer token required on `/api/*` (`/healthz` and `/health` stay open for probes)                            |
 | `BRIDGE_CACHE_DIR`      |       `/config/cache`       | Folder where clean `JPEG` camera snapshots are saved across restarts                                                  |
 | `BRIDGE_HWACCEL`        |              -              | GPU encoding: empty (`libx264` CPU), `vaapi` (Intel/AMD), `qsv`, `nvenc` (NVIDIA), or `v4l2m2m`                       |
 | `BRIDGE_HWACCEL_DEVICE` |    `/dev/dri/renderD128`    | GPU device node used when `BRIDGE_HWACCEL` is `vaapi` or `qsv`                                                        |

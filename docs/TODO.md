@@ -6,19 +6,7 @@ Work order inside each section is suggested priority. Follow strict TDD (`Red ->
 item and never weaken a locked `AT-*` test. Cite functions and classes, not line numbers (they drift); find them with
 `grep`.
 
-- [Security and HTTP API](#security-and-http-api) - optional Bearer token auth, `POST` `Content-Type` check, and port
-  exposure docs
 - [Configuration](#configuration) - dedicated default and clamp constants in `BridgeConfigBuilder`
-
-### Security and HTTP API
-
-- [ ] Add optional `BRIDGE_HTTP_TOKEN` authentication and `POST` `Content-Type` validation
-  - `http-server.js` listens on `0.0.0.0` inside the container without authentication (while
-    `deploy/docker-compose.example.yml` binds `127.0.0.1:8080:8080` on the host), and `POST /api/wake` accepts non-JSON
-    `Content-Type` headers when a request body is present.
-  - Add optional `BRIDGE_HTTP_TOKEN` Bearer auth covering `/api/*` (keeping `/healthz` and `/health` unauthenticated for
-    container liveness probes), require `Content-Type: application/json` when `POST /api/wake` carries a body, and
-    document `BRIDGE_HTTP_TOKEN` and host loopback binding in `README.md`.
 
 ### Configuration
 
