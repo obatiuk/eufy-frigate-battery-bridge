@@ -41,7 +41,11 @@ Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecy
     by `1000 / LIVE_FPS` = `66.667 ms` at `15 fps`, and `stepAudioTicker` advancing `nextAudioDeadlineAt` by
     `AUDIO_TICK` = `64.000 ms`, `1,024` samples = exact `1` `AAC-LC` frame at `16 kHz`), resetting bidirectionally on
     `> 2x` step drift (`RT-67`). Decoder Frame `0` commits immediately at `0 ms` on wake, while Burst Frames `1..N`
-    drain cleanly through the unified video deadline clock without `50 fps` catch-up sprints.
+    drain cleanly through the unified video deadline clock without `50 fps` catch-up sprints or competing `62 ms`
+    live drain timers (`RT-68`). When a live burst leaves a sustained standing backlog above `6` frames for `30`
+    consecutive consumed ticks (or after a `45`-frame overflow), `FramePipeline` gently thins and recycles `1` oldest
+    queued frame every `4` consumed ticks to recover real-time latency and burst headroom while preserving smooth
+    `15.00 fps` CFR output (`RT-68`).
   - While asleep, `shouldWriteEncoderFrame()` writes at `idle_fps` (`5` default, matching Frigate's `detect.fps` so
     identical frames compress to `~20-40 kbps`). Live streams pace at `live_fps` (`15` default, with a `200ms`
     `LIVE_HEARTBEAT_WRITE_MS` keepalive when source frames pause), while `.zxvideo` backfill playback anchors frame
@@ -54,9 +58,10 @@ Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecy
     temporarily forces `15 fps` output (`-g max(4, LIVE_FPS)`) so `go2rtc` `MSE` and `WebRTC` consumers receive an
     immediate `IDR` keyframe without multi-second startup lag.
 - **Drain-Aware `stdin` Backpressure & Wedged-Pipe Watchdog:** When `enc.stdin.write()` returns `false`, the camera
-  marks `stdin` backpressured and `enc.stdin.on('drain')` flushes immediately or schedules a bounded post-drain wakeup
-  (`shouldDrainEncoderOnReady` and `armEncoderDrainTimer`, passing `Math.max(Date.now(), targetAt)` so early `libuv`
-  wakeups never strand queued frames, `RT-67`). Adaptive flight-recorder windows and `ENC_FRAME_SKIP` backpressure
+  marks `stdin` backpressured and `enc.stdin.on('drain')` flushes overdue frames (`shouldDrainEncoderOnReady`) or
+  schedules a bounded post-drain wakeup (`armEncoderDrainTimer`, passing `Math.max(Date.now(), targetAt)` so early
+  `libuv` wakeups never strand deferred `frameNew` or wallclock-anchored backfill frames, while steady live `liveFrames`
+  stay on `stepVideoTicker`, `RT-67`, `RT-68`). Adaptive flight-recorder windows and `ENC_FRAME_SKIP` backpressure
   anomalies gate on `>= 50ms` (`DRAIN_BACKPRESSURE_TRACE_GATE_MS`) so routine `1-5 ms` `64 KB` pipe drains stay silent.
   If `stdin` stays backpressured for more than `10s` (`ENCODER_WEDGED_TIMEOUT_MS`), `pushFrameToEncoder()` logs an
   `ERROR` (`initiator=bridge-watchdog, reason=encoder_stdin_backpressure`) and kills the wedged encoder

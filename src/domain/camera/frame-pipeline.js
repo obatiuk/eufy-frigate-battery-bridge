@@ -45,6 +45,9 @@ const TENTHS_ROUNDING_FACTOR = 10;
 const INITIAL_KEYFRAME_BURST_MS = 2000;
 const DOWNLOAD_POOL_EXTRA_SLOTS = 2;
 const MAX_LIVE_BURST_FRAMES = 45;
+const LIVE_QUEUE_LATENCY_TARGET_FRAMES = 6;
+const LIVE_QUEUE_SUSTAINED_TICKS = 30;
+const LIVE_QUEUE_THIN_STRIDE = 4;
 const DOWNLOAD_POOL_MAX_BUFFERS =
   Math.max(DOWNLOAD_FRAME_HIGH_WATERMARK, MAX_LIVE_BURST_FRAMES) + DOWNLOAD_POOL_EXTRA_SLOTS;
 const DEFAULT_DOWNLOAD_PACE_LEAD_MS = 4;
@@ -165,6 +168,8 @@ class FramePipeline {
     this.measuredFps = 0;
     /** @type {Uint8Array[]} */
     this.liveFrames = [];
+    this.liveBacklogTicks = 0;
+    this.liveThinCounter = 0;
     /** @type {Buffer[]|null} */
     this.liveFrameRing = null;
     this.liveFrameRingIdx = 0;
@@ -568,6 +573,8 @@ class FramePipeline {
       }
     }
     this.liveFrames.length = 0;
+    this.liveBacklogTicks = 0;
+    this.liveThinCounter = 0;
     this.frame = null;
     this.frameNew = false;
   }
@@ -616,6 +623,7 @@ class FramePipeline {
     if (this.liveFrames.length >= maxBurstFrames) {
       const evicted = this.liveFrames.shift() || null;
       this._recyclePoolBuffer(evicted, false);
+      this.liveBacklogTicks = LIVE_QUEUE_SUSTAINED_TICKS;
       dropped = true;
     }
     const frameCopy = this.acquireDownloadFrameBuffer(rawBuf);
@@ -668,6 +676,31 @@ class FramePipeline {
   }
 
   /**
+   * Gently thins one oldest queued live frame every `LIVE_QUEUE_THIN_STRIDE` consumed ticks once a standing backlog
+   * persists above `LIVE_QUEUE_LATENCY_TARGET_FRAMES` for `LIVE_QUEUE_SUSTAINED_TICKS` ticks (or after overflow),
+   * recovering real-time latency and burst headroom while keeping steady `LIVE_FPS` CFR output.
+   */
+  _thinSustainedLiveBacklog() {
+    if (this.liveFrames.length <= LIVE_QUEUE_LATENCY_TARGET_FRAMES) {
+      this.liveBacklogTicks = 0;
+      this.liveThinCounter = 0;
+      return;
+    }
+    if (this.liveBacklogTicks < LIVE_QUEUE_SUSTAINED_TICKS) {
+      this.liveBacklogTicks += 1;
+      return;
+    }
+    this.liveThinCounter += 1;
+    if (this.liveThinCounter >= LIVE_QUEUE_THIN_STRIDE) {
+      this.liveThinCounter = 0;
+      const thinned = this.liveFrames.shift() || null;
+      if (thinned !== this.lastFrame) {
+        this._recyclePoolBuffer(thinned, true);
+      }
+    }
+  }
+
+  /**
    * Advances liveFrames by one frame when due and recycles the previous non-ring buffer into downloadFramePool.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -679,6 +712,7 @@ class FramePipeline {
     if (!this.canAdvanceLiveFrame(now, frameIntervalMs, isActiveLive)) {
       return null;
     }
+    this._thinSustainedLiveBacklog();
     const prevFrame = this.frame;
     const nextBuf = this.liveFrames.shift() || null;
     if (prevFrame !== nextBuf) {

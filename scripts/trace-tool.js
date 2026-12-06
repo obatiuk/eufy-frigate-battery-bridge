@@ -66,7 +66,8 @@ const FAST_FORWARD_17MS_CEILING_MS = 18.5;
 const MIN_FAST_FORWARD_RUN = 2;
 const DEC_BURST_MAX_US = 15000;
 const DEC_GAP_ALERT_MS = 250;
-const DEC_PTS_JUMP_PER_FRAME_MS = 130;
+const STATIC_SOURCE_QUEUE_LAG_MS = 3500;
+const DEC_PTS_JUMP_PER_FRAME_MS = 160;
 const DEC_PTS_SINGLE_JUMP_MS = 750;
 const AUDIO_DRIFT_THRESHOLD_MS = 100;
 const PAUSE_CONTENTION_US = 20000;
@@ -749,34 +750,45 @@ function isLiveVideoSceneWrite(rec) {
 }
 
 /**
- * Returns true when a repeated `ENC_STDIN_WRITE` hash run is backed by fresh `DEC_FRAME_OUT` frames with matching
- * `frameHash32` arriving at `< 250 ms` intervals (static camera scene rather than a decoder/pipeline freeze).
+ * Returns true when a repeated `ENC_STDIN_WRITE` hash run is backed by at least `repeatCount` continuous
+ * `DEC_FRAME_OUT` frames with matching `frameHash32` within `[runStartMono - STATIC_SOURCE_QUEUE_LAG_MS, runEndMono]`
+ * (accounting for up to 3s of live FIFO queue transit lag, while still flagging real freezes where one decoded frame
+ * is repeated across multiple writes or separated by `>= 250 ms` decoder gaps).
  *
  * @param {readonly ParsedTraceRecord[]} decFrames - Chronological `DEC_FRAME_OUT` records.
  * @param {number} frameHash32 - Repeated 32-bit frame hash.
+ * @param {number} repeatCount - Number of consecutive identical encoder writes in this run.
  * @param {number} runStartMono - Monotonic start of the identical-hash write run.
  * @param {number} runEndMono - Monotonic end of the identical-hash write run.
  * @returns {boolean}
  */
-function isStaticSourceHashRun(decFrames, frameHash32, runStartMono, runEndMono) {
-  let prevMono = runStartMono;
-  let matched = 0;
-  const maxGapUs = DEC_GAP_ALERT_MS * US_PER_MS;
+function isStaticSourceHashRun(decFrames, frameHash32, repeatCount, runStartMono, runEndMono) {
+  const lookbackStart = runStartMono - STATIC_SOURCE_QUEUE_LAG_MS;
+  let bestContiguous = 0;
+  let curContiguous = 0;
+  let prevMono = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < decFrames.length; i++) {
     const d = decFrames[i];
-    if (d.v0 !== frameHash32 || d.monoMs < runStartMono) {
+    if (d.monoMs < lookbackStart) {
       continue;
     }
     if (d.monoMs > runEndMono) {
       break;
     }
-    if (d.v2 >= maxGapUs || d.monoMs - prevMono >= DEC_GAP_ALERT_MS) {
-      return false;
+    if (d.v0 !== frameHash32) {
+      continue;
+    }
+    if (curContiguous > 0 && d.monoMs - prevMono < DEC_GAP_ALERT_MS) {
+      curContiguous += 1;
+    } else {
+      curContiguous = 1;
+    }
+    if (curContiguous > bestContiguous) {
+      bestContiguous = curContiguous;
     }
     prevMono = d.monoMs;
-    matched += 1;
   }
-  return matched > 0 && runEndMono - prevMono < DEC_GAP_ALERT_MS;
+  return bestContiguous >= repeatCount;
 }
 
 /**
@@ -914,7 +926,13 @@ function analyzeSessionBucket(bucket, clockAnchors = []) {
           const spanMs = endRefMono - encWrites[runStartIdx].monoMs;
           const isStaticSource =
             spanMs > FREEZE_RUN_THRESHOLD_MS &&
-            isStaticSourceHashRun(decFrames, encWrites[runStartIdx].v0, encWrites[runStartIdx].monoMs, endRefMono);
+            isStaticSourceHashRun(
+              decFrames,
+              encWrites[runStartIdx].v0,
+              repeatCount,
+              encWrites[runStartIdx].monoMs,
+              endRefMono
+            );
           if (!isStaticSource) {
             if (spanMs > maxFreezeMs) {
               maxFreezeMs = spanMs;
@@ -1035,11 +1053,18 @@ function analyzeSessionBucket(bucket, clockAnchors = []) {
     TRACE_EVENTS.ENC_SPAWN,
     (r) => r.v1
   );
-  const encDupFrames = encProgress.reduce(
-    (mx, r) => Math.max(mx, ((r.corrId >>> 0) >>> WORD_SHIFT_16) & UINT16_MASK),
-    0
+  const encDupFrames = sumMonotonicSpawnDeltas(
+    bucket.records,
+    TRACE_EVENTS.ENC_PROGRESS,
+    TRACE_EVENTS.ENC_SPAWN,
+    (r) => ((r.corrId >>> 0) >>> WORD_SHIFT_16) & UINT16_MASK
   );
-  const encDropFrames = encProgress.reduce((mx, r) => Math.max(mx, (r.corrId >>> 0) & UINT16_MASK), 0);
+  const encDropFrames = sumMonotonicSpawnDeltas(
+    bucket.records,
+    TRACE_EVENTS.ENC_PROGRESS,
+    TRACE_EVENTS.ENC_SPAWN,
+    (r) => (r.corrId >>> 0) & UINT16_MASK
+  );
   const maxQuantizer = encProgress.reduce((mx, r) => Math.max(mx, roundOneDecimal(r.v3 / TENTHS_DIVISOR)), 0);
   const encStderrAnomalies = encStderr.filter((r) => (r.flags & TRACE_FLAGS.ANOMALY) !== 0).length;
 

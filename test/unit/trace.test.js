@@ -2301,4 +2301,150 @@ describe('Offline trace-tool CLI and Zero-PII extractor (scripts/trace-tool.js)'
       assert.equal(idsFor(4).includes('H5'), true);
     }
   );
+
+  it(
+    'computes session dup/drop deltas, filters queue-lagged static runs, ' +
+      'and tolerates 7.5 fps DEC_PROGRESS cadence',
+    async () => {
+      // Verify: (1) encDupFrames/encDropFrames sum per-session monotonic deltas rather than inheriting idle CFR dups;
+      // (2) isStaticSourceHashRun recognizes queue-delayed (300-1200ms FIFO lag) static source runs while still
+      // flagging real freezes; (3) 7.5 fps (133.3ms/frame) DEC_PROGRESS does not trigger false H4 PTS jumps.
+      const traceDir = makeTmpTraceDir('ebtr-rt68-calib-');
+      const rec = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        cameras: [{name: 'cam_calib', mode: 'rtsp'}],
+      });
+      await rec.open();
+
+      const packDupDrop = (/** @type {number} */ dup, /** @type {number} */ drop) => ((dup << 16) | drop) >>> 0;
+
+      // Session 1: persistent encoder already accumulated 6000 idle CFR dups before session started;
+      // during the session, dup stays 6000 (delta 0) -> 0 dupFrames; 8 identical frames decoded at t=1000..1120
+      // are drained from FIFO 400ms later at t=1400..1869 (span 469ms > 250ms) -> static source, NO H1;
+      // DEC_PROGRESS reports 4 frames over 533ms (133.3ms/frame = 7.5 fps) -> NO H4.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        950
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: packDupDrop(6000, 0), v0: 9000, v1: 600000, v2: 100, v3: 0},
+        1000
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 10, v1: 667, v2: 0, v3: 3},
+        1000
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 14, v1: 1200, v2: 0, v3: 3},
+        1533
+      );
+      for (let i = 0; i < 8; i++) {
+        rec.emit(
+          TRACE_EVENTS.DEC_FRAME_OUT,
+          {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 0x4e994efe | 0, v1: 130, v2: 16000, v3: 3},
+          1000 + i * 16
+        );
+      }
+      for (let i = 0; i < 8; i++) {
+        rec.emit(
+          TRACE_EVENTS.ENC_STDIN_WRITE,
+          {
+            camId: 0,
+            flags: TRACE_FLAGS.OK,
+            corrId: 1,
+            v0: 0x4e994efe | 0,
+            v1: 67000,
+            v2: packSceneLuma(SCENE_TAGS.LIVE_CARD),
+          },
+          1400 + i * 67
+        );
+      }
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: packDupDrop(6000, 0), v0: 9015, v1: 601000, v2: 120, v3: 0},
+        1950
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        2000
+      );
+
+      // Session 2: encoder dup increments 6000 -> 6012 (+12) and drop increments 2 -> 5 (+3);
+      // genuine PTS jump (2 frames over 700ms = 350ms/frame) -> H4.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        3000
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: packDupDrop(6000, 2), v0: 9100, v1: 606000, v2: 140, v3: 0},
+        3050
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: packDupDrop(6012, 5), v0: 9115, v1: 607000, v2: 160, v3: 0},
+        3550
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 1, v1: 0, v2: 0, v3: 3},
+        3050
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 3, v1: 700, v2: 0, v3: 3},
+        3550
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 2,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        3600
+      );
+      await rec.close();
+
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      assert.equal(traceTool.runCli(['inspect', traceDir, '--json'], {stdout: out.stream, stderr: err.stream}), 0);
+      const report = JSON.parse(out.getText());
+      const s1 = report.sessions.find((/** @type {{sessionId: number}} */ item) => item.sessionId === 1);
+      const s2 = report.sessions.find((/** @type {{sessionId: number}} */ item) => item.sessionId === 2);
+      assert.ok(s1 && s2);
+
+      assert.equal(s1.clocks.encMuxOutTime.dupFrames, 0, 'Session 1 must ignore pre-session idle CFR dup counter');
+      assert.equal(s1.clocks.encMuxOutTime.dropFrames, 0);
+      assert.equal(s1.clocks.encWriteMono.freezeRuns, 0, 'Queue-delayed static source run must not count as a freeze');
+      assert.equal(s1.clocks.sourcePts.ptsJumpCount, 0, '7.5 fps (133.3ms/frame) cadence must not trigger H4 PTS jump');
+      assert.deepEqual(s1.hypotheses, []);
+
+      assert.equal(s2.clocks.encMuxOutTime.dupFrames, 12, 'Session 2 must report exact per-session dup delta (12)');
+      assert.equal(s2.clocks.encMuxOutTime.dropFrames, 3, 'Session 2 must report exact per-session drop delta (3)');
+      assert.equal(s2.clocks.sourcePts.ptsJumpCount, 1, 'Genuine 350ms/frame PTS jump must still trigger H4');
+      assert.equal(
+        s2.hypotheses.some((/** @type {{id: string}} */ h) => h.id === 'H4'),
+        true
+      );
+    }
+  );
 });

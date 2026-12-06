@@ -404,20 +404,26 @@ function emitDecSpawnTrace(cam, mode, pid) {
  *
  * @param {Camera} cam - Camera state object.
  * @param {number} sessionId - Exiting decoder session ID.
- * @param {{ mode: number, code: number|null|undefined }} exitInfo - Decoder mode and exit code.
+ * @param {{
+ *   mode: number,
+ *   code: number|null|undefined,
+ *   uptimeMs?: number,
+ *   frames?: number,
+ * }} exitInfo - Decoder mode, exit code, uptime in milliseconds, and decoded frame count.
  */
 function emitDecExitTrace(cam, sessionId, exitInfo) {
   if (!decoderTraceVec) {
     return;
   }
-  const code = typeof exitInfo.code === 'number' ? exitInfo.code : -1;
+  const {mode, code: rawCode, uptimeMs: rawUp = 0, frames: rawFrames = 0} = exitInfo;
+  const code = typeof rawCode === 'number' ? rawCode : -1;
   decoderTraceVec[0] = resolveCamTraceId(cam);
   decoderTraceVec[1] = code === 0 ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE;
   decoderTraceVec[2] = sessionId;
-  decoderTraceVec[3] = exitInfo.mode;
+  decoderTraceVec[3] = mode;
   decoderTraceVec[4] = code;
-  decoderTraceVec[5] = 0;
-  decoderTraceVec[6] = 0;
+  decoderTraceVec[5] = Number.isFinite(rawUp) && rawUp > 0 ? Math.round(rawUp) : 0;
+  decoderTraceVec[6] = Number.isFinite(rawFrames) && rawFrames > 0 ? Math.round(rawFrames) : 0;
   traceEmit(TRACE_EVENTS.DEC_EXIT, decoderTraceVec);
 }
 
@@ -1433,15 +1439,18 @@ function deferP2pDecoderDetach(cam, dec, pairWaitingAudio) {
  * @param {{
  *   sessionId: number,
  *   code: number|null,
+ *   uptimeMs?: number,
+ *   frames?: number,
  *   getLastStderrLine?: (includeAllLines?: boolean) => string,
- * }} exitMeta - Exiting session identifier, exit code, and optional stderr getter.
+ * }} exitMeta - Exiting session identifier, exit code, trace metrics, and optional stderr getter.
  */
 function handleP2pDecoderExit(cam, dec, exitMeta) {
-  const {sessionId: mySession, code, getLastStderrLine = () => ''} = exitMeta;
+  const {sessionId: mySession, code, uptimeMs = 0, frames = 0, getLastStderrLine = () => ''} = exitMeta;
   const session = cam.getSession();
   const pair = dec instanceof P2pDecoderPair ? dec : null;
   if (TRACE_ENABLED && (pair || session.isDecoderProcess(dec))) {
-    emitDecExitTrace(cam, mySession, {mode: pair ? pair.traceMode : resolveP2pTraceMode(cam), code});
+    const mode = pair ? pair.traceMode : resolveP2pTraceMode(cam);
+    emitDecExitTrace(cam, mySession, {mode, code, uptimeMs, frames});
   }
   const waitAudioFlush = Boolean(
     pair && session.isDecoderProcess(pair) && pair.shouldWaitForAudioEof(session.isBackfillPlayback(), code)
@@ -1588,9 +1597,12 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
     pair.audioStdin.on('drain', () => session.drainPendingDecoderInput(AUDIO, true));
   }
 
+  const spawnMonoMs = TRACE_ENABLED ? performance.now() : 0;
+  let decodedFramesInSpawn = 0;
   const getLastStderrLine = attachDecoderStreams(cam, pair, {
     sessionId: mySession,
     onCompleteFrame: (frameBuf, now) => {
+      decodedFramesInSpawn += 1;
       handleDecodedP2pFrame(cam, frameBuf, now);
     },
   });
@@ -1603,7 +1615,8 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
     }
     settled = true;
     if (TRACE_ENABLED) {
-      emitDecExitTrace(cam, mySession, {mode: pair.traceMode, code: -1});
+      const uptimeMs = performance.now() - spawnMonoMs;
+      emitDecExitTrace(cam, mySession, {mode: pair.traceMode, code: -1, uptimeMs, frames: decodedFramesInSpawn});
     }
     pair.stopAudio();
     if (session.isDecoderProcess(pair)) {
@@ -1624,6 +1637,8 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
     handleP2pDecoderExit(cam, pair, {
       sessionId: mySession,
       code: exitCode,
+      uptimeMs: TRACE_ENABLED ? performance.now() - spawnMonoMs : 0,
+      frames: decodedFramesInSpawn,
       getLastStderrLine,
     });
   });
@@ -1694,12 +1709,13 @@ function startRtspDecoder(cam, opts = {}) {
     return;
   }
 
-  let decodedFrameInSpawn = false;
+  const spawnMonoMs = TRACE_ENABLED ? performance.now() : 0;
+  let decodedFramesInSpawn = 0;
   const getLastStderrLine = attachDecoderStreams(cam, rtspProcess, {
     sessionId: mySession,
     audioEnabled,
     onCompleteFrame: (frameBuf, now) => {
-      decodedFrameInSpawn = true;
+      decodedFramesInSpawn += 1;
       handleDecodedRtspFrame(cam, frameBuf, now);
     },
   });
@@ -1712,7 +1728,8 @@ function startRtspDecoder(cam, opts = {}) {
     }
     settled = true;
     if (TRACE_ENABLED) {
-      emitDecExitTrace(cam, mySession, {mode: DEC_TRACE_MODE_RTSP, code: -1});
+      const uptimeMs = performance.now() - spawnMonoMs;
+      emitDecExitTrace(cam, mySession, {mode: DEC_TRACE_MODE_RTSP, code: -1, uptimeMs, frames: decodedFramesInSpawn});
     }
     const wasAttached = session.detachDecoderIfMatch(rtspProcess, true);
     if ((wasAttached || !session.hasDecoderProcess()) && session.isCurrent(mySession, STREAM_MODES.RTSP)) {
@@ -1727,12 +1744,18 @@ function startRtspDecoder(cam, opts = {}) {
     }
     settled = true;
     if (TRACE_ENABLED) {
-      emitDecExitTrace(cam, mySession, {mode: DEC_TRACE_MODE_RTSP, code: exitCode});
+      const uptimeMs = performance.now() - spawnMonoMs;
+      emitDecExitTrace(cam, mySession, {
+        mode: DEC_TRACE_MODE_RTSP,
+        code: exitCode,
+        uptimeMs,
+        frames: decodedFramesInSpawn,
+      });
     }
     const wasAttached = session.detachDecoderIfMatch(rtspProcess, true);
     if ((wasAttached || !session.hasDecoderProcess()) && session.isCurrent(mySession, STREAM_MODES.RTSP)) {
       const lastLine = getLastStderrLine(!session.isEstablishedRtsp());
-      const preVideo = !decodedFrameInSpawn && !session.isEstablishedRtsp();
+      const preVideo = decodedFramesInSpawn === 0 && !session.isEstablishedRtsp();
       if (audioEnabled && preVideo && RTSP_NO_AUDIO_STREAM_STDERR_REGEX.test(lastLine)) {
         session.markRtspAudioAbsent(rtspUrl);
         log.debug(cam, 'RTSP stream has no audio track, respawning video-only decoder (session=' + mySession + ')');

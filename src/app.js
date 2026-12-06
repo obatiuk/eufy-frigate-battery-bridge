@@ -347,16 +347,20 @@ function logStartupSnapshots(cams, snapshots, now = Date.now()) {
 
 /**
  * Starts all background loops, per-camera FFmpeg encoders, and the Eufy WebSocket client.
+ * Awaits opt-in flight-recorder initialization first so boot-time `ENC_SPAWN` events are captured in `trace-0.ebtr`.
  *
  * @param {Camera[]} cams - Active camera collection.
  * @param {ReadonlyArray<{ fileName?: string, takenAtMs?: number }|null|undefined>} [snapshots=[]] - Loaded snapshots.
+ * @returns {Promise<void>}
  */
-function startServices(cams, snapshots = []) {
+async function startServices(cams, snapshots = []) {
   logStartupBanner(cams);
   logStartupSnapshots(cams, snapshots);
-  void initTraceSession(cams).catch((err) => {
+  try {
+    await initTraceSession(cams);
+  } catch (err) {
     log.warn('bridge', 'flight recorder startup skipped: ' + formatErrorMessage(err));
-  });
+  }
   startMediaTickers(cams);
   ensureCameraEncodersStarted({wsConnected: false});
 
@@ -393,7 +397,7 @@ async function main() {
   markBridgeReady();
   const {bySerial, snapshots} = await initCameras(cams);
   wireServices(cams, bySerial);
-  startServices(cams, snapshots);
+  await startServices(cams, snapshots);
 }
 
 if (require.main === module) {

@@ -600,4 +600,86 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
       '10 fps backfill frame 20ms after a stdin drain is written immediately (no rawvideo min-spacing blackout)'
     );
   });
+
+  it(
+    'thins sustained liveFrames standing backlog down to low-latency target ' + 'while leaving transient bursts intact',
+    () => {
+      // Verify: transient <30-tick bursts drop/thin 0 frames; a sustained >6-frame standing backlog thins 1 oldest
+      // frame every 4 consumed ticks down to 6 frames (recycling buffers into downloadFramePool); an overflow at
+      // MAX_LIVE_BURST_FRAMES primes immediate thinning; resetActiveFrames() resets backlog counters cleanly.
+      const fp = new FramePipeline({now: 1000});
+      const fakeEnc = {stdin: {writable: true, writableNeedDrain: false, write: () => true}};
+      fp.attachEncoder(fakeEnc, 1000);
+      const seed = Buffer.alloc(FRAME, 0x10);
+      fp.commitDecodedFrame(seed, seed, 1000);
+      fp.markFrameEncoded(seed, 1000);
+
+      // 1. Transient 20-frame burst consumed for 20 ticks (< 30 sustained ticks): 0 frames thinned
+      const scratch = Buffer.alloc(FRAME, 0x20);
+      for (let i = 1; i <= 20; i++) {
+        scratch[0] = i;
+        assert.deepEqual(fp.bufferLiveFrame(scratch, 1005 + i), {buffered: true, dropped: false});
+      }
+      assert.equal(fp.getBufferedLiveFrameCount(), 20);
+      let now = 1000;
+      for (let t = 1; t <= 20; t++) {
+        now += 67;
+        scratch[0] = 40 + t;
+        fp.bufferLiveFrame(scratch, now - 5);
+        const consumed = fp.consumeNextLiveFrame(now, 62, true);
+        assert.ok(consumed);
+        fp.markFrameEncoded(consumed, now);
+      }
+      assert.equal(fp.getBufferedLiveFrameCount(), 20, 'Transient <30-tick burst must not thin frames prematurely');
+
+      // 2. Continue steady 15 fps arrivals for 100 more ticks: sustained backlog thins smoothly down to 6 frames
+      for (let t = 1; t <= 100; t++) {
+        now += 67;
+        scratch[0] = (80 + t) & 0xff;
+        fp.bufferLiveFrame(scratch, now - 5);
+        const consumed = fp.consumeNextLiveFrame(now, 62, true);
+        assert.ok(consumed);
+        fp.markFrameEncoded(consumed, now);
+      }
+      assert.equal(
+        fp.getBufferedLiveFrameCount() <= 7,
+        true,
+        'Sustained standing backlog must recover down to low-latency target (<=7), got ' +
+          fp.getBufferedLiveFrameCount()
+      );
+      assert.equal(
+        fp.getDownloadFramePoolCount() >= 14,
+        true,
+        'Thinned liveFrames must be recycled back into downloadFramePool'
+      );
+
+      // 3. Overflow at MAX_LIVE_BURST_FRAMES (45) primes immediate thinning without waiting another 30 ticks
+      fp.resetActiveFrames();
+      fp.commitDecodedFrame(seed, seed, now);
+      fp.markFrameEncoded(seed, now);
+      let overflowed = false;
+      for (let i = 1; i <= MAX_LIVE_BURST_FRAMES + 2; i++) {
+        scratch[0] = i & 0xff;
+        if (fp.bufferLiveFrame(scratch, now + 1).dropped) {
+          overflowed = true;
+        }
+      }
+      assert.equal(overflowed, true);
+      assert.equal(fp.getBufferedLiveFrameCount(), MAX_LIVE_BURST_FRAMES);
+      for (let t = 1; t <= 12; t++) {
+        now += 67;
+        scratch[0] = (180 + t) & 0xff;
+        fp.bufferLiveFrame(scratch, now - 5);
+        const consumed = fp.consumeNextLiveFrame(now, 62, true);
+        assert.ok(consumed);
+        fp.markFrameEncoded(consumed, now);
+      }
+      assert.equal(
+        fp.getBufferedLiveFrameCount() <= MAX_LIVE_BURST_FRAMES - 2,
+        true,
+        'Overflow must prime immediate thinning to restore headroom within 12 ticks, got ' +
+          fp.getBufferedLiveFrameCount()
+      );
+    }
+  );
 });

@@ -2021,4 +2021,123 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
       );
     }
   );
+
+  it(
+    'records non-zero uptimeMs and decoded frame count in DEC_EXIT trace records ' + 'for P2P and RTSP decoders',
+    async () => {
+      // Verify: emitDecExitTrace populates v2 (uptimeMs) and v3 (decodedFrames) on both P2P and RTSP decoder exits.
+      const {EventEmitter} = require('node:events');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const {setTimeout: delay} = require('node:timers/promises');
+      const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
+
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'dec-exit-metrics-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'full';
+
+      /** @type {typeof import('../../../src/trace')|null} */
+      let isolatedTrace = null;
+      /** @type {typeof import('../../../src/media/decoder')|null} */
+      let isolatedDecoder = null;
+
+      try {
+        isolatedTrace = /** @type {typeof import('../../../src/trace')} */ (require('../../../src/trace'));
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+          require('../../../src/domain/camera')
+        );
+        const {renderCameraCards: isolatedRenderCards} =
+          /** @type {typeof import('../../../src/overlay/card-renderer')} */ (
+            require('../../../src/overlay/card-renderer')
+          );
+        isolatedDecoder = /** @type {typeof import('../../../src/media/decoder')} */ (
+          require('../../../src/media/decoder')
+        );
+        const {TRACE_EVENTS} = isolatedTrace;
+
+        const cam = new IsolatedCamera(
+          {serial: 'SN0000000685', name: 'dec_exit_cam', mode: 'rtsp', rtsp_url: 'rtsp://127.0.0.1/live0'},
+          {frame: Buffer.alloc(FRAME, 0x20), lastSeen: '12:00'},
+          isolatedRenderCards
+        );
+        cam.getFrames().setTraceCamId(0);
+        await isolatedTrace.initTraceSession([cam], {
+          traceDir,
+          mode: 'full',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        const rtspStdout = new EventEmitter();
+        const rtspStderr = new EventEmitter();
+        const rtspProc = Object.assign(new EventEmitter(), {
+          pid: 46101,
+          stdout: rtspStdout,
+          stderr: rtspStderr,
+          stdio: [null, rtspStdout, rtspStderr, null, null, null],
+          kill() {},
+        });
+        isolatedDecoder.configureDecoderHooks({
+          spawn: /** @type {typeof import('node:child_process').spawn} */ (/** @type {unknown} */ (() => rtspProc)),
+        });
+
+        cam.beginRtspWakeSession(Date.now());
+        isolatedDecoder.startRtspDecoder(cam, {audioEnabled: false});
+        await delay(15);
+        const sample = Buffer.alloc(FRAME, 0x33);
+        rtspStdout.emit('data', sample);
+        rtspStdout.emit('data', sample);
+        rtspStdout.emit('data', sample);
+        rtspProc.emit('exit', 0);
+
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const records = [];
+        for (let off = 12 + headerLen; off + 32 <= ebtrBuf.length; off += 32) {
+          records.push({
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v1: ebtrBuf.readInt32LE(off + 20),
+            v2: ebtrBuf.readInt32LE(off + 24),
+            v3: ebtrBuf.readInt32LE(off + 28),
+          });
+        }
+        const exitRecs = records.filter((r) => r.eventId === TRACE_EVENTS.DEC_EXIT);
+        assert.equal(exitRecs.length, 1);
+        assert.equal(
+          exitRecs[0].v2 >= 10,
+          true,
+          'DEC_EXIT v2 must record decoder uptimeMs >= 10, got ' + exitRecs[0].v2
+        );
+        assert.equal(exitRecs[0].v3, 3, 'DEC_EXIT v3 must record exact decoded frame count (3)');
+      } finally {
+        if (isolatedDecoder) isolatedDecoder.configureDecoderHooks({spawn: null});
+        if (isolatedTrace) await isolatedTrace.closeTraceSession();
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) delete require.cache[key];
+        }
+        for (const [key, mod] of savedCache) require.cache[key] = mod;
+        if (prevTraceDir === undefined) delete process.env.BRIDGE_TRACE_DIR;
+        else process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        if (prevTraceMode === undefined) delete process.env.BRIDGE_TRACE_MODE;
+        else process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        fs.rmSync(traceDir, {recursive: true, force: true});
+      }
+    }
+  );
 });

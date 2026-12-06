@@ -23,7 +23,7 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-19` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-67` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-68` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only

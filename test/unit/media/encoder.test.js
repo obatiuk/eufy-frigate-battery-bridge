@@ -550,8 +550,8 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       );
       assert.equal(writtenFrames[4][0], 0x63);
 
-      // Fast 2ms stdin drain with 3 queued burst frames must NOT sprint at 20ms (50 fps); instead it arms a 60ms
-      // drain timer (62ms DEFAULT_LIVE_FRAME_PACE_MS - 2ms) and flushes even if setTimeout wakes 1ms early!
+      // Fast 2ms stdin drain with 3 queued live burst frames must NOT sprint at 20ms (50 fps) AND must NOT arm a
+      // competing 62ms (16.13 fps) drainTimer ahead of the unified 66.67ms (15.00 fps) stepVideoTicker!
       t.mock.timers.tick(67);
       backpressureOnNextWrite = true;
       const burstA = Buffer.alloc(FRAME, 0x64);
@@ -566,19 +566,84 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       handleDecodedRtspFrame(cam, burstD, Date.now());
       assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 3);
 
-      // Drain arrives 2ms after burstA write: arms drainTimer for 60ms (targetAt = burstA + 62ms)
+      // Drain arrives 2ms after burstA write: must NOT arm a competing 62ms live drainTimer
       t.mock.timers.tick(1);
       fakeStdin.writableNeedDrain = false;
       fakeStdin.emit('drain');
       assert.equal(writtenFrames.length, 6);
+      t.mock.timers.tick(65);
+      assert.equal(
+        writtenFrames.length,
+        6,
+        'Routine 2ms live stdin drain must not arm a competing 62ms drainTimer (stepVideoTicker owns live pacing)'
+      );
+      assert.equal(cam.resolveEncoderWakeDelayMs(Date.now()), 0);
 
-      // At +20ms (22ms after burstA): retired 20ms (50 fps) catch-up sprint must NOT have flushed burstB
-      t.mock.timers.tick(20);
-      assert.equal(writtenFrames.length, 6, 'Retired 20ms catch-up sprint must not write burstB at 50 fps');
-
-      // Advance 59ms, shift CLOCK_REALTIME back 1ms so wakeup sees Date.now() = targetAt - 1, and fire the 60ms timer:
-      // Math.max(Date.now(), targetAt) must flush burstB cleanly!
-      t.mock.timers.tick(39);
+      // Verify armEncoderDrainTimer passes Math.max(Date.now(), targetAt) on wallclock-anchored backfill deadlines
+      // so 1ms-early libuv timer wakeups flush cleanly without stranding buffered backfill frames.
+      const bfCam = new Camera(
+        {serial: 'SN0000000660', name: 'drain_bf_cam', mode: 'backfill', card_show_on_live: false},
+        {frame: Buffer.alloc(FRAME, 0x11), lastSeen: '12:00'},
+        renderCameraCards
+      );
+      /** @type {Buffer[]} */
+      const bfWritten = [];
+      let bfBpNext = false;
+      const bfStdin = Object.assign(new EventEmitter(), {
+        writable: true,
+        writableNeedDrain: false,
+        write(/** @type {Uint8Array} */ chunk) {
+          bfWritten.push(Buffer.from(chunk));
+          if (bfBpNext) {
+            bfBpNext = false;
+            this.writableNeedDrain = true;
+            return false;
+          }
+          return true;
+        },
+      });
+      configureEncoderHooks({
+        isShuttingDown: () => false,
+        spawn: /** @type {typeof import('node:child_process').spawn} */ (
+          /** @type {unknown} */ (
+            () =>
+              Object.assign(new EventEmitter(), {
+                pid: 45124,
+                stdin: bfStdin,
+                stderr: new EventEmitter(),
+                stdio: [bfStdin, null, null, null],
+                kill() {},
+              })
+          )
+        ),
+      });
+      startEncoder(bfCam);
+      t.mock.timers.tick(100);
+      bfCam.beginBackfillDownload(
+        {
+          storagePath: '/zx/drain_early.zxvideo',
+          cipherId: 1,
+          clipMs: Date.now() - 5000,
+          event: 'person detected',
+          personName: '',
+          reason: 'person detected',
+        },
+        Date.now()
+      );
+      bfCam.markP2pVideoPacketReceived(Date.now(), 15);
+      bfBpNext = true;
+      const bf0 = Buffer.alloc(FRAME, 0x71);
+      const bf1 = Buffer.alloc(FRAME, 0x72);
+      bfCam.recordDecodedFrame(bf0, bf0, {now: Date.now(), lastSeenHm: '12:00'});
+      pushFrameToEncoder(bfCam, Date.now());
+      const bfCountAfter0 = bfWritten.length;
+      bfCam.bufferDownloadFrame(bf1, 100);
+      // Fast 2ms drain arms backfill drainTimer for 65ms (targetAt = bf0 + 67ms)
+      t.mock.timers.tick(2);
+      bfStdin.writableNeedDrain = false;
+      bfStdin.emit('drain');
+      assert.equal(bfWritten.length, bfCountAfter0);
+      t.mock.timers.tick(64);
       const mockedDateNow = Date.now;
       Date.now = () => mockedDateNow() - 1;
       try {
@@ -587,15 +652,12 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         Date.now = mockedDateNow;
       }
       assert.equal(
-        writtenFrames.length,
-        7,
-        'armEncoderDrainTimer must pass Math.max(Date.now(), targetAt) so 1ms-early timer wakeups flush cleanly'
+        bfWritten.length,
+        bfCountAfter0 + 1,
+        'armEncoderDrainTimer must pass Math.max(Date.now(), targetAt) so 1ms-early backfill wakeups flush cleanly'
       );
-      assert.equal(writtenFrames[6][0], 0x65);
-
-      // After non-backpressured burstB write, retired schedulePostWriteEncoderCatchup must NOT self-pump burstC at 20ms
-      t.mock.timers.tick(25);
-      assert.equal(writtenFrames.length, 7, 'Non-backpressured write must not self-pump 20ms catch-up timers');
+      assert.equal(bfWritten[bfWritten.length - 1][0], 0x72);
+      stopEncoder(bfCam);
     }
   );
 
@@ -1793,6 +1855,165 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         else process.env.BRIDGE_HWACCEL = prevHwaccel;
         if (prevHwDevice === undefined) delete process.env.BRIDGE_HWACCEL_DEVICE;
         else process.env.BRIDGE_HWACCEL_DEVICE = prevHwDevice;
+      }
+    }
+  );
+
+  it(
+    'filters idle CFR duplicate and Mesa amdgpu stderr boilerplate ' +
+      'and tags post-EOF backfill hold as SNAPSHOT_FALLBACK',
+    async () => {
+      // Verify: (1) attachEncoderStderrTracer suppresses expected idle CFR "More than 1000/10000 frames duplicated"
+      // and Mesa amdgpu init warnings while retaining real encoder errors; (2) post-EOF backfill hold writes tag
+      // SCENE_TAGS.SNAPSHOT_FALLBACK instead of LIVE_CARD.
+      const {EventEmitter} = require('node:events');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
+
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'enc-rt68-noise-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'full';
+
+      /** @type {typeof import('../../../src/trace')|null} */
+      let isolatedTrace = null;
+      /** @type {typeof import('../../../src/media/encoder')|null} */
+      let isolatedEncoder = null;
+
+      try {
+        isolatedTrace = /** @type {typeof import('../../../src/trace')} */ (require('../../../src/trace'));
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+          require('../../../src/domain/camera')
+        );
+        const {renderCameraCards: isolatedRenderCards} =
+          /** @type {typeof import('../../../src/overlay/card-renderer')} */ (
+            require('../../../src/overlay/card-renderer')
+          );
+        isolatedEncoder = /** @type {typeof import('../../../src/media/encoder')} */ (
+          require('../../../src/media/encoder')
+        );
+        const {TRACE_EVENTS, SCENE_TAGS} = isolatedTrace;
+
+        const cam = new IsolatedCamera(
+          {serial: 'SN0000000684', name: 'enc_noise_cam', mode: 'backfill', card_show_on_live: true},
+          {frame: Buffer.alloc(FRAME, 0x20), lastSeen: '12:00'},
+          isolatedRenderCards
+        );
+        cam.getFrames().setTraceCamId(0);
+        await isolatedTrace.initTraceSession([cam], {
+          traceDir,
+          mode: 'full',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        const fakeStdin = Object.assign(new EventEmitter(), {
+          writable: true,
+          writableNeedDrain: false,
+          write() {
+            return true;
+          },
+        });
+        const fakeStderr = new EventEmitter();
+        isolatedEncoder.configureEncoderHooks({
+          isShuttingDown: () => false,
+          spawn: /** @type {typeof import('node:child_process').spawn} */ (
+            /** @type {unknown} */ (
+              () =>
+                Object.assign(new EventEmitter(), {
+                  pid: 45125,
+                  stdin: fakeStdin,
+                  stderr: fakeStderr,
+                  stdio: [fakeStdin, null, fakeStderr, null, null],
+                  kill() {},
+                })
+            )
+          ),
+        });
+
+        isolatedEncoder.startEncoder(cam);
+        fakeStderr.emit(
+          'data',
+          Buffer.from(
+            "amdgpu: os_same_file_description couldn't determine if two DRM fds " +
+              'reference the same file description.\n' +
+              'If they do, bad things may happen!\n' +
+              '[vf#0:0] More than 1000 frames duplicated\n' +
+              '[vf#0:0] More than 10000 frames duplicated\n' +
+              '[h264_vaapi] Non-monotonic DTS in output stream 0:0\n'
+          )
+        );
+
+        const t0 = Date.now() + 500;
+        cam.beginBackfillDownload(
+          {
+            storagePath: '/zx/hold_tag.zxvideo',
+            cipherId: 1,
+            clipMs: t0 - 5000,
+            event: 'person detected',
+            personName: '',
+            reason: 'person detected',
+          },
+          t0
+        );
+        const bfFrame = Buffer.alloc(FRAME, 0x55);
+        cam.recordDecodedFrame(bfFrame, bfFrame, {now: t0 + 10, lastSeenHm: '12:00'});
+        isolatedEncoder.pushFrameToEncoder(cam, t0 + 10);
+        // Mark download finished with 0 buffered frames left -> subsequent hold write at +250ms (< 2000ms fresh age)
+        cam.markDownloadFinished(t0 + 20);
+        isolatedEncoder.pushFrameToEncoder(cam, t0 + 260);
+
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const records = [];
+        for (let off = 12 + headerLen; off + 32 <= ebtrBuf.length; off += 32) {
+          records.push({
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v2: ebtrBuf.readInt32LE(off + 24),
+          });
+        }
+        const stderrRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDERR);
+        assert.equal(
+          stderrRecs.length,
+          1,
+          'Only the real Non-monotonic DTS line must be recorded in ENC_STDERR, got ' + stderrRecs.length
+        );
+
+        const writeRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE);
+        const lastWriteScene = writeRecs[writeRecs.length - 1].v2 & 0xff;
+        assert.equal(
+          lastWriteScene,
+          SCENE_TAGS.SNAPSHOT_FALLBACK,
+          'Post-EOF backfill hold write must tag SNAPSHOT_FALLBACK instead of LIVE_CARD'
+        );
+      } finally {
+        if (isolatedEncoder) isolatedEncoder.configureEncoderHooks({spawn: null, isShuttingDown: () => false});
+        if (isolatedTrace) await isolatedTrace.closeTraceSession();
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) delete require.cache[key];
+        }
+        for (const [key, mod] of savedCache) require.cache[key] = mod;
+        if (prevTraceDir === undefined) delete process.env.BRIDGE_TRACE_DIR;
+        else process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        if (prevTraceMode === undefined) delete process.env.BRIDGE_TRACE_MODE;
+        else process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        fs.rmSync(traceDir, {recursive: true, force: true});
       }
     }
   );

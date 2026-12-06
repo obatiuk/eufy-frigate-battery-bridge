@@ -149,7 +149,10 @@ const ENC_STDERR_BOILERPLATE_REGEX = new RegExp(
   '^\\s*(?:Conversion failed!|Error opening (?:input|output)(?:\\s+files?\\b|\\s*:)|' +
     '(?:frame|size)=\\s*\\S+|' +
     '\\[out#\\d+\\/[^\\]]+\\]\\s+(?:video:\\S+\\s+audio:\\S+.*muxing overhead:|' +
-    'Nothing was written into output file\\b))',
+    'Nothing was written into output file\\b)|' +
+    '(?:\\[vf#\\d+:\\d+\\]\\s+)?More than \\d+ frames duplicated\\b|' +
+    'amdgpu:\\s+os_same_file_description\\b|' +
+    'If they do, bad things may happen!)',
   'i'
 );
 const ENC_STDERR_SECONDARY_WRAPPER_REGEX = new RegExp(
@@ -314,7 +317,13 @@ function resolveEncoderSceneTag(cam, sel) {
   const frames = cam.getFrames();
   const card = cam.getCard();
   if (isLive) {
-    if (!frames.hasFreshFrame(now, FRESH_FRAME_MAX_AGE_MS)) {
+    if (
+      !frames.hasFreshFrame(now, FRESH_FRAME_MAX_AGE_MS) ||
+      (cam.isBackfillPlayback() &&
+        cam.getBackfill().isFinished() &&
+        !cam.hasBufferedBackfillFrames() &&
+        !frames.isFrameNew())
+    ) {
       return SCENE_TAGS.SNAPSHOT_FALLBACK;
     }
     return outFrame !== frame ? SCENE_TAGS.LIVE_CARD : SCENE_TAGS.RAW_LIVE;
@@ -968,13 +977,12 @@ function handleEncoderStdinDrain(cam, drainNow) {
     encoderTraceVec[6] = 0;
     traceEmit(TRACE_EVENTS.ENC_STDIN_DRAIN, encoderTraceVec, drainMonoMs);
   }
-  const paceMs = DEFAULT_LIVE_FRAME_PACE_MS;
-  const readyIntervalMs = cam.isBackfillPlayback() ? undefined : paceMs;
+  const readyIntervalMs = cam.isBackfillPlayback() ? undefined : DEFAULT_LIVE_FRAME_PACE_MS;
   if (cam.shouldDrainEncoderOnReady(drainNow, readyIntervalMs)) {
     pushFrameToEncoder(cam, drainNow);
     return;
   }
-  const waitMs = cam.resolveEncoderWakeDelayMs(drainNow, paceMs);
+  const waitMs = cam.resolveEncoderWakeDelayMs(drainNow);
   if (waitMs <= 0 || !cam.shouldDrainEncoderOnReady(drainNow + waitMs, readyIntervalMs)) {
     return;
   }

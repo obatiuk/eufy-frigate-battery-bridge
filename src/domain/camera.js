@@ -2559,14 +2559,13 @@ class Camera {
   }
 
   /**
-   * Purely computes the delay in milliseconds until the next buffered frame or deferred `frameNew` can be written to
-   * encoder stdin (`0` when no frame is pending).
+   * Purely computes the delay in milliseconds until the next buffered backfill frame or deferred `frameNew` can be
+   * written to encoder stdin (`0` when no frame is pending; live `liveFrames` pace solely on the unified video ticker).
    *
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [livePaceMs=DEFAULT_LIVE_FRAME_PACE_MS] - Target live frame interval in milliseconds.
    * @returns {number}
    */
-  resolveEncoderWakeDelayMs(now = Date.now(), livePaceMs = DEFAULT_LIVE_FRAME_PACE_MS) {
+  resolveEncoderWakeDelayMs(now = Date.now()) {
     if (this.frames.isFrameNew()) {
       return MIN_WAKE_DELAY_MS;
     }
@@ -2574,10 +2573,6 @@ class Camera {
       const paceWaitMs = Math.max(0, this.backfill.getFramePaceMs() - (now - this.frames.getLastWriteAt()));
       const targetWaitMs = Math.max(0, this.backfill.resolveNextFrameAt(now) - now);
       return Math.max(MIN_WAKE_DELAY_MS, paceWaitMs, targetWaitMs);
-    }
-    if (this.isActiveLiveSession() && this.frames.getBufferedLiveFrameCount() > 0) {
-      const paceWaitMs = Math.max(0, livePaceMs - (now - this.frames.getLastWriteAt()));
-      return Math.max(MIN_WAKE_DELAY_MS, paceWaitMs);
     }
     return 0;
   }

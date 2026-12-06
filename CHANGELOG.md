@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Fix live stream pipe drain stalls and persistent multi-second buffer lag by keeping steady live frame pacing on the
+  single `15 fps` deadline clock, gently thinning sustained live queue backlogs back toward low latency after Wi-Fi or
+  connect bursts, awaiting flight-recorder initialization before spawning boot encoders, and calibrating offline trace
+  duplicate deltas, queue-delayed static scenes, decoder exit metrics, and `FFmpeg` stderr noise filtering
 - Smooth live and recorded `RTSP` streaming by snapping persistent encoder output onto a constant `15 fps` grid with
   unbatched `AAC` `RTP` packets and standard audio/video interleaving, switching `VA-API` encoders to variable-bitrate
   rate control with automatic Constant `QP` and software fallbacks, unifying video and `64ms` audio playback onto

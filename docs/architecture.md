@@ -112,7 +112,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     │       └── orchestrator/               # 1:1 tests: context, wake, arbitration, backfill-queue, event-router, housekeeping
     ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-19.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
-    ├── regression/                         # RT-01..RT-67-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    ├── regression/                         # RT-01..RT-68-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
     └── performance/                        # PT-01..PT-34.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
@@ -188,7 +188,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
   `this.<member>.<method>(...)` pass-through wrappers.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-19`, `IT-01..IT-04`, `RT-01..RT-67`, `PT-01..PT-34`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-19`, `IT-01..IT-04`, `RT-01..RT-68`, `PT-01..PT-34`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

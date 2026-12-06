@@ -1682,7 +1682,7 @@ describe('Camera cross-sub-model coordination', () => {
       10_000
     );
     assert.equal(cam.hasBufferedBackfillFrames(), false);
-    assert.equal(cam.resolveEncoderWakeDelayMs(10_005, 62), 0);
+    assert.equal(cam.resolveEncoderWakeDelayMs(10_005), 0);
 
     cam.beginBackfillDownload(
       {
@@ -1703,7 +1703,7 @@ describe('Camera cross-sub-model coordination', () => {
     cam.bufferDownloadFrame(frame1, 100);
     assert.equal(cam.hasBufferedBackfillFrames(), true);
     // Frame 0 started at 10_100 -> Frame 1 ideal target at 15 fps is 10_167; 3ms after write (10_103), delay is 64ms
-    assert.equal(cam.resolveEncoderWakeDelayMs(10_103, 62), 64);
+    assert.equal(cam.resolveEncoderWakeDelayMs(10_103), 64);
   });
 
   it('flushes post-drain frameNew immediately without 17ms blackout and honors 10 fps backfill durations', () => {
