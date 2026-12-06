@@ -8,21 +8,24 @@
  */
 'use strict';
 
-const {describe, it, afterEach} = require('node:test');
+const {describe, it, afterEach, mock} = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 
-require('../../../helpers/test-env');
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../../helpers/test-env');
 const {flushAsync} = require('../../../helpers/async');
 const {FakeWebSocket, resetFakeWebSocket} = require('../../../helpers/service-mocks');
 const {Camera} = require('../../../../src/domain/camera');
 const {StationRegistry} = require('../../../../src/domain/station');
 const {log} = require('../../../../src/logger');
+const {TRACE_ENABLED, getTraceSummary} = require('../../../../src/trace');
 const {
   INBOUND_WS_MESSAGE_KINDS,
   PROPERTY_SYNC_KINDS,
+  WS_MSG_TRACE_KINDS,
+  WS_RPC_COMMANDS,
   EufyWsSession,
   eufySession,
   resetEufyWsSession,
@@ -34,6 +37,8 @@ const {
   parseInboundWsMessage,
   formatRpcError,
   computeWsReconnectDelayMs,
+  unpackWsMsgInRecord,
+  unpackWsRpcRecord,
   call,
   connectWs,
   stopWsClient,
@@ -609,4 +614,416 @@ describe('Eufy WebSocket Transport & Session (src/services/eufy/ws-transport.js)
     assert.equal(received.length, 1);
     assert.equal(received[0].event, 'livestream video data');
   });
+
+  it('exports frozen WS_MSG_TRACE_KINDS and WS_RPC_COMMANDS enums and no-ops when TRACE_ENABLED is false', () => {
+    // Verify: ws-transport exports frozen WS trace enums/unpackers and emits nothing when TRACE_ENABLED === false.
+    assert.equal(TRACE_ENABLED, false);
+    assert.equal(Boolean(WS_MSG_TRACE_KINDS) && Object.isFrozen(WS_MSG_TRACE_KINDS), true);
+    assert.equal(Boolean(WS_RPC_COMMANDS) && Object.isFrozen(WS_RPC_COMMANDS), true);
+    assert.equal(typeof unpackWsMsgInRecord, 'function');
+    assert.equal(typeof unpackWsRpcRecord, 'function');
+    assert.deepEqual(getTraceSummary(), {ok: true, enabled: false});
+  });
+
+  it(
+    'traces WS_MSG_IN rawBytes/parseUs/kindCode (+ >= 15ms adaptive trigger) and ' +
+      'WS_RPC round-trip and ping/pong RTT',
+    async (t) => {
+      // Verify: when TRACE_ENABLED is true, ws.on('message') records WS_MSG_IN (rawBytes, parseUs, kindCode across
+      // video data, audio data, property changed, result, other) triggering adaptive window on parseUs >= 15_000,
+      // and call() + ping/pong record WS_RPC (cmdCode, rttUs, success, inFlightRpcCount).
+      t.mock.timers.enable({apis: ['setInterval', 'setTimeout']});
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'ws-trace-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'adaptive';
+
+      let fakeMonoMs = 1_000;
+      let nextStepMs = 0;
+      t.mock.method(performance, 'now', () => {
+        const cur = fakeMonoMs;
+        if (nextStepMs > 0) {
+          fakeMonoMs += nextStepMs;
+          nextStepMs = 0;
+        }
+        return cur;
+      });
+
+      /** @type {typeof import('../../../../src/trace')|null} */
+      let isolatedTrace = null;
+      /** @type {import('../../../../src/services/eufy/ws-transport').EufyWsSession|null} */
+      let session = null;
+      try {
+        isolatedTrace = /** @type {typeof import('../../../../src/trace')} */ (require('../../../../src/trace'));
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../../src/domain/camera')} */ (
+          require('../../../../src/domain/camera')
+        );
+        const {StationRegistry: IsolatedStationRegistry} =
+          /** @type {typeof import('../../../../src/domain/station')} */ (require('../../../../src/domain/station'));
+        const isolatedWs = /** @type {typeof import('../../../../src/services/eufy/ws-transport')} */ (
+          require('../../../../src/services/eufy/ws-transport')
+        );
+
+        assert.equal(isolatedTrace.TRACE_ENABLED, true);
+        const {TRACE_EVENTS, TRACE_FLAGS} = isolatedTrace;
+        const {WS_MSG_TRACE_KINDS: KINDS, WS_RPC_COMMANDS: CMDS} = isolatedWs;
+
+        const cam = new IsolatedCamera({serial: 'SN0000000901', name: 'patio_ws_cam', station_serial: 'SN0000000900'});
+        cam.getFrames().setTraceCamId(4);
+
+        await isolatedTrace.initTraceSession([cam], {
+          traceDir,
+          mode: 'adaptive',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        class TraceWs extends EventEmitter {
+          /**
+           * @param {string} url - Target WS URL.
+           */
+          constructor(url) {
+            super();
+            this.url = url;
+            this.readyState = 1;
+            this.pings = 0;
+            /** @type {Array<Record<string, unknown>>} */
+            this.sent = [];
+            TraceWs.last = this;
+          }
+          /**
+           * @param {string} raw - Outbound JSON command.
+           * @param {(err?: Error|null) => void} [cb] - Optional send callback.
+           */
+          send(raw, cb) {
+            const parsed = JSON.parse(raw);
+            this.sent.push(parsed);
+            if (cb) cb(null);
+          }
+          ping() {
+            this.pings += 1;
+          }
+          close() {
+            this.readyState = 3;
+            this.emit('close');
+          }
+        }
+        /** @type {TraceWs|null} */
+        TraceWs.last = null;
+
+        session = new isolatedWs.EufyWsSession({
+          cams: [cam],
+          bySerial: new Map([[cam.getSerial(), cam]]),
+          WebSocket: TraceWs,
+          stationRegistry: new IsolatedStationRegistry(),
+          isShuttingDown: () => false,
+          onEvent: () => {},
+        });
+        session.connect();
+        const sock = /** @type {TraceWs|null} */ (TraceWs.last);
+        assert.ok(sock);
+        sock.emit('open');
+        sock.emit('message', JSON.stringify({type: 'version', serverVersion: '1.9.9', maxSchemaVersion: 21}));
+        await flushAsync(2);
+        const schemaMsgId = String(sock.sent[sock.sent.length - 1].messageId);
+        sock.emit('message', JSON.stringify({type: 'result', messageId: schemaMsgId, success: true, result: {}}));
+        await flushAsync(2);
+        const listenMsgId = String(sock.sent[sock.sent.length - 1].messageId);
+        sock.emit(
+          'message',
+          JSON.stringify({
+            type: 'result',
+            messageId: listenMsgId,
+            success: true,
+            result: {state: {driver: {connected: true}, stations: [], devices: []}},
+          })
+        );
+        await flushAsync(4);
+        assert.equal(session.isReady(), true);
+
+        // 1. Inbound messages below 15ms stay in the adaptive pre-wake ring without opening the window.
+        const videoFrameBuf = Buffer.from(
+          JSON.stringify({
+            type: 'event',
+            event: {source: 'device', event: 'livestream video data', serialNumber: 'SN0000000901'},
+          }),
+          'utf8'
+        );
+        fakeMonoMs = 1_100;
+        nextStepMs = 0.25;
+        sock.emit('message', videoFrameBuf);
+
+        const audioFrameStr = JSON.stringify({
+          type: 'event',
+          event: {source: 'device', event: 'download audio data', serialNumber: 'SN0000000901'},
+        });
+        fakeMonoMs = 1_200;
+        nextStepMs = 0.15;
+        sock.emit('message', audioFrameStr);
+
+        const propFrameStr = JSON.stringify({
+          type: 'event',
+          event: {
+            source: 'device',
+            event: 'property changed',
+            serialNumber: 'SN0000000901',
+            name: 'wifiRssi',
+            value: -62,
+          },
+        });
+        fakeMonoMs = 1_300;
+        nextStepMs = 14.5;
+        sock.emit('message', propFrameStr);
+
+        const otherEventStr = JSON.stringify({
+          type: 'event',
+          event: {source: 'device', event: 'motion detected', serialNumber: 'SN0000000901', state: true},
+        });
+        fakeMonoMs = 1_400;
+        nextStepMs = 0.1;
+        sock.emit('message', otherEventStr);
+
+        const preWindowSummary = isolatedTrace.getTraceSummary(fakeMonoMs);
+        assert.equal(
+          preWindowSummary.enabled && preWindowSummary.window_active,
+          false,
+          'parseUs < 15_000 must not trigger the adaptive trace window'
+        );
+
+        // 2. Outbound JSON-RPC round-trips (including concurrent in-flight RPCs + 20s timeout) and giant result frame.
+        fakeMonoMs = 2_000;
+        const pollPromise = session.call({command: 'driver.poll_refresh'});
+        const pollMsgId = String(sock.sent[sock.sent.length - 1].messageId);
+        // Giant result payload taking 16.5ms (>= 15_000us) to JSON.parse triggers the adaptive window!
+        fakeMonoMs = 2_008.5;
+        nextStepMs = 16.5;
+        const giantResultStr = JSON.stringify({
+          type: 'result',
+          messageId: pollMsgId,
+          success: true,
+          result: {pad: 'x'.repeat(256)},
+        });
+        sock.emit('message', giantResultStr);
+        const pollRes = await pollPromise;
+        assert.equal(pollRes.success, true);
+        const postWindowSummary = isolatedTrace.getTraceSummary(fakeMonoMs);
+        assert.equal(
+          postWindowSummary.enabled && postWindowSummary.window_active,
+          true,
+          'parseUs >= 15_000 must trigger the adaptive trace window'
+        );
+
+        // Exercise all tracked RPC commands + concurrent in-flight count.
+        const rpcSpecs = [
+          {payload: {command: 'station.connect', serialNumber: 'SN0000000900'}, rttMs: 3.2},
+          {payload: {command: 'device.start_livestream', serialNumber: 'SN0000000901'}, rttMs: 12.4},
+          {payload: {command: 'device.start_rtsp_livestream', serialNumber: 'SN0000000901'}, rttMs: 9.1},
+          {payload: {command: 'device.start_download', serialNumber: 'SN0000000901'}, rttMs: 11.0},
+          {payload: {command: 'device.get_properties', serialNumber: 'SN0000000901'}, rttMs: 2.5},
+          {payload: {command: 'device.set_property', serialNumber: 'SN0000000901'}, rttMs: 5.5},
+        ];
+        for (const spec of rpcSpecs) {
+          fakeMonoMs += 10;
+          const p = session.call(spec.payload);
+          const id = String(sock.sent[sock.sent.length - 1].messageId);
+          fakeMonoMs += spec.rttMs;
+          sock.emit('message', JSON.stringify({type: 'result', messageId: id, success: true, result: {}}));
+          await p;
+        }
+
+        // Two concurrent database_query_* calls in flight simultaneously -> first completion observes inFlight >= 2.
+        fakeMonoMs = 3_000;
+        const dbByDatePromise = session.call({command: 'station.database_query_by_date', serialNumber: 'SN0000000900'});
+        const dbByDateId = String(sock.sent[sock.sent.length - 1].messageId);
+        const dbLatestPromise = session.call({
+          command: 'station.database_query_latest_info',
+          serialNumber: 'SN0000000900',
+        });
+        const dbLatestId = String(sock.sent[sock.sent.length - 1].messageId);
+        fakeMonoMs = 3_006;
+        sock.emit('message', JSON.stringify({type: 'result', messageId: dbByDateId, success: true, result: {}}));
+        fakeMonoMs = 3_009;
+        sock.emit(
+          'message',
+          JSON.stringify({type: 'result', messageId: dbLatestId, success: false, errorCode: 'busy'})
+        );
+        await Promise.all([dbByDatePromise, dbLatestPromise]);
+
+        // 3. WebSocket keepalive ping -> intervening message -> pong RTT.
+        fakeMonoMs = 31_000;
+        t.mock.timers.tick(30_000);
+        assert.equal(sock.pings, 1);
+        // Intervening inbound message before 'pong' must NOT drop the pending ping -> pong RTT measurement.
+        fakeMonoMs = 31_001;
+        sock.emit(
+          'message',
+          JSON.stringify({type: 'event', event: {source: 'station', event: 'connect', serialNumber: 'SN0000000900'}})
+        );
+        fakeMonoMs = 31_004.25;
+        sock.emit('pong');
+
+        // 4. RPC timeout (20_000ms -> no_reply, success=0).
+        fakeMonoMs = 40_000;
+        const timeoutRpcPromise = session.call({command: 'device.get_properties', serialNumber: 'SN0000000901'});
+        fakeMonoMs = 60_000;
+        t.mock.timers.tick(20_000);
+        const timeoutRes = await timeoutRpcPromise;
+        assert.equal(timeoutRes.success, false);
+        assert.equal(timeoutRes.errorCode, 'no_reply');
+
+        session.stop();
+        session = null;
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const recordsOffset = 12 + headerLen;
+        /**
+         * @type {Array<{
+         *   monoMs: number,
+         *   eventId: number,
+         *   camId: number,
+         *   flags: number,
+         *   corrId: number,
+         *   v0: number,
+         *   v1: number,
+         *   v2: number,
+         *   v3: number,
+         * }>}
+         */
+        const records = [];
+        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+          records.push({
+            monoMs: ebtrBuf.readDoubleLE(off),
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            camId: ebtrBuf.readUInt8(off + 10),
+            flags: ebtrBuf.readUInt8(off + 11),
+            corrId: ebtrBuf.readUInt32LE(off + 12),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v1: ebtrBuf.readInt32LE(off + 20),
+            v2: ebtrBuf.readInt32LE(off + 24),
+            v3: ebtrBuf.readInt32LE(off + 28),
+          });
+        }
+
+        const msgRecs = records.filter((r) => r.eventId === TRACE_EVENTS.WS_MSG_IN);
+        const unpackedMsgs = msgRecs.map((r) => isolatedWs.unpackWsMsgInRecord(r));
+
+        // Pre-wake video/audio/property/other frames flushed chronologically ahead of the 16.5ms result frame.
+        const videoMsg = unpackedMsgs.find((m) => m.kindCode === KINDS.VIDEO_DATA);
+        assert.ok(videoMsg);
+        assert.equal(videoMsg.rawBytes, videoFrameBuf.byteLength);
+        assert.equal(videoMsg.parseUs, 250);
+        assert.equal(videoMsg.slowParse, false);
+
+        const audioMsg = unpackedMsgs.find((m) => m.kindCode === KINDS.AUDIO_DATA);
+        assert.ok(audioMsg);
+        assert.equal(audioMsg.rawBytes, Buffer.byteLength(audioFrameStr, 'utf8'));
+        assert.equal(audioMsg.parseUs, 150);
+
+        const propMsg = unpackedMsgs.find((m) => m.kindCode === KINDS.PROPERTY_CHANGED);
+        assert.ok(propMsg);
+        assert.equal(propMsg.parseUs, 14_500);
+        assert.equal(propMsg.slowParse, false);
+
+        const otherMsg = unpackedMsgs.find((m) => m.kindCode === KINDS.OTHER);
+        assert.ok(otherMsg);
+
+        const slowResultIdx = msgRecs.findIndex(
+          (r) => isolatedWs.unpackWsMsgInRecord(r).kindCode === KINDS.RESULT && r.v1 === 16_500
+        );
+        const firstVideoIdx = msgRecs.findIndex((r) => isolatedWs.unpackWsMsgInRecord(r).kindCode === KINDS.VIDEO_DATA);
+        assert.ok(firstVideoIdx >= 0 && slowResultIdx > firstVideoIdx);
+        assert.ok((msgRecs[slowResultIdx].flags & TRACE_FLAGS.ANOMALY) !== 0);
+        assert.equal(msgRecs[slowResultIdx].v0, Buffer.byteLength(giantResultStr, 'utf8'));
+        assert.equal(msgRecs[firstVideoIdx].camId, 4);
+
+        const rpcRecs = records.filter((r) => r.eventId === TRACE_EVENTS.WS_RPC);
+        const unpackedRpcs = rpcRecs.map((r) => isolatedWs.unpackWsRpcRecord(r));
+
+        const pollRpc = unpackedRpcs.find((r) => r.cmdCode === CMDS.DRIVER_POLL_REFRESH);
+        assert.ok(pollRpc);
+        assert.equal(pollRpc.rttUs, 25_000); // 2008.5 + 16.5 parse - 2000 = 25.0ms
+        assert.equal(pollRpc.success, 1);
+
+        for (const expectedCmd of [
+          CMDS.STATION_CONNECT,
+          CMDS.START_LIVESTREAM,
+          CMDS.START_RTSP_LIVESTREAM,
+          CMDS.START_DOWNLOAD,
+          CMDS.GET_PROPERTIES,
+          CMDS.SET_PROPERTY,
+          CMDS.DATABASE_QUERY_BY_DATE,
+          CMDS.DATABASE_QUERY_LATEST_INFO,
+          CMDS.PING,
+        ]) {
+          assert.equal(
+            unpackedRpcs.some((r) => r.cmdCode === expectedCmd),
+            true,
+            'Expected WS_RPC record for cmdCode ' + expectedCmd
+          );
+        }
+
+        const dbDateRpc = unpackedRpcs.find((r) => r.cmdCode === CMDS.DATABASE_QUERY_BY_DATE);
+        const dbLatestRpc = unpackedRpcs.find((r) => r.cmdCode === CMDS.DATABASE_QUERY_LATEST_INFO);
+        assert.ok(dbDateRpc && dbLatestRpc);
+        assert.equal(dbDateRpc.inFlightRpcCount, 2);
+        assert.equal(dbDateRpc.success, 1);
+        assert.equal(dbLatestRpc.inFlightRpcCount, 1);
+        assert.equal(dbLatestRpc.success, 0);
+
+        const pingRpc = unpackedRpcs.find((r) => r.cmdCode === CMDS.PING);
+        assert.ok(pingRpc);
+        assert.equal(pingRpc.rttUs, 4_250);
+        assert.equal(pingRpc.success, 1);
+
+        const timedOutGetProps = rpcRecs.find(
+          (r) => isolatedWs.unpackWsRpcRecord(r).cmdCode === CMDS.GET_PROPERTIES && r.v2 === 0
+        );
+        assert.ok(timedOutGetProps);
+        assert.equal(timedOutGetProps.camId, 4);
+        assert.equal(timedOutGetProps.v1, 20_000_000);
+        assert.ok((timedOutGetProps.flags & TRACE_FLAGS.ANOMALY) !== 0);
+      } finally {
+        if (session) {
+          session.stop();
+        }
+        if (isolatedTrace) {
+          await isolatedTrace.closeTraceSession();
+        }
+        mock.timers.reset();
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) {
+            delete require.cache[key];
+          }
+        }
+        for (const [key, mod] of savedCache) {
+          require.cache[key] = mod;
+        }
+        if (prevTraceDir === undefined) {
+          delete process.env.BRIDGE_TRACE_DIR;
+        } else {
+          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        }
+        if (prevTraceMode === undefined) {
+          delete process.env.BRIDGE_TRACE_MODE;
+        } else {
+          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        }
+        fs.rmSync(traceDir, {recursive: true, force: true});
+      }
+    }
+  );
 });

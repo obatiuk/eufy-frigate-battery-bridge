@@ -9,15 +9,19 @@
 const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
-require('../../helpers/test-env');
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
 const {flushAsync} = require('../../helpers/async');
-const {FRAME, IDLE_FPS, LIVE_FPS} = require('../../../src/config');
+const {AUDIO, AUDIO_CHUNK, FRAME, H, IDLE_FPS, LIVE_FPS, SILENCE, W} = require('../../../src/config');
 const {Camera} = require('../../../src/domain/camera');
 const {renderCameraCards} = require('../../../src/overlay/card-renderer');
 const {handleDecodedP2pFrame, handleDecodedRtspFrame} = require('../../../src/media/decoder');
 const {
   buildEncoderArgs,
   configureEncoderHooks,
+  createEncoderProgressState,
+  consumeEncoderProgressChunk,
+  unpackEncStdinWriteRecord,
+  unpackEncProgressRecord,
   selectEncoderFrame,
   shouldWriteEncoderFrame,
   pushFrameToEncoder,
@@ -703,4 +707,672 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       }
     }
   );
+
+  it('keeps default buildEncoderArgs unchanged when trace is disabled and parses -progress chunks in place', () => {
+    // Verify: TRACE_ENABLED === false adds 0 CLI arguments to buildEncoderArgs, and consumeEncoderProgressChunk
+    // parses fragmented FFmpeg -progress blocks (frame, out_time_us, total_size, qTenths, dup/drop) in place.
+    const {TRACE_ENABLED} = require('../../../src/trace');
+    assert.equal(TRACE_ENABLED, false);
+
+    const cam = new Camera({serial: 'T8161T0000000401', name: 'enc_args_untouched', mode: 'rtsp'});
+    const defaultArgs = buildEncoderArgs(cam, '');
+    assert.equal(defaultArgs.includes('-progress'), false);
+    assert.equal(defaultArgs.includes('-stats_period'), false);
+    assert.equal(defaultArgs[defaultArgs.length - 1].endsWith('/enc_args_untouched'), true);
+
+    assert.equal(typeof createEncoderProgressState, 'function');
+    assert.equal(typeof consumeEncoderProgressChunk, 'function');
+
+    const state = createEncoderProgressState();
+    /**
+     * @type {Array<{
+     *   frame: number,
+     *   outTimeMs: number,
+     *   totalSizeKB: number,
+     *   qTenths: number,
+     *   dupDropPacked: number,
+     * }>}
+     */
+    const blocks = [];
+    const rawProgress = Buffer.from(
+      'frame=  15\r\n' +
+        'fps=15.00\r\n' +
+        'stream_0_0_q=23.4\r\n' +
+        'bitrate= 128.0kbits/s\r\n' +
+        'total_size=65536\r\n' +
+        'out_time_us=1000400\r\n' +
+        'dup_frames=3\r\n' +
+        'drop_frames=1\r\n' +
+        'progress=continue\r\n' +
+        'frame=30\n' +
+        'stream_0_0_q=-1.0\n' +
+        'total_size=N/A\n' +
+        'out_time_us=N/A\n' +
+        'dup_frames=0\n' +
+        'drop_frames=0\n' +
+        'progress=end\n',
+      'ascii'
+    );
+    const onBlock = (/** @type {typeof state} */ snap) => {
+      blocks.push({
+        frame: snap.frame,
+        outTimeMs: snap.outTimeMs,
+        totalSizeKB: snap.totalSizeKB,
+        qTenths: snap.qTenths,
+        dupDropPacked: snap.dupDropPacked,
+      });
+    };
+
+    const secondBlockOffset = rawProgress.indexOf('frame=30');
+    assert.equal(consumeEncoderProgressChunk(rawProgress.subarray(0, 29), state, onBlock), 0);
+    assert.equal(consumeEncoderProgressChunk(rawProgress.subarray(29, secondBlockOffset), state, onBlock), 1);
+    assert.equal(consumeEncoderProgressChunk(rawProgress.subarray(secondBlockOffset), state, onBlock), 1);
+    assert.deepEqual(blocks, [
+      {
+        frame: 15,
+        outTimeMs: 1000,
+        totalSizeKB: 64,
+        qTenths: 234,
+        dupDropPacked: ((3 << 16) | 1) >>> 0,
+      },
+      {
+        frame: 30,
+        outTimeMs: 0,
+        totalSizeKB: 0,
+        qTenths: -10,
+        dupDropPacked: 0,
+      },
+    ]);
+  });
+
+  it(
+    'emits ENC_STDIN_WRITE (interWriteDeltaUs/sceneTag/frameHash32), ENC_STDIN_DRAIN (blockedUs), ' +
+      'AUDIO_TICK_OUT drift, ticker jitter, and ENC_STDERR when TRACE_ENABLED is true',
+    async (t) => {
+      // Verify: enabled trace records ENC_STDIN_WRITE interWriteDeltaUs/sceneTag/frameHash32/backpressured,
+      // ENC_FRAME_SKIP, ENC_STDIN_DRAIN blockedUs, AUDIO_TICK_OUT audioMediaMs vs wallclock drift, and ENC_STDERR.
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const {EventEmitter} = require('node:events');
+
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'enc-trace-unit-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'full';
+
+      /** @type {typeof import('../../../src/trace')|null} */
+      let isolatedTrace = null;
+      /** @type {typeof import('../../../src/media/encoder')|null} */
+      let isolatedEncoder = null;
+      try {
+        isolatedTrace = /** @type {typeof import('../../../src/trace')} */ (require('../../../src/trace'));
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+          require('../../../src/domain/camera')
+        );
+        const {renderCameraCards: isolatedRenderCards} =
+          /** @type {typeof import('../../../src/overlay/card-renderer')} */ (
+            require('../../../src/overlay/card-renderer')
+          );
+        isolatedEncoder = /** @type {typeof import('../../../src/media/encoder')} */ (
+          require('../../../src/media/encoder')
+        );
+
+        assert.equal(isolatedTrace.TRACE_ENABLED, true);
+        const {TRACE_EVENTS, TRACE_FLAGS, SCENE_TAGS, hashYuvFrame64} = isolatedTrace;
+
+        let fakeNowMs = 50_000;
+        t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: fakeNowMs});
+        t.mock.method(performance, 'now', () => fakeNowMs);
+        const advanceClock = (/** @type {number} */ deltaMs) => {
+          fakeNowMs += deltaMs;
+          t.mock.timers.tick(deltaMs);
+        };
+
+        const cleanSnap = Buffer.alloc(FRAME, 0x32);
+        const cam = new IsolatedCamera(
+          {
+            serial: 'T8161T0000000402',
+            name: 'trace_enc_cam',
+            mode: 'p2p',
+            card_theme: 'glance',
+            card_position: 'bottom-left',
+            card_show_on_live: true,
+          },
+          {frame: cleanSnap, lastSeen: '12:00'},
+          isolatedRenderCards
+        );
+        assert.equal(cam.getFrames().setTraceCamId(4), true);
+
+        const enabledArgs = isolatedEncoder.buildEncoderArgs(cam, '');
+        assert.deepEqual(enabledArgs.slice(-4), ['-stats_period', '0.5', '-progress', 'pipe:4']);
+
+        await isolatedTrace.initTraceSession([cam], {
+          traceDir,
+          mode: 'full',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        let backpressureNextWrite = false;
+        /** @type {Uint8Array[]} */
+        const writtenFrames = [];
+        const fakeStdin = Object.assign(new EventEmitter(), {
+          writable: true,
+          writableNeedDrain: false,
+          write(/** @type {Uint8Array} */ chunk) {
+            writtenFrames.push(Buffer.from(chunk));
+            if (backpressureNextWrite) {
+              this.writableNeedDrain = true;
+              backpressureNextWrite = false;
+            }
+            return !this.writableNeedDrain;
+          },
+        });
+        const fakeAudio = Object.assign(new EventEmitter(), {
+          writable: true,
+          writableNeedDrain: false,
+          write() {
+            return true;
+          },
+        });
+        const fakeStderr = new EventEmitter();
+        const fakeProgress = new EventEmitter();
+        /** @type {import('node:child_process').StdioOptions|undefined} */
+        let capturedStdio;
+        const fakeEnc = /** @type {import('node:child_process').ChildProcess} */ (
+          /** @type {unknown} */ (
+            Object.assign(new EventEmitter(), {
+              pid: 5100,
+              exitCode: null,
+              signalCode: null,
+              stdin: fakeStdin,
+              stderr: fakeStderr,
+              stdio: [fakeStdin, null, fakeStderr, fakeAudio, fakeProgress],
+              kill() {
+                return true;
+              },
+            })
+          )
+        );
+        isolatedEncoder.configureEncoderHooks({
+          spawn: /** @type {typeof import('node:child_process').spawn} */ (
+            /** @type {unknown} */ (
+              (
+                /** @type {string} */ _cmd,
+                /** @type {readonly string[]} */ _args,
+                /** @type {{ stdio?: import('node:child_process').StdioOptions }} */ opts
+              ) => {
+                capturedStdio = opts ? opts.stdio : undefined;
+                return fakeEnc;
+              }
+            )
+          ),
+        });
+
+        // 1. Spawn encoder -> writes initial CARD_ASLEEP frame (interWriteDeltaUs = 0)
+        isolatedEncoder.startEncoder(cam);
+        assert.equal(Array.isArray(capturedStdio) && capturedStdio[4] === 'pipe', true);
+
+        // 2. Waiting for slot -> CARD_BUSY
+        advanceClock(40);
+        cam.getSession().setMotionUntil(Date.now() + 30_000);
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+
+        // 3. Begin P2P wake -> CARD_WAKING, then suppressLiveCard -> CARD_SUPPRESSED
+        advanceClock(40);
+        cam.beginSession('p2p', Date.now(), false);
+        const activeSessionId = cam.getSession().getId();
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+
+        advanceClock(40);
+        cam.getCard().setLiveCardSuppressed(true);
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+        cam.getCard().setLiveCardSuppressed(false);
+
+        // 4. Live frame with overlay (LIVE_CARD), sub-tick skip (ENC_FRAME_SKIP), then RAW_LIVE with backpressure
+        advanceClock(40);
+        cam.markP2pVideoPacketReceived(Date.now());
+        const liveBuf1 = Buffer.alloc(FRAME, 0x54);
+        cam.recordDecodedFrame(liveBuf1, liveBuf1, {now: Date.now(), lastSeenHm: '12:01'});
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+
+        // Sub-tick 5ms arrival while active -> skipped (ENC_FRAME_SKIP)
+        advanceClock(5);
+        const liveBuf2 = Buffer.alloc(FRAME, 0x68);
+        cam.recordDecodedFrame(liveBuf2, liveBuf2, {now: Date.now(), lastSeenHm: '12:01'});
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+
+        // Suppress live overlay -> writes RAW_LIVE once spacing clears (+20ms -> 25ms delta = 25000 us) & backpressures
+        advanceClock(20);
+        cam.getCard().setLiveCardSuppressed(true);
+        backpressureNextWrite = true;
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+        cam.getCard().setLiveCardSuppressed(false);
+
+        // Drain 135ms later -> ENC_STDIN_DRAIN records blockedUs = 135000
+        fakeNowMs += 135;
+        fakeStdin.writableNeedDrain = false;
+        fakeStdin.emit('drain');
+
+        // 5. Stale live frame (> 2000ms without fresh frame while gotVideo holds lastFrame) -> SNAPSHOT_FALLBACK
+        fakeNowMs += 2100;
+        t.mock.timers.setTime(fakeNowMs);
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+
+        // 6. Start media tickers: first 64ms tick emits SILENCE, then queue 3072B PCM and simulate +180ms clock slip
+        isolatedEncoder.startMediaTickers([cam]);
+        advanceClock(64);
+        cam.appendAudioChunk(Buffer.alloc(AUDIO_CHUNK + 1024, 0x11), 32_000, 32_000);
+        fakeNowMs += 180;
+        advanceClock(64);
+
+        // 7. Emit encoder -progress block on pipe:4 and Non-monotonic DTS warning on stderr
+        fakeProgress.emit(
+          'data',
+          Buffer.from(
+            'frame=42\nout_time_us=2800000\ntotal_size=131072\nstream_0_0_q=21.5\ndup_frames=2\ndrop_frames=1\n' +
+              'progress=continue\n',
+            'ascii'
+          )
+        );
+        fakeStderr.emit(
+          'data',
+          Buffer.from(
+            '[rtsp @ 0x100] Non-monotonic DTS in output stream 0:0; previous: 9000, current: 9000\n' +
+              'Conversion failed!\n',
+            'utf8'
+          )
+        );
+
+        isolatedEncoder.stopMediaTickers();
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const recordsOffset = 12 + headerLen;
+        /**
+         * @type {Array<{
+         *   eventId: number,
+         *   camId: number,
+         *   flags: number,
+         *   corrId: number,
+         *   v0: number,
+         *   v1: number,
+         *   v2: number,
+         *   v3: number,
+         * }>}
+         */
+        const records = [];
+        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+          records.push({
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            camId: ebtrBuf.readUInt8(off + 10),
+            flags: ebtrBuf.readUInt8(off + 11),
+            corrId: ebtrBuf.readUInt32LE(off + 12),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v1: ebtrBuf.readInt32LE(off + 20),
+            v2: ebtrBuf.readInt32LE(off + 24),
+            v3: ebtrBuf.readInt32LE(off + 28),
+          });
+        }
+
+        const writeRecs = records
+          .filter((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE)
+          .map((r) => unpackEncStdinWriteRecord(r));
+        assert.ok(writeRecs.length >= 7);
+        assert.equal(writeRecs[0].interWriteDeltaUs, 0, 'First encoder frame write has 0 interWriteDeltaUs');
+        assert.equal(writeRecs[0].sceneTag, SCENE_TAGS.CARD_ASLEEP);
+        const expectedFrame0Hash = hashYuvFrame64(writtenFrames[0], W * H, new Int32Array(2));
+        assert.equal(writeRecs[0].frameHash32, expectedFrame0Hash[0]);
+        assert.equal(writeRecs[0].meanY, expectedFrame0Hash[1]);
+
+        const observedTags = new Set(writeRecs.map((w) => w.sceneTag));
+        for (const expectedTag of [
+          SCENE_TAGS.CARD_ASLEEP,
+          SCENE_TAGS.CARD_BUSY,
+          SCENE_TAGS.CARD_WAKING,
+          SCENE_TAGS.CARD_SUPPRESSED,
+          SCENE_TAGS.LIVE_CARD,
+          SCENE_TAGS.RAW_LIVE,
+          SCENE_TAGS.SNAPSHOT_FALLBACK,
+        ]) {
+          assert.equal(observedTags.has(expectedTag), true, 'Expected sceneTag ' + expectedTag + ' in ENC_STDIN_WRITE');
+        }
+
+        const bpWrite = writeRecs.find((w) => w.backpressured);
+        assert.ok(bpWrite, 'Expected backpressured ENC_STDIN_WRITE record');
+        assert.equal(bpWrite.sceneTag, SCENE_TAGS.RAW_LIVE);
+        assert.equal(bpWrite.interWriteDeltaUs, 25_000);
+        assert.equal(bpWrite.sessionId, activeSessionId);
+
+        const skipRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_FRAME_SKIP);
+        assert.ok(skipRecs.length >= 1, 'Expected ENC_FRAME_SKIP when sub-tick active frame is deferred');
+        assert.equal(skipRecs[0].camId, 4);
+        assert.ok(skipRecs[0].v0 > 0, 'Expected positive minSpacingMs on sub-tick ENC_FRAME_SKIP');
+
+        const drainRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_DRAIN);
+        assert.equal(drainRecs.length, 1);
+        assert.equal(drainRecs[0].camId, 4);
+        assert.equal(drainRecs[0].v0, 135_000, 'ENC_STDIN_DRAIN must record exact blockedUs (135000 us)');
+        assert.ok((drainRecs[0].flags & TRACE_FLAGS.ANOMALY) !== 0);
+
+        if (AUDIO) {
+          const audioRecs = records.filter((r) => r.eventId === TRACE_EVENTS.AUDIO_TICK_OUT);
+          assert.ok(audioRecs.length >= 2);
+          const silentTick = audioRecs[0];
+          assert.equal(silentTick.camId, 4);
+          assert.ok((silentTick.flags & TRACE_FLAGS.SILENCE) !== 0);
+
+          const pcmTick = audioRecs[audioRecs.length - 1];
+          assert.equal(pcmTick.camId, 4);
+          assert.equal((pcmTick.flags & TRACE_FLAGS.SILENCE) === 0, true, 'Real PCM tick must clear SILENCE flag');
+          assert.equal(pcmTick.v3, 1024, 'AUDIO_TICK_OUT must report remaining queuedAudioBytes (1024)');
+          assert.equal(pcmTick.v2, pcmTick.v0 - pcmTick.v1, 'driftMs must equal audioMediaMs - wallElapsedMs');
+          assert.ok(pcmTick.v2 <= -180, 'AUDIO_TICK_OUT must capture negative audioMediaMs lag after clock slip');
+        }
+
+        const audioTickJitterRecs = records.filter((r) => r.eventId === TRACE_EVENTS.TICK_AUDIO);
+        assert.ok(audioTickJitterRecs.length >= 2);
+        assert.equal(audioTickJitterRecs[0].v0, 0);
+        assert.equal(audioTickJitterRecs[1].v0, 180_000);
+        assert.ok((audioTickJitterRecs[1].flags & TRACE_FLAGS.ANOMALY) !== 0);
+
+        const progressRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_PROGRESS);
+        assert.equal(progressRecs.length, 1);
+        const unpackedProg = unpackEncProgressRecord(progressRecs[0]);
+        assert.deepEqual(unpackedProg, {
+          frame: 42,
+          outTimeMs: 2800,
+          totalSizeKB: 128,
+          qTenths: 215,
+          dupDropPacked: ((2 << 16) | 1) >>> 0,
+          dupFrames: 2,
+          dropFrames: 1,
+        });
+
+        const stderrRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDERR);
+        assert.equal(stderrRecs.length, 1);
+        assert.ok((stderrRecs[0].flags & TRACE_FLAGS.ANOMALY) !== 0);
+        const stringsText = fs.readFileSync(path.join(traceDir, 'trace-0.strings.jsonl'), 'utf8');
+        assert.equal(stringsText.includes('Non-monotonic DTS'), true);
+        assert.equal(stringsText.includes('Conversion failed'), false);
+      } finally {
+        if (isolatedEncoder) {
+          isolatedEncoder.stopMediaTickers();
+          isolatedEncoder.configureEncoderHooks({spawn: null});
+        }
+        if (isolatedTrace) {
+          await isolatedTrace.closeTraceSession();
+        }
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) {
+            delete require.cache[key];
+          }
+        }
+        for (const [key, mod] of savedCache) {
+          require.cache[key] = mod;
+        }
+        if (prevTraceDir === undefined) {
+          delete process.env.BRIDGE_TRACE_DIR;
+        } else {
+          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        }
+        if (prevTraceMode === undefined) {
+          delete process.env.BRIDGE_TRACE_MODE;
+        } else {
+          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        }
+        fs.rmSync(traceDir, {recursive: true, force: true});
+      }
+    }
+  );
+
+  it('streams bursty P2P H.264 video and sparse AAC audio through real FFmpeg encoder -progress pipe:4', async () => {
+    // Verify: real FFmpeg decoder + real FFmpeg encoder with -stats_period 0.5 -progress pipe:4 emit ENC_SPAWN,
+    // ENC_STDIN_WRITE, ENC_PROGRESS, and ENC_EXIT without PassThrough stubs or network sockets.
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const {execFileSync, spawn: realSpawn} = require('node:child_process');
+
+    const h264Buf = execFileSync('ffmpeg', [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=320x240:rate=10:duration=0.6',
+      '-threads',
+      '1',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-tune',
+      'zerolatency',
+      '-g',
+      '6',
+      '-bf',
+      '0',
+      '-f',
+      'h264',
+      'pipe:1',
+    ]);
+    const adtsBuf = execFileSync('ffmpeg', [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:sample_rate=16000:duration=0.3',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '16k',
+      '-ar',
+      '16000',
+      '-ac',
+      '1',
+      '-f',
+      'adts',
+      'pipe:1',
+    ]);
+
+    const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'enc-trace-real-'));
+    const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+    /** @type {Array<[string, NodeModule]>} */
+    const savedCache = [];
+    for (const [key, mod] of Object.entries(require.cache)) {
+      if (key.startsWith(srcPrefix) && mod) {
+        savedCache.push([key, mod]);
+        delete require.cache[key];
+      }
+    }
+    const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+    const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+    process.env.BRIDGE_TRACE_DIR = traceDir;
+    process.env.BRIDGE_TRACE_MODE = 'full';
+
+    /** @type {typeof import('../../../src/trace')|null} */
+    let isolatedTrace = null;
+    /** @type {typeof import('../../../src/media/encoder')|null} */
+    let isolatedEncoder = null;
+    /** @type {import('node:child_process').ChildProcess|null} */
+    let spawnedRealEnc = null;
+    try {
+      isolatedTrace = /** @type {typeof import('../../../src/trace')} */ (require('../../../src/trace'));
+      const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+        require('../../../src/domain/camera')
+      );
+      const {renderCameraCards: isolatedRenderCards} =
+        /** @type {typeof import('../../../src/overlay/card-renderer')} */ (
+          require('../../../src/overlay/card-renderer')
+        );
+      const isolatedDecoder = /** @type {typeof import('../../../src/media/decoder')} */ (
+        require('../../../src/media/decoder')
+      );
+      isolatedEncoder = /** @type {typeof import('../../../src/media/encoder')} */ (
+        require('../../../src/media/encoder')
+      );
+
+      const {TRACE_EVENTS} = isolatedTrace;
+      const cam = new IsolatedCamera(
+        {serial: 'T8161T0000000409', name: 'real_ffmpeg_enc_cam', mode: 'backfill', card_show_on_live: false},
+        {frame: Buffer.alloc(FRAME, 0x20), lastSeen: '12:00'},
+        isolatedRenderCards
+      );
+      cam.getFrames().setTraceCamId(1);
+
+      await isolatedTrace.initTraceSession([cam], {
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        redact: 'default',
+        autoProbes: false,
+      });
+
+      isolatedEncoder.configureEncoderHooks({
+        spawn: /** @type {typeof import('node:child_process').spawn} */ (
+          /** @type {unknown} */ (
+            (
+              /** @type {string} */ cmd,
+              /** @type {readonly string[]} */ args,
+              /** @type {import('node:child_process').SpawnOptions} */ opts
+            ) => {
+              const patched = [...args];
+              const rtspIdx = patched.indexOf('rtsp');
+              if (rtspIdx > 0 && patched[rtspIdx - 1] === '-f') {
+                // Replace ['-f', 'rtsp', '-rtsp_transport', 'tcp', 'rtsp://...'] with hermetic ['-f', 'mpegts', '-']
+                patched.splice(rtspIdx - 1, 5, '-f', 'mpegts', 'pipe:1');
+              }
+              const proc = realSpawn(cmd, patched, opts);
+              spawnedRealEnc = proc;
+              return proc;
+            }
+          )
+        ),
+      });
+
+      isolatedEncoder.startEncoder(cam);
+      assert.ok(spawnedRealEnc, 'Expected real FFmpeg encoder child to spawn');
+
+      const t0 = Date.now();
+      cam.beginBackfillDownload(
+        {
+          storagePath: '/zx/real_enc_trace.zxvideo',
+          cipherId: 1,
+          clipMs: t0 - 5000,
+          event: 'person detected',
+          personName: '',
+          reason: 'person detected',
+        },
+        false,
+        t0
+      );
+      isolatedDecoder.onAudio(cam, {buffer: adtsBuf});
+      isolatedDecoder.onVideo(cam, {
+        buffer: h264Buf,
+        metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240, videoFPS: 10},
+      });
+      isolatedDecoder.flushDecoderInput(cam);
+
+      const decDeadline = Date.now() + 5000;
+      while (cam.getSession().hasDecoderProcess() && Date.now() < decDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      // Push buffered backfill frames and sparse audio ticks into the real FFmpeg encoder, then close pipes cleanly
+      for (let step = 0; step < 6; step++) {
+        await new Promise((resolve) => setTimeout(resolve, 70));
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+        if (AUDIO) {
+          cam.writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
+        }
+      }
+
+      if (spawnedRealEnc) {
+        const encProc = /** @type {import('node:child_process').ChildProcess} */ (spawnedRealEnc);
+        await new Promise((resolve) => {
+          encProc.once('exit', () => resolve(null));
+          if (encProc.stdin) {
+            encProc.stdin.end();
+          }
+          const audioIn = encProc.stdio ? encProc.stdio[3] : null;
+          if (audioIn && 'end' in audioIn && typeof audioIn.end === 'function') {
+            audioIn.end();
+          }
+        });
+      }
+
+      await isolatedTrace.closeTraceSession();
+      isolatedTrace = null;
+
+      const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+      const headerLen = ebtrBuf.readUInt32LE(8);
+      const recordsOffset = 12 + headerLen;
+      /** @type {Array<{ eventId: number, camId: number, flags: number, corrId: number, v0: number, v1: number }>} */
+      const records = [];
+      for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+        records.push({
+          eventId: ebtrBuf.readUInt16LE(off + 8),
+          camId: ebtrBuf.readUInt8(off + 10),
+          flags: ebtrBuf.readUInt8(off + 11),
+          corrId: ebtrBuf.readUInt32LE(off + 12),
+          v0: ebtrBuf.readInt32LE(off + 16),
+          v1: ebtrBuf.readInt32LE(off + 20),
+        });
+      }
+
+      assert.ok(records.some((r) => r.eventId === TRACE_EVENTS.ENC_SPAWN && r.camId === 1));
+      assert.ok(records.some((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE && r.camId === 1));
+      const encProgress = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_PROGRESS && r.camId === 1);
+      assert.ok(encProgress.length >= 1, 'Expected real FFmpeg encoder -progress pipe:4 record');
+      assert.ok(encProgress[encProgress.length - 1].v0 >= 2, 'Expected >=2 encoded frames in ENC_PROGRESS');
+      assert.ok(records.some((r) => r.eventId === TRACE_EVENTS.ENC_EXIT && r.camId === 1));
+    } finally {
+      const leakedEnc = /** @type {import('node:child_process').ChildProcess|null} */ (spawnedRealEnc);
+      if (leakedEnc && leakedEnc.exitCode === null) {
+        leakedEnc.kill('SIGKILL');
+      }
+      if (isolatedEncoder) {
+        isolatedEncoder.stopMediaTickers();
+        isolatedEncoder.configureEncoderHooks({spawn: null});
+      }
+      if (isolatedTrace) {
+        await isolatedTrace.closeTraceSession();
+      }
+      for (const key of Object.keys(require.cache)) {
+        if (key.startsWith(srcPrefix)) {
+          delete require.cache[key];
+        }
+      }
+      for (const [key, mod] of savedCache) {
+        require.cache[key] = mod;
+      }
+      if (prevTraceDir === undefined) {
+        delete process.env.BRIDGE_TRACE_DIR;
+      } else {
+        process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+      }
+      if (prevTraceMode === undefined) {
+        delete process.env.BRIDGE_TRACE_MODE;
+      } else {
+        process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+      }
+      fs.rmSync(traceDir, {recursive: true, force: true});
+    }
+  });
 });

@@ -11,11 +11,16 @@
 const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
-require('../../helpers/test-env');
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
 const {installDefaultFetchStub} = require('../../helpers/service-mocks');
 const {log, initLogger} = require('../../../src/logger');
 const {Camera} = require('../../../src/domain/camera');
-const {classifyViewerAction, parseGo2rtcStreamTable, pollViewers} = require('../../../src/services/go2rtc-viewers');
+const {
+  classifyViewerAction,
+  parseGo2rtcStreamTable,
+  unpackGo2rtcStreamObsRecord,
+  pollViewers,
+} = require('../../../src/services/go2rtc-viewers');
 
 installDefaultFetchStub();
 
@@ -679,4 +684,222 @@ describe('go2rtc Bulk Viewer Polling & Classification (src/services/go2rtc-viewe
       global.fetch = origFetch;
     }
   });
+
+  it(
+    'emits GO2RTC_STREAM_OBS on pollViewers with Frigate consumer ID reset and ' + 'User-Agent interning without IPs',
+    async () => {
+      // Verify: when TRACE_ENABLED is true, pollViewers inspects raw json[streamName] (0 extra HTTP calls) to emit
+      // GO2RTC_STREAM_OBS with producer/Frigate/human counts, Frigate ID reset anomaly, and IP-free User-Agent strings.
+      const fs = require('node:fs');
+      const path = require('node:path');
+
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'go2rtc-trace-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'adaptive';
+
+      /** @type {typeof import('../../../src/trace')|null} */
+      let isolatedTrace = null;
+      const origFetch = global.fetch;
+      try {
+        isolatedTrace = /** @type {typeof import('../../../src/trace')} */ (require('../../../src/trace'));
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+          require('../../../src/domain/camera')
+        );
+        const isolatedViewers = /** @type {typeof import('../../../src/services/go2rtc-viewers')} */ (
+          require('../../../src/services/go2rtc-viewers')
+        );
+
+        assert.equal(isolatedTrace.TRACE_ENABLED, true);
+        assert.equal(typeof isolatedViewers.unpackGo2rtcStreamObsRecord, 'function');
+        const {TRACE_EVENTS, TRACE_FLAGS} = isolatedTrace;
+
+        const cam = new IsolatedCamera({serial: 'SN0000000744', name: 'porch_obs_cam', mode: 'rtsp'});
+        cam.getFrames().setTraceCamId(2);
+
+        await isolatedTrace.initTraceSession([cam], {
+          traceDir,
+          mode: 'adaptive',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        const hooks = {
+          isShuttingDown: () => false,
+          fetchAllCameraTelemetry: () => {},
+          stopCam: () => {},
+          triggerCam: () => {},
+        };
+
+        let fetchCount = 0;
+        /** @type {Record<string, unknown>} */
+        let currentPayload = {
+          porch_obs_cam: {
+            producers: [{id: 10, format_name: 'rtsp', bytes_recv: 65536}],
+            consumers: [
+              {
+                id: 'frigate-conn-101',
+                user_agent: 'FFmpeg Frigate/0.18.0',
+                format_name: 'rtsp',
+                remote_addr: '198.51.100.10:50120',
+              },
+            ],
+          },
+        };
+
+        global.fetch = /** @type {typeof fetch} */ (
+          async () => {
+            fetchCount += 1;
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return currentPayload;
+                },
+              })
+            );
+          }
+        );
+
+        // Poll 1: steady Frigate consumer (adaptive window stays closed)
+        await isolatedViewers.pollViewers([cam], hooks);
+        assert.equal(fetchCount, 1);
+        const firstSummary = isolatedTrace.getTraceSummary();
+        assert.equal(firstSummary.enabled && firstSummary.window_active, false);
+
+        // Poll 2: Frigate consumer ID resets ('frigate-conn-101' -> 'frigate-conn-202') + transient probe & human MSE
+        currentPayload = {
+          porch_obs_cam: {
+            producers: [{id: 10, format_name: 'rtsp', bytes_recv: 131072}],
+            consumers: [
+              {
+                id: 'frigate-conn-202',
+                user_agent: 'FFmpeg Frigate/0.18.0',
+                format_name: 'rtsp',
+                remote_addr: '198.51.100.10:50999',
+              },
+              {
+                id: 801,
+                user_agent: 'Mozilla/5.0',
+                format_name: 'mse',
+                remote_addr: '203.0.113.77:61400',
+              },
+              {
+                id: 802,
+                user_agent: 'Blackbox Exporter/0.25.0',
+                format_name: 'rtsp',
+                remote_addr: '192.0.2.88:44321',
+              },
+            ],
+          },
+        };
+        await isolatedViewers.pollViewers([cam], hooks);
+        assert.equal(fetchCount, 2, 'pollViewers must perform 0 extra HTTP requests when TRACE_ENABLED is true');
+        const secondSummary = isolatedTrace.getTraceSummary();
+        assert.equal(secondSummary.enabled && secondSummary.window_active, true);
+
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const recordsOffset = 12 + headerLen;
+        /**
+         * @type {Array<{
+         *   eventId: number,
+         *   camId: number,
+         *   flags: number,
+         *   corrId: number,
+         *   v0: number,
+         *   v1: number,
+         *   v2: number,
+         *   v3: number,
+         * }>}
+         */
+        const records = [];
+        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+          records.push({
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            camId: ebtrBuf.readUInt8(off + 10),
+            flags: ebtrBuf.readUInt8(off + 11),
+            corrId: ebtrBuf.readUInt32LE(off + 12),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v1: ebtrBuf.readInt32LE(off + 20),
+            v2: ebtrBuf.readInt32LE(off + 24),
+            v3: ebtrBuf.readInt32LE(off + 28),
+          });
+        }
+
+        const obsRecs = records.filter((r) => r.eventId === TRACE_EVENTS.GO2RTC_STREAM_OBS);
+        assert.equal(obsRecs.length, 2);
+        assert.equal(obsRecs[0].camId, 2);
+        assert.equal(obsRecs[1].camId, 2);
+
+        const obs1 = unpackGo2rtcStreamObsRecord(obsRecs[0]);
+        const obs2 = unpackGo2rtcStreamObsRecord(obsRecs[1]);
+
+        assert.equal(obs1.producerCount, 1);
+        assert.equal(obs1.producerRecvKB, 64);
+        assert.equal(obs1.frigateConsumerCount, 1);
+        assert.notEqual(obs1.frigateConsumerIdHash, 0);
+        assert.equal(obs1.humanConsumerCount, 0);
+        assert.equal(obs1.consumerStrId, 0);
+        assert.equal(obs1.frigateIdReset, false);
+
+        assert.equal(obs2.producerCount, 1);
+        assert.equal(obs2.producerRecvKB, 128);
+        assert.equal(obs2.frigateConsumerCount, 1);
+        assert.notEqual(obs2.frigateConsumerIdHash, 0);
+        assert.notEqual(obs2.frigateConsumerIdHash, obs1.frigateConsumerIdHash, 'Frigate ID reset must change hash');
+        assert.equal(obs2.humanConsumerCount, 2);
+        assert.ok(obs2.consumerStrId > 0);
+        assert.equal(obs2.frigateIdReset, true);
+        assert.ok((obsRecs[1].flags & TRACE_FLAGS.ANOMALY) !== 0);
+
+        const stringsText = fs.readFileSync(path.join(traceDir, 'trace-0.strings.jsonl'), 'utf8');
+        assert.equal(stringsText.includes('Mozilla/5.0'), true);
+        assert.equal(stringsText.includes('mse'), true);
+        assert.equal(stringsText.includes('Blackbox Exporter/0.25.0'), true);
+        assert.equal(stringsText.includes('198.51.100.10'), false, 'Must never intern Frigate remote_addr IP');
+        assert.equal(stringsText.includes('203.0.113.77'), false, 'Must never intern viewer remote_addr IP');
+        assert.equal(stringsText.includes('192.0.2.88'), false, 'Must never intern probe remote_addr IP');
+      } finally {
+        global.fetch = origFetch;
+        if (isolatedTrace) {
+          await isolatedTrace.closeTraceSession();
+        }
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) {
+            delete require.cache[key];
+          }
+        }
+        for (const [key, mod] of savedCache) {
+          require.cache[key] = mod;
+        }
+        if (prevTraceDir === undefined) {
+          delete process.env.BRIDGE_TRACE_DIR;
+        } else {
+          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        }
+        if (prevTraceMode === undefined) {
+          delete process.env.BRIDGE_TRACE_MODE;
+        } else {
+          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        }
+        fs.rmSync(traceDir, {recursive: true, force: true});
+      }
+    }
+  );
 });

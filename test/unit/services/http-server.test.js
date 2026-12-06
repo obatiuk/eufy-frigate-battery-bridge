@@ -11,10 +11,19 @@
 const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
-require('../../helpers/test-env');
+const fs = require('node:fs');
+const path = require('node:path');
+const {TEST_TMP_DIR} = require('../../helpers/test-env');
 const {installDefaultFetchStub} = require('../../helpers/service-mocks');
 const {FRAME} = require('../../../src/config');
 const {Camera} = require('../../../src/domain/camera');
+const {
+  TRACE_EVENTS,
+  traceEmit,
+  triggerTraceWindow,
+  initTraceSession,
+  closeTraceSession,
+} = require('../../../src/trace');
 const {
   normalizeLookupKey,
   resolveTargetCameras,
@@ -356,7 +365,7 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
 
     assert.equal(Array.isArray(HTTP_ROUTE_SPECS), true);
     assert.equal(Object.isFrozen(HTTP_ROUTE_SPECS), true);
-    assert.equal(HTTP_ROUTE_SPECS.length, 4);
+    assert.equal(HTTP_ROUTE_SPECS.length, 5);
     for (const route of HTTP_ROUTE_SPECS) {
       assert.equal(Object.isFrozen(route), true);
       assert.equal(typeof route.id, 'string');
@@ -427,7 +436,100 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
     assert.equal(patchWake.headers.allow, 'POST, GET');
     assert.equal(JSON.parse(patchWake.body).error, 'Method not allowed; use POST or GET /api/wake/:cameras');
 
+    const postTraceSummary = await invoke('POST', '/api/trace/summary');
+    assert.equal(postTraceSummary.status, 405);
+    assert.equal(postTraceSummary.headers.allow, 'GET, HEAD');
+    assert.equal(JSON.parse(postTraceSummary.body).error, 'Method not allowed; use GET or HEAD /api/trace/summary');
+
     const unknownRes = await invoke('GET', '/api/unknown');
     assert.equal(unknownRes.status, 404);
+  });
+
+  it('serves GET/HEAD /api/trace/summary across disabled and enabled flight recorder sessions', async () => {
+    // Verify: GET/HEAD /api/trace/summary returns {ok: true, enabled: false} when disabled and live recorder
+    // counters when enabled, while rejecting mutating methods with 405 Allow: GET, HEAD.
+    const {PassThrough} = require('node:stream');
+    const handler = createHttpRequestHandler([], {
+      wakeCameraExternal: () => ({}),
+      isShuttingDown: () => false,
+    });
+    const invoke = async (/** @type {string} */ method, /** @type {string} */ url) => {
+      const req = Object.assign(new PassThrough(), {method, url});
+      /** @type {Record<string, string>} */
+      const headers = {};
+      let status = 0;
+      let body = '';
+      const done = new Promise((resolve) => {
+        const res = {
+          setHeader(/** @type {string} */ k, /** @type {unknown} */ v) {
+            headers[String(k).toLowerCase()] = String(v);
+          },
+          writeHead(/** @type {number} */ code, /** @type {Record<string, unknown>} */ hdrs = {}) {
+            status = code;
+            for (const [k, v] of Object.entries(hdrs)) {
+              headers[String(k).toLowerCase()] = String(v);
+            }
+          },
+          end(/** @type {unknown} */ chunk = '') {
+            body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+            resolve(null);
+          },
+        };
+        void handler(
+          /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+          /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+        );
+      });
+      req.end();
+      await done;
+      return {status, headers, body};
+    };
+
+    const disabledGet = await invoke('GET', '/api/trace/summary');
+    assert.equal(disabledGet.status, 200);
+    assert.deepEqual(JSON.parse(disabledGet.body), {ok: true, enabled: false});
+
+    const disabledHead = await invoke('HEAD', '/api/trace/summary');
+    assert.equal(disabledHead.status, 200);
+    assert.equal(disabledHead.body, '');
+
+    const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'http-trace-summary-'));
+    try {
+      await initTraceSession([{name: 'driveway', mode: 'p2p'}], {
+        traceDir,
+        mode: 'adaptive',
+        maxMb: 4,
+        redact: 'default',
+      });
+      triggerTraceWindow(performance.now(), 30_000);
+      traceEmit(TRACE_EVENTS.CLOCK_SYNC, {v0: 1});
+
+      const enabledGet = await invoke('GET', '/api/trace/summary');
+      assert.equal(enabledGet.status, 200);
+      const summary = JSON.parse(enabledGet.body);
+      assert.equal(summary.ok, true);
+      assert.equal(summary.enabled, true);
+      assert.equal(summary.active, true);
+      assert.equal(summary.mode, 'adaptive');
+      assert.equal(summary.redact, 'default');
+      assert.equal(summary.dir, traceDir);
+      assert.equal(summary.active_error, null);
+      assert.equal(typeof summary.records_written, 'number');
+      assert.equal(typeof summary.dropped_records, 'number');
+      assert.equal(typeof summary.rotations, 'number');
+      assert.equal(summary.window_active, true);
+      assert.equal(typeof summary.anomalies, 'number');
+
+      const enabledHead = await invoke('HEAD', '/api/trace/summary');
+      assert.equal(enabledHead.status, 200);
+      assert.equal(enabledHead.body, '');
+    } finally {
+      await closeTraceSession();
+      fs.rmSync(traceDir, {recursive: true, force: true});
+    }
+
+    const afterCloseGet = await invoke('GET', '/api/trace/summary');
+    assert.equal(afterCloseGet.status, 200);
+    assert.deepEqual(JSON.parse(afterCloseGet.body), {ok: true, enabled: false});
   });
 });

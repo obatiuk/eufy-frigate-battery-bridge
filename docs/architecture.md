@@ -16,7 +16,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── .github/workflows/release.yml           # GitHub Actions CI checks, :dev image on main/master, :v* + :latest on tags
 ├── .agents/skills/                         # Project skill bridge-change-workflow (procedures)
 ├── docs/                                   # Topic docs, ACCEPTANCE/INTEGRATION/PERFORMANCE/REGRESSION catalogs & subfiles
-├── scripts/                                # check-docs.js, check-commit-msg.js, test-reporter.js & eslint/ts config
+├── scripts/                                # check-docs.js, check-commit-msg.js, trace-tool.js, test-reporter.js & lint/ts
 ├── deploy/
 │   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 test/build -> alpine:3.23 runtime (/app/)
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
@@ -26,6 +26,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── src/
 │   ├── app.js                              # Application composition root, wiring & signal handlers
 │   ├── logger.js                           # Structured Alloy/Loki logger & ICU-free local ISO timestamps
+│   ├── trace.js                            # Zero-GC .ebtr binary flight recorder, adaptive ring & runtime probes
+│   ├── trace/
+│   │   └── storage.js                      # .ebtr header encoding, Zero-PII redaction, sidecars & run rotation
 │   ├── config/
 │   │   ├── index.js                        # Frozen startup cfg singleton & unified public configuration exports
 │   │   ├── constants.js                    # Schema key sets, frozen enums, priority tiers, colors, bounds & clampNum
@@ -82,7 +85,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │       ├── service-versions.js             # Soft startup API version validation for Frigate, go2rtc & eufy-security-ws
 │       ├── api-payloads.js                 # buildConfigPayload & buildStatusPayload for /api/config & /api/status
 │       ├── ha-notifier.js                  # Home Assistant webhook notification client
-│       ├── http-server.js                  # Built-in HTTP server (/api/wake/:cameras, /api/config, /api/status & /healthz)
+│       ├── http-server.js                  # Built-in HTTP server (/api/wake, /api/config, /api/status, /api/trace/summary)
 │       ├── wake-request.js                 # /api/wake parsing, target selection, JSON body reading & dispatch
 │       ├── http-responses.js               # Shared JSON response helpers, HTTP status codes & error codes
 │       ├── stream-orchestrator.js          # Public facade wiring & re-exporting src/services/orchestrator/*
@@ -98,6 +101,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     ├── unit/                               # Unprefixed 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
     │   ├── helpers/                        # Unit-only fixtures & card-frames golden digest helpers
     │   ├── logger.test.js                  # Structured Alloy/Loki logger & timestamp tests (mirrors src/logger.js)
+    │   ├── trace.test.js                   # Binary .ebtr recorder, adaptive ring, rotation & auto-probe tests
     │   ├── config/                         # 1:1 tests: index, constants, camera-config, env, validation, resolvers, builder
     │   ├── domain/                         # 1:1 tests: camera, status-card, station, timers, telemetry*, backfill-job
     │   │   └── camera/                     # 1:1 tests: summaries, HUD, frame/audio, guards, filing, session, backfill
@@ -109,7 +113,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-19.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
     ├── regression/                         # RT-01..RT-65-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
-    └── performance/                        # PT-01..PT-32.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
+    └── performance/                        # PT-01..PT-34.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
 ### Modular Dependency Flow
@@ -141,7 +145,7 @@ down to `domain/*`, `config/*`, and `logger.js` with zero circular `require()` d
                               ┌─────────────────────────┐
                               │ domain/* (camera, card, │  (Domain & Foundation Layer)
                               │ telemetry, backfill)    │
-                              │ config/* / logger.js    │
+                              │ config/* / logger/trace │
                               └─────────────────────────┘
 ```
 
@@ -184,7 +188,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
   `this.<member>.<method>(...)` pass-through wrappers.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-19`, `IT-01..IT-04`, `RT-01..RT-65`, `PT-01..PT-32`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-19`, `IT-01..IT-04`, `RT-01..RT-65`, `PT-01..PT-34`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

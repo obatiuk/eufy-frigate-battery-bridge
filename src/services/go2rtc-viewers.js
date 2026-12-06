@@ -14,6 +14,14 @@ const {log, formatErrorMessage} = require('../logger');
 const {WAKE_KINDS} = require('../domain/camera');
 const {OFFLINE_SNAPSHOT_SEED_MS, pushFrameToEncoder, seedOfflineCameraSnapshots} = require('../media/encoder');
 const {
+  TRACE_ENABLED,
+  TRACE_EVENTS,
+  TRACE_FLAGS,
+  traceEmit,
+  internTraceString,
+  triggerTraceWindow,
+} = require('../trace');
+const {
   readHttpErrorSnippet,
   FRIGATE_FAST_QUERY_TIMEOUT_MS,
   UpstreamHealthTracker,
@@ -65,6 +73,15 @@ const {
  */
 
 const INTERNAL_RECORDER_USER_AGENT_REGEX = /FFmpeg Frigate|^go2rtc/i;
+const FRIGATE_RECORDER_USER_AGENT_REGEX = /FFmpeg Frigate/i;
+const IPV4_LITERAL_REGEX = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g;
+const BRACKET_IPV6_REGEX = /\[[0-9a-f:]+\](?::\d+)?/gi;
+const TRACE_EMIT_VEC_LEN = 7;
+const BYTES_PER_KB = 1024;
+const UINT16_MASK = 0xffff;
+const WORD_SHIFT_16 = 16;
+const FNV1A_32_OFFSET_BASIS = -2128831035;
+const FNV1A_32_PRIME = 16777619;
 const VIEWER_ACTION_JOINED_WHILE_LIVE = 'joined while live, does not extend it';
 const VIEWER_ACTION_IN_COOLDOWN = 'ignored, camera just went to sleep (cooldown)';
 const DIRECT_RTSP_VIEWER_ACTIONS = Object.freeze({
@@ -73,7 +90,10 @@ const DIRECT_RTSP_VIEWER_ACTIONS = Object.freeze({
 });
 const SINGLE_RECORDER_COUNT = 1;
 const MAX_RECORDER_ONLY_SENTINEL_COUNT = 4;
-const NO_GO2RTC_POLL = Object.freeze({reachable: false, streams: null, error: ''});
+const NO_GO2RTC_POLL = Object.freeze({reachable: false, streams: null, rawStreams: null, error: ''});
+const go2rtcTraceVec = TRACE_ENABLED ? new Int32Array(TRACE_EMIT_VEC_LEN) : null;
+/** @type {WeakMap<Camera, { frigateHash: number, humanCount: number }>|null} */
+const go2rtcObsStateByCam = TRACE_ENABLED ? new WeakMap() : null;
 /** @type {readonly Go2rtcConsumer[]} */
 const EMPTY_CONSUMERS = Object.freeze([]);
 /** @type {ReadonlyArray<Go2rtcStreamInfo>} */
@@ -352,12 +372,202 @@ function resolveAllowedStreamNames(cams) {
 }
 
 /**
+ * Hashes a string deterministically via 32-bit FNV-1a onto `seedHash`.
+ *
+ * @param {string} text - Input identifier string.
+ * @param {number} [seedHash=FNV1A_32_OFFSET_BASIS] - Initial FNV-1a 32-bit state.
+ * @returns {number}
+ */
+function hashStringFnv1a32(text, seedHash = FNV1A_32_OFFSET_BASIS) {
+  let hash = seedHash | 0;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), FNV1A_32_PRIME);
+  }
+  return hash === 0 ? 1 : hash | 0;
+}
+
+/**
+ * Formats a Zero-PII `format_name:User-Agent` label for a non-Frigate go2rtc consumer, strictly excluding
+ * `remote_addr` and scrubbing any literal IPv4/IPv6 tokens embedded in custom User-Agent headers.
+ *
+ * @param {Record<string, unknown>} rawConsumer - Raw consumer object from go2rtc `/api/streams`.
+ * @returns {string}
+ */
+function formatSanitizedConsumerLabel(rawConsumer) {
+  const rawFormat =
+    typeof rawConsumer.format_name === 'string' && rawConsumer.format_name
+      ? rawConsumer.format_name
+      : typeof rawConsumer.protocol === 'string'
+        ? rawConsumer.protocol
+        : '';
+  const rawUa = typeof rawConsumer.user_agent === 'string' ? rawConsumer.user_agent : '';
+  const cleanFormat = rawFormat.replace(IPV4_LITERAL_REGEX, '').replace(BRACKET_IPV6_REGEX, '').trim();
+  const cleanUa = rawUa.replace(IPV4_LITERAL_REGEX, '').replace(BRACKET_IPV6_REGEX, '').trim();
+  if (cleanFormat && cleanUa) {
+    return cleanFormat + ':' + cleanUa;
+  }
+  return cleanFormat || cleanUa;
+}
+
+/**
+ * Unpacks a `TRACE_EVENTS.GO2RTC_STREAM_OBS` binary record into producer, Frigate, and human consumer metrics.
+ *
+ * @param {{ flags: number, corrId: number, v0: number, v1: number, v2: number, v3: number }} rec - Parsed record.
+ * @returns {Readonly<{
+ *   producerCount: number,
+ *   producerRecvKB: number,
+ *   frigateConsumerCount: number,
+ *   frigateConsumerIdHash: number,
+ *   humanConsumerCount: number,
+ *   consumerStrId: number,
+ *   frigateIdReset: boolean,
+ * }>}
+ */
+function unpackGo2rtcStreamObsRecord(rec) {
+  return Object.freeze({
+    producerCount: (rec.v1 >>> WORD_SHIFT_16) & UINT16_MASK,
+    producerRecvKB: rec.v0 | 0,
+    frigateConsumerCount: rec.v1 & UINT16_MASK,
+    frigateConsumerIdHash: rec.corrId >>> 0,
+    humanConsumerCount: rec.v2 | 0,
+    consumerStrId: rec.v3 | 0,
+    frigateIdReset: (rec.flags & TRACE_FLAGS.ANOMALY) !== 0,
+  });
+}
+
+/**
+ * Accumulates producer count and received byte totals from a raw go2rtc `producers` array.
+ *
+ * @param {unknown} rawProducers - Candidate `producers` array from go2rtc `/api/streams`.
+ * @returns {{ producerCount: number, totalRecvBytes: number }}
+ */
+function summarizeGo2rtcProducers(rawProducers) {
+  if (!Array.isArray(rawProducers)) {
+    return {producerCount: 0, totalRecvBytes: 0};
+  }
+  let producerCount = 0;
+  let totalRecvBytes = 0;
+  for (let i = 0; i < rawProducers.length; i++) {
+    const prod = rawProducers[i];
+    if (!isPlainStreamObject(prod)) {
+      continue;
+    }
+    producerCount += 1;
+    const recvVal =
+      typeof prod.bytes_recv === 'number' ? prod.bytes_recv : typeof prod.recv === 'number' ? prod.recv : 0;
+    if (Number.isFinite(recvVal) && recvVal > 0) {
+      totalRecvBytes += recvVal;
+    }
+  }
+  return {producerCount, totalRecvBytes};
+}
+
+/**
+ * Accumulates Frigate recorder count/hash, human viewer count, and sanitized non-Frigate consumer labels.
+ *
+ * @param {unknown} rawConsumers - Candidate `consumers` array from go2rtc `/api/streams`.
+ * @returns {{
+ *   frigateConsumerCount: number,
+ *   frigateIdHash: number,
+ *   humanConsumerCount: number,
+ *   nonFrigateLabel: string,
+ * }}
+ */
+function summarizeGo2rtcConsumers(rawConsumers) {
+  if (!Array.isArray(rawConsumers)) {
+    return {frigateConsumerCount: 0, frigateIdHash: 0, humanConsumerCount: 0, nonFrigateLabel: ''};
+  }
+  let frigateConsumerCount = 0;
+  let frigateIdHash = 0;
+  let humanConsumerCount = 0;
+  let nonFrigateLabel = '';
+  for (let i = 0; i < rawConsumers.length; i++) {
+    const cons = rawConsumers[i];
+    if (!isPlainStreamObject(cons)) {
+      continue;
+    }
+    const ua = typeof cons.user_agent === 'string' ? cons.user_agent : '';
+    if (FRIGATE_RECORDER_USER_AGENT_REGEX.test(ua)) {
+      frigateConsumerCount += 1;
+      const idToken =
+        typeof cons.id === 'string' || typeof cons.id === 'number' ? String(cons.id) : String(frigateConsumerCount);
+      frigateIdHash = hashStringFnv1a32(idToken, frigateConsumerCount === 1 ? FNV1A_32_OFFSET_BASIS : frigateIdHash);
+      continue;
+    }
+    if (!INTERNAL_RECORDER_USER_AGENT_REGEX.test(ua)) {
+      humanConsumerCount += 1;
+    }
+    const label = formatSanitizedConsumerLabel(cons);
+    if (label) {
+      nonFrigateLabel = nonFrigateLabel ? nonFrigateLabel + ' | ' + label : label;
+    }
+  }
+  return {frigateConsumerCount, frigateIdHash, humanConsumerCount, nonFrigateLabel};
+}
+
+/**
+ * Inspects one camera's raw `json[streamName]` go2rtc entry (`0` extra HTTP calls) and emits `GO2RTC_STREAM_OBS`.
+ *
+ * @param {Camera} cam - Camera whose go2rtc stream was polled.
+ * @param {unknown} rawStreamEntry - Raw `json[streamName]` object from `GET /api/streams`.
+ */
+function emitGo2rtcStreamObsTrace(cam, rawStreamEntry) {
+  if (!go2rtcTraceVec || !go2rtcObsStateByCam) {
+    return;
+  }
+  const entryObj = isPlainStreamObject(rawStreamEntry) ? rawStreamEntry : null;
+  const {producerCount, totalRecvBytes} = summarizeGo2rtcProducers(entryObj ? entryObj.producers : null);
+  const {frigateConsumerCount, frigateIdHash, humanConsumerCount, nonFrigateLabel} = summarizeGo2rtcConsumers(
+    entryObj ? entryObj.consumers : null
+  );
+
+  const monoMs = performance.now();
+  let obsState = go2rtcObsStateByCam.get(cam);
+  let frigateIdReset = false;
+  let humanAttached = false;
+  if (!obsState) {
+    obsState = {frigateHash: frigateIdHash, humanCount: humanConsumerCount};
+    go2rtcObsStateByCam.set(cam, obsState);
+    humanAttached = humanConsumerCount > 0;
+  } else {
+    frigateIdReset = obsState.frigateHash !== 0 && frigateIdHash !== obsState.frigateHash;
+    humanAttached = humanConsumerCount > obsState.humanCount;
+    obsState.frigateHash = frigateIdHash;
+    obsState.humanCount = humanConsumerCount;
+  }
+  if (frigateIdReset || humanAttached) {
+    triggerTraceWindow(monoMs);
+  }
+
+  const producerRecvKB = totalRecvBytes > 0 ? Math.round(totalRecvBytes / BYTES_PER_KB) : 0;
+  const consumerStrId = nonFrigateLabel ? internTraceString(nonFrigateLabel) : 0;
+  const clampedProd = Math.min(UINT16_MASK, producerCount);
+  const clampedFrigate = Math.min(UINT16_MASK, frigateConsumerCount);
+
+  go2rtcTraceVec[0] = cam.getFrames().getTraceCamId();
+  go2rtcTraceVec[1] =
+    (producerCount > 0 && frigateConsumerCount > 0 ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) |
+    (frigateIdReset ? TRACE_FLAGS.ANOMALY : TRACE_FLAGS.NONE);
+  go2rtcTraceVec[2] = frigateIdHash | 0;
+  go2rtcTraceVec[3] = producerRecvKB;
+  go2rtcTraceVec[4] = ((clampedProd & UINT16_MASK) << WORD_SHIFT_16) | (clampedFrigate & UINT16_MASK);
+  go2rtcTraceVec[5] = humanConsumerCount;
+  go2rtcTraceVec[6] = consumerStrId;
+  traceEmit(TRACE_EVENTS.GO2RTC_STREAM_OBS, go2rtcTraceVec, monoMs);
+}
+
+/**
  * Fetches the go2rtc stream table (stream name -> info with `consumers`) for managed streams in one request. Never
  * throws: HTTP failures and network errors are reported through `error` with `reachable: false`, and an unreadable
  * body through `error` with `reachable: true`.
  *
  * @param {ReadonlySet<string>} allowedStreamNames - Managed camera stream names.
- * @returns {Promise<{ reachable: boolean, streams: Readonly<Record<string, Go2rtcStreamInfo>>|null, error: string }>}
+ * @returns {Promise<{
+ *   reachable: boolean,
+ *   streams: Readonly<Record<string, Go2rtcStreamInfo>>|null,
+ *   rawStreams: Record<string, unknown>|null,
+ *   error: string,
+ * }>}
  */
 async function fetchGo2rtcStreams(allowedStreamNames) {
   let response;
@@ -367,20 +577,27 @@ async function fetchGo2rtcStreams(allowedStreamNames) {
     });
     if (!response.ok) {
       const snippet = await readHttpErrorSnippet(response);
-      return {reachable: false, streams: null, error: 'HTTP ' + response.status + (snippet ? ': ' + snippet : '')};
+      return {
+        reachable: false,
+        streams: null,
+        rawStreams: null,
+        error: 'HTTP ' + response.status + (snippet ? ': ' + snippet : ''),
+      };
     }
   } catch (err) {
-    return {reachable: false, streams: null, error: formatErrorMessage(err)};
+    return {reachable: false, streams: null, rawStreams: null, error: formatErrorMessage(err)};
   }
   try {
-    const parsed = parseGo2rtcStreamTable(await response.json(), allowedStreamNames);
+    const rawJson = await response.json();
+    const parsed = parseGo2rtcStreamTable(rawJson, allowedStreamNames);
     return {
       reachable: true,
       streams: parsed.ok ? parsed.streams : null,
+      rawStreams: TRACE_ENABLED && parsed.ok && isPlainStreamObject(rawJson) ? rawJson : null,
       error: parsed.ok ? '' : parsed.error,
     };
   } catch (err) {
-    return {reachable: true, streams: null, error: formatErrorMessage(err)};
+    return {reachable: true, streams: null, rawStreams: null, error: formatErrorMessage(err)};
   }
 }
 
@@ -627,6 +844,12 @@ async function pollViewers(cams, hooks) {
         try {
           const camName = cam.getName();
           const hasStream = Object.hasOwn(poll.streams, camName);
+          if (TRACE_ENABLED && poll.rawStreams) {
+            emitGo2rtcStreamObsTrace(
+              cam,
+              Object.hasOwn(poll.rawStreams, camName) ? poll.rawStreams[camName] : undefined
+            );
+          }
           applyStreamConsumers(cam, hasStream ? poll.streams[camName] : NO_STREAM_INFO, newConnections);
         } catch (err) {
           lastPollError = formatErrorMessage(err);
@@ -666,5 +889,6 @@ module.exports = {
   VIEWER_BLOCKER_GUARDS,
   classifyViewerAction,
   parseGo2rtcStreamTable,
+  unpackGo2rtcStreamObsRecord,
   pollViewers,
 };

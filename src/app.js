@@ -57,6 +57,7 @@ const {
 } = require('./services/stream-orchestrator');
 const {startHttpServer, stopHttpServer} = require('./services/http-server');
 const {verifyUpstreamServiceVersions, stopUpstreamVersionChecks} = require('./services/service-versions');
+const {initTraceSession, closeTraceSession} = require('./trace');
 
 const SIGUSR1_BACKFILL_DELAY_MS = 300;
 const SHUTDOWN_EXIT_DELAY_MS = 1500;
@@ -230,7 +231,13 @@ function shutdownBridge(cams, exitCode = 0) {
     };
     maxExitTimer.after(maxDrainMs, finishExit);
     if (exitCode === 0) {
-      void Promise.allSettled([waitForStationTransitions(), waitForPendingSnapshotSaves()]).finally(finishExit);
+      void Promise.allSettled([
+        waitForStationTransitions(),
+        waitForPendingSnapshotSaves(),
+        closeTraceSession(),
+      ]).finally(finishExit);
+    } else {
+      void closeTraceSession();
     }
   });
 }
@@ -347,6 +354,9 @@ function logStartupSnapshots(cams, snapshots, now = Date.now()) {
 function startServices(cams, snapshots = []) {
   logStartupBanner(cams);
   logStartupSnapshots(cams, snapshots);
+  void initTraceSession(cams).catch((err) => {
+    log.warn('bridge', 'flight recorder startup skipped: ' + formatErrorMessage(err));
+  });
   startMediaTickers(cams);
   ensureCameraEncodersStarted({wsConnected: false});
 

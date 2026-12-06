@@ -28,6 +28,13 @@ const DEFAULT_GO2RTC_HTTP_PORT = 1984;
 const DEFAULT_GO2RTC_RTSP_PORT = 8554;
 const DEFAULT_HTTP_PORT = 8080;
 const DEFAULT_LOG_LEVEL = 'info';
+const DEFAULT_TRACE_MAX_MB = 64;
+const MIN_TRACE_MAX_MB = 4;
+const MAX_TRACE_MAX_MB = 2048;
+const DEFAULT_TRACE_KEEP_RUNS = 5;
+const MIN_TRACE_KEEP_RUNS = 1;
+const MAX_TRACE_KEEP_RUNS = 100;
+const TRACE_SEGMENT_COUNT = 4;
 const MIN_TCP_PORT = 1;
 const MIN_HTTP_LISTEN_PORT = 0;
 const MAX_TCP_PORT = 65535;
@@ -232,6 +239,28 @@ const HWACCEL_MODES = Object.freeze({
   QSV: 'qsv',
   NVENC: 'nvenc',
   V4L2M2M: 'v4l2m2m',
+});
+
+/**
+ * Supported binary flight recorder operating modes (`BRIDGE_TRACE_MODE`).
+ *
+ * @readonly
+ * @enum {string}
+ */
+const TRACE_MODES = Object.freeze({
+  ADAPTIVE: 'adaptive',
+  FULL: 'full',
+});
+
+/**
+ * Supported binary flight recorder PII redaction modes (`BRIDGE_TRACE_REDACT`).
+ *
+ * @readonly
+ * @enum {string}
+ */
+const TRACE_REDACT_MODES = Object.freeze({
+  DEFAULT: 'default',
+  STRICT: 'strict',
 });
 
 /**
@@ -557,6 +586,13 @@ module.exports = {
   DEFAULT_GO2RTC_RTSP_PORT,
   DEFAULT_HTTP_PORT,
   DEFAULT_LOG_LEVEL,
+  DEFAULT_TRACE_MAX_MB,
+  MIN_TRACE_MAX_MB,
+  MAX_TRACE_MAX_MB,
+  DEFAULT_TRACE_KEEP_RUNS,
+  MIN_TRACE_KEEP_RUNS,
+  MAX_TRACE_KEEP_RUNS,
+  TRACE_SEGMENT_COUNT,
   MIN_TCP_PORT,
   MIN_HTTP_LISTEN_PORT,
   MAX_TCP_PORT,
@@ -575,6 +611,8 @@ module.exports = {
   CAMERA_MODES,
   STREAM_MODES,
   HWACCEL_MODES,
+  TRACE_MODES,
+  TRACE_REDACT_MODES,
   FRAME_STAGE_MARKERS,
   POWER_WORKING_MODES,
   POWER_MODES,

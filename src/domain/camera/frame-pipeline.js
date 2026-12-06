@@ -10,6 +10,8 @@
 'use strict';
 
 const {
+  W,
+  H,
   FRAME,
   LIVE_FPS,
   IDLE_FPS,
@@ -19,10 +21,26 @@ const {
   ACTIVE_HWACCEL,
   PROCESS_SIGNALS,
 } = require('../../config');
+const {
+  TRACE_ENABLED,
+  TRACE_EVENTS,
+  TRACE_FLAGS,
+  hashYuvFrame64,
+  traceEmit,
+  triggerTraceWindow,
+} = require('../../trace');
 const {DOWNLOAD_FRAME_HIGH_WATERMARK} = require('./backfill-state');
 const {ManagedTimer} = require('../timers');
 
 const MS_PER_SECOND = 1000;
+const MIN_TRACE_CAM_ID = 0;
+const MAX_TRACE_CAM_ID = 254;
+const DEFAULT_TRACE_CAM_ID = 255;
+const TRACE_EMIT_VEC_LEN = 7;
+const TRACE_HASH_PAIR_LEN = 2;
+const LUMA_PLANE_BYTES = W * H;
+const pipelineTraceVec = TRACE_ENABLED ? new Int32Array(TRACE_EMIT_VEC_LEN) : null;
+const pipelineHashPair = TRACE_ENABLED ? new Int32Array(TRACE_HASH_PAIR_LEN) : null;
 const TENTHS_ROUNDING_FACTOR = 10;
 const INITIAL_KEYFRAME_BURST_MS = 2000;
 const DOWNLOAD_POOL_EXTRA_SLOTS = 2;
@@ -62,6 +80,19 @@ const LIVE_FRAME_DROPPED = Object.freeze({buffered: true, dropped: true});
  */
 function roundTenths(val) {
   return Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
+}
+
+/**
+ * Normalizes an integer trace camera ID into `0..254`, defaulting to `255` when unset or out of range.
+ *
+ * @param {number|undefined} rawId - Candidate zero-based camera index.
+ * @returns {number}
+ */
+function normalizeTraceCamId(rawId) {
+  if (typeof rawId === 'number' && Number.isInteger(rawId) && rawId >= MIN_TRACE_CAM_ID && rawId <= MAX_TRACE_CAM_ID) {
+    return rawId;
+  }
+  return DEFAULT_TRACE_CAM_ID;
 }
 
 /**
@@ -124,10 +155,12 @@ class FramePipeline {
    *   initialSnapshot?: Uint8Array|null,
    *   useHwaccel?: boolean,
    *   now?: number,
-   * }} [opts={}] - Initial snapshot buffer, hardware-acceleration default, and startup clock.
+   *   traceCamId?: number,
+   * }} [opts={}] - Initial snapshot buffer, hardware-acceleration default, startup clock, and trace camera ID.
    */
   constructor(opts = {}) {
     const startNow = opts.now ?? Date.now();
+    this.traceCamId = normalizeTraceCamId(opts.traceCamId);
     this.useHwaccel = Boolean(opts.useHwaccel ?? ACTIVE_HWACCEL);
     /** @type {EncoderProcessLike|null} */
     this.enc = null;
@@ -202,6 +235,33 @@ class FramePipeline {
       (candidate.exitCode !== null && candidate.exitCode !== undefined) ||
       (candidate.signalCode !== null && candidate.signalCode !== undefined)
     );
+  }
+
+  /**
+   * Returns the integer flight-recorder camera ID (`0..254`, or `255` before stamping).
+   *
+   * @returns {number}
+   */
+  getTraceCamId() {
+    return this.traceCamId;
+  }
+
+  /**
+   * Stamps the integer flight-recorder camera ID (`0..254`) at most once per Camera instance.
+   *
+   * @param {number} camId - Zero-based camera index (`0..254`).
+   * @returns {boolean} True when stamped, false if already stamped or out of range.
+   */
+  setTraceCamId(camId) {
+    if (this.traceCamId !== DEFAULT_TRACE_CAM_ID) {
+      return false;
+    }
+    const normalized = normalizeTraceCamId(camId);
+    if (normalized === DEFAULT_TRACE_CAM_ID) {
+      return false;
+    }
+    this.traceCamId = normalized;
+    return true;
   }
 
   /**
@@ -547,7 +607,36 @@ class FramePipeline {
     const frameCopy = this.acquireDownloadFrameBuffer(rawBuf);
     this.liveFrames.push(frameCopy);
     this.frameAt = now;
+    if (TRACE_ENABLED) {
+      this._emitLiveQueueTrace(dropped, maxBurstFrames);
+    }
     return dropped ? LIVE_FRAME_DROPPED : LIVE_FRAME_BUFFERED;
+  }
+
+  /**
+   * Emits `TRACE_EVENTS.LIVE_QUEUE_BUF` and triggers the adaptive trace window on burst overflow drops.
+   *
+   * @param {boolean} dropped - Whether the oldest queued live frame was evicted.
+   * @param {number} maxBurstFrames - Configured live burst queue capacity.
+   */
+  _emitLiveQueueTrace(dropped, maxBurstFrames) {
+    if (!pipelineTraceVec) {
+      return;
+    }
+    const monoMs = performance.now();
+    if (dropped) {
+      triggerTraceWindow(monoMs);
+    }
+    const dropFlags = dropped ? TRACE_FLAGS.DROPPED | TRACE_FLAGS.ANOMALY : TRACE_FLAGS.NONE;
+    const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
+    pipelineTraceVec[0] = this.traceCamId;
+    pipelineTraceVec[1] = dropFlags | bpFlag;
+    pipelineTraceVec[2] = 0;
+    pipelineTraceVec[3] = this.liveFrames.length;
+    pipelineTraceVec[4] = this.downloadFramePool.length;
+    pipelineTraceVec[5] = dropped ? 1 : 0;
+    pipelineTraceVec[6] = maxBurstFrames;
+    traceEmit(TRACE_EVENTS.LIVE_QUEUE_BUF, pipelineTraceVec, monoMs);
   }
 
   /**
@@ -625,7 +714,32 @@ class FramePipeline {
     this.frameAt = now;
     this.frameNew = true;
     this.lastFrame = nextBuf;
+    if (TRACE_ENABLED) {
+      this._emitBackfillCommitTrace(nextBuf, now);
+    }
     return nextBuf;
+  }
+
+  /**
+   * Emits `TRACE_EVENTS.BF_FRAME_COMMIT` with YUV420p luma hash, pool depth, and elapsed write delta.
+   *
+   * @param {Uint8Array} nextBuf - Committed backfill YUV420p frame buffer.
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  _emitBackfillCommitTrace(nextBuf, now) {
+    if (!pipelineTraceVec || !pipelineHashPair) {
+      return;
+    }
+    hashYuvFrame64(nextBuf, LUMA_PLANE_BYTES, pipelineHashPair);
+    const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
+    pipelineTraceVec[0] = this.traceCamId;
+    pipelineTraceVec[1] = TRACE_FLAGS.OK | bpFlag;
+    pipelineTraceVec[2] = 0;
+    pipelineTraceVec[3] = pipelineHashPair[0];
+    pipelineTraceVec[4] = pipelineHashPair[1];
+    pipelineTraceVec[5] = this.downloadFramePool.length;
+    pipelineTraceVec[6] = Math.max(0, Math.round(now - this.lastWrite));
+    traceEmit(TRACE_EVENTS.BF_FRAME_COMMIT, pipelineTraceVec);
   }
 
   /**

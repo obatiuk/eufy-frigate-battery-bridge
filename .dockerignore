@@ -19,6 +19,7 @@ deploy/docker-compose.example.yml
 test/performance/
 scripts/
 !scripts/test-reporter.js
+!scripts/trace-tool.js
 LICENSE
 config.json
 config.yaml

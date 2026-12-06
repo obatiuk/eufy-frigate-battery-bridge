@@ -8,8 +8,8 @@
  *     64 MB semi-spaces, scrubbed external service env vars, and stubbed globalThis.fetch.
  *   - Saves <UTC-ts>-<sha>[-dirty]-<step>-<label>.json plus an INDEX.jsonl line under --out.
  *   - Covers PT-01 (cold module load), PT-02..PT-16 (overlay + visual SHA-1 digests), PT-17..PT-19 & PT-29 (ingest),
- *     PT-20..PT-25 (API payloads + services + housekeeping + AudioQueue), and PT-26..PT-28 & PT-30..PT-32
- *     (real-ffmpeg P2P/RTSP decode, persistent RTSP encoder pacing, and HomeBase backfill mux pacing).
+ *     PT-20..PT-25 & PT-33 (API payloads + services + housekeeping + AudioQueue + zero-GC flight recorder), and
+ *     PT-26..PT-28, PT-30..PT-32 & PT-34 (real-ffmpeg P2P/RTSP decode, encoder/backfill mux pacing, and trace replay).
  */
 'use strict';
 
@@ -53,6 +53,8 @@ const {SCENARIO: PT_29} = require('./PT-29.perf');
 const {SCENARIO: PT_30} = require('./PT-30.perf');
 const {SCENARIO: PT_31} = require('./PT-31.perf');
 const {SCENARIO: PT_32} = require('./PT-32.perf');
+const {SCENARIO: PT_33} = require('./PT-33.perf');
+const {SCENARIO: PT_34} = require('./PT-34.perf');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_REPORT_DIR = path.join(ROOT, '.perf', 'reports');
@@ -149,6 +151,8 @@ const SCENARIOS = Object.freeze([
   PT_30,
   PT_31,
   PT_32,
+  PT_33,
+  PT_34,
 ]);
 
 /**
@@ -191,7 +195,7 @@ async function runChildScenario(scenarioId) {
     return;
   }
 
-  const ctx = spec.setup ? spec.setup() : undefined;
+  const ctx = spec.setup ? await spec.setup() : undefined;
   try {
     const runFn = /** @type {(c: unknown, idx: number) => unknown} */ (spec.run);
     const sample = await measureSample(runFn, {
@@ -200,11 +204,14 @@ async function runChildScenario(scenarioId) {
       warmup: spec.warmup,
       isAsync: Boolean(spec.isAsync),
     });
+    if (scenarioId === 'PT-33' && sample.gcs !== 0) {
+      throw new Error('PT-33 expected 0 GCs, observed ' + sample.gcs);
+    }
     const extra = spec.collectExtraMetrics ? spec.collectExtraMetrics(/** @type {never} */ (ctx)) : null;
     process.stdout.write(JSON.stringify(extra ? {...sample, ...extra} : sample) + '\n');
   } finally {
     if (spec.teardown) {
-      spec.teardown(/** @type {never} */ (ctx));
+      await Promise.resolve(spec.teardown(/** @type {never} */ (ctx)));
     }
   }
 }
@@ -373,6 +380,8 @@ function printRunSummary(report, reportPath) {
             metrics.processCount.median
         );
       } else if (metrics.rtpStepJitterMs) {
+        const ffSuffix =
+          metrics.fastForwardFrames !== undefined ? ' | ffFrames=' + metrics.fastForwardFrames.median : '';
         const fpsSuffix = metrics.effectiveFps ? ' | fps=' + metrics.effectiveFps.median.toFixed(TWO_DECIMALS) : '';
         lines.push(
           '  ' +
@@ -389,6 +398,7 @@ function printRunSummary(report, reportPath) {
             metrics.clumpedFrames.median +
             '/' +
             metrics.framesOut.median +
+            ffSuffix +
             ' | dtsWarn=' +
             metrics.nonMonotonicDtsCount.median +
             fpsSuffix

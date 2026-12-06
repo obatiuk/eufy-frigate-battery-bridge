@@ -17,8 +17,9 @@ const {
   FRAME_STAGE_MARKERS,
   resolveCameraCapabilities,
 } = require('../../config');
-const {SESSION_STATES} = require('./states');
+const {SESSION_STATES, FSM_KINDS, recordFsmTransitionTrace} = require('./states');
 const {DebugHudBuilder} = require('./debug-hud');
+const {TRACE_ENABLED} = require('../../trace');
 
 const MS_PER_SECOND = 1000;
 const DEFAULT_FRESH_FRAME_MAX_AGE_MS = 2000;
@@ -1035,22 +1036,56 @@ function resolveApiWakeMode(activeMode, rtspCapable) {
 function createFsmTransitionLoggers(logger, camScope, name) {
   const fmt = (/** @type {string} */ prefix, /** @type {string} */ step, /** @type {string} */ reason) =>
     prefix + ': ' + step + (reason ? ' (' + reason + ')' : '');
+  if (!TRACE_ENABLED) {
+    return Object.freeze({
+      sessionCallbacks: {
+        onTransition: (prev, next, reason) =>
+          logger.debug(camScope, fmt('session state', prev + ' -> ' + next, reason)),
+        onRefused: (prev, next, reason) =>
+          logger.debug(camScope, fmt('refused session state', prev + ' -> ' + next, reason)),
+      },
+      decoderCallbacks: {
+        onDecoderTransition: (prev, next, reason) =>
+          logger.debug({name, state: next}, fmt('decoder state', prev + ' -> ' + next, reason)),
+        onDecoderRefused: (prev, next, reason) =>
+          logger.debug({name, state: prev}, fmt('refused decoder state', prev + ' -> ' + next, reason)),
+      },
+      onEventTransition: (prev, next, reason) =>
+        logger.debug({name, state: next}, fmt('frigate event state', prev + ' -> ' + next, reason)),
+      onEventRefused: (prev, next, reason) =>
+        logger.debug({name, state: prev}, fmt('refused frigate event state', prev + ' -> ' + next, reason)),
+    });
+  }
+  const traceScope = camScope || name;
   return Object.freeze({
     sessionCallbacks: {
-      onTransition: (prev, next, reason) => logger.debug(camScope, fmt('session state', prev + ' -> ' + next, reason)),
-      onRefused: (prev, next, reason) =>
-        logger.debug(camScope, fmt('refused session state', prev + ' -> ' + next, reason)),
+      onTransition: (prev, next, reason) => {
+        logger.debug(camScope, fmt('session state', prev + ' -> ' + next, reason));
+        recordFsmTransitionTrace(FSM_KINDS.SESSION, traceScope, {prev, next, accepted: true, reason});
+      },
+      onRefused: (prev, next, reason) => {
+        logger.debug(camScope, fmt('refused session state', prev + ' -> ' + next, reason));
+        recordFsmTransitionTrace(FSM_KINDS.SESSION, traceScope, {prev, next, accepted: false, reason});
+      },
     },
     decoderCallbacks: {
-      onDecoderTransition: (prev, next, reason) =>
-        logger.debug({name, state: next}, fmt('decoder state', prev + ' -> ' + next, reason)),
-      onDecoderRefused: (prev, next, reason) =>
-        logger.debug({name, state: prev}, fmt('refused decoder state', prev + ' -> ' + next, reason)),
+      onDecoderTransition: (prev, next, reason) => {
+        logger.debug({name, state: next}, fmt('decoder state', prev + ' -> ' + next, reason));
+        recordFsmTransitionTrace(FSM_KINDS.DECODER, traceScope, {prev, next, accepted: true, reason});
+      },
+      onDecoderRefused: (prev, next, reason) => {
+        logger.debug({name, state: prev}, fmt('refused decoder state', prev + ' -> ' + next, reason));
+        recordFsmTransitionTrace(FSM_KINDS.DECODER, traceScope, {prev, next, accepted: false, reason});
+      },
     },
-    onEventTransition: (prev, next, reason) =>
-      logger.debug({name, state: next}, fmt('frigate event state', prev + ' -> ' + next, reason)),
-    onEventRefused: (prev, next, reason) =>
-      logger.debug({name, state: prev}, fmt('refused frigate event state', prev + ' -> ' + next, reason)),
+    onEventTransition: (prev, next, reason) => {
+      logger.debug({name, state: next}, fmt('frigate event state', prev + ' -> ' + next, reason));
+      recordFsmTransitionTrace(FSM_KINDS.FRIGATE_EVENT, traceScope, {prev, next, accepted: true, reason});
+    },
+    onEventRefused: (prev, next, reason) => {
+      logger.debug({name, state: prev}, fmt('refused frigate event state', prev + ' -> ' + next, reason));
+      recordFsmTransitionTrace(FSM_KINDS.FRIGATE_EVENT, traceScope, {prev, next, accepted: false, reason});
+    },
   });
 }
 

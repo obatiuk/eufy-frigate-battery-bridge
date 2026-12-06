@@ -22,9 +22,10 @@ const {
   STREAM_MODES,
   stripRtspUrlFragment,
 } = require('../config');
-const {log, formatLocalHm, formatErrorMessage} = require('../logger');
+const {log, formatLocalHm, formatErrorMessage, extractFfmpegStderrLines} = require('../logger');
 const {Camera} = require('../domain/camera');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
+const {TRACE_ENABLED, TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64, traceEmit, internTraceString} = require('../trace');
 const {pushFrameToEncoder} = require('./encoder');
 const {HD_BT709_COLORSPACE_PREFIX, SCALE_BT709_TV_OPTIONS, FfmpegArgsBuilder} = require('./ffmpeg-args');
 
@@ -48,11 +49,81 @@ const AUDIO_EOF_FLUSH_TIMEOUT_MS = 5000;
 const STARTUP_PROBE_CAPTURE_MS = 2000;
 const MAX_DOWNLOAD_BUFFER_SECS = 120;
 const RTSP_AUDIO_STDOUT_FD = 4;
+const P2P_PROGRESS_FD = 3;
+const RTSP_PROGRESS_FD = 5;
+const DEC_STATS_PERIOD_SECS = '0.5';
+const P2P_PROGRESS_PIPE_SPEC = 'pipe:3';
+const RTSP_PROGRESS_PIPE_SPEC = 'pipe:5';
 const KEY_PACKET_SCAN_BYTES = 4096;
+const MIN_ANNEXB_PACKET_BYTES = 4;
+const START_CODE_3_LEN = 3;
+const H264_NAL_TYPE_MASK = 0x1f;
+const HEVC_NAL_TYPE_MASK = 0x3f;
+const H264_NAL_NON_IDR_MIN = 1;
+const H264_NAL_NON_IDR_MAX = 4;
+const H264_NAL_IDR = 5;
+const H264_NAL_SEI = 6;
+const H264_NAL_SPS = 7;
+const H264_NAL_PPS = 8;
+const HEVC_NAL_NON_IDR_MAX = 9;
+const HEVC_NAL_IRAP_MIN = 16;
+const HEVC_NAL_IRAP_MAX = 21;
 const HEVC_NAL_VPS = 32;
 const HEVC_NAL_SPS = 33;
-const H264_NAL_SPS = 7;
+const HEVC_NAL_PPS = 34;
+const HEVC_NAL_PREFIX_SEI = 39;
+const HEVC_NAL_SUFFIX_SEI = 40;
+const NAL_MASK_VPS = 1;
+const NAL_MASK_SPS = 2;
+const NAL_MASK_PPS = 4;
+const NAL_MASK_IDR = 8;
+const NAL_MASK_NON_IDR = 16;
+const NAL_MASK_SEI = 32;
+const KEYFRAME_TRACE_NAL_MASK = NAL_MASK_VPS | NAL_MASK_SPS | NAL_MASK_IDR;
 const HEVC_CODEC_REGEX = /265|hevc/i;
+const DEC_TRACE_MODE_P2P = 1;
+const DEC_TRACE_MODE_DOWNLOAD = 2;
+const DEC_TRACE_MODE_RTSP = 3;
+const TRACE_EMIT_VEC_LEN = 7;
+const TRACE_HASH_PAIR_LEN = 2;
+const LUMA_PLANE_BYTES = W * H;
+const US_PER_MS = 1000;
+const UINT16_MASK = 0xffff;
+const PACKED_WIDTH_SHIFT = 16;
+const MAX_STDERR_TRACE_BUFFER_CHARS = 512;
+const PROGRESS_LINE_BUF_BYTES = 64;
+const DECIMAL_RADIX = 10;
+const ASCII_LF = 0x0a;
+const ASCII_CR = 0x0d;
+const ASCII_SPACE = 0x20;
+const ASCII_MINUS = 0x2d;
+const ASCII_DIGIT_0 = 0x30;
+const ASCII_DIGIT_9 = 0x39;
+const PROGRESS_KEY_FRAME = Buffer.from('frame=', 'ascii');
+const PROGRESS_KEY_OUT_TIME_US = Buffer.from('out_time_us=', 'ascii');
+const PROGRESS_KEY_DROP_FRAMES = Buffer.from('drop_frames=', 'ascii');
+const PROGRESS_KEY_END_MARKER = Buffer.from('progress=', 'ascii');
+const EMPTY_PACKET_BUFFER = Buffer.alloc(0);
+const DEC_STDERR_BOILERPLATE_REGEX = new RegExp(
+  '^(?:Conversion failed!|Error opening (?:input|output) files?(?:\\s*:|\\s+file\\b)|' +
+    '\\[out#\\d+\\/[^\\]]+\\]\\s+(?:video:\\S+\\s+audio:\\S+.*muxing overhead:|' +
+    'Nothing was written into output file\\b))',
+  'i'
+);
+const decoderTraceVec = TRACE_ENABLED ? new Int32Array(TRACE_EMIT_VEC_LEN) : null;
+const decoderHashPair = TRACE_ENABLED ? new Int32Array(TRACE_HASH_PAIR_LEN) : null;
+let inStreamFrameDispatch = false;
+
+/**
+ * @typedef {{
+ *   lineBuf: Uint8Array,
+ *   lineLen: number,
+ *   lineOverflow: boolean,
+ *   frame: number,
+ *   outTimeUs: number,
+ *   dropFrames: number,
+ * }} DecoderProgressParserState
+ */
 
 /** @type {((cam: Camera, why: string, opts?: { preemptedByViewer?: boolean, initiator?: string }) => void)|null} */
 let stopCameraCallback = null;
@@ -67,7 +138,9 @@ let decoderSpawnFn = spawn;
  *   p2pSessionId: number,
  *   p2pRetryTimer: ManagedTimer,
  *   rtspSpawnFailures: number,
- *   rtspSessionId: number
+ *   rtspSessionId: number,
+ *   lastFrameMonoMs: number,
+ *   lastFrameSessionId: number,
  * }>}
  */
 const decoderSpawnStateByCam = new WeakMap();
@@ -95,7 +168,9 @@ function configureDecoderHooks(hooks = {}) {
  *   p2pSessionId: number,
  *   p2pRetryTimer: ManagedTimer,
  *   rtspSpawnFailures: number,
- *   rtspSessionId: number
+ *   rtspSessionId: number,
+ *   lastFrameMonoMs: number,
+ *   lastFrameSessionId: number,
  * }}
  */
 function getDecoderSpawnState(cam) {
@@ -108,10 +183,254 @@ function getDecoderSpawnState(cam) {
       p2pRetryTimer: new ManagedTimer(),
       rtspSpawnFailures: 0,
       rtspSessionId: -1,
+      lastFrameMonoMs: 0,
+      lastFrameSessionId: -1,
     };
     decoderSpawnStateByCam.set(cam, state);
   }
   return state;
+}
+
+/**
+ * Resolves the integer flight-recorder camera ID stamped on `cam`'s FramePipeline (`255` default).
+ *
+ * @param {Camera} cam - Camera state object.
+ * @returns {number}
+ */
+function resolveCamTraceId(cam) {
+  return cam.getFrames().getTraceCamId();
+}
+
+/**
+ * Resolves the numeric decoder trace mode code for a P2P or backfill download session.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @returns {number}
+ */
+function resolveP2pTraceMode(cam) {
+  return cam.getSession().isBackfillPlayback() ? DEC_TRACE_MODE_DOWNLOAD : DEC_TRACE_MODE_P2P;
+}
+
+/**
+ * Packs `(width, height)` into a single 32-bit integer (`(width << 16) | height`).
+ *
+ * @param {number} width - Video width in pixels.
+ * @param {number} height - Video height in pixels.
+ * @returns {number}
+ */
+function packDimensions(width, height) {
+  return ((width & UINT16_MASK) << PACKED_WIDTH_SHIFT) | (height & UINT16_MASK);
+}
+
+/**
+ * Allocates a reusable in-place FFmpeg `-progress` parser state (`64 B` scratch line buffer, `0` per-chunk allocs).
+ *
+ * @returns {DecoderProgressParserState}
+ */
+function createProgressParserState() {
+  return {
+    lineBuf: new Uint8Array(PROGRESS_LINE_BUF_BYTES),
+    lineLen: 0,
+    lineOverflow: false,
+    frame: 0,
+    outTimeUs: 0,
+    dropFrames: 0,
+  };
+}
+
+/**
+ * Returns true when `lineBuf[0..lineLen)` begins with `keyBytes` and has at least 1 value byte after `=`.
+ *
+ * @param {Uint8Array} lineBuf - Scratch line buffer.
+ * @param {number} lineLen - Populated byte count in `lineBuf`.
+ * @param {Uint8Array} keyBytes - ASCII key prefix ending with `=`.
+ * @returns {boolean}
+ */
+function matchesAsciiPrefix(lineBuf, lineLen, keyBytes) {
+  const keyLen = keyBytes.length;
+  if (lineLen <= keyLen) {
+    return false;
+  }
+  for (let i = 0; i < keyLen; i++) {
+    if (lineBuf[i] !== keyBytes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Parses an optional-space, optional-minus decimal integer from `lineBuf[startIdx..lineLen)` without allocating.
+ * Returns `NaN` when no digits follow `=` (such as `out_time_us=N/A`).
+ *
+ * @param {Uint8Array} lineBuf - Scratch line buffer.
+ * @param {number} startIdx - Index immediately following `=`.
+ * @param {number} lineLen - Populated byte count in `lineBuf`.
+ * @returns {number}
+ */
+function parseSignedAsciiInt(lineBuf, startIdx, lineLen) {
+  let idx = startIdx;
+  while (idx < lineLen && lineBuf[idx] === ASCII_SPACE) {
+    idx++;
+  }
+  let sign = 1;
+  if (idx < lineLen && lineBuf[idx] === ASCII_MINUS) {
+    sign = -1;
+    idx++;
+  }
+  let value = 0;
+  let digits = 0;
+  while (idx < lineLen) {
+    const ch = lineBuf[idx];
+    if (ch < ASCII_DIGIT_0 || ch > ASCII_DIGIT_9) {
+      break;
+    }
+    value = value * DECIMAL_RADIX + (ch - ASCII_DIGIT_0);
+    digits++;
+    idx++;
+  }
+  return digits > 0 ? sign * value : Number.NaN;
+}
+
+/**
+ * Updates `state` from one completed `-progress` line in `state.lineBuf[0..state.lineLen)`, returning true on
+ * `progress=continue` / `progress=end` block completion.
+ *
+ * @param {DecoderProgressParserState} state - Mutable progress parser state.
+ * @returns {boolean}
+ */
+function applyProgressLine(state) {
+  const {lineBuf, lineLen} = state;
+  if (matchesAsciiPrefix(lineBuf, lineLen, PROGRESS_KEY_FRAME)) {
+    const parsed = parseSignedAsciiInt(lineBuf, PROGRESS_KEY_FRAME.length, lineLen);
+    if (!Number.isNaN(parsed)) {
+      state.frame = parsed;
+    }
+    return false;
+  }
+  if (matchesAsciiPrefix(lineBuf, lineLen, PROGRESS_KEY_OUT_TIME_US)) {
+    const parsed = parseSignedAsciiInt(lineBuf, PROGRESS_KEY_OUT_TIME_US.length, lineLen);
+    state.outTimeUs = Number.isNaN(parsed) ? 0 : parsed;
+    return false;
+  }
+  if (matchesAsciiPrefix(lineBuf, lineLen, PROGRESS_KEY_DROP_FRAMES)) {
+    const parsed = parseSignedAsciiInt(lineBuf, PROGRESS_KEY_DROP_FRAMES.length, lineLen);
+    if (!Number.isNaN(parsed)) {
+      state.dropFrames = parsed;
+    }
+    return false;
+  }
+  return matchesAsciiPrefix(lineBuf, lineLen, PROGRESS_KEY_END_MARKER);
+}
+
+/**
+ * Parses arbitrary FFmpeg `-progress` byte chunks in place with zero heap allocations, invoking `onBlock` once
+ * per completed `progress=` block with `(frame, outTimeMs, dropFrames)`.
+ *
+ * @param {Uint8Array} chunk - Raw `-progress` pipe chunk.
+ * @param {DecoderProgressParserState} state - Per-decoder parser state from `createProgressParserState()`.
+ * @param {(frame: number, outTimeMs: number, dropFrames: number) => void} onBlock - Block completion callback.
+ * @returns {number} Number of completed blocks emitted from `chunk`.
+ */
+function consumeDecoderProgressChunk(chunk, state, onBlock) {
+  let completedBlocks = 0;
+  const len = chunk ? chunk.length : 0;
+  for (let i = 0; i < len; i++) {
+    const ch = chunk[i];
+    if (ch === ASCII_CR) {
+      continue;
+    }
+    if (ch !== ASCII_LF) {
+      if (!state.lineOverflow) {
+        if (state.lineLen < PROGRESS_LINE_BUF_BYTES) {
+          state.lineBuf[state.lineLen++] = ch;
+        } else {
+          state.lineOverflow = true;
+        }
+      }
+      continue;
+    }
+    if (!state.lineOverflow && state.lineLen > 0 && applyProgressLine(state)) {
+      completedBlocks++;
+      onBlock(state.frame, Math.round(state.outTimeUs / US_PER_MS), state.dropFrames);
+    }
+    state.lineLen = 0;
+    state.lineOverflow = false;
+  }
+  return completedBlocks;
+}
+
+/**
+ * Emits `TRACE_EVENTS.DEC_SPAWN` for a newly spawned P2P, backfill, or RTSP FFmpeg decoder child.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} mode - Numeric decoder trace mode (`DEC_TRACE_MODE_*`).
+ * @param {number} pid - Child process PID (`0` when unavailable).
+ */
+function emitDecSpawnTrace(cam, mode, pid) {
+  if (!decoderTraceVec) {
+    return;
+  }
+  decoderTraceVec[0] = resolveCamTraceId(cam);
+  decoderTraceVec[1] = TRACE_FLAGS.OK;
+  decoderTraceVec[2] = cam.getSession().getId();
+  decoderTraceVec[3] = mode;
+  decoderTraceVec[4] = pid | 0;
+  decoderTraceVec[5] = 0;
+  decoderTraceVec[6] = 0;
+  traceEmit(TRACE_EVENTS.DEC_SPAWN, decoderTraceVec);
+}
+
+/**
+ * Emits `TRACE_EVENTS.DEC_EXIT` for a P2P, backfill download, or RTSP decoder process.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} sessionId - Exiting decoder session ID.
+ * @param {{ mode: number, code: number|null|undefined }} exitInfo - Decoder mode and exit code.
+ */
+function emitDecExitTrace(cam, sessionId, exitInfo) {
+  if (!decoderTraceVec) {
+    return;
+  }
+  const code = typeof exitInfo.code === 'number' ? exitInfo.code : -1;
+  decoderTraceVec[0] = resolveCamTraceId(cam);
+  decoderTraceVec[1] = code === 0 ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE;
+  decoderTraceVec[2] = sessionId;
+  decoderTraceVec[3] = exitInfo.mode;
+  decoderTraceVec[4] = code;
+  decoderTraceVec[5] = 0;
+  decoderTraceVec[6] = 0;
+  traceEmit(TRACE_EVENTS.DEC_EXIT, decoderTraceVec);
+}
+
+/**
+ * Computes inter-frame microseconds within `sessionId` and emits `TRACE_EVENTS.DEC_FRAME_OUT` with `hashYuvFrame64`.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {Uint8Array} frameBuf - Decoded YUV420p frame buffer.
+ * @param {number} mode - Numeric decoder trace mode (`DEC_TRACE_MODE_*`).
+ */
+function emitDecodedFrameVec(cam, frameBuf, mode) {
+  if (!decoderTraceVec || !decoderHashPair) {
+    return;
+  }
+  const monoMs = performance.now();
+  const sessionId = decoderTraceVec[2];
+  const state = getDecoderSpawnState(cam);
+  const interFrameUs =
+    state.lastFrameSessionId === sessionId && state.lastFrameMonoMs > 0
+      ? Math.max(0, Math.round((monoMs - state.lastFrameMonoMs) * US_PER_MS))
+      : 0;
+  state.lastFrameSessionId = sessionId;
+  state.lastFrameMonoMs = monoMs;
+  hashYuvFrame64(frameBuf, LUMA_PLANE_BYTES, decoderHashPair);
+  decoderTraceVec[0] = resolveCamTraceId(cam);
+  decoderTraceVec[1] = TRACE_FLAGS.OK;
+  decoderTraceVec[3] = decoderHashPair[0];
+  decoderTraceVec[4] = decoderHashPair[1];
+  decoderTraceVec[5] = interFrameUs;
+  decoderTraceVec[6] = mode;
+  traceEmit(TRACE_EVENTS.DEC_FRAME_OUT, decoderTraceVec, monoMs);
 }
 
 /**
@@ -239,7 +558,7 @@ function buildScaleFilter(preserveAspect) {
  * @returns {readonly string[]}
  */
 function buildP2pDecoderArgs(vfmt, scaleFilter) {
-  return new FfmpegArgsBuilder()
+  const builder = new FfmpegArgsBuilder()
     .hideBanner()
     .withSingleFilterThreads()
     .withLowLatencyFlags()
@@ -258,8 +577,11 @@ function buildP2pDecoderArgs(vfmt, scaleFilter) {
       'pipe:0'
     )
     .append('-map', '0:v', '-vf', scaleFilter)
-    .withRawYuvOutput()
-    .build();
+    .withRawYuvOutput();
+  if (TRACE_ENABLED) {
+    builder.append('-stats_period', DEC_STATS_PERIOD_SECS, '-progress', P2P_PROGRESS_PIPE_SPEC);
+  }
+  return builder.build();
 }
 
 /**
@@ -328,7 +650,7 @@ function buildRtspVideoFilter(scaleFilter) {
  */
 function buildRtspDecoderArgs(rtspUrl, scaleFilter, opts = {}) {
   const socketTimeoutUs = opts && opts.directRtsp ? RTSP_DIRECT_SOCKET_TIMEOUT_US : RTSP_SOCKET_TIMEOUT_US;
-  return new FfmpegArgsBuilder()
+  const builder = new FfmpegArgsBuilder()
     .hideBanner()
     .withSingleFilterThreads()
     .withLowLatencyFlags()
@@ -353,8 +675,11 @@ function buildRtspDecoderArgs(rtspUrl, scaleFilter, opts = {}) {
       buildRtspVideoFilter(scaleFilter)
     )
     .withRawYuvOutput()
-    .withS16leAudioOutput(AUDIO, '0:a:0?', RATE)
-    .build();
+    .withS16leAudioOutput(AUDIO, '0:a:0?', RATE);
+  if (TRACE_ENABLED) {
+    builder.append('-stats_period', DEC_STATS_PERIOD_SECS, '-progress', RTSP_PROGRESS_PIPE_SPEC);
+  }
+  return builder.build();
 }
 
 /**
@@ -394,6 +719,10 @@ function handleDecodedP2pFrame(cam, rawBuf, now) {
     spawnState.p2pRetryAfterAt = 0;
   }
   const session = cam.getSession();
+  if (TRACE_ENABLED && !inStreamFrameDispatch && decoderTraceVec) {
+    decoderTraceVec[2] = session.getId();
+    emitDecodedFrameVec(cam, rawBuf, resolveP2pTraceMode(cam));
+  }
   const frames = cam.getFrames();
   if (session.isBackfillPlayback()) {
     if (!cam.acceptBackfillDecodedFrame()) {
@@ -442,12 +771,18 @@ function handleDecodedRtspFrame(cam, rawBuf, nowOrMeta) {
   }
   const {isFirstVideo, isRewakeResume, elapsedSec} = cam.markRtspFrameReceived(now);
   const session = cam.getSession();
+  const resolvedSessionId = isNum ? session.getId() : nowOrMeta.sessionId;
+  if (TRACE_ENABLED && !inStreamFrameDispatch && decoderTraceVec) {
+    decoderTraceVec[2] = resolvedSessionId;
+    emitDecodedFrameVec(cam, rawBuf, DEC_TRACE_MODE_RTSP);
+  }
   if (isFirstVideo) {
-    const sessionId = isNum ? session.getId() : nowOrMeta.sessionId;
-    log.info(cam, 'first RTSP video ' + elapsedSec + ' s after wake (session=' + sessionId + ')');
+    log.info(cam, 'first RTSP video ' + elapsedSec + ' s after wake (session=' + resolvedSessionId + ')');
   } else if (isRewakeResume) {
-    const sessionId = isNum ? session.getId() : nowOrMeta.sessionId;
-    log.debug(cam, 'RTSP video resumed ' + elapsedSec + ' s after mid-session re-wake (session=' + sessionId + ')');
+    log.debug(
+      cam,
+      'RTSP video resumed ' + elapsedSec + ' s after mid-session re-wake (session=' + resolvedSessionId + ')'
+    );
   }
   const frames = cam.getFrames();
   if (frames.getBufferedLiveFrameCount() > 0) {
@@ -462,6 +797,122 @@ function handleDecodedRtspFrame(cam, rawBuf, nowOrMeta) {
 }
 
 const ignorePipeWriteError = () => {};
+
+/**
+ * Attaches an `'error'` listener onto a readable/writable child pipe when supported.
+ *
+ * @param {unknown} stream - Candidate pipe stream or mock emitter.
+ */
+function bindPipeErrorGuard(stream) {
+  if (stream && typeof stream === 'object' && 'on' in stream && typeof stream.on === 'function') {
+    stream.on('error', ignorePipeWriteError);
+  }
+}
+
+/**
+ * Reads an indexed stdio stream from a ChildProcess or mock handle safely beyond Node's 5-tuple typedef.
+ *
+ * @param {{ stdio?: ReadonlyArray<unknown> }|null|undefined} proc - Child process or test double.
+ * @param {number} fdIndex - File descriptor index (`3`, `4`, or `5`).
+ * @returns {import("node:events").EventEmitter|null}
+ */
+function getChildStdioStream(proc, fdIndex) {
+  if (!proc || !Array.isArray(proc.stdio)) {
+    return null;
+  }
+  const candidate = proc.stdio[fdIndex];
+  if (candidate && typeof candidate === 'object' && 'on' in candidate && typeof candidate.on === 'function') {
+    return /** @type {import("node:events").EventEmitter} */ (candidate);
+  }
+  return null;
+}
+
+/**
+ * Attaches an in-place `-progress` pipe listener (`pipe:3` on P2P, `pipe:5` on RTSP) emitting `DEC_PROGRESS`.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {P2pDecoderPair|import("child_process").ChildProcess} decoder - Spawned decoder pair or RTSP process.
+ * @param {number} sessionId - Owning decoder session ID.
+ */
+function attachProgressPipeTracer(cam, decoder, sessionId) {
+  const isPair = decoder instanceof P2pDecoderPair;
+  const progressStream = isPair
+    ? getChildStdioStream(decoder.videoProc, P2P_PROGRESS_FD)
+    : getChildStdioStream(decoder, RTSP_PROGRESS_FD);
+  if (!progressStream) {
+    return;
+  }
+  bindPipeErrorGuard(progressStream);
+  const progressState = createProgressParserState();
+  progressStream.on('data', (/** @type {Uint8Array} */ chunk) => {
+    consumeDecoderProgressChunk(chunk, progressState, (frame, outTimeMs, dropFrames) => {
+      if (!decoderTraceVec) {
+        return;
+      }
+      decoderTraceVec[0] = resolveCamTraceId(cam);
+      decoderTraceVec[1] = dropFrames > 0 ? TRACE_FLAGS.DROPPED : TRACE_FLAGS.OK;
+      decoderTraceVec[2] = sessionId;
+      decoderTraceVec[3] = frame;
+      decoderTraceVec[4] = outTimeMs;
+      decoderTraceVec[5] = dropFrames;
+      decoderTraceVec[6] = isPair ? decoder.traceMode : DEC_TRACE_MODE_RTSP;
+      traceEmit(TRACE_EVENTS.DEC_PROGRESS, decoderTraceVec);
+    });
+  });
+}
+
+/**
+ * Interns non-boilerplate FFmpeg decoder `stderr` lines and emits `TRACE_EVENTS.DEC_STDERR`.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {P2pDecoderPair|import("child_process").ChildProcess} decoder - Spawned decoder pair or RTSP process.
+ * @param {number} sessionId - Owning decoder session ID.
+ */
+function attachStderrLineTracer(cam, decoder, sessionId) {
+  const isPair = decoder instanceof P2pDecoderPair;
+  const stderrSource = isPair ? decoder.videoProc : decoder;
+  if (!stderrSource || !stderrSource.stderr || typeof stderrSource.stderr.on !== 'function') {
+    return;
+  }
+  let pendingLine = '';
+  const flushStderrLine = (/** @type {string} */ rawLine) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed || DEC_STDERR_BOILERPLATE_REGEX.test(trimmed)) {
+      return;
+    }
+    const cleanedLines = extractFfmpegStderrLines(trimmed);
+    for (const cleanLine of cleanedLines) {
+      if (!DEC_STDERR_BOILERPLATE_REGEX.test(cleanLine) && decoderTraceVec) {
+        const strId = internTraceString(cleanLine);
+        decoderTraceVec[0] = resolveCamTraceId(cam);
+        decoderTraceVec[1] = TRACE_FLAGS.NONE;
+        decoderTraceVec[2] = sessionId;
+        decoderTraceVec[3] = strId;
+        decoderTraceVec[4] = isPair ? decoder.traceMode : DEC_TRACE_MODE_RTSP;
+        decoderTraceVec[5] = 0;
+        decoderTraceVec[6] = 0;
+        traceEmit(TRACE_EVENTS.DEC_STDERR, decoderTraceVec);
+      }
+    }
+  };
+  stderrSource.stderr.on('data', (/** @type {Buffer|string} */ chunk) => {
+    const combined = pendingLine + String(chunk);
+    const parts = combined.split(/\r?\n/);
+    const tail = parts.pop() || '';
+    for (const line of parts) {
+      flushStderrLine(line);
+    }
+    pendingLine = tail.length > MAX_STDERR_TRACE_BUFFER_CHARS ? tail.slice(0, MAX_STDERR_TRACE_BUFFER_CHARS) : tail;
+  });
+  if (typeof stderrSource.stderr.once === 'function') {
+    stderrSource.stderr.once('close', () => {
+      if (pendingLine) {
+        flushStderrLine(pendingLine);
+        pendingLine = '';
+      }
+    });
+  }
+}
 
 /**
  * Returns true when a child process readable pipe is still open and supports `.once('close', ...)`.
@@ -572,12 +1023,15 @@ class P2pDecoderPair {
   /**
    * @param {import("child_process").ChildProcess} videoProc - Spawned video FFmpeg child.
    * @param {import("child_process").ChildProcess|null} audioProc - Optional spawned AAC audio FFmpeg child.
+   * @param {number} [traceMode=DEC_TRACE_MODE_P2P] - Numeric decoder trace mode (`DEC_TRACE_MODE_*`).
    */
-  constructor(videoProc, audioProc) {
+  constructor(videoProc, audioProc, traceMode = DEC_TRACE_MODE_P2P) {
     /** @type {import("child_process").ChildProcess} */
     this.videoProc = videoProc;
     /** @type {import("child_process").ChildProcess|null} */
     this.audioProc = audioProc;
+    /** @type {number} */
+    this.traceMode = traceMode;
     /** @type {import("node:stream").Writable|null} */
     this.stdin = videoProc.stdin;
     /** @type {import("node:stream").Readable|null} */
@@ -700,11 +1154,13 @@ class P2pDecoderPair {
  */
 function attachDecoderStreams(cam, decoder, streamOpts) {
   const {sessionId, onCompleteFrame} = streamOpts;
+  const isPair = decoder instanceof P2pDecoderPair;
   const frames = cam.getFrames();
   const frameScratchBuffer = frames.acquireDecoderReadBuffer();
   let bufferedBytes = 0;
   const session = cam.getSession();
   if (decoder.stdout) {
+    bindPipeErrorGuard(decoder.stdout);
     decoder.stdout.on('data', (/** @type {Buffer} */ rawChunk) => {
       if (!session.isActiveDecoder(decoder, sessionId)) {
         bufferedBytes = 0;
@@ -721,7 +1177,16 @@ function attachDecoderStreams(cam, decoder, streamOpts) {
         readCursor += copyByteCount;
         if (bufferedBytes >= FRAME) {
           if (session.isActiveDecoder(decoder, sessionId)) {
-            onCompleteFrame(frameScratchBuffer, Date.now());
+            if (TRACE_ENABLED && decoderTraceVec) {
+              decoderTraceVec[2] = sessionId;
+              emitDecodedFrameVec(cam, frameScratchBuffer, isPair ? decoder.traceMode : DEC_TRACE_MODE_RTSP);
+            }
+            inStreamFrameDispatch = true;
+            try {
+              onCompleteFrame(frameScratchBuffer, Date.now());
+            } finally {
+              inStreamFrameDispatch = false;
+            }
           }
           bufferedBytes = 0;
         }
@@ -730,13 +1195,12 @@ function attachDecoderStreams(cam, decoder, streamOpts) {
   }
 
   const audioStdout = AUDIO
-    ? decoder instanceof P2pDecoderPair
+    ? isPair
       ? decoder.audioStdout
-      : decoder.stdio
-        ? decoder.stdio[RTSP_AUDIO_STDOUT_FD]
-        : null
+      : getChildStdioStream(decoder, RTSP_AUDIO_STDOUT_FD)
     : null;
   if (audioStdout && typeof audioStdout.on === 'function') {
+    bindPipeErrorGuard(audioStdout);
     audioStdout.on('data', (/** @type {Uint8Array} */ audioChunk) => {
       if (session.isActiveDecoder(decoder, sessionId)) {
         appendAudioPcmChunk(cam, audioChunk);
@@ -744,8 +1208,15 @@ function attachDecoderStreams(cam, decoder, streamOpts) {
     });
   }
 
-  const stderrSource = decoder instanceof P2pDecoderPair ? decoder.videoProc : decoder;
+  const stderrSource = isPair ? decoder.videoProc : decoder;
+  if (stderrSource && stderrSource.stderr) {
+    bindPipeErrorGuard(stderrSource.stderr);
+  }
   const stderrCollector = FfmpegArgsBuilder.attachStderrTailCollector(stderrSource, STDERR_TAIL_MAX_CHARS);
+  if (TRACE_ENABLED) {
+    attachProgressPipeTracer(cam, decoder, sessionId);
+    attachStderrLineTracer(cam, decoder, sessionId);
+  }
   return (includeAllLines = false) =>
     includeAllLines ? stderrCollector.getSummary() || stderrCollector.getLastLine() : stderrCollector.getLastLine();
 }
@@ -816,6 +1287,9 @@ function handleP2pDecoderExit(cam, dec, exitMeta) {
   const {sessionId: mySession, code, getLastStderrLine = () => ''} = exitMeta;
   const session = cam.getSession();
   const pair = dec instanceof P2pDecoderPair ? dec : null;
+  if (TRACE_ENABLED && (pair || session.isDecoderProcess(dec))) {
+    emitDecExitTrace(cam, mySession, {mode: pair ? pair.traceMode : resolveP2pTraceMode(cam), code});
+  }
   const waitAudioFlush = Boolean(
     pair && session.isDecoderProcess(pair) && pair.shouldWaitForAudioEof(session.isBackfillPlayback(), code)
   );
@@ -934,8 +1408,11 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
   /** @type {import("child_process").ChildProcess} */
   let videoProc;
   try {
+    const p2pStdio = /** @type {import("child_process").StdioOptions} */ (
+      TRACE_ENABLED ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe']
+    );
     videoProc = decoderSpawnFn('ffmpeg', /** @type {string[]} */ (args), {
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: p2pStdio,
     });
   } catch (err) {
     log.error(cam, 'decoder process error: ' + formatErrorMessage(err));
@@ -946,7 +1423,8 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
     return;
   }
 
-  const pair = new P2pDecoderPair(videoProc, spawnP2pAudioChild(cam));
+  const p2pTraceMode = resolveP2pTraceMode(cam);
+  const pair = new P2pDecoderPair(videoProc, spawnP2pAudioChild(cam), p2pTraceMode);
   bindP2pAudioLifecycle(cam, pair);
   if (pair.stdin) {
     pair.stdin.on('error', ignorePipeWriteError);
@@ -971,11 +1449,15 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
       return;
     }
     settled = true;
+    if (TRACE_ENABLED) {
+      emitDecExitTrace(cam, mySession, {mode: pair.traceMode, code: -1});
+    }
     pair.stopAudio();
     if (session.isDecoderProcess(pair)) {
       session.resumeDecoderStdout();
     }
-    if (session.detachDecoderIfMatch(pair, false) && session.isCurrent(mySession)) {
+    const wasAttached = session.detachDecoderIfMatch(pair, false);
+    if ((wasAttached || !session.hasDecoderProcess()) && session.isCurrent(mySession)) {
       const delayMs = recordP2pDecoderSpawnFailure(cam, mySession);
       scheduleP2pDecoderSpawnRetry(cam, mySession, delayMs);
     }
@@ -995,6 +1477,9 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
 
   if (settled) {
     return;
+  }
+  if (TRACE_ENABLED) {
+    emitDecSpawnTrace(cam, pair.traceMode, videoProc.pid || 0);
   }
   session.attachDecoder(pair);
   log.debug(cam, 'started FFmpeg decoder (codec=' + vfmt + ', session=' + mySession + ')');
@@ -1033,8 +1518,14 @@ function startRtspDecoder(cam) {
   /** @type {import("child_process").ChildProcess} */
   let rtspProcess;
   try {
+    const audioPipeSpec = AUDIO ? 'pipe' : 'ignore';
+    const rtspStdio = /** @type {import("child_process").StdioOptions} */ (
+      TRACE_ENABLED
+        ? ['ignore', 'pipe', 'pipe', 'ignore', audioPipeSpec, 'pipe']
+        : ['ignore', 'pipe', 'pipe', 'ignore', audioPipeSpec]
+    );
     rtspProcess = decoderSpawnFn('ffmpeg', /** @type {string[]} */ (args), {
-      stdio: ['ignore', 'pipe', 'pipe', 'ignore', AUDIO ? 'pipe' : 'ignore'],
+      stdio: rtspStdio,
     });
   } catch (err) {
     log.error(cam, 'RTSP decoder process error: ' + formatErrorMessage(err));
@@ -1044,8 +1535,6 @@ function startRtspDecoder(cam) {
     }
     return;
   }
-  session.attachDecoder(rtspProcess, Date.now());
-  log.debug(cam, 'started FFmpeg RTSP pull decoder (session=' + mySession + ')');
 
   const getLastStderrLine = attachDecoderStreams(cam, rtspProcess, {
     sessionId: mySession,
@@ -1061,7 +1550,11 @@ function startRtspDecoder(cam) {
       return;
     }
     settled = true;
-    if (session.detachDecoderIfMatch(rtspProcess, true) && session.isCurrent(mySession, STREAM_MODES.RTSP)) {
+    if (TRACE_ENABLED) {
+      emitDecExitTrace(cam, mySession, {mode: DEC_TRACE_MODE_RTSP, code: -1});
+    }
+    const wasAttached = session.detachDecoderIfMatch(rtspProcess, true);
+    if ((wasAttached || !session.hasDecoderProcess()) && session.isCurrent(mySession, STREAM_MODES.RTSP)) {
       const delayMs = computeRtspDecoderRetryDelay(cam, mySession, true);
       scheduleRtspRetryForSession(cam, mySession, delayMs);
     }
@@ -1072,7 +1565,11 @@ function startRtspDecoder(cam) {
       return;
     }
     settled = true;
-    if (session.detachDecoderIfMatch(rtspProcess, true) && session.isCurrent(mySession, STREAM_MODES.RTSP)) {
+    if (TRACE_ENABLED) {
+      emitDecExitTrace(cam, mySession, {mode: DEC_TRACE_MODE_RTSP, code: exitCode});
+    }
+    const wasAttached = session.detachDecoderIfMatch(rtspProcess, true);
+    if ((wasAttached || !session.hasDecoderProcess()) && session.isCurrent(mySession, STREAM_MODES.RTSP)) {
       const lastLine = getLastStderrLine(!session.isEstablishedRtsp());
       if ((session.isEstablishedRtsp() || cam.isRtspDirect()) && rtspDropCallback) {
         rtspDropCallback(cam, exitCode, lastLine);
@@ -1094,6 +1591,15 @@ function startRtspDecoder(cam) {
       scheduleRtspRetryForSession(cam, mySession, delayMs);
     }
   });
+
+  if (settled) {
+    return;
+  }
+  if (TRACE_ENABLED) {
+    emitDecSpawnTrace(cam, DEC_TRACE_MODE_RTSP, rtspProcess.pid || 0);
+  }
+  session.attachDecoder(rtspProcess, Date.now());
+  log.debug(cam, 'started FFmpeg RTSP pull decoder (session=' + mySession + ')');
 }
 
 /**
@@ -1141,7 +1647,7 @@ function stopDecoder(targetCam) {
 function extractPacketBytes(eventPayload) {
   const rawBuffer = eventPayload && eventPayload.buffer;
   if (!rawBuffer) {
-    return Buffer.alloc(0);
+    return EMPTY_PACKET_BUFFER;
   }
   if (Buffer.isBuffer(rawBuffer)) {
     return rawBuffer;
@@ -1172,6 +1678,85 @@ function findNalHeaderOffset(packetBuf, scanOffset) {
     return scanOffset + 4;
   }
   return -1;
+}
+
+/**
+ * Maps a 5-bit H.264 `nal_unit_type` (`0..31`) to its 8-bit NAL mask bit (`0` when untracked).
+ *
+ * @param {number} unitType - H.264 NAL unit type (`headerByte & 0x1f`).
+ * @returns {number}
+ */
+function classifyH264NalBit(unitType) {
+  if (unitType === H264_NAL_SPS) {
+    return NAL_MASK_SPS;
+  }
+  if (unitType === H264_NAL_PPS) {
+    return NAL_MASK_PPS;
+  }
+  if (unitType === H264_NAL_IDR) {
+    return NAL_MASK_IDR;
+  }
+  if (unitType >= H264_NAL_NON_IDR_MIN && unitType <= H264_NAL_NON_IDR_MAX) {
+    return NAL_MASK_NON_IDR;
+  }
+  return unitType === H264_NAL_SEI ? NAL_MASK_SEI : 0;
+}
+
+/**
+ * Maps a 6-bit HEVC `nal_unit_type` (`0..63`) to its 8-bit NAL mask bit (`0` when untracked).
+ *
+ * @param {number} unitType - HEVC NAL unit type (`(headerByte >>> 1) & 0x3f`).
+ * @returns {number}
+ */
+function classifyHevcNalBit(unitType) {
+  if (unitType === HEVC_NAL_VPS) {
+    return NAL_MASK_VPS;
+  }
+  if (unitType === HEVC_NAL_SPS) {
+    return NAL_MASK_SPS;
+  }
+  if (unitType === HEVC_NAL_PPS) {
+    return NAL_MASK_PPS;
+  }
+  if (unitType >= HEVC_NAL_IRAP_MIN && unitType <= HEVC_NAL_IRAP_MAX) {
+    return NAL_MASK_IDR;
+  }
+  if (unitType <= HEVC_NAL_NON_IDR_MAX) {
+    return NAL_MASK_NON_IDR;
+  }
+  return unitType === HEVC_NAL_PREFIX_SEI || unitType === HEVC_NAL_SUFFIX_SEI ? NAL_MASK_SEI : 0;
+}
+
+/**
+ * Scans up to the first 4096 bytes of an Annex-B packet and returns an 8-bit NAL presence mask
+ * (`1=VPS`, `2=SPS`, `4=PPS`, `8=IDR`, `16=NON_IDR`, `32=SEI`) without heap allocations.
+ *
+ * @param {Uint8Array} packetBuf - Raw Annex-B video packet buffer.
+ * @param {string} codecName - Video codec string ('H264' or 'H265'/'HEVC').
+ * @returns {number}
+ */
+function scanAnnexBNalMask(packetBuf, codecName) {
+  if (!packetBuf || packetBuf.length < MIN_ANNEXB_PACKET_BYTES) {
+    return 0;
+  }
+  const isHevcCodec = HEVC_CODEC_REGEX.test(codecName);
+  const scanLimit = Math.min(packetBuf.length, KEY_PACKET_SCAN_BYTES);
+  const maxStartPos = scanLimit - START_CODE_3_LEN;
+  let mask = 0;
+  for (let pos = 0; pos < maxStartPos; pos++) {
+    const headerOffset = findNalHeaderOffset(packetBuf, pos);
+    if (headerOffset < 0 || headerOffset >= scanLimit) {
+      continue;
+    }
+    const headerByte = packetBuf[headerOffset];
+    if (isHevcCodec) {
+      mask |= classifyHevcNalBit((headerByte >>> 1) & HEVC_NAL_TYPE_MASK);
+    } else {
+      mask |= classifyH264NalBit(headerByte & H264_NAL_TYPE_MASK);
+    }
+    pos = headerOffset;
+  }
+  return mask;
 }
 
 /**
@@ -1241,13 +1826,28 @@ function onVideo(targetCam, videoEvent) {
 
   const packetNow = Date.now();
   const packetBytes = extractPacketBytes(videoEvent);
-  if (!session.hasDecoderProcess()) {
-    if (
-      isP2pDecoderSpawnBackedOff(targetCam, packetNow) ||
-      (!isKeyPacket(packetBytes, codec) && !session.isBackfillPlayback())
-    ) {
-      return;
-    }
+  const hasDecoder = session.hasDecoderProcess();
+  const dropBeforeKeyframe =
+    !hasDecoder &&
+    (isP2pDecoderSpawnBackedOff(targetCam, packetNow) ||
+      (!isKeyPacket(packetBytes, codec) && !session.isBackfillPlayback()));
+  if (TRACE_ENABLED && decoderTraceVec) {
+    const nalMask = scanAnnexBNalMask(packetBytes, codec);
+    const isKey = (nalMask & KEYFRAME_TRACE_NAL_MASK) !== 0;
+    const statusFlag = dropBeforeKeyframe ? TRACE_FLAGS.DROPPED : TRACE_FLAGS.OK;
+    decoderTraceVec[0] = resolveCamTraceId(targetCam);
+    decoderTraceVec[1] = statusFlag | (isKey ? TRACE_FLAGS.KEYFRAME : TRACE_FLAGS.NONE);
+    decoderTraceVec[2] = session.getId();
+    decoderTraceVec[3] = packetBytes.byteLength;
+    decoderTraceVec[4] = nalMask;
+    decoderTraceVec[5] = Math.round(sourceFps);
+    decoderTraceVec[6] = packDimensions(width, height);
+    traceEmit(TRACE_EVENTS.P2P_VIDEO_PKT, decoderTraceVec);
+  }
+  if (dropBeforeKeyframe) {
+    return;
+  }
+  if (!hasDecoder) {
     session.updateStreamFormat(codec, width, height);
     startDecoder(targetCam);
   }
@@ -1280,7 +1880,18 @@ function onVideo(targetCam, videoEvent) {
 function onAudio(targetCam, audioEvent) {
   const session = targetCam.getSession();
   if (session.canIngestP2pPacket() && AUDIO) {
-    session.enqueueOrWriteAudioPacket(extractPacketBytes(audioEvent));
+    const packetBytes = extractPacketBytes(audioEvent);
+    if (TRACE_ENABLED && decoderTraceVec) {
+      decoderTraceVec[0] = resolveCamTraceId(targetCam);
+      decoderTraceVec[1] = TRACE_FLAGS.OK;
+      decoderTraceVec[2] = session.getId();
+      decoderTraceVec[3] = packetBytes.byteLength;
+      decoderTraceVec[4] = 0;
+      decoderTraceVec[5] = 0;
+      decoderTraceVec[6] = 0;
+      traceEmit(TRACE_EVENTS.P2P_AUDIO_PKT, decoderTraceVec);
+    }
+    session.enqueueOrWriteAudioPacket(packetBytes);
   }
 }
 
@@ -1293,7 +1904,10 @@ module.exports = {
   buildP2pAudioDecoderArgs,
   buildRtspDecoderArgs,
   findNalHeaderOffset,
+  scanAnnexBNalMask,
   isKeyPacket,
+  createProgressParserState,
+  consumeDecoderProgressChunk,
   attachDecoderStreams,
   handleDecodedP2pFrame,
   handleDecodedRtspFrame,

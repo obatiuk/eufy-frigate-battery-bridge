@@ -16,6 +16,7 @@ const {ManagedTimer, computeBackoffMs} = require('../../domain/timers');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../media/encoder');
 const {validateEufyWsVersion, resetServiceVersionChecks} = require('../service-versions');
+const {TRACE_ENABLED, TRACE_EVENTS, TRACE_FLAGS, traceEmit, triggerTraceWindow} = require('../../trace');
 const {UpstreamHealthTracker, EpisodeLogGate} = require('../upstream-health');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
@@ -100,6 +101,77 @@ const WS_PONG_TIMEOUT_MS = 10000;
 const MS_PER_SECOND = 1000;
 const INITIAL_TELEMETRY_RETRY_MS = 10000;
 const MAX_SUPPORTED_API_SCHEMA = 21;
+const TRACE_EMIT_VEC_LEN = 7;
+const DEFAULT_TRACE_CAM_ID = 255;
+const US_PER_MS = 1000;
+const WS_SLOW_PARSE_THRESHOLD_US = 15000;
+const DATABASE_QUERY_CMD_PREFIX = 'station.database_query_';
+const wsTraceVec = TRACE_ENABLED ? new Int32Array(TRACE_EMIT_VEC_LEN) : null;
+
+const WS_MSG_TRACE_KINDS = Object.freeze({
+  OTHER: 0,
+  VIDEO_DATA: 1,
+  AUDIO_DATA: 2,
+  PROPERTY_CHANGED: 3,
+  RESULT: 4,
+});
+
+/** @type {Readonly<Record<string, number>>} */
+const WS_EVENT_TRACE_KIND_MAP = Object.freeze({
+  'livestream video data': WS_MSG_TRACE_KINDS.VIDEO_DATA,
+  'download video data': WS_MSG_TRACE_KINDS.VIDEO_DATA,
+  'livestream audio data': WS_MSG_TRACE_KINDS.AUDIO_DATA,
+  'download audio data': WS_MSG_TRACE_KINDS.AUDIO_DATA,
+  'property changed': WS_MSG_TRACE_KINDS.PROPERTY_CHANGED,
+});
+
+const WS_RPC_COMMANDS = Object.freeze({
+  OTHER: 0,
+  PING: 1,
+  SET_API_SCHEMA: 2,
+  START_LISTENING: 3,
+  DRIVER_POLL_REFRESH: 4,
+  DRIVER_CONNECT: 5,
+  DRIVER_IS_CONNECTED: 6,
+  STATION_CONNECT: 7,
+  STATION_DISCONNECT: 8,
+  STATION_IS_CONNECTED: 9,
+  DATABASE_QUERY_BY_DATE: 10,
+  DATABASE_QUERY_LATEST_INFO: 11,
+  DATABASE_QUERY_OTHER: 12,
+  START_LIVESTREAM: 13,
+  STOP_LIVESTREAM: 14,
+  START_RTSP_LIVESTREAM: 15,
+  STOP_RTSP_LIVESTREAM: 16,
+  START_DOWNLOAD: 17,
+  CANCEL_DOWNLOAD: 18,
+  GET_PROPERTIES: 19,
+  GET_PROPERTIES_METADATA: 20,
+  SET_PROPERTY: 21,
+});
+
+/** @type {Readonly<Record<string, number>>} */
+const WS_RPC_COMMAND_MAP = Object.freeze({
+  set_api_schema: WS_RPC_COMMANDS.SET_API_SCHEMA,
+  start_listening: WS_RPC_COMMANDS.START_LISTENING,
+  'driver.poll_refresh': WS_RPC_COMMANDS.DRIVER_POLL_REFRESH,
+  'driver.connect': WS_RPC_COMMANDS.DRIVER_CONNECT,
+  'driver.is_connected': WS_RPC_COMMANDS.DRIVER_IS_CONNECTED,
+  'station.connect': WS_RPC_COMMANDS.STATION_CONNECT,
+  'station.disconnect': WS_RPC_COMMANDS.STATION_DISCONNECT,
+  'station.is_connected': WS_RPC_COMMANDS.STATION_IS_CONNECTED,
+  'station.database_query_by_date': WS_RPC_COMMANDS.DATABASE_QUERY_BY_DATE,
+  'station.database_query_latest_info': WS_RPC_COMMANDS.DATABASE_QUERY_LATEST_INFO,
+  'device.start_livestream': WS_RPC_COMMANDS.START_LIVESTREAM,
+  'device.stop_livestream': WS_RPC_COMMANDS.STOP_LIVESTREAM,
+  'device.start_rtsp_livestream': WS_RPC_COMMANDS.START_RTSP_LIVESTREAM,
+  'device.stop_rtsp_livestream': WS_RPC_COMMANDS.STOP_RTSP_LIVESTREAM,
+  'device.start_download': WS_RPC_COMMANDS.START_DOWNLOAD,
+  'device.cancel_download': WS_RPC_COMMANDS.CANCEL_DOWNLOAD,
+  'device.get_properties': WS_RPC_COMMANDS.GET_PROPERTIES,
+  'device.get_properties_metadata': WS_RPC_COMMANDS.GET_PROPERTIES_METADATA,
+  'device.set_property': WS_RPC_COMMANDS.SET_PROPERTY,
+});
 
 const INBOUND_WS_MESSAGE_KINDS = Object.freeze({
   VERSION: 'version',
@@ -333,6 +405,106 @@ function formatRpcError(res) {
 }
 
 /**
+ * Computes the UTF-8 or binary byte length of an inbound WebSocket frame without heap copies.
+ *
+ * @param {unknown} rawFrame - Raw UTF-8 string or Buffer/TypedArray frame from `ws`.
+ * @returns {number}
+ */
+function measureWsFrameByteLength(rawFrame) {
+  if (rawFrame === null || rawFrame === undefined) {
+    return 0;
+  }
+  if (typeof rawFrame === 'string') {
+    return Buffer.byteLength(rawFrame, 'utf8');
+  }
+  if (ArrayBuffer.isView(rawFrame) || rawFrame instanceof ArrayBuffer) {
+    return rawFrame.byteLength;
+  }
+  return Buffer.byteLength(String(rawFrame), 'utf8');
+}
+
+/**
+ * Classifies a decoded WebSocket JSON payload into a compact `WS_MSG_TRACE_KINDS` integer code.
+ *
+ * @param {Record<string, unknown>|string} decoded - Decoded JSON object or error message string.
+ * @returns {number}
+ */
+function classifyWsInboundKindCode(decoded) {
+  if (typeof decoded === 'string') {
+    return WS_MSG_TRACE_KINDS.OTHER;
+  }
+  if (decoded.type === INBOUND_WS_MESSAGE_KINDS.RESULT) {
+    return WS_MSG_TRACE_KINDS.RESULT;
+  }
+  if (decoded.type === INBOUND_WS_MESSAGE_KINDS.EVENT && isPlainWsObject(decoded.event)) {
+    const evName = typeof decoded.event.event === 'string' ? decoded.event.event : '';
+    return evName && Object.hasOwn(WS_EVENT_TRACE_KIND_MAP, evName)
+      ? WS_EVENT_TRACE_KIND_MAP[evName]
+      : WS_MSG_TRACE_KINDS.OTHER;
+  }
+  return WS_MSG_TRACE_KINDS.OTHER;
+}
+
+/**
+ * Classifies an outbound JSON-RPC command payload into a compact `WS_RPC_COMMANDS` integer code.
+ *
+ * @param {Record<string, unknown>} commandPayload - Outbound command dictionary.
+ * @returns {number}
+ */
+function classifyWsRpcCommandCode(commandPayload) {
+  const rawCmd = commandPayload && typeof commandPayload.command === 'string' ? commandPayload.command : '';
+  if (!rawCmd) {
+    return WS_RPC_COMMANDS.OTHER;
+  }
+  if (Object.hasOwn(WS_RPC_COMMAND_MAP, rawCmd)) {
+    return WS_RPC_COMMAND_MAP[rawCmd];
+  }
+  return rawCmd.startsWith(DATABASE_QUERY_CMD_PREFIX) ? WS_RPC_COMMANDS.DATABASE_QUERY_OTHER : WS_RPC_COMMANDS.OTHER;
+}
+
+/**
+ * Unpacks a `TRACE_EVENTS.WS_MSG_IN` binary record into byte length, `JSON.parse` duration, and kind fields.
+ *
+ * @param {{ flags: number, v0: number, v1: number, v2: number }} rec - Parsed `.ebtr` record.
+ * @returns {Readonly<{
+ *   rawBytes: number,
+ *   parseUs: number,
+ *   kindCode: number,
+ *   slowParse: boolean,
+ * }>}
+ */
+function unpackWsMsgInRecord(rec) {
+  return Object.freeze({
+    rawBytes: rec.v0 | 0,
+    parseUs: rec.v1 | 0,
+    kindCode: rec.v2 | 0,
+    slowParse: (rec.flags & TRACE_FLAGS.ANOMALY) !== 0,
+  });
+}
+
+/**
+ * Unpacks a `TRACE_EVENTS.WS_RPC` binary record into command code, RTT `us`, success, and concurrency fields.
+ *
+ * @param {{ corrId: number, v0: number, v1: number, v2: number, v3: number }} rec - Parsed `.ebtr` record.
+ * @returns {Readonly<{
+ *   cmdCode: number,
+ *   rttUs: number,
+ *   success: number,
+ *   inFlightRpcCount: number,
+ *   rpcSeq: number,
+ * }>}
+ */
+function unpackWsRpcRecord(rec) {
+  return Object.freeze({
+    cmdCode: rec.v0 | 0,
+    rttUs: rec.v1 | 0,
+    success: rec.v2 | 0,
+    inFlightRpcCount: rec.v3 | 0,
+    rpcSeq: rec.corrId >>> 0,
+  });
+}
+
+/**
  * Encapsulates mutable eufy-security-ws WebSocket transport, JSON-RPC correlation,
  * client lifecycle hooks, subsystem callbacks, and per-camera property/telemetry sync state.
  */
@@ -363,6 +535,8 @@ class EufyWsSession {
     this.wsErrorLogGate = new EpisodeLogGate();
     this.wsReconnectAttempts = 0;
     this.awaitingPong = false;
+    this.pingInFlight = false;
+    this.pingSentMonoMs = 0;
     this.wsReconnectTimer = new ManagedTimer();
     this.wsHandshakeTimer = new ManagedTimer();
     this.wsPingTimer = new ManagedTimer();
@@ -560,6 +734,8 @@ class EufyWsSession {
     this.clearPongTimeoutTimer();
     this.wsPingTimer.clear();
     this.awaitingPong = false;
+    this.pingInFlight = false;
+    this.pingSentMonoMs = 0;
   }
 
   clearReconnectTimer() {
@@ -577,6 +753,75 @@ class EufyWsSession {
       this.awaitingPong = false;
       this.clearPongTimeoutTimer();
     }
+  }
+
+  /**
+   * Resolves the flight-recorder camera ID (`0..254`, or `255` default) for a serial number on this session.
+   *
+   * @param {unknown} rawSerial - Candidate camera serial string.
+   * @returns {number}
+   */
+  _resolveSerialTraceCamId(rawSerial) {
+    if (typeof rawSerial !== 'string' || !rawSerial) {
+      return DEFAULT_TRACE_CAM_ID;
+    }
+    const cam = this.bySerial.get(rawSerial);
+    return cam ? cam.getFrames().getTraceCamId() : DEFAULT_TRACE_CAM_ID;
+  }
+
+  /**
+   * Emits a `TRACE_EVENTS.WS_RPC` binary record for an outbound JSON-RPC call or WebSocket keepalive ping.
+   *
+   * @param {{
+   *   camId: number,
+   *   corrId: number,
+   *   cmdCode: number,
+   *   rttUs: number,
+   *   ok: boolean,
+   *   timedOut: boolean,
+   *   inFlightCount: number,
+   *   monoMs: number,
+   * }} meta - RPC timing and status metadata.
+   */
+  _emitWsRpcTrace(meta) {
+    if (!wsTraceVec) {
+      return;
+    }
+    if (meta.timedOut) {
+      triggerTraceWindow(meta.monoMs);
+    }
+    wsTraceVec[0] = meta.camId;
+    wsTraceVec[1] = (meta.ok ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) | (meta.timedOut ? TRACE_FLAGS.ANOMALY : 0);
+    wsTraceVec[2] = meta.corrId | 0;
+    wsTraceVec[3] = meta.cmdCode | 0;
+    wsTraceVec[4] = meta.rttUs | 0;
+    wsTraceVec[5] = meta.ok ? 1 : 0;
+    wsTraceVec[6] = meta.inFlightCount | 0;
+    traceEmit(TRACE_EVENTS.WS_RPC, wsTraceVec, meta.monoMs);
+  }
+
+  /**
+   * Records `ping -> pong` round-trip latency when `TRACE_ENABLED` is true and satisfies keepalive tracking.
+   *
+   * @param {WsSocketLike} socket - Active socket instance.
+   */
+  handleSocketPong(socket) {
+    if (TRACE_ENABLED && socket === this.ws && this.pingInFlight) {
+      const endMonoMs = performance.now();
+      const rttUs = Math.max(0, Math.round((endMonoMs - this.pingSentMonoMs) * US_PER_MS));
+      this.pingInFlight = false;
+      this._emitWsRpcTrace({
+        camId: DEFAULT_TRACE_CAM_ID,
+        corrId: 0,
+        cmdCode: WS_RPC_COMMANDS.PING,
+        rttUs,
+        ok: true,
+        timedOut: false,
+        inFlightCount: this.pendingRpcMap.size,
+        monoMs: endMonoMs,
+      });
+    }
+    this.noteSocketInbound(socket);
   }
 
   /**
@@ -610,13 +855,34 @@ class EufyWsSession {
       this.awaitingPong = true;
       this.wsPongTimeoutTimer.after(WS_PONG_TIMEOUT_MS, () => {
         if (socket === this.ws && this.awaitingPong) {
+          if (TRACE_ENABLED && this.pingInFlight) {
+            const endMonoMs = performance.now();
+            const rttUs = Math.max(0, Math.round((endMonoMs - this.pingSentMonoMs) * US_PER_MS));
+            this.pingInFlight = false;
+            this._emitWsRpcTrace({
+              camId: DEFAULT_TRACE_CAM_ID,
+              corrId: 0,
+              cmdCode: WS_RPC_COMMANDS.PING,
+              rttUs,
+              ok: false,
+              timedOut: true,
+              inFlightCount: this.pendingRpcMap.size,
+              monoMs: endMonoMs,
+            });
+          }
           log.warn('bridge', 'eufy-security-ws keepalive ping timed out after 10 s, reconnecting');
           terminateWsSocket(socket);
         }
       });
       try {
+        if (TRACE_ENABLED) {
+          this.pingInFlight = true;
+          this.pingSentMonoMs = performance.now();
+        }
         socket.ping();
       } catch (err) {
+        this.pingInFlight = false;
+        this.pingSentMonoMs = 0;
         terminateWsSocket(socket);
       }
     });
@@ -869,33 +1135,72 @@ class EufyWsSession {
     return new Promise((resolve) => {
       const activeSocket = this.ws;
       if (!activeSocket || activeSocket.readyState !== WS_OPEN) {
+        if (TRACE_ENABLED) {
+          this._emitWsRpcTrace({
+            camId: this._resolveSerialTraceCamId(commandPayload ? commandPayload.serialNumber : undefined),
+            corrId: 0,
+            cmdCode: classifyWsRpcCommandCode(commandPayload),
+            rttUs: 0,
+            ok: false,
+            timedOut: false,
+            inFlightCount: this.pendingRpcMap.size,
+            monoMs: performance.now(),
+          });
+        }
         resolve({success: false, errorCode: 'ws_closed'});
         return;
       }
       this.rpcSequence += 1;
-      const requestId = 'b' + this.rpcSequence;
+      const rpcSeq = this.rpcSequence;
+      const requestId = 'b' + rpcSeq;
+      const startMonoMs = TRACE_ENABLED ? performance.now() : 0;
+      const cmdCode = TRACE_ENABLED ? classifyWsRpcCommandCode(commandPayload) : 0;
+      const camId = TRACE_ENABLED
+        ? this._resolveSerialTraceCamId(commandPayload ? commandPayload.serialNumber : undefined)
+        : DEFAULT_TRACE_CAM_ID;
+      /**
+       * @param {RpcResponse} responsePayload - Settled RPC response.
+       * @param {boolean} timedOut - Whether settled by the 20s RPC watchdog.
+       */
+      const finishRpc = (responsePayload, timedOut) => {
+        if (TRACE_ENABLED) {
+          const endMonoMs = performance.now();
+          const rttUs = Math.max(0, Math.round((endMonoMs - startMonoMs) * US_PER_MS));
+          this._emitWsRpcTrace({
+            camId,
+            corrId: rpcSeq,
+            cmdCode,
+            rttUs,
+            ok: Boolean(responsePayload && responsePayload.success === true),
+            timedOut,
+            inFlightCount: this.pendingRpcMap.size + 1,
+            monoMs: endMonoMs,
+          });
+        }
+        resolve(responsePayload);
+      };
       const timeoutTimer = new ManagedTimer();
       timeoutTimer.after(WS_RPC_TIMEOUT_MS, () => {
         if (this.pendingRpcMap.delete(requestId)) {
-          resolve({success: false, errorCode: 'no_reply'});
+          finishRpc({success: false, errorCode: 'no_reply'}, true);
         }
       });
       this.pendingRpcMap.set(requestId, (responsePayload) => {
         timeoutTimer.clear();
-        resolve(responsePayload);
+        finishRpc(responsePayload, false);
       });
       try {
         const serializedCommand = JSON.stringify({messageId: requestId, ...commandPayload});
         activeSocket.send(serializedCommand, (sendErr) => {
           if (sendErr && this.pendingRpcMap.delete(requestId)) {
             timeoutTimer.clear();
-            resolve({success: false, errorCode: formatErrorMessage(sendErr)});
+            finishRpc({success: false, errorCode: formatErrorMessage(sendErr)}, false);
           }
         });
       } catch (err) {
         if (this.pendingRpcMap.delete(requestId)) {
           timeoutTimer.clear();
-          resolve({success: false, errorCode: formatErrorMessage(err)});
+          finishRpc({success: false, errorCode: formatErrorMessage(err)}, false);
         }
       }
     });
@@ -1002,6 +1307,57 @@ class EufyWsSession {
   }
 
   /**
+   * Decodes an inbound WebSocket frame while recording `TRACE_EVENTS.WS_MSG_IN` (`rawBytes`, `parseUs`, `kindCode`)
+   * and opening the adaptive capture window when `parseUs >= 15_000`.
+   *
+   * @param {unknown} rawFrame - Raw UTF-8 string or Buffer frame from `ws`.
+   * @returns {Record<string, unknown>|string}
+   */
+  _decodeAndTraceSocketMessage(rawFrame) {
+    const rawBytes = measureWsFrameByteLength(rawFrame);
+    const startMonoMs = performance.now();
+    const decoded = decodeWsJsonObject(rawFrame);
+    const endMonoMs = performance.now();
+    const parseUs = Math.max(0, Math.round((endMonoMs - startMonoMs) * US_PER_MS));
+    const isSlowParse = parseUs >= WS_SLOW_PARSE_THRESHOLD_US;
+    if (isSlowParse) {
+      triggerTraceWindow(endMonoMs);
+    }
+    if (wsTraceVec) {
+      let camId = DEFAULT_TRACE_CAM_ID;
+      let corrId = 0;
+      if (
+        typeof decoded !== 'string' &&
+        decoded.type === INBOUND_WS_MESSAGE_KINDS.EVENT &&
+        isPlainWsObject(decoded.event)
+      ) {
+        const ev = decoded.event;
+        const serial =
+          typeof ev.serialNumber === 'string' && ev.serialNumber
+            ? ev.serialNumber
+            : isPlainWsObject(ev.device) && typeof ev.device.serialNumber === 'string'
+              ? ev.device.serialNumber
+              : '';
+        const cam = serial ? this.bySerial.get(serial) : undefined;
+        if (cam) {
+          camId = cam.getFrames().getTraceCamId();
+          corrId = cam.isSessionActive() ? cam.getSession().getId() : 0;
+        }
+      }
+      wsTraceVec[0] = camId;
+      wsTraceVec[1] =
+        (typeof decoded !== 'string' ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) | (isSlowParse ? TRACE_FLAGS.ANOMALY : 0);
+      wsTraceVec[2] = corrId | 0;
+      wsTraceVec[3] = rawBytes | 0;
+      wsTraceVec[4] = parseUs | 0;
+      wsTraceVec[5] = classifyWsInboundKindCode(decoded);
+      wsTraceVec[6] = 0;
+      traceEmit(TRACE_EVENTS.WS_MSG_IN, wsTraceVec, endMonoMs);
+    }
+    return decoded;
+  }
+
+  /**
    * Synchronously narrows and dispatches an inbound WebSocket frame, returning a Promise only for
    * the initial 'version' handshake so high-rate event and result frames never allocate a Promise.
    *
@@ -1011,7 +1367,7 @@ class EufyWsSession {
    */
   handleSocketMessage(socket, rawFrame) {
     this.noteSocketInbound(socket);
-    const decoded = decodeWsJsonObject(rawFrame);
+    const decoded = TRACE_ENABLED ? this._decodeAndTraceSocketMessage(rawFrame) : decodeWsJsonObject(rawFrame);
     if (typeof decoded === 'string') {
       log.warn('bridge', 'ignoring malformed eufy-security-ws message (' + decoded + ')');
       return undefined;
@@ -1112,7 +1468,7 @@ class EufyWsSession {
       this.startKeepaliveLoop(socket);
     });
 
-    socket.on('pong', () => this.noteSocketInbound(socket));
+    socket.on('pong', () => this.handleSocketPong(socket));
 
     socket.on('close', () => {
       if (socket !== this.ws) {
@@ -1213,6 +1569,8 @@ const stopWsClient = () => eufySession.stop();
 module.exports = {
   INBOUND_WS_MESSAGE_KINDS,
   PROPERTY_SYNC_KINDS,
+  WS_MSG_TRACE_KINDS,
+  WS_RPC_COMMANDS,
   EufyWsSession,
   eufySession,
   resetEufyWsSession,
@@ -1232,6 +1590,8 @@ module.exports = {
   parseInboundWsMessage,
   formatRpcError,
   computeWsReconnectDelayMs,
+  unpackWsMsgInRecord,
+  unpackWsRpcRecord,
   call,
   ensureCameraEncodersStarted,
   connectWs,

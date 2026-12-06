@@ -7,11 +7,15 @@
  */
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
 const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
-require('../../helpers/test-env');
-const {AUDIO, FRAME, resolveCameraConfig} = require('../../../src/config');
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
+const {AUDIO, W, H, FRAME, resolveCameraConfig} = require('../../../src/config');
+const {TRACE_ENABLED, TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64} = require('../../../src/trace');
 const {Camera} = require('../../../src/domain/camera');
 const {
   DOWNLOAD_FRAME_HIGH_WATERMARK,
@@ -23,9 +27,14 @@ const {renderCameraCards} = require('../../../src/overlay/card-renderer');
 const {extractBlurredRegion} = require('../../../src/overlay/yuv-canvas');
 const {
   buildP2pDecoderArgs,
+  buildP2pAudioDecoderArgs,
+  buildRtspDecoderArgs,
   configureDecoderHooks,
   findNalHeaderOffset,
   isKeyPacket,
+  scanAnnexBNalMask,
+  createProgressParserState,
+  consumeDecoderProgressChunk,
   handleDecodedP2pFrame,
   appendAudioPcmChunk,
   onAudio,
@@ -1201,4 +1210,357 @@ describe('FFmpeg P2P/RTSP Decoder & Annex-B NAL Parser (src/media/decoder.js)', 
     }
     assert.equal(fastCam.getBackfill().getBufferedFrames().length, 5, '8 frames at 20 fps -> Frame 0 + 5 buffered');
   });
+
+  it('scans 8-bit Annex-B NAL unit masks across H.264 and HEVC within 4096 bytes with zero allocations', () => {
+    // Verify: scanAnnexBNalMask returns u8 bitmask (1=VPS, 2=SPS, 4=PPS, 8=IDR, 16=NON_IDR, 32=SEI) within 4096 bytes.
+    assert.equal(typeof scanAnnexBNalMask, 'function');
+    assert.equal(scanAnnexBNalMask(Buffer.alloc(0), 'H264'), 0);
+    assert.equal(scanAnnexBNalMask(Buffer.from([0x00, 0x00, 0x01]), 'H264'), 0);
+
+    // H.264: SPS (7 -> 2), PPS (8 -> 4), SEI (6 -> 32), IDR (5 -> 8), P-slice (1 -> 16)
+    const h264Sps = Buffer.from([0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f]);
+    const h264Pps = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80]);
+    const h264Sei = Buffer.from([0x00, 0x00, 0x01, 0x06, 0x05, 0x04]);
+    const h264Idr = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
+    const h264NonIdr = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x41, 0x9a, 0x24]);
+    assert.equal(scanAnnexBNalMask(h264Sps, 'H264'), 2);
+    assert.equal(scanAnnexBNalMask(h264Pps, 'H264'), 4);
+    assert.equal(scanAnnexBNalMask(h264Sei, 'H264'), 32);
+    assert.equal(scanAnnexBNalMask(h264Idr, 'H264'), 8);
+    assert.equal(scanAnnexBNalMask(h264NonIdr, 'H264'), 16);
+    assert.equal(scanAnnexBNalMask(Buffer.concat([h264Sps, h264Pps, h264Sei, h264Idr]), 'H264'), 2 | 4 | 32 | 8);
+
+    // HEVC: VPS (32 -> 1), SPS (33 -> 2), PPS (34 -> 4), PREFIX_SEI (39 -> 32), IDR_W_RADL (19 -> 8), TRAIL_R (1 -> 16)
+    const hevcVps = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c]);
+    const hevcSps = Buffer.from([0x00, 0x00, 0x01, 0x42, 0x01, 0x01]);
+    const hevcPps = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xc0]);
+    const hevcSei = Buffer.from([0x00, 0x00, 0x01, 0x4e, 0x01, 0x05]);
+    const hevcIdrWRadl = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xaf]);
+    const hevcTrailR = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xd0]);
+    assert.equal(scanAnnexBNalMask(hevcVps, 'HEVC'), 1);
+    assert.equal(scanAnnexBNalMask(hevcSps, 'H265'), 2);
+    assert.equal(scanAnnexBNalMask(hevcPps, 'HEVC'), 4);
+    assert.equal(scanAnnexBNalMask(hevcSei, 'HEVC'), 32);
+    assert.equal(scanAnnexBNalMask(hevcIdrWRadl, 'HEVC'), 8);
+    assert.equal(scanAnnexBNalMask(hevcTrailR, 'HEVC'), 16);
+    assert.equal(
+      scanAnnexBNalMask(Buffer.concat([hevcVps, hevcSps, hevcPps, hevcSei, hevcIdrWRadl]), 'HEVC'),
+      1 | 2 | 4 | 32 | 8
+    );
+
+    // NAL units past the 4096-byte scan ceiling are ignored
+    const padded = Buffer.alloc(4200, 0xff);
+    h264NonIdr.copy(padded, 0);
+    h264Idr.copy(padded, 4100);
+    assert.equal(scanAnnexBNalMask(padded, 'H264'), 16);
+  });
+
+  it('parses FFmpeg -progress blocks in place across split chunks and keeps CLI args unchanged when disabled', () => {
+    // Verify: TRACE_ENABLED === false leaves P2P/audio/RTSP CLI args untouched, and consumeDecoderProgressChunk parses
+    // frame=, out_time_us=, and drop_frames= across arbitrary byte boundaries.
+    assert.equal(TRACE_ENABLED, false);
+    const p2pArgs = buildP2pDecoderArgs('h264', 'scale=1280:720');
+    const audioArgs = buildP2pAudioDecoderArgs();
+    const rtspArgs = buildRtspDecoderArgs('rtsp://192.0.2.10:554/live0', 'scale=1280:720');
+    for (const args of [p2pArgs, audioArgs, rtspArgs]) {
+      assert.equal(args.includes('-stats_period'), false);
+      assert.equal(args.includes('-progress'), false);
+    }
+
+    assert.equal(typeof createProgressParserState, 'function');
+    assert.equal(typeof consumeDecoderProgressChunk, 'function');
+    const state = createProgressParserState();
+    /** @type {Array<{frame: number, outTimeMs: number, dropFrames: number}>} */
+    const parsedBlocks = [];
+    const onBlock = (
+      /** @type {number} */ frame,
+      /** @type {number} */ outTimeMs,
+      /** @type {number} */ dropFrames
+    ) => {
+      parsedBlocks.push({frame, outTimeMs, dropFrames});
+    };
+
+    const rawProgressText =
+      'frame=   12\r\nfps=15.0\r\nout_time_us=800400\r\ndrop_frames=2\r\nprogress=continue\r\n' +
+      'frame=45\nout_time_us=3600000000\ndrop_frames=0\nprogress=end\n';
+    const fullBytes = Buffer.from(rawProgressText, 'utf8');
+    // Feed in awkward split slices (mid-key, mid-number, 1-byte boundaries)
+    assert.equal(consumeDecoderProgressChunk(fullBytes.subarray(0, 19), state, onBlock), 0);
+    assert.equal(consumeDecoderProgressChunk(fullBytes.subarray(19, 41), state, onBlock), 0);
+    assert.equal(consumeDecoderProgressChunk(fullBytes.subarray(41, 79), state, onBlock), 1);
+    assert.equal(consumeDecoderProgressChunk(fullBytes.subarray(79), state, onBlock), 1);
+    assert.deepEqual(parsedBlocks, [
+      {frame: 12, outTimeMs: 800, dropFrames: 2},
+      {frame: 45, outTimeMs: 3600000, dropFrames: 0},
+    ]);
+  });
+
+  it(
+    'emits P2P packet, DEC_SPAWN/PROGRESS/STDERR/EXIT, and DEC_FRAME_OUT YUV hashes ' + 'on real FFmpeg when enabled',
+    async () => {
+      // Verify: when TRACE_ENABLED is true, real FFmpeg P2P decode emits P2P_VIDEO_PKT, P2P_AUDIO_PKT, DEC_SPAWN,
+      // DEC_PROGRESS (pipe:3), DEC_FRAME_OUT (hashYuvFrame64), DEC_STDERR, and DEC_EXIT records into trace-0.ebtr.
+      const h264Buf = execFileSync('ffmpeg', [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=320x240:rate=10:duration=1',
+        '-threads',
+        '1',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'zerolatency',
+        '-g',
+        '10',
+        '-bf',
+        '0',
+        '-f',
+        'h264',
+        'pipe:1',
+      ]);
+      const adtsBuf = execFileSync('ffmpeg', [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=16000:duration=0.4',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '16k',
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        '-f',
+        'adts',
+        'pipe:1',
+      ]);
+
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'dec-trace-real-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'full';
+
+      /** @type {typeof import('../../../src/trace')|null} */
+      let isolatedTrace = null;
+      try {
+        isolatedTrace = /** @type {typeof import('../../../src/trace')} */ (require('../../../src/trace'));
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+          require('../../../src/domain/camera')
+        );
+        const isolatedDecoder = /** @type {typeof import('../../../src/media/decoder')} */ (
+          require('../../../src/media/decoder')
+        );
+        assert.equal(isolatedTrace.TRACE_ENABLED, true);
+
+        const enabledP2pArgs = isolatedDecoder.buildP2pDecoderArgs('h264', 'scale=1280:720');
+        const enabledRtspArgs = isolatedDecoder.buildRtspDecoderArgs('rtsp://192.0.2.10:554/live0', 'scale=1280:720');
+        assert.deepEqual(enabledP2pArgs.slice(-4), ['-stats_period', '0.5', '-progress', 'pipe:3']);
+        assert.deepEqual(enabledRtspArgs.slice(-4), ['-stats_period', '0.5', '-progress', 'pipe:5']);
+
+        const cam = new IsolatedCamera({serial: 'SN0000000301', name: 'trace_p2p_cam', mode: 'backfill'});
+        assert.equal(cam.getFrames().setTraceCamId(3), true);
+
+        await isolatedTrace.initTraceSession([cam], {
+          traceDir,
+          mode: 'full',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        const t0 = 50_000;
+        cam.beginBackfillDownload(
+          {
+            storagePath: '/zx/trace_clip.zxvideo',
+            cipherId: 1,
+            clipMs: t0 - 5000,
+            event: 'person detected',
+            personName: '',
+            reason: 'person detected',
+          },
+          false,
+          t0
+        );
+        const sessionId = cam.getSession().getId();
+
+        isolatedDecoder.onAudio(cam, {buffer: adtsBuf});
+        isolatedDecoder.onVideo(cam, {
+          buffer: h264Buf,
+          metadata: {videoCodec: 'H264', videoWidth: 320, videoHeight: 240, videoFPS: 10},
+        });
+        isolatedDecoder.flushDecoderInput(cam);
+
+        // Wait for real FFmpeg decoder children to finish flushing all 10 frames and exit cleanly
+        const deadline = Date.now() + 5000;
+        while (cam.getSession().hasDecoderProcess() && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        assert.equal(
+          cam.getSession().hasDecoderProcess(),
+          false,
+          'Real FFmpeg P2P decoder pair must exit cleanly on EOF'
+        );
+        const firstDecodedFrame = cam.getFrames().getCurrentFrame();
+        assert.ok(firstDecodedFrame);
+
+        // Also verify non-boilerplate stderr interning skips Conversion failed! while masking URL secrets
+        const {EventEmitter} = require('node:events');
+        const mockRtspDec = {
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+          stdio: [null, null, null, null, new EventEmitter(), new EventEmitter()],
+        };
+        cam.beginSession('rtsp', t0 + 6000, false);
+        const rtspSessionId = cam.getSession().getId();
+        cam.getSession().attachDecoder(mockRtspDec, t0 + 6000);
+        isolatedDecoder.attachDecoderStreams(
+          cam,
+          /** @type {import('node:child_process').ChildProcess} */ (/** @type {unknown} */ (mockRtspDec)),
+          {
+            sessionId: rtspSessionId,
+            onCompleteFrame: () => {},
+          }
+        );
+        mockRtspDec.stderr.emit(
+          'data',
+          Buffer.from(
+            'rtsp://admin:s3cr3t@192.0.2.10:554/live0: Server returned 404 Not Found\nConversion failed!\n',
+            'utf8'
+          )
+        );
+
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const recordsOffset = 12 + headerLen;
+        /**
+         * @type {Array<{
+         *   eventId: number,
+         *   camId: number,
+         *   flags: number,
+         *   corrId: number,
+         *   v0: number,
+         *   v1: number,
+         *   v2: number,
+         *   v3: number,
+         * }>}
+         */
+        const records = [];
+        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+          records.push({
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            camId: ebtrBuf.readUInt8(off + 10),
+            flags: ebtrBuf.readUInt8(off + 11),
+            corrId: ebtrBuf.readUInt32LE(off + 12),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v1: ebtrBuf.readInt32LE(off + 20),
+            v2: ebtrBuf.readInt32LE(off + 24),
+            v3: ebtrBuf.readInt32LE(off + 28),
+          });
+        }
+
+        const vidPkts = records.filter((r) => r.eventId === TRACE_EVENTS.P2P_VIDEO_PKT);
+        const audPkts = records.filter((r) => r.eventId === TRACE_EVENTS.P2P_AUDIO_PKT);
+        const spawns = records.filter((r) => r.eventId === TRACE_EVENTS.DEC_SPAWN);
+        const exits = records.filter((r) => r.eventId === TRACE_EVENTS.DEC_EXIT);
+        const progressRecs = records.filter((r) => r.eventId === TRACE_EVENTS.DEC_PROGRESS);
+        const frameRecs = records.filter((r) => r.eventId === TRACE_EVENTS.DEC_FRAME_OUT);
+        const stderrRecs = records.filter((r) => r.eventId === TRACE_EVENTS.DEC_STDERR);
+
+        assert.equal(vidPkts.length, 1);
+        assert.equal(vidPkts[0].camId, 3);
+        assert.equal(vidPkts[0].corrId, sessionId);
+        assert.equal(vidPkts[0].v0, h264Buf.byteLength);
+        assert.ok((vidPkts[0].v1 & (2 | 4 | 8)) === (2 | 4 | 8), 'Expected SPS+PPS+IDR bits in nalMask');
+        assert.equal(vidPkts[0].v2, 10);
+        assert.equal(vidPkts[0].v3, (320 << 16) | 240);
+        assert.ok((vidPkts[0].flags & TRACE_FLAGS.KEYFRAME) !== 0);
+
+        if (AUDIO) {
+          assert.equal(audPkts.length, 1);
+          assert.equal(audPkts[0].camId, 3);
+          assert.equal(audPkts[0].corrId, sessionId);
+          assert.equal(audPkts[0].v0, adtsBuf.byteLength);
+        }
+
+        assert.equal(spawns.length, 1);
+        assert.equal(spawns[0].camId, 3);
+        assert.equal(spawns[0].corrId, sessionId);
+
+        assert.equal(exits.length, 1);
+        assert.equal(exits[0].camId, 3);
+        assert.equal(exits[0].corrId, sessionId);
+        assert.equal(exits[0].v1, 0);
+
+        assert.ok(progressRecs.length >= 1, 'Expected real FFmpeg -progress pipe:3 block');
+        const finalProgress = progressRecs[progressRecs.length - 1];
+        assert.equal(finalProgress.camId, 3);
+        assert.equal(finalProgress.corrId, sessionId);
+        assert.equal(finalProgress.v0, 10);
+        assert.ok(finalProgress.v1 >= 900);
+        assert.equal(finalProgress.v2, 0);
+
+        assert.equal(frameRecs.length, 10, 'Expected 10 DEC_FRAME_OUT records without duplicate emission');
+        const expectedPair = hashYuvFrame64(firstDecodedFrame, W * H, new Int32Array(2));
+        assert.equal(frameRecs[0].camId, 3);
+        assert.equal(frameRecs[0].corrId, sessionId);
+        assert.equal(frameRecs[0].v0, expectedPair[0]);
+        assert.equal(frameRecs[0].v1, expectedPair[1]);
+        assert.equal(frameRecs[0].v2, 0, 'First decoded frame of session has 0 interFrameUs');
+        assert.ok(frameRecs[1].v2 >= 0);
+
+        assert.equal(stderrRecs.length, 1, 'Expected Conversion failed! boilerplate to be skipped');
+        assert.equal(stderrRecs[0].corrId, rtspSessionId);
+        const stringsText = fs.readFileSync(path.join(traceDir, 'trace-0.strings.jsonl'), 'utf8');
+        assert.equal(stringsText.includes('s3cr3t'), false);
+        assert.equal(stringsText.includes('Server returned 404 Not Found'), true);
+        assert.equal(stringsText.includes('Conversion failed'), false);
+      } finally {
+        if (isolatedTrace) {
+          await isolatedTrace.closeTraceSession();
+        }
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) {
+            delete require.cache[key];
+          }
+        }
+        for (const [key, mod] of savedCache) {
+          require.cache[key] = mod;
+        }
+        if (prevTraceDir === undefined) {
+          delete process.env.BRIDGE_TRACE_DIR;
+        } else {
+          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        }
+        if (prevTraceMode === undefined) {
+          delete process.env.BRIDGE_TRACE_MODE;
+        } else {
+          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        }
+        fs.rmSync(traceDir, {recursive: true, force: true});
+      }
+    }
+  );
 });

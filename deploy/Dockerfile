@@ -11,13 +11,23 @@ RUN apk add --no-cache binutils ffmpeg \
 COPY src/ /app/src/
 COPY test/ /app/test/
 COPY deploy/ /app/deploy/
-COPY scripts/test-reporter.js /app/scripts/test-reporter.js
+COPY scripts/test-reporter.js scripts/trace-tool.js /app/scripts/
 RUN mkdir -p /app/.tmp/cache \
-    && for suite in unit integration acceptance regression; do \
-         TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
-           node --test --test-reporter=/app/scripts/test-reporter.js \
-             $(find "/app/test/$suite" -type f -name '*.test.js' | sort) || exit 1; \
-       done \
+    && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
+         node --test --test-reporter=/app/scripts/test-reporter.js \
+           $(find /app/test/unit -type f -name '*.test.js' | sort) \
+    && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
+         node --test --test-concurrency=1 --test-reporter=/app/scripts/test-reporter.js \
+           $(find /app/test/integration -type f -name '*.test.js' | sort) \
+    && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
+         node --test --test-reporter=/app/scripts/test-reporter.js \
+           $(find /app/test/acceptance -type f -name '*.test.js' | sort) \
+    && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
+         node --test --test-reporter=/app/scripts/test-reporter.js \
+           $(for f in /app/test/regression/*.test.js; do grep -qE 'execFileSync|spawnSync' "$f" || echo "$f"; done) \
+    && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
+         node --test --test-concurrency=1 --test-reporter=/app/scripts/test-reporter.js \
+           $(grep -lE 'execFileSync|spawnSync' /app/test/regression/*.test.js | sort) \
     && rm -rf /app/.tmp
 
 FROM docker.io/library/alpine:3.23

@@ -14,6 +14,15 @@ require('../../helpers/test-env');
 const {
   CAMERA_MODES,
   CARD_THEMES,
+  TRACE_MODES,
+  TRACE_REDACT_MODES,
+  DEFAULT_TRACE_MAX_MB,
+  MIN_TRACE_MAX_MB,
+  MAX_TRACE_MAX_MB,
+  DEFAULT_TRACE_KEEP_RUNS,
+  MIN_TRACE_KEEP_RUNS,
+  MAX_TRACE_KEEP_RUNS,
+  TRACE_SEGMENT_COUNT,
   COLOR_WHITE,
   COLOR_RED,
   COLOR_GREY,
@@ -53,5 +62,20 @@ describe('Configuration Constants & Numeric Clamping (src/config/constants.js)',
     assert.equal(clampNum(1, 5, 60, 15), 5);
     assert.equal(clampNum(null, 5, 60, 15), 15);
     assert.equal(clampNum(true, 5, 60, 15), 15);
+  });
+
+  it('freezes BRIDGE_TRACE_* mode enums and segment bounds', () => {
+    // Verify: constants.js exports frozen TRACE_MODES, TRACE_REDACT_MODES, and numeric trace segment bounds.
+    assert.equal(Object.isFrozen(TRACE_MODES), true);
+    assert.deepEqual(TRACE_MODES, {ADAPTIVE: 'adaptive', FULL: 'full'});
+    assert.equal(Object.isFrozen(TRACE_REDACT_MODES), true);
+    assert.deepEqual(TRACE_REDACT_MODES, {DEFAULT: 'default', STRICT: 'strict'});
+    assert.equal(DEFAULT_TRACE_MAX_MB, 64);
+    assert.equal(MIN_TRACE_MAX_MB, 4);
+    assert.equal(MAX_TRACE_MAX_MB, 2048);
+    assert.equal(DEFAULT_TRACE_KEEP_RUNS, 5);
+    assert.equal(MIN_TRACE_KEEP_RUNS, 1);
+    assert.equal(MAX_TRACE_KEEP_RUNS, 100);
+    assert.equal(TRACE_SEGMENT_COUNT, 4);
   });
 });

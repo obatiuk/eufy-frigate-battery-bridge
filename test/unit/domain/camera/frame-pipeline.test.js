@@ -7,13 +7,16 @@
  */
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const {EventEmitter} = require('node:events');
 const {describe, it, mock, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 
-require('../../../helpers/test-env');
+const {REPO_ROOT, TEST_TMP_DIR} = require('../../../helpers/test-env');
 
-const {FRAME} = require('../../../../src/config');
+const {W, H, FRAME} = require('../../../../src/config');
+const {TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64} = require('../../../../src/trace');
 const {
   DEFAULT_LIVE_FRAME_PACE_MS,
   MAX_LIVE_BURST_FRAMES,
@@ -223,6 +226,156 @@ describe('FramePipeline hot-path buffers and frame state', () => {
     assert.equal(fp.getRemainingMinWriteSpacingMs(1185, 15), 12);
     assert.equal(fp.getRemainingMinWriteSpacingMs(1197, 15), 0);
   });
+
+  it(
+    'records LIVE_QUEUE_BUF, triggers adaptive trace window on >30 burst overflow, ' + 'and traces BF_FRAME_COMMIT',
+    async () => {
+      // Verify: FramePipeline stamps traceCamId once, emits LIVE_QUEUE_BUF with dropped flag, opens the adaptive trace
+      // window on burst overflow (> 30 frames), and emits BF_FRAME_COMMIT in commitDownloadFrame.
+      const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'fp-trace-overflow-'));
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
+      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
+      process.env.BRIDGE_TRACE_DIR = traceDir;
+      process.env.BRIDGE_TRACE_MODE = 'adaptive';
+
+      /** @type {typeof import('../../../../src/trace')|null} */
+      let isolatedTrace = null;
+      try {
+        isolatedTrace = /** @type {typeof import('../../../../src/trace')} */ (require('../../../../src/trace'));
+        const {FramePipeline: IsolatedFramePipeline} =
+          /** @type {typeof import('../../../../src/domain/camera/frame-pipeline')} */ (
+            require('../../../../src/domain/camera/frame-pipeline')
+          );
+
+        assert.equal(isolatedTrace.TRACE_ENABLED, true);
+        await isolatedTrace.initTraceSession([{name: 'burst_cam', mode: 'rtsp'}], {
+          traceDir,
+          mode: 'adaptive',
+          maxMb: 4,
+          redact: 'default',
+          autoProbes: false,
+        });
+
+        const fp = new IsolatedFramePipeline({now: 1000});
+        assert.equal(fp.getTraceCamId(), 255);
+        assert.equal(fp.setTraceCamId(-1), false);
+        assert.equal(fp.setTraceCamId(255), false);
+        assert.equal(fp.setTraceCamId(2), true);
+        assert.equal(fp.getTraceCamId(), 2);
+        assert.equal(fp.setTraceCamId(4), false, 'traceCamId must be settable at most once per Camera');
+        assert.equal(fp.getTraceCamId(), 2);
+
+        const enc = makeFakeEncoder();
+        fp.attachEncoder(enc, 1000);
+        const baseSlot = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 1));
+        fp.commitDecodedFrame(baseSlot, baseSlot, 1000);
+
+        // Buffer 30 burst frames: adaptive window stays closed while <= MAX_LIVE_BURST_FRAMES (30)
+        for (let i = 0; i < MAX_LIVE_BURST_FRAMES; i++) {
+          const res = fp.bufferLiveFrame(Buffer.alloc(FRAME, 10 + i), 1010 + i);
+          assert.equal(res.buffered, true);
+          assert.equal(res.dropped, false);
+        }
+        const preOverflowSummary = isolatedTrace.getTraceSummary();
+        assert.equal(preOverflowSummary.enabled, true);
+        assert.equal(preOverflowSummary.window_active, false);
+
+        // Frame 31 overflows liveFrames (> 30): evicts oldest, sets dropped=true, and opens adaptive trace window!
+        const overflowRes = fp.bufferLiveFrame(Buffer.alloc(FRAME, 99), 1050);
+        assert.equal(overflowRes.buffered, true);
+        assert.equal(overflowRes.dropped, true);
+        const postOverflowSummary = isolatedTrace.getTraceSummary();
+        assert.equal(postOverflowSummary.enabled, true);
+        assert.equal(postOverflowSummary.window_active, true);
+
+        // While adaptive window is open, commitDownloadFrame records BF_FRAME_COMMIT with YUV hash
+        const dlBuf = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 180));
+        fp.commitDownloadFrame(dlBuf, 1200);
+
+        await isolatedTrace.closeTraceSession();
+        isolatedTrace = null;
+
+        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+        const headerLen = ebtrBuf.readUInt32LE(8);
+        const recordsOffset = 12 + headerLen;
+        /**
+         * @type {Array<{
+         *   eventId: number,
+         *   camId: number,
+         *   flags: number,
+         *   v0: number,
+         *   v1: number,
+         *   v2: number,
+         *   v3: number,
+         * }>}
+         */
+        const records = [];
+        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+          records.push({
+            eventId: ebtrBuf.readUInt16LE(off + 8),
+            camId: ebtrBuf.readUInt8(off + 10),
+            flags: ebtrBuf.readUInt8(off + 11),
+            v0: ebtrBuf.readInt32LE(off + 16),
+            v1: ebtrBuf.readInt32LE(off + 20),
+            v2: ebtrBuf.readInt32LE(off + 24),
+            v3: ebtrBuf.readInt32LE(off + 28),
+          });
+        }
+
+        const queueRecs = records.filter((r) => r.eventId === TRACE_EVENTS.LIVE_QUEUE_BUF);
+        assert.equal(queueRecs.length, MAX_LIVE_BURST_FRAMES + 1);
+        assert.equal(queueRecs[0].camId, 2);
+        assert.equal(queueRecs[0].v0, 1);
+        assert.equal(queueRecs[0].v2, 0);
+
+        const overflowRec = queueRecs[MAX_LIVE_BURST_FRAMES];
+        assert.equal(overflowRec.camId, 2);
+        assert.equal(overflowRec.v0, MAX_LIVE_BURST_FRAMES);
+        assert.equal(overflowRec.v1, 0);
+        assert.equal(overflowRec.v2, 1);
+        assert.ok((overflowRec.flags & TRACE_FLAGS.DROPPED) !== 0);
+
+        const bfRecs = records.filter((r) => r.eventId === TRACE_EVENTS.BF_FRAME_COMMIT);
+        assert.equal(bfRecs.length, 1);
+        const expectedHash = hashYuvFrame64(dlBuf, W * H, new Int32Array(2));
+        assert.equal(bfRecs[0].camId, 2);
+        assert.equal(bfRecs[0].v0, expectedHash[0]);
+        assert.equal(bfRecs[0].v1, expectedHash[1]);
+      } finally {
+        if (isolatedTrace) {
+          await isolatedTrace.closeTraceSession();
+        }
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) {
+            delete require.cache[key];
+          }
+        }
+        for (const [key, mod] of savedCache) {
+          require.cache[key] = mod;
+        }
+        if (prevTraceDir === undefined) {
+          delete process.env.BRIDGE_TRACE_DIR;
+        } else {
+          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
+        }
+        if (prevTraceMode === undefined) {
+          delete process.env.BRIDGE_TRACE_MODE;
+        } else {
+          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
+        }
+        fs.rmSync(traceDir, {recursive: true, force: true});
+      }
+    }
+  );
 });
 
 describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', () => {

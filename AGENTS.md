@@ -31,9 +31,9 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | [`docs/status-card-and-hud.md`](docs/status-card-and-hud.md)       | `src/domain/status-card.js`, `src/overlay/*`, Frigate mask sync, `hud` theme              |
 | [`docs/architecture.md`](docs/architecture.md)                     | module layout, layer rules, state machines, immutable builders                            |
 | [`docs/logging-and-initiators.md`](docs/logging-and-initiators.md) | log lines, stop reasons, `initiator=...` values                                           |
-| [`docs/operations.md`](docs/operations.md)                         | build, test, publish, health check, `SIGUSR1` and `SIGUSR2` diagnostics                   |
+| [`docs/operations.md`](docs/operations.md)                         | build, test, publish, health check, trace CLI, `SIGUSR1`/`SIGUSR2` diagnostics            |
 | [`docs/INTEGRATION.md`](docs/INTEGRATION.md)                       | `test/integration/*`, `IT-01..IT-04` real `ffmpeg`, loopback `HTTP`, and startup tests    |
-| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-32` hot-path and `ffmpeg` benchmarks       |
+| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-34` hot-path and `ffmpeg` benchmarks       |
 | [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-65` index, or code listed in an entry's files list                |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)                         | mode matrix, `AT-01..AT-19` index, file map, and subsystem concern map                    |
 | [`docs/acceptance/AT-NN.md`](docs/acceptance/)                     | the behavior locked by acceptance test `AT-NN`                                            |

@@ -33,6 +33,9 @@ const GROUP_TITLES = Object.freeze({
   digest: 'Visual Digest',
 });
 const BYTE_LOWER_BOUND_METRICS = new Set(['bytesPerIter', 'totalKB']);
+const MEDIA_SCENARIO_IDS = new Set(['PT-26', 'PT-27', 'PT-28', 'PT-30', 'PT-31', 'PT-32', 'PT-34']);
+const IN_MEMORY_SCENARIO_IDS = new Set(['PT-33']);
+
 const HIGHER_IS_BETTER_METRICS = new Set(['framesBeforeEof', 'framesOut']);
 
 /**
@@ -151,8 +154,11 @@ function resolveScenarioGroup(id, scenario) {
   if (id === 'PT-16') {
     return 'digest';
   }
-  if (id === 'PT-26' || id === 'PT-27' || id === 'PT-28' || id === 'PT-30' || id === 'PT-31' || id === 'PT-32') {
+  if (MEDIA_SCENARIO_IDS.has(id)) {
     return 'media';
+  }
+  if (IN_MEMORY_SCENARIO_IDS.has(id)) {
+    return 'in-memory';
   }
   return 'in-memory';
 }

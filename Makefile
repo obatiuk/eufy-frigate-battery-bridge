@@ -53,6 +53,9 @@ DOC_PATHS := AGENTS.md README.md CHANGELOG.md docs .agents
 LINT_PATHS := "$(PROJECT_ROOT)/src" "$(PROJECT_ROOT)/scripts" "$(PROJECT_ROOT)/test"
 PRETTIER_FLAGS := --ignore-path "$(PROJECT_ROOT)/.gitignore" --ignore-unknown
 MSG ?=
+TRACE ?=
+OUT ?= $(TMP_DIR)/replay.json
+PERF_TRACE_SESSION ?=
 PERF_RUNS ?= 3
 PERF_FILTER ?=
 PERF_LABEL ?=
@@ -87,6 +90,8 @@ UNIT_TEST_FILES := $(shell find $(PROJECT_ROOT)/test/unit -type f -name '*.test.
 INTEGRATION_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/integration/*.test.js))
 ACCEPTANCE_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/acceptance/*.test.js))
 REGRESSION_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/regression/*.test.js))
+SERIAL_REGRESSION_FILES := $(sort $(shell grep -lE 'execFileSync|spawnSync' $(REGRESSION_TEST_FILES)))
+PARALLEL_REGRESSION_FILES := $(filter-out $(SERIAL_REGRESSION_FILES),$(REGRESSION_TEST_FILES))
 TEST_FILES := $(UNIT_TEST_FILES) $(ACCEPTANCE_TEST_FILES) $(INTEGRATION_TEST_FILES) $(REGRESSION_TEST_FILES)
 TEST_REPORTER := $(PROJECT_ROOT)/scripts/test-reporter.js
 CHECK :=
@@ -166,9 +171,12 @@ test: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@printf '%s\0' $(SRC_FILES) $(SCRIPT_FILES) $(PERF_FILES) $(TEST_FILES) \
 		| $(LOCAL_ENV) xargs -0 -n 1 -P 8 "$(NODE_BIN)" --check
 	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(UNIT_TEST_FILES)
-	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(INTEGRATION_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-concurrency=1 \
+		--test-reporter="$(TEST_REPORTER)" $(INTEGRATION_TEST_FILES)
 	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(ACCEPTANCE_TEST_FILES)
-	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(REGRESSION_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(PARALLEL_REGRESSION_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-concurrency=1 \
+		--test-reporter="$(TEST_REPORTER)" $(SERIAL_REGRESSION_FILES)
 
 .PHONY: test-unit
 test-unit: ## Run pure in-memory module unit tests (test/unit/**/*.test.js)
@@ -178,7 +186,8 @@ test-unit: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 .PHONY: test-integration
 test-integration: ## Run real-ffmpeg and loopback HTTP boundary tests (test/integration/*.test.js)
 test-integration: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
-	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(INTEGRATION_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-concurrency=1 \
+		--test-reporter="$(TEST_REPORTER)" $(INTEGRATION_TEST_FILES)
 
 .PHONY: test-acceptance
 test-acceptance: ## Run the locked acceptance suite (test/acceptance/*.test.js)
@@ -188,7 +197,9 @@ test-acceptance: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 .PHONY: test-regression
 test-regression: ## Run the ordered regression suite (test/regression/*.test.js)
 test-regression: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
-	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(REGRESSION_TEST_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-reporter="$(TEST_REPORTER)" $(PARALLEL_REGRESSION_FILES)
+	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-concurrency=1 \
+		--test-reporter="$(TEST_REPORTER)" $(SERIAL_REGRESSION_FILES)
 
 ##@ Performance
 
@@ -209,6 +220,28 @@ perf-trend: ## Show every saved report's metrics as a history table, latest vs p
 perf-trend: | $(DEPS_STAMP)
 	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/test/performance/compare.js" --dir "$(PERF_REPORT_DIR)" --trend \
 		--filter "$(PERF_FILTER)"
+
+.PHONY: trace-inspect
+trace-inspect: ## Inspect .ebtr flight-recorder traces (TRACE=<file-or-dir>)
+trace-inspect: | $(DEPS_STAMP)
+	@test -n "$(TRACE)" || { echo "usage: make trace-inspect TRACE=<ebtr-file-or-dir>"; exit 2; }
+	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/scripts/trace-tool.js" inspect "$(TRACE)"
+
+.PHONY: trace-extract
+trace-extract: ## Extract Zero-PII session replay bundle from .ebtr traces (TRACE=<file-or-dir>, optional OUT=<json>)
+trace-extract: | $(DEPS_STAMP)
+	@test -n "$(TRACE)" || { echo "usage: make trace-extract TRACE=<ebtr-file-or-dir> [OUT=.tmp/replay.json]"; exit 2; }
+	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/scripts/trace-tool.js" extract "$(TRACE)" --out "$(OUT)"
+
+.PHONY: trace-replay
+trace-replay: ## Replay a trace envelope or default PT-34 profile (optional TRACE=<fixture-or-ebtr>, PERF_RUNS=1)
+trace-replay: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
+	@$(LOCAL_ENV) PERF_TRACE_PROFILE="$(if $(strip $(TRACE)),$(abspath $(TRACE)),)" \
+		PERF_TRACE_SESSION="$(PERF_TRACE_SESSION)" \
+		"$(NODE_BIN)" "$(PROJECT_ROOT)/test/performance/run.js" \
+		--runs "$(if $(filter command line environment,$(origin PERF_RUNS)),$(PERF_RUNS),1)" \
+		--filter "PT-34" --label "$(if $(strip $(PERF_LABEL)),$(PERF_LABEL),trace-replay)" \
+		--out "$(PERF_REPORT_DIR)"
 
 ##@ Build
 

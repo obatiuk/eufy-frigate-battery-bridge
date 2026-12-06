@@ -27,8 +27,11 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
-  `PT-01..PT-32` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
+  `PT-01..PT-34` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
   [`docs/PERFORMANCE.md`](PERFORMANCE.md))
+- **Inspect or Replay Flight Recorder Traces:** `make trace-inspect TRACE=<path-or-dir>` and
+  `make trace-replay TRACE=<fixture-or-ebtr>` (offline `.ebtr` `5`-clock / `H1..H6` analyzer and `PT-34` `lavfi`
+  trace-envelope replay)
 - **Build Image Locally:** `make docker-build` (runs `make check` and executes `node --test` with
   `scripts/test-reporter.js` across `unit`, `integration`, `acceptance`, and `regression` inside the
   `node:22-alpine3.23` builder stage before building the minimal `alpine:3.23` Node 22 runtime image, which
@@ -54,6 +57,10 @@ Read when: you need a build, test, performance benchmark, publish, health check,
 - **Check Bridge Build Version, Commit & Runtime Config:**
   `podman exec eufy-frigate-battery-bridge wget -qO- http://127.0.0.1:8080/api/config` (`GET`/`HEAD /api/config`; or
   `curl -s http://127.0.0.1:8080/api/config` if port `8080` is published to the host)
+- **Check Flight Recorder Summary:**
+  `podman exec eufy-frigate-battery-bridge wget -qO- http://127.0.0.1:8080/api/trace/summary`
+  (`GET`/`HEAD /api/trace/summary`; returns `{ok: true, enabled: false}` when `BRIDGE_TRACE_DIR` is unset, or segment,
+  written/dropped record, rotation, `window_active`, `anomalies`, and latched `active_error` counters when enabled)
 - **Trigger External Camera Pre-Wake:**
   `curl -s -X POST http://127.0.0.1:8080/api/wake/all -d '{"reason":"test","duration":30}'` (also accepts `GET` query
   parameters `duration`, `reason`, `create_event` on `/api/wake` or `/api/wake/:cameras`; skips direct `rtsp_url`
@@ -204,6 +211,45 @@ podman exec eufy-frigate-battery-bridge node -e '
 ```
 
 </details>
+
+## Binary flight recorder and trace replay
+
+Set `BRIDGE_TRACE_DIR` to enable the zero-allocation `.ebtr` binary flight recorder (`0` buffers, file descriptors, or
+diagnostic hooks when unset):
+
+- `BRIDGE_TRACE_DIR=/traces`: target directory inside the container for `trace-0.ebtr..trace-3.ebtr` and optional
+  `trace-N.strings.jsonl` sidecars. Availability-first I/O logs one `[WARN]`, latches `active_error` in
+  `GET /api/trace/summary`, and keeps camera streaming running if the mount is unwritable or hits `ENOSPC`.
+- `BRIDGE_TRACE_MODE=adaptive|full` (default `adaptive`): `adaptive` writes `1s` runtime/CPU rollups, HTTP/Undici/`GC`
+  events, and a `64 KB` (`2,048`-record) pre-wake circular ring that flushes on camera wakes (`40s` window + `10s`
+  post-session tail), viewer attaches, `stdin` backpressure, or `>= 50ms` stalls; `full` records every tick
+  continuously.
+- `BRIDGE_TRACE_MAX_MB=64` (`4..2048`, default `64`): total size cap across `4` rotating segments (`512` interned
+  strings max per segment).
+- `BRIDGE_TRACE_REDACT=default|strict` (default `default`): `default` retains configured camera names and sanitized
+  `User-Agent`, Frigate `event_id`, and `FFmpeg` `stderr` strings locally (never serials, IPs, or URLs); `strict`
+  suppresses all sidecar strings and anonymizes camera descriptors to `cam_0..cam_N`.
+
+For rootless `Podman` Quadlets (`*.container`), mount a dedicated host directory with SELinux relabeling and user-ns
+ownership mapping (`:Z,U`):
+
+```ini
+[Container]
+Environment=BRIDGE_TRACE_DIR=/traces
+Environment=BRIDGE_TRACE_MODE=adaptive
+Environment=BRIDGE_TRACE_MAX_MB=64
+Environment=BRIDGE_TRACE_REDACT=default
+Volume=%h/.local/share/eufy-frigate-battery-bridge/traces:/traces:Z,U
+```
+
+Offline inspection, Zero-PII fixture extraction, and deterministic `lavfi` replay (`PT-33` and `PT-34`):
+
+```shell
+make trace-inspect TRACE=~/.local/share/eufy-frigate-battery-bridge/traces
+.venv/node/bin/node scripts/trace-tool.js inspect ~/.local/share/eufy-frigate-battery-bridge/traces --session 1 --json
+.venv/node/bin/node scripts/trace-tool.js extract ~/.local/share/eufy-frigate-battery-bridge/traces --session 1 --out .tmp/replay.json
+make trace-replay TRACE=.tmp/replay.json
+```
 
 ## Quality gates and documentation tooling
 

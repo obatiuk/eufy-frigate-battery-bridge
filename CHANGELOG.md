@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Add an opt-in zero-allocation binary flight recorder with adaptive pre-wake ring buffering, four-segment rotation,
+  automatic runtime, garbage-collection, WebSocket, and HTTP probe correlation, five-clock media continuity tracking, a
+  live trace summary HTTP endpoint, an offline trace inspection and anonymized replay extraction tool, and on-demand
+  tracer and trace-replay performance benchmarks
 - Scope single-suite test and benchmark helpers into per-category helper folders while keeping cross-suite stubs shared
 - Improve `HomeBase 3` backfill and live stream color accuracy, bitrate headroom, and playback smoothness by normalizing
   full-range and untagged high-definition camera feeds, status cards, diagnostic HUD overlays, and cached `JPEG`

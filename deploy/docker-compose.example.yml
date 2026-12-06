@@ -19,6 +19,12 @@ services:
       # Optional hardware-accelerated encoding (uncomment devices/group_add below when enabled)
       # BRIDGE_HWACCEL: vaapi
       # BRIDGE_HWACCEL_DEVICE: /dev/dri/renderD128
+      # Optional zero-overhead binary flight recorder (.ebtr); unset by default
+      # BRIDGE_TRACE_DIR: /traces
+      # BRIDGE_TRACE_MODE: adaptive
+      # BRIDGE_TRACE_MAX_MB: 64
+      # BRIDGE_TRACE_KEEP_RUNS: 5
+      # BRIDGE_TRACE_REDACT: default
       # External service endpoints (ports default to 3000 for EUFY_WS_PORT and 5000 for FRIGATE_PORT)
       EUFY_WS_HOST: eufy-security-ws
       # EUFY_WS_PORT: 3000
@@ -37,6 +43,8 @@ services:
       - ./config.yaml:/config/config.yaml:ro
       # Persists last camera frames across container restarts
       - ./cache:/config/cache
+      # Optional: mount host directory when BRIDGE_TRACE_DIR=/traces is enabled
+      # - ./traces:/traces
     # Optional: uncomment below to enable hardware-accelerated encoding (BRIDGE_HWACCEL=vaapi or qsv)
     # devices:
     #   - /dev/dri:/dev/dri

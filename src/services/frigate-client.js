@@ -21,6 +21,14 @@ const {
 } = require('../config');
 const {log, formatErrorMessage} = require('../logger');
 const {pushFrameToEncoder} = require('../media/encoder');
+const {
+  TRACE_ENABLED,
+  TRACE_EVENTS,
+  TRACE_FLAGS,
+  traceEmit,
+  internTraceString,
+  triggerTraceWindow,
+} = require('../trace');
 const {notifyHA} = require('./ha-notifier');
 const {readHttpErrorSnippet, FRIGATE_API_TIMEOUT_MS, FRIGATE_FAST_QUERY_TIMEOUT_MS} = require('./upstream-health');
 const {
@@ -55,7 +63,48 @@ const FRIGATE_CAMERA_STATES = Object.freeze({
   ACTIVE: 'active',
   UNKNOWN: 'unknown',
 });
+const FRIGATE_TRACE_STEPS = Object.freeze({
+  QUEUED: 1,
+  SNAP_WAIT_DONE: 2,
+  CLEAN_SNAP_INJECT: 3,
+  CREATED: 4,
+  FAILED: 5,
+  IDLE_POLL: 6,
+});
+const FRIGATE_IDLE_POLL_OUTCOMES = Object.freeze({
+  IDLE: 0,
+  ACTIVE: 1,
+  UNKNOWN: 2,
+});
+const TRACE_EMIT_VEC_LEN = 7;
+const US_PER_MS = 1000;
+const MISSING_EVENT_ID_REASON = -2;
+const frigateTraceVec = TRACE_ENABLED ? new Int32Array(TRACE_EMIT_VEC_LEN) : null;
 const INVALID_FRIGATE_EVENTS_RESPONSE = Object.freeze({ok: false, events: null});
+
+/**
+ * Emits a `TRACE_EVENTS.FRIGATE_EVENT_STEP` milestone record for external event filing or idle polling.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} step - Milestone step identifier from `FRIGATE_TRACE_STEPS`.
+ * @param {{ flags: number, v1: number, v2: number, v3: number, monoMs?: number }} meta - Step payload fields.
+ */
+function emitFrigateStepTrace(cam, step, meta) {
+  if (!frigateTraceVec) {
+    return;
+  }
+  if ((meta.flags & TRACE_FLAGS.ANOMALY) !== 0) {
+    triggerTraceWindow(meta.monoMs);
+  }
+  frigateTraceVec[0] = cam.getFrames().getTraceCamId();
+  frigateTraceVec[1] = meta.flags;
+  frigateTraceVec[2] = cam.isSessionActive() ? cam.getSession().getId() : 0;
+  frigateTraceVec[3] = step;
+  frigateTraceVec[4] = meta.v1;
+  frigateTraceVec[5] = meta.v2;
+  frigateTraceVec[6] = meta.v3;
+  traceEmit(TRACE_EVENTS.FRIGATE_EVENT_STEP, frigateTraceVec, meta.monoMs);
+}
 
 /**
  * Returns true when value is a non-null, non-array plain object.
@@ -213,6 +262,14 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
     if (cam.canInjectCleanEventSnapshot(noVideo)) {
       cam.enableCleanSnapshotCardSuppression(Date.now(), KEYFRAME_BURST_MS);
       injectedCleanSnapshot = true;
+      if (TRACE_ENABLED) {
+        emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.CLEAN_SNAP_INJECT, {
+          flags: TRACE_FLAGS.OK,
+          v1: waitId,
+          v2: CLEAN_SNAPSHOT_INJECT_DELAY_MS,
+          v3: 0,
+        });
+      }
       pushFrameToEncoder(cam, Date.now());
       await sleep(CLEAN_SNAPSHOT_INJECT_DELAY_MS);
       if (!eventFiling.isSnapshotWaitActive(waitId)) {
@@ -236,6 +293,14 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
     });
     if (!r.ok) {
       eventFiling.rollback(waitId);
+      if (TRACE_ENABLED) {
+        emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.FAILED, {
+          flags: TRACE_FLAGS.ANOMALY,
+          v1: waitId,
+          v2: r.status,
+          v3: 0,
+        });
+      }
       const errBody = await readHttpErrorSnippet(r);
       log.error(
         cam,
@@ -247,14 +312,38 @@ async function postFrigateCreateEvent(cam, waitId, noVideo) {
     const eventId = isPlainFrigateObject(resJson) && resJson.event_id ? String(resJson.event_id) : '';
     if (!eventId) {
       eventFiling.rollback(waitId);
+      if (TRACE_ENABLED) {
+        emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.FAILED, {
+          flags: TRACE_FLAGS.ANOMALY,
+          v1: waitId,
+          v2: r.status,
+          v3: MISSING_EVENT_ID_REASON,
+        });
+      }
       log.error(cam, 'Frigate event "' + finalLabel + '" failed (missing event_id in response)');
       return null;
     }
     eventFiling.recordCreatedId(eventId);
+    if (TRACE_ENABLED) {
+      emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.CREATED, {
+        flags: TRACE_FLAGS.OK,
+        v1: internTraceString(eventId),
+        v2: durationSecs,
+        v3: noVideo ? 1 : 0,
+      });
+    }
     return {eventId, finalLabel, finalPerson};
   } catch (err) {
     if (committed) {
       eventFiling.rollback(waitId);
+    }
+    if (TRACE_ENABLED) {
+      emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.FAILED, {
+        flags: TRACE_FLAGS.ANOMALY,
+        v1: waitId,
+        v2: -1,
+        v3: 0,
+      });
     }
     log.error(cam, 'Frigate event failed: ' + formatErrorMessage(err));
     return null;
@@ -297,13 +386,32 @@ function frigateEvent(cam, ev, personName = '') {
   }
   const eventFiling = cam.getEventFiling();
   const waitId = eventFiling.getWaitId();
+  if (TRACE_ENABLED) {
+    emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.QUEUED, {
+      flags: TRACE_FLAGS.OK,
+      v1: waitId,
+      v2: internTraceString(label),
+      v3: 0,
+    });
+  }
   eventFiling.scheduleDispatch(EVENT_DISPATCH_DELAY_MS, async () => {
     if (!eventFiling.beginSnapshotWait(waitId)) {
       return;
     }
     void notifyHA(cam);
 
+    const waitStartMonoMs = TRACE_ENABLED ? performance.now() : 0;
     const {aborted, noVideo} = await waitForFrigateEventSnapshot(cam, waitId);
+    if (TRACE_ENABLED) {
+      const doneMonoMs = performance.now();
+      emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.SNAP_WAIT_DONE, {
+        flags: aborted ? TRACE_FLAGS.DROPPED : noVideo ? TRACE_FLAGS.NONE : TRACE_FLAGS.OK,
+        v1: waitId,
+        v2: Math.max(0, Math.round(doneMonoMs - waitStartMonoMs)),
+        v3: aborted ? -1 : noVideo ? 1 : 0,
+        monoMs: doneMonoMs,
+      });
+    }
     if (aborted) {
       return;
     }
@@ -352,22 +460,62 @@ async function isFrigateCameraIdle(cam, clockNow) {
   if (!cfg.frigate_url) {
     return FRIGATE_CAMERA_STATES.IDLE;
   }
+  const pollStartMonoMs = TRACE_ENABLED ? performance.now() : 0;
   try {
     const url = cfg.frigate_url + '/api/events?cameras=' + cam.getName() + '&limit=' + ACTIVE_EVENTS_QUERY_LIMIT;
     const r = await fetch(url, {signal: AbortSignal.timeout(FRIGATE_FAST_QUERY_TIMEOUT_MS)});
     if (!r.ok) {
+      if (TRACE_ENABLED) {
+        const endMonoMs = performance.now();
+        emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.IDLE_POLL, {
+          flags: TRACE_FLAGS.ANOMALY,
+          v1: FRIGATE_IDLE_POLL_OUTCOMES.UNKNOWN,
+          v2: -1,
+          v3: Math.max(0, Math.round((endMonoMs - pollStartMonoMs) * US_PER_MS)),
+          monoMs: endMonoMs,
+        });
+      }
       return FRIGATE_CAMERA_STATES.UNKNOWN;
     }
     const parsedEvents = parseFrigateEventsResponse(await r.json());
     if (!parsedEvents.ok) {
+      if (TRACE_ENABLED) {
+        const endMonoMs = performance.now();
+        emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.IDLE_POLL, {
+          flags: TRACE_FLAGS.ANOMALY,
+          v1: FRIGATE_IDLE_POLL_OUTCOMES.UNKNOWN,
+          v2: -1,
+          v3: Math.max(0, Math.round((endMonoMs - pollStartMonoMs) * US_PER_MS)),
+          monoMs: endMonoMs,
+        });
+      }
       return FRIGATE_CAMERA_STATES.UNKNOWN;
     }
     const evalNow = clockNow === undefined ? Date.now() : clockNow;
-    return cam.evaluateFrigateEventsActivity(parsedEvents.events, evalNow)
-      ? FRIGATE_CAMERA_STATES.ACTIVE
-      : FRIGATE_CAMERA_STATES.IDLE;
+    const isActive = cam.evaluateFrigateEventsActivity(parsedEvents.events, evalNow);
+    if (TRACE_ENABLED) {
+      const endMonoMs = performance.now();
+      emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.IDLE_POLL, {
+        flags: TRACE_FLAGS.OK,
+        v1: isActive ? FRIGATE_IDLE_POLL_OUTCOMES.ACTIVE : FRIGATE_IDLE_POLL_OUTCOMES.IDLE,
+        v2: parsedEvents.events.length,
+        v3: Math.max(0, Math.round((endMonoMs - pollStartMonoMs) * US_PER_MS)),
+        monoMs: endMonoMs,
+      });
+    }
+    return isActive ? FRIGATE_CAMERA_STATES.ACTIVE : FRIGATE_CAMERA_STATES.IDLE;
   } catch (err) {
     // Report unknown on timeout, network error, or malformed JSON so hold extensions do not treat outages as active.
+    if (TRACE_ENABLED) {
+      const endMonoMs = performance.now();
+      emitFrigateStepTrace(cam, FRIGATE_TRACE_STEPS.IDLE_POLL, {
+        flags: TRACE_FLAGS.ANOMALY,
+        v1: FRIGATE_IDLE_POLL_OUTCOMES.UNKNOWN,
+        v2: -1,
+        v3: Math.max(0, Math.round((endMonoMs - pollStartMonoMs) * US_PER_MS)),
+        monoMs: endMonoMs,
+      });
+    }
     return FRIGATE_CAMERA_STATES.UNKNOWN;
   }
 }
@@ -375,6 +523,8 @@ async function isFrigateCameraIdle(cam, clockNow) {
 module.exports = {
   BACKFILL_SNAP_DELAY_MS,
   FRIGATE_CAMERA_STATES,
+  FRIGATE_TRACE_STEPS,
+  FRIGATE_IDLE_POLL_OUTCOMES,
   isFrigateConnected,
   isGo2rtcConnected,
   buildFrigateMaskPayload,

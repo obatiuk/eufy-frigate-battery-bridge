@@ -29,6 +29,12 @@ const {
   DEFAULT_GO2RTC_RTSP_PORT,
   DEFAULT_HTTP_PORT,
   DEFAULT_LOG_LEVEL,
+  DEFAULT_TRACE_MAX_MB,
+  MIN_TRACE_MAX_MB,
+  MAX_TRACE_MAX_MB,
+  DEFAULT_TRACE_KEEP_RUNS,
+  MIN_TRACE_KEEP_RUNS,
+  MAX_TRACE_KEEP_RUNS,
   MIN_TCP_PORT,
   MIN_HTTP_LISTEN_PORT,
   MAX_TCP_PORT,
@@ -36,6 +42,8 @@ const {
   DEFAULT_WS_PROTOCOL,
   RTSP_NAME_TEMPLATE_TOKEN,
   HWACCEL_MODES,
+  TRACE_MODES,
+  TRACE_REDACT_MODES,
   SUPPORTED_HWACCEL_MODES,
   DISABLED_HWACCEL_TOKENS,
   SUPPORTED_LOG_LEVELS,
@@ -345,6 +353,103 @@ function parseEnvLogLevel(rawLevel) {
 }
 
 /**
+ * Validates and normalizes BRIDGE_TRACE_MODE when explicitly specified.
+ *
+ * @param {string} rawMode - Trimmed BRIDGE_TRACE_MODE string.
+ * @returns {'adaptive'|'full'}
+ */
+function parseEnvTraceMode(rawMode) {
+  if (!rawMode) {
+    return TRACE_MODES.ADAPTIVE;
+  }
+  const normalized = rawMode.toLowerCase();
+  if (normalized === TRACE_MODES.ADAPTIVE || normalized === TRACE_MODES.FULL) {
+    return normalized;
+  }
+  throw new Error('BRIDGE_TRACE_MODE must be one of adaptive or full, got "' + rawMode + '"');
+}
+
+/**
+ * Validates and normalizes BRIDGE_TRACE_REDACT when explicitly specified.
+ *
+ * @param {string} rawRedact - Trimmed BRIDGE_TRACE_REDACT string.
+ * @returns {'default'|'strict'}
+ */
+function parseEnvTraceRedact(rawRedact) {
+  if (!rawRedact) {
+    return TRACE_REDACT_MODES.DEFAULT;
+  }
+  const normalized = rawRedact.toLowerCase();
+  if (normalized === TRACE_REDACT_MODES.DEFAULT || normalized === TRACE_REDACT_MODES.STRICT) {
+    return normalized;
+  }
+  throw new Error('BRIDGE_TRACE_REDACT must be one of default or strict, got "' + rawRedact + '"');
+}
+
+/**
+ * Parses and strictly validates BRIDGE_TRACE_MAX_MB as an integer within [MIN_TRACE_MAX_MB, MAX_TRACE_MAX_MB].
+ *
+ * @param {Record<string, string|undefined>} env - Environment dictionary.
+ * @returns {number}
+ */
+function parseEnvTraceMaxMb(env) {
+  const rawMaxMb = readEnvString(env, 'BRIDGE_TRACE_MAX_MB');
+  if (rawMaxMb === '') {
+    return DEFAULT_TRACE_MAX_MB;
+  }
+  const parsedMaxMb = Number(rawMaxMb);
+  if (
+    !INTEGER_PORT_REGEX.test(rawMaxMb) ||
+    !Number.isSafeInteger(parsedMaxMb) ||
+    parsedMaxMb < MIN_TRACE_MAX_MB ||
+    parsedMaxMb > MAX_TRACE_MAX_MB
+  ) {
+    throw new Error(
+      'BRIDGE_TRACE_MAX_MB must be an integer between ' +
+        MIN_TRACE_MAX_MB +
+        ' and ' +
+        MAX_TRACE_MAX_MB +
+        ', got "' +
+        rawMaxMb +
+        '"'
+    );
+  }
+  return parsedMaxMb;
+}
+
+/**
+ * Parses and strictly validates BRIDGE_TRACE_KEEP_RUNS as an integer within
+ * [MIN_TRACE_KEEP_RUNS, MAX_TRACE_KEEP_RUNS].
+ *
+ * @param {Record<string, string|undefined>} env - Environment dictionary.
+ * @returns {number}
+ */
+function parseEnvTraceKeepRuns(env) {
+  const rawKeepRuns = readEnvString(env, 'BRIDGE_TRACE_KEEP_RUNS');
+  if (rawKeepRuns === '') {
+    return DEFAULT_TRACE_KEEP_RUNS;
+  }
+  const parsedKeepRuns = Number(rawKeepRuns);
+  if (
+    !INTEGER_PORT_REGEX.test(rawKeepRuns) ||
+    !Number.isSafeInteger(parsedKeepRuns) ||
+    parsedKeepRuns < MIN_TRACE_KEEP_RUNS ||
+    parsedKeepRuns > MAX_TRACE_KEEP_RUNS
+  ) {
+    throw new Error(
+      'BRIDGE_TRACE_KEEP_RUNS must be an integer between ' +
+        MIN_TRACE_KEEP_RUNS +
+        ' and ' +
+        MAX_TRACE_KEEP_RUNS +
+        ', got "' +
+        rawKeepRuns +
+        '"'
+    );
+  }
+  return parsedKeepRuns;
+}
+
+/**
  * Resolves bridge container runtime settings from BRIDGE_* environment variables.
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
@@ -353,7 +458,12 @@ function parseEnvLogLevel(rawLevel) {
  *   httpPort: number,
  *   cacheDir: string,
  *   hwaccelMode: string,
- *   hwaccelDevice: string
+ *   hwaccelDevice: string,
+ *   traceDir: string,
+ *   traceMode: 'adaptive'|'full',
+ *   traceMaxMb: number,
+ *   traceKeepRuns: number,
+ *   traceRedact: 'default'|'strict'
  * }>}
  */
 function resolveRuntimeEnv(env = process.env) {
@@ -367,6 +477,11 @@ function resolveRuntimeEnv(env = process.env) {
     cacheDir: readEnvString(env, 'BRIDGE_CACHE_DIR') || DEFAULT_CACHE_DIR,
     hwaccelMode: parseHwaccelMode(readEnvString(env, 'BRIDGE_HWACCEL')),
     hwaccelDevice: explicitHwDevice || DEFAULT_HWACCEL_DEVICE,
+    traceDir: readEnvString(env, 'BRIDGE_TRACE_DIR'),
+    traceMode: parseEnvTraceMode(readEnvString(env, 'BRIDGE_TRACE_MODE')),
+    traceMaxMb: parseEnvTraceMaxMb(env),
+    traceKeepRuns: parseEnvTraceKeepRuns(env),
+    traceRedact: parseEnvTraceRedact(readEnvString(env, 'BRIDGE_TRACE_REDACT')),
   });
 }
 

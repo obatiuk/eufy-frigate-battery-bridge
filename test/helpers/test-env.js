@@ -17,7 +17,7 @@ const TEST_CACHE_DIR = path.join(TEST_TMP_DIR, 'cache');
 const TEST_CONFIG_PATH = path.join(TEST_TMP_DIR, 'test-config.yaml');
 const DEFAULT_TEST_CONFIG_YAML = 'cameras:\n  - serial: T8161T0000000000\n    mode: rtsp\n';
 
-const SCRUBBED_PREFIXES = Object.freeze(['EUFY_WS_', 'FRIGATE_', 'GO2RTC_']);
+const SCRUBBED_PREFIXES = Object.freeze(['EUFY_WS_', 'FRIGATE_', 'GO2RTC_', 'BRIDGE_TRACE_']);
 const SCRUBBED_KEYS = new Set([
   'HA_WEBHOOK_URL',
   'BRIDGE_HWACCEL',

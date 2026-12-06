@@ -8,6 +8,7 @@
  *   - POST/GET /api/wake/:cameras (external pre-wake webhook for CLI testing or external services)
  *   - GET/HEAD /api/config (build version, Git commit hash & sanitized resolved runtime config in JSON)
  *   - GET/HEAD /api/status (full runtime status, upstream services, stations & per-camera telemetry)
+ *   - GET/HEAD /api/trace/summary (binary flight recorder status and counters)
  *   - GET/HEAD /healthz (minimal container process liveness check)
  */
 'use strict';
@@ -16,6 +17,7 @@ const http = require('node:http');
 const {HTTP_PORT} = require('../config');
 const {Camera} = require('../domain/camera');
 const {log, formatErrorMessage} = require('../logger');
+const {getTraceSummary} = require('../trace');
 const {buildConfigPayload, buildStatusPayload} = require('./api-payloads');
 const {
   HTTP_STATUS_OK,
@@ -66,6 +68,7 @@ const WAKE_PATH_EXACT = '/api/wake';
 const WAKE_PATH_PREFIX = '/api/wake/';
 const CONFIG_PATH = '/api/config';
 const STATUS_PATH = '/api/status';
+const TRACE_SUMMARY_PATH = '/api/trace/summary';
 
 /**
  * @typedef {{
@@ -247,6 +250,20 @@ const HTTP_ROUTE_SPECS = Object.freeze([
         sendJsonHead(res, statusCode);
       } else {
         sendJson(res, statusCode, buildStatusPayload(ctx.cams, {shuttingDown}));
+      }
+    },
+  }),
+  Object.freeze({
+    id: 'trace_summary',
+    match: (/** @type {string} */ pathname) => pathname === TRACE_SUMMARY_PATH,
+    methods: READONLY_METHODS,
+    allowHeader: ALLOWED_READONLY_METHODS_HEADER,
+    methodHint: 'GET or HEAD /api/trace/summary',
+    handle: (/** @type {http.IncomingMessage} */ req, /** @type {http.ServerResponse} */ res) => {
+      if (req.method === HTTP_METHODS.HEAD) {
+        sendJsonHead(res, HTTP_STATUS_OK);
+      } else {
+        sendJson(res, HTTP_STATUS_OK, getTraceSummary());
       }
     },
   }),

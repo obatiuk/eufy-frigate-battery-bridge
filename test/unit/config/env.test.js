@@ -14,6 +14,7 @@ const path = require('node:path');
 
 const {TEST_TMP_DIR} = require('../../helpers/test-env');
 const {expandConfigEnvVars, loadConfigFile, BridgeConfigBuilder} = require('../../../src/config');
+const {resolveRuntimeEnv} = require('../../../src/config/env');
 const {Camera} = require('../../../src/domain/camera');
 const {buildConfigPayload} = require('../../../src/services/http-server');
 
@@ -188,4 +189,50 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
       assert.equal(camCfg.hwRecordingConfig.streamingQuality, 'medium');
     }
   );
+
+  it('resolves BRIDGE_TRACE_* defaults, valid overrides, and throws on invalid mode, redact, or max MB bounds', () => {
+    // Verify: resolveRuntimeEnv resolves traceDir, traceMode, traceMaxMb, traceKeepRuns, and traceRedact bounds.
+    const defaults = resolveRuntimeEnv({});
+    assert.equal(Object.isFrozen(defaults), true);
+    assert.equal(defaults.traceDir, '');
+    assert.equal(defaults.traceMode, 'adaptive');
+    assert.equal(defaults.traceMaxMb, 64);
+    assert.equal(defaults.traceKeepRuns, 5);
+    assert.equal(defaults.traceRedact, 'default');
+
+    const custom = resolveRuntimeEnv({
+      BRIDGE_TRACE_DIR: '  /traces/session  ',
+      BRIDGE_TRACE_MODE: 'FULL',
+      BRIDGE_TRACE_MAX_MB: '4',
+      BRIDGE_TRACE_KEEP_RUNS: '1',
+      BRIDGE_TRACE_REDACT: 'STRICT',
+    });
+    assert.equal(custom.traceDir, '/traces/session');
+    assert.equal(custom.traceMode, 'full');
+    assert.equal(custom.traceMaxMb, 4);
+    assert.equal(custom.traceKeepRuns, 1);
+    assert.equal(custom.traceRedact, 'strict');
+
+    const upperBound = resolveRuntimeEnv({
+      BRIDGE_TRACE_MAX_MB: '2048',
+      BRIDGE_TRACE_KEEP_RUNS: '100',
+      BRIDGE_TRACE_MODE: 'adaptive',
+      BRIDGE_TRACE_REDACT: 'default',
+    });
+    assert.equal(upperBound.traceMaxMb, 2048);
+    assert.equal(upperBound.traceKeepRuns, 100);
+
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_MODE: 'verbose'}), /BRIDGE_TRACE_MODE/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_REDACT: 'none'}), /BRIDGE_TRACE_REDACT/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_MAX_MB: '3'}), /BRIDGE_TRACE_MAX_MB/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_MAX_MB: '2049'}), /BRIDGE_TRACE_MAX_MB/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_MAX_MB: '64.5'}), /BRIDGE_TRACE_MAX_MB/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_MAX_MB: '-8'}), /BRIDGE_TRACE_MAX_MB/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_MAX_MB: 'abc'}), /BRIDGE_TRACE_MAX_MB/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: '0'}), /BRIDGE_TRACE_KEEP_RUNS/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: '101'}), /BRIDGE_TRACE_KEEP_RUNS/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: '5.5'}), /BRIDGE_TRACE_KEEP_RUNS/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: '-2'}), /BRIDGE_TRACE_KEEP_RUNS/);
+    assert.throws(() => resolveRuntimeEnv({BRIDGE_TRACE_KEEP_RUNS: 'abc'}), /BRIDGE_TRACE_KEEP_RUNS/);
+  });
 });
