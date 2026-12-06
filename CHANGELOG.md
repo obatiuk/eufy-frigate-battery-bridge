@@ -2,7 +2,7 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
-## dev
+## v0.0.5
 
 - Improve internet outage resilience for local cameras and `HomeBase` stations by syncing `Frigate` masks immediately
   on startup and periodically even while `eufy-security-ws` is offline, connecting `LAN` `HomeBase` stations without
@@ -31,6 +31,8 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
   correlation, five-clock media continuity tracking with `50ms` backpressure gating and per-stream `RTSP` video
   progress, a live trace summary HTTP endpoint, an offline trace inspection and multi-session replay extraction tool
   with archived run discovery and wallclock correlation, and on-demand tracer and calibrated trace-replay benchmarks
+- Isolate direct `RTSP` cameras from `HomeBase` station health, disconnect, and reconnect events in mixed camera
+  configurations
 - Scope single-suite test and benchmark helpers into per-category helper folders while keeping cross-suite stubs shared
 - Improve `HomeBase 3` backfill and live stream color accuracy, bitrate headroom, and playback smoothness by normalizing
   full-range and untagged high-definition camera feeds, status cards, diagnostic HUD overlays, and cached `JPEG`
