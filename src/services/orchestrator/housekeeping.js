@@ -339,21 +339,6 @@ function inspectCameraOnTick(cam, now, clockNow) {
 }
 
 /**
- * Returns true when at least one configured camera uses a direct `rtsp_url` stream.
- *
- * @param {Camera[]} cams - Configured Camera instances.
- * @returns {boolean}
- */
-function hasRtspDirectCamera(cams) {
-  for (let i = 0; i < cams.length; i++) {
-    if (cams[i].isRtspDirect()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
  * Returns the first camera ready to run its initial startup snapshot probe, or null when none qualify.
  *
  * @param {Camera[]} cams - Configured Camera instances.
@@ -392,9 +377,7 @@ function runHousekeepingTick(clockNow) {
   }
 
   try {
-    if (isWsReady() || hasRtspDirectCamera(cams)) {
-      checkPeriodicMaskSync(cams, now, isShuttingDown());
-    }
+    checkPeriodicMaskSync(cams, now, isShuttingDown());
   } catch (err) {
     logHousekeepingError({scope: 'bridge', step: 'mask-sync', err, now});
   }

@@ -18,7 +18,13 @@ const {Camera} = require('../../../../src/domain/camera');
 const {StreamSession} = require('../../../../src/domain/camera/stream-session');
 const {stations} = require('../../../../src/domain/station');
 const {log} = require('../../../../src/logger');
-const {configureEufyClientHooks, connectWs, stopWsClient} = require('../../../../src/services/eufy/ws-transport');
+const {
+  configureEufyClientHooks,
+  connectWs,
+  isWsReady,
+  stopWsClient,
+} = require('../../../../src/services/eufy/ws-transport');
+const {resetFrigateMaskSyncState} = require('../../../../src/services/frigate-masks');
 const {arbitrate} = require('../../../../src/services/orchestrator/arbitration');
 const {processBackfillQueue} = require('../../../../src/services/orchestrator/backfill-queue');
 const {wakeCameraExternal, stop} = require('../../../../src/services/orchestrator/wake');
@@ -234,6 +240,58 @@ describe('Stream Orchestrator Housekeeping Loop (src/services/orchestrator/house
       global.fetch = origFetch;
       cam.getEventFiling().abort('test cleanup');
       stop(cam, 'cleanup', {initiator: 'bridge'});
+    }
+  });
+
+  it('runs periodic Frigate mask sync for Eufy-only cameras even when Eufy WS is offline', async () => {
+    // Verify: periodic mask drift check executes for Eufy-only configs while isWsReady() is false.
+    stopWsClient();
+    assert.equal(isWsReady(), false);
+    resetFrigateMaskSyncState();
+
+    const cam = new Camera({
+      serial: 'SN0000000909',
+      name: 'eufy_offline_mask_cam',
+      mode: 'p2p',
+      card_theme: 'glance',
+      auto_frigate_mask: true,
+      startup_snapshot: false,
+    });
+    const cams = [cam];
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+    /** @type {string[]} */
+    const fetchedUrls = [];
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url) => {
+        fetchedUrls.push(String(url));
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            status: 200,
+            async json() {
+              return {cameras: {eufy_offline_mask_cam: {motion: {mask: {}}, objects: {mask: {}}}}};
+            },
+            async text() {
+              return '';
+            },
+          })
+        );
+      }
+    );
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+      runHousekeepingTick(Math.max(Date.now(), 1_900_000_000_000) + 61_000);
+      await flushAsync(6);
+      assert.equal(
+        fetchedUrls.some((u) => u.endsWith('/api/config')),
+        true,
+        'Expected periodic Frigate /api/config check while Eufy WS is offline'
+      );
+    } finally {
+      global.fetch = origFetch;
+      resetFrigateMaskSyncState();
     }
   });
 });

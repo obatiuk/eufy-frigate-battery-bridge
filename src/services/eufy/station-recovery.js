@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {log} = require('../../logger');
+const {log, formatErrorMessage} = require('../../logger');
 const {stations} = require('../../domain/station');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../media/encoder');
@@ -379,7 +379,18 @@ function scheduleStationReconnect(stationSn) {
 }
 
 /**
- * Reconnects the eufy-security-ws cloud driver and recycles all known HomeBase stations after an RPC refresh timeout.
+ * Dispatches `driver.connect` without blocking LAN station setup or telemetry recovery during WAN outages.
+ */
+function triggerBackgroundDriverConnect() {
+  void call({command: 'driver.connect'}).catch((err) => {
+    log.debug('bridge', 'background driver.connect failed: ' + formatErrorMessage(err));
+  });
+}
+
+/**
+ * Reconnects the eufy-security-ws cloud driver and checks all known HomeBase stations after a failed RPC refresh.
+ * Only timeout failures (`no_reply`) force-recycle `connected: true` stations via `station.disconnect -> connect`;
+ * non-timeout cloud failures (e.g. `driver_not_connected` during a WAN outage) preserve healthy LAN P2P links.
  *
  * @param {string} reason - Failure reason from driver.poll_refresh.
  */
@@ -387,17 +398,23 @@ async function recoverDriverAndStations(reason) {
   if (!isWsReady()) {
     return;
   }
-  await call({command: 'driver.connect'});
+  const isTimeoutFailure = typeof reason === 'string' && reason.includes('no_reply');
+  if (isTimeoutFailure) {
+    await call({command: 'driver.connect'});
+  } else {
+    triggerBackgroundDriverConnect();
+  }
   for (const stationSn of stations.collectKnownSerials(getCams())) {
     if (!isWsReady()) {
       return;
     }
-    await recoverUnresponsiveStation(stationSn, reason, true);
+    await recoverUnresponsiveStation(stationSn, reason, isTimeoutFailure);
   }
 }
 
 /**
  * Verifies driver and station connectivity from the start_listening snapshot on initial WebSocket handshake.
+ * Cloud `driver.connect` runs non-blocking so LAN HomeBase `station.connect` is never stalled during WAN outages.
  *
  * @param {Record<string, unknown>} stateObj - State dictionary from start_listening.result.state.
  */
@@ -408,12 +425,12 @@ async function ensureInitialDriverAndStationsConnected(stateObj) {
   const driverState = stateObj && isPlainStationRecord(stateObj.driver) ? stateObj.driver : null;
   if (driverState && driverState.connected === false) {
     log.warn('bridge', 'eufy-security-ws driver is disconnected on startup, sending driver.connect');
-    await call({command: 'driver.connect'});
+    triggerBackgroundDriverConnect();
   } else {
     const drvRes = await call({command: 'driver.is_connected'});
     if (drvRes.success && drvRes.result && drvRes.result.connected === false) {
       log.warn('bridge', 'eufy-security-ws driver reported connected=false, sending driver.connect');
-      await call({command: 'driver.connect'});
+      triggerBackgroundDriverConnect();
     }
   }
 

@@ -20,6 +20,7 @@ const {
   PROPERTY_SYNC_KINDS,
   eufySession,
   isWsReady,
+  isInitialTelemetryLoaded,
   getCams,
   getOfflineStopCallback,
   getOnlineResumeCallback,
@@ -35,6 +36,8 @@ const {
 
 const POLL_REFRESH_SETTLE_MS = 2000;
 const OFFLINE_POLL_REFRESH_COOLDOWN_MS = 3600000;
+const WS_CLOSED_ERROR_CODE = 'ws_closed';
+const NO_REPLY_ERROR_CODE = 'no_reply';
 const UNKNOWN_PERSON_PLACEHOLDER_REGEX = /^(?:unknown|stranger)$/i;
 const PERMANENT_SET_PROPERTY_ERROR_CODES = new Set([
   'device_invalid_property',
@@ -662,6 +665,25 @@ function needsOfflinePollRefresh(cam) {
 }
 
 /**
+ * Records that the eufy-security-ws cloud driver is disconnected (e.g., during a WAN outage),
+ * suppressing unforced `driver.poll_refresh` calls once initial telemetry is loaded.
+ */
+function noteCloudDriverDisconnected() {
+  eufySession.setCloudDriverOffline(true);
+}
+
+/**
+ * Records that the eufy-security-ws cloud driver is connected, clearing any burned unforced poll cooldown
+ * on an offline -> online transition so WAN recovery can refresh offline cameras immediately.
+ */
+function noteCloudDriverConnected() {
+  if (eufySession.isCloudDriverOffline()) {
+    eufySession.clearPollRefreshCooldown();
+  }
+  eufySession.setCloudDriverOffline(false);
+}
+
+/**
  * Returns true if HomeBase should run driver.poll_refresh before querying device.get_properties.
  *
  * @param {Camera[]} eufyCams - Configured non-direct Eufy cameras.
@@ -673,7 +695,66 @@ function shouldPollRefreshHomeBase(eufyCams, forceRefresh, now) {
   if (eufyCams.length === 0) {
     return false;
   }
-  return forceRefresh ? true : eufyCams.some(needsOfflinePollRefresh) && isOfflinePollRefreshDue(now);
+  if (forceRefresh) {
+    return true;
+  }
+  if (eufySession.isCloudDriverOffline() && isInitialTelemetryLoaded()) {
+    return false;
+  }
+  return eufyCams.some(needsOfflinePollRefresh) && isOfflinePollRefreshDue(now);
+}
+
+/**
+ * Resumes sleeping encoders for online cameras when telemetry refresh could not be completed.
+ *
+ * @param {Camera[]} eufyCams - Configured non-direct Eufy cameras.
+ * @param {((cam: Camera) => void)|null} onOnlineResume - Callback resuming sleeping encoders.
+ */
+function resumeOnlineEncodersWithoutTelemetry(eufyCams, onOnlineResume) {
+  if (!onOnlineResume) {
+    return;
+  }
+  for (const cam of eufyCams) {
+    const telemetry = cam.getTelemetry();
+    const frames = cam.getFrames();
+    if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess()) {
+      onOnlineResume(cam);
+    }
+  }
+}
+
+/**
+ * Queries `device.get_properties` for each camera in `targetCams`, applying received telemetry or resuming
+ * online encoders on RPC failure.
+ *
+ * @param {Camera[]} targetCams - Cameras whose properties should be queried.
+ * @param {((cam: Camera) => void)|null} onOnlineResume - Callback resuming sleeping encoders.
+ * @returns {Promise<boolean>} True if the loop finished while WebSocket remained ready.
+ */
+async function fetchDevicePropertiesForCameras(targetCams, onOnlineResume) {
+  if (!isWsReady()) {
+    return false;
+  }
+  for (const cam of targetCams) {
+    if (!isWsReady()) {
+      return false;
+    }
+    const res = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
+    if (!isWsReady() || res.errorCode === WS_CLOSED_ERROR_CODE) {
+      return false;
+    }
+    const telemetry = cam.getTelemetry();
+    const frames = cam.getFrames();
+    if (res.success && res.result && isPlainPropBag(res.result.properties)) {
+      applyDeviceProperties(cam, res.result.properties);
+    } else if (!res.success) {
+      log.warn(cam, 'device.get_properties failed: ' + formatRpcError(res));
+      if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && onOnlineResume) {
+        onOnlineResume(cam);
+      }
+    }
+  }
+  return isWsReady();
 }
 
 /**
@@ -694,41 +775,48 @@ async function runTelemetryFetchPass(forceRefresh) {
     eufySession.markPollRefreshed(refreshNow);
     log.debug('bridge', 'polling HomeBase via driver.poll_refresh for fresh battery telemetry');
     const pollRes = await call({command: 'driver.poll_refresh'});
+    if (!isWsReady() || pollRes.errorCode === WS_CLOSED_ERROR_CODE) {
+      return;
+    }
     if (!pollRes.success) {
       const pollErr = formatRpcError(pollRes);
+      const isTimeoutFailure = pollRes.errorCode === NO_REPLY_ERROR_CODE;
+      if (!isTimeoutFailure) {
+        eufySession.clearPollRefreshCooldown();
+        noteCloudDriverDisconnected();
+      }
       log.warn(
         'bridge',
-        'driver.poll_refresh failed (errorCode=' + pollErr + '), reconnecting eufy-security-ws driver and stations'
+        'driver.poll_refresh failed (errorCode=' +
+          pollErr +
+          '), ' +
+          (isTimeoutFailure
+            ? 'reconnecting eufy-security-ws driver and stations'
+            : 'reconnecting eufy-security-ws cloud driver while preserving connected HomeBase stations')
       );
       await invokeRecoverDriverAndStations('driver.poll_refresh ' + pollErr);
-      for (const cam of eufyCams) {
-        const telemetry = cam.getTelemetry();
-        const frames = cam.getFrames();
-        if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && onOnlineResume) {
-          onOnlineResume(cam);
-        }
+      if (isTimeoutFailure) {
+        resumeOnlineEncodersWithoutTelemetry(eufyCams, onOnlineResume);
+        return;
+      }
+      const nonOfflineCams = eufyCams.filter((c) => !c.getTelemetry().isDeviceOffline());
+      const loadedCached = await fetchDevicePropertiesForCameras(nonOfflineCams, onOnlineResume);
+      if (loadedCached) {
+        markInitialTelemetryLoaded();
       }
       return;
     }
+    eufySession.setCloudDriverOffline(false);
     await sleep(POLL_REFRESH_SETTLE_MS);
   }
-  for (const cam of eufyCams) {
-    if (!isWsReady()) {
-      return;
-    }
-    const res = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
-    const telemetry = cam.getTelemetry();
-    const frames = cam.getFrames();
-    if (res.success && res.result && isPlainPropBag(res.result.properties)) {
-      applyDeviceProperties(cam, res.result.properties);
-    } else if (!res.success) {
-      log.warn(cam, 'device.get_properties failed: ' + formatRpcError(res));
-      if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess() && onOnlineResume) {
-        onOnlineResume(cam);
-      }
-    }
+  const targetCams =
+    !shouldRefreshHomeBase && eufySession.isCloudDriverOffline()
+      ? eufyCams.filter((c) => !c.getTelemetry().isDeviceOffline())
+      : eufyCams;
+  const completed = await fetchDevicePropertiesForCameras(targetCams, onOnlineResume);
+  if (completed) {
+    markInitialTelemetryLoaded();
   }
-  markInitialTelemetryLoaded();
 }
 
 /**
@@ -791,6 +879,8 @@ module.exports = {
   setCameraProperty,
   applyDeviceProperties,
   fetchAllCameraTelemetry,
+  noteCloudDriverConnected,
+  noteCloudDriverDisconnected,
   startTelemetryPoller,
   stopTelemetryPoller,
   extractRecognizedPerson,

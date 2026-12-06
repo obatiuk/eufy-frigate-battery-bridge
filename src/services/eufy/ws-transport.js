@@ -594,6 +594,7 @@ class EufyWsSession {
     this.telemetryFetchInFlight = null;
     this.activeFetchForced = false;
     this.pendingForcedFetch = false;
+    this.cloudDriverOffline = false;
     /** @type {number|null} */
     this.lastPollRefreshAt = null;
     this.telemetryPollTimer = new ManagedTimer();
@@ -675,6 +676,7 @@ class EufyWsSession {
     this.rtspSyncInFlight.clear();
     this.lastPollRefreshAt = null;
     this.pendingForcedFetch = false;
+    this.cloudDriverOffline = false;
   }
 
   /**
@@ -1056,12 +1058,37 @@ class EufyWsSession {
   }
 
   /**
+   * Returns true when the eufy-security-ws cloud driver is known to be disconnected (e.g., WAN outage).
+   *
+   * @returns {boolean}
+   */
+  isCloudDriverOffline() {
+    return this.cloudDriverOffline;
+  }
+
+  /**
+   * Updates whether the eufy-security-ws cloud driver is currently offline.
+   *
+   * @param {boolean} offline - True when the cloud driver is disconnected.
+   */
+  setCloudDriverOffline(offline) {
+    this.cloudDriverOffline = Boolean(offline);
+  }
+
+  /**
    * Records the timestamp of a HomeBase `driver.poll_refresh` pass.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    */
   markPollRefreshed(now) {
     this.lastPollRefreshAt = now;
+  }
+
+  /**
+   * Clears the unforced offline HomeBase `driver.poll_refresh` cooldown so the next poll can refresh immediately.
+   */
+  clearPollRefreshCooldown() {
+    this.lastPollRefreshAt = null;
   }
 
   /**
@@ -1442,6 +1469,7 @@ class EufyWsSession {
     }
     this.stationRegistry.resetRecovery();
     this.resetPropertySyncState();
+    this.initialTelemetryLoaded = false;
     this.failPendingRpcRequests();
     const WebSocket = this.getWebSocketConstructor();
     let socket;

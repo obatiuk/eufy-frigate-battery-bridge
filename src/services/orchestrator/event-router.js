@@ -26,6 +26,8 @@ const {
   resolvePropertyTriggerEvent,
   applyDeviceProperties,
   fetchAllCameraTelemetry,
+  noteCloudDriverConnected,
+  noteCloudDriverDisconnected,
   refreshMissingRtspUrlOnStart,
   isStationRecycling,
   noteStationActivity,
@@ -38,6 +40,7 @@ const {
   DEFAULT_EXTERNAL_WAKE_EVENT,
   MIN_EVENT_VIDEO_DURATION_MS,
   MS_PER_SECOND,
+  orchestratorContext,
   getCams,
   findCameraBySerial,
   isShuttingDown,
@@ -735,6 +738,52 @@ const DEVICE_EVENT_HANDLERS = Object.freeze({
 });
 
 /**
+ * Handles eufy-security-ws cloud driver and push notification connectivity events, updating cloud
+ * poll suppression and emitting edge-triggered WARN/INFO logs once per outage episode.
+ *
+ * @param {EufyWsEventPayload} e - Driver event object from eufy-security-ws.
+ */
+function handleDriverEvent(e) {
+  switch (e.event) {
+    case 'disconnect': {
+      noteCloudDriverDisconnected();
+      const logDisconnect = orchestratorContext.acquireDriverDisconnectLog() ? log.warn : log.debug;
+      logDisconnect(
+        'bridge',
+        'eufy-security-ws cloud driver disconnected (WAN/cloud outage); ' +
+          'preserving local HomeBase P2P and direct RTSP streams'
+      );
+      break;
+    }
+    case 'connect': {
+      orchestratorContext.clearDriverDisconnectLog();
+      noteCloudDriverConnected();
+      if (isWsReady() && !isShuttingDown()) {
+        log.info('bridge', 'eufy-security-ws cloud driver connected, refreshing camera telemetry');
+        void fetchAllCameraTelemetry(false);
+      }
+      break;
+    }
+    case 'push disconnect': {
+      const logPushDisconnect = orchestratorContext.acquirePushDisconnectLog() ? log.warn : log.debug;
+      logPushDisconnect(
+        'bridge',
+        'eufy-security-ws push notification channel disconnected (cloud push triggers paused during WAN outage)'
+      );
+      break;
+    }
+    case 'push connect': {
+      if (orchestratorContext.consumePushRecoveryLog()) {
+        log.info('bridge', 'eufy-security-ws push notification channel reconnected');
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/**
  * Handles incoming event notifications from eufy-security-ws.
  *
  * @param {EufyWsEventPayload} eventPayload - Event object from eufy-security-ws.
@@ -762,10 +811,7 @@ function onEvent(eventPayload) {
     return;
   }
   if (e.source === 'driver') {
-    if (e.event === 'connect' && isWsReady() && !isShuttingDown()) {
-      log.info('bridge', 'eufy-security-ws cloud driver connected, refreshing camera telemetry');
-      void fetchAllCameraTelemetry(false);
-    }
+    handleDriverEvent(e);
     return;
   }
 

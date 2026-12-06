@@ -14,6 +14,11 @@ const assert = require('node:assert/strict');
 require('../../../helpers/test-env');
 const {Camera} = require('../../../../src/domain/camera');
 const {stations} = require('../../../../src/domain/station');
+const {log} = require('../../../../src/logger');
+const {FakeWebSocket, resetFakeWebSocket} = require('../../../helpers/service-mocks');
+const {flushAsync} = require('../../../helpers/async');
+const {configureEufyClientHooks, connectWs, stopWsClient} = require('../../../../src/services/eufy-client');
+const {eufySession} = require('../../../../src/services/eufy/ws-transport');
 const {
   onEvent,
   handleRtspStreamDropped,
@@ -148,5 +153,115 @@ describe('Eufy Device & Station Event Router (src/services/orchestrator/event-ro
     assert.equal(stations.get('T8030P0000000001').disconnected, false);
     // directRtspCam should never have been part of station event handling
     assert.equal(directRtspCam.isOnStation('T8030P0000000001'), false);
+  });
+
+  it('deduplicates driver and push outage warnings and restores cloud polling on reconnect', async () => {
+    // Verify: driver disconnect/connect and push disconnect/connect emit edge-triggered WARN/INFO logs,
+    // toggle cloudDriverOffline, refresh telemetry on driver connect, and reset gates on context reset.
+    const cam = new Camera({
+      serial: 'SN0000000935',
+      name: 'cloud_driver_cam',
+      mode: 'p2p',
+      station_serial: 'T8030P0000000935',
+      startup_snapshot: false,
+    });
+    const cams = [cam];
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+    /** @type {string[]} */
+    const sentCommands = [];
+    /** @type {string[]} */
+    const warns = [];
+    /** @type {string[]} */
+    const infos = [];
+    const origWarn = log.warn;
+    const origInfo = log.info;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    log.info = (_scope, ...args) => infos.push(args.join(' '));
+
+    FakeWebSocket.onSend = (sock, msg) => {
+      sentCommands.push(String(msg.command || ''));
+      const result =
+        msg.command === 'start_listening'
+          ? {state: {driver: {connected: true}, stations: [], devices: []}}
+          : msg.command === 'device.get_properties'
+            ? {properties: {battery: {value: 92}, state: {value: 1}}}
+            : {connected: true};
+      sock.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+    };
+
+    try {
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+      configureEufyClientHooks({
+        cams,
+        bySerial,
+        WebSocket: FakeWebSocket,
+        isShuttingDown: () => false,
+        onDeviceOnlineResume: () => {},
+      });
+      connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
+      FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      await flushAsync(4);
+
+      // Push connect without prior outage stays silent.
+      warns.length = 0;
+      infos.length = 0;
+      onEvent({source: 'driver', event: 'push connect'});
+      assert.equal(infos.length, 0, 'Initial push connect without prior outage must not log INFO');
+
+      // Repeated driver & push disconnects emit exactly 1 WARN per outage episode.
+      onEvent({source: 'driver', event: 'disconnect'});
+      onEvent({source: 'driver', event: 'disconnect'});
+      assert.equal(eufySession.isCloudDriverOffline(), true);
+      assert.equal(
+        warns.filter((w) => w.includes('cloud driver disconnected')).length,
+        1,
+        'Expected 1 WARN for repeated driver disconnect events'
+      );
+
+      onEvent({source: 'driver', event: 'push disconnect'});
+      onEvent({source: 'driver', event: 'push disconnect'});
+      assert.equal(
+        warns.filter((w) => w.includes('push notification channel disconnected')).length,
+        1,
+        'Expected 1 WARN for repeated push disconnect events'
+      );
+
+      // Recovery clears gates, re-enables cloud driver, refreshes telemetry, and logs push recovery once.
+      sentCommands.length = 0;
+      infos.length = 0;
+      onEvent({source: 'driver', event: 'connect'});
+      await flushAsync(4);
+      assert.equal(eufySession.isCloudDriverOffline(), false);
+      assert.equal(
+        infos.some((line) => line.includes('cloud driver connected')),
+        true
+      );
+      assert.equal(sentCommands.includes('device.get_properties'), true);
+
+      onEvent({source: 'driver', event: 'push connect'});
+      onEvent({source: 'driver', event: 'push connect'});
+      assert.equal(
+        infos.filter((line) => line.includes('push notification channel reconnected')).length,
+        1,
+        'Expected 1 INFO for push recovery'
+      );
+
+      // Context reset re-arms both outage gates.
+      onEvent({source: 'driver', event: 'disconnect'});
+      onEvent({source: 'driver', event: 'push disconnect'});
+      orchestrator.resetOrchestratorContext();
+      orchestrator.initOrchestrator(cams, bySerial, () => false);
+      warns.length = 0;
+      onEvent({source: 'driver', event: 'disconnect'});
+      onEvent({source: 'driver', event: 'push disconnect'});
+      assert.equal(warns.filter((w) => w.includes('cloud driver disconnected')).length, 1);
+      assert.equal(warns.filter((w) => w.includes('push notification channel disconnected')).length, 1);
+    } finally {
+      log.warn = origWarn;
+      log.info = origInfo;
+      stopWsClient();
+      resetFakeWebSocket();
+    }
   });
 });

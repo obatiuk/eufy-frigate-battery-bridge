@@ -27,6 +27,8 @@ const {
   prepareRtspWakeAttempt,
   ensureRtspUrlAfterWakeStart,
   refreshMissingRtspUrlOnStart,
+  recoverDriverAndStations,
+  ensureInitialDriverAndStationsConnected,
 } = require('../../../../src/services/eufy/station-recovery');
 
 describe('HomeBase Station Recovery & Wake Attempt Guards (src/services/eufy/station-recovery.js)', () => {
@@ -156,6 +158,125 @@ describe('HomeBase Station Recovery & Wake Attempt Guards (src/services/eufy/sta
       assert.equal(getSessionSpy.mock.callCount() > beforeSyncCalls, true);
     } finally {
       cam.endSession(2_000, {hadVideo: true, closedMode: 'p2p'});
+      stopWsClient();
+    }
+  });
+
+  it('connects HomeBase station on startup without awaiting hung driver.connect', async () => {
+    // Verify: ensureInitialDriverAndStationsConnected fires driver.connect non-blocking so LAN station.connect
+    // completes immediately during a WAN outage while preserving driver.connect -> station.connect wire order.
+    const cam = new Camera({
+      serial: 'SN0000000841',
+      name: 'wan_outage_cam',
+      station_serial: 'T8030P0000000841',
+      startup_snapshot: false,
+    });
+    /** @type {string[]} */
+    const sentCommands = [];
+
+    FakeWebSocket.onSend = (sock, msg) => {
+      sentCommands.push(String(msg.command || ''));
+      if (msg.command === 'driver.connect') {
+        // Simulate hung cloud login during WAN outage: never reply.
+        return;
+      }
+      const result =
+        msg.command === 'start_listening'
+          ? {state: {driver: {connected: true}, stations: [], devices: []}}
+          : {connected: true};
+      sock.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+    };
+
+    try {
+      configureEufyClientHooks({
+        cams: [cam],
+        bySerial: new Map([[cam.getSerial(), cam]]),
+        WebSocket: FakeWebSocket,
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
+      FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      await flushAsync(4);
+
+      sentCommands.length = 0;
+      const done = await Promise.race([
+        ensureInitialDriverAndStationsConnected({
+          driver: {connected: false},
+          stations: [{serialNumber: 'T8030P0000000841', connected: false}],
+        }).then(() => 'completed'),
+        new Promise((resolve) => setTimeout(() => resolve('timed_out'), 200)),
+      ]);
+
+      assert.equal(done, 'completed', 'Startup station connect must not block on hung driver.connect');
+      const drvIdx = sentCommands.indexOf('driver.connect');
+      const stIdx = sentCommands.indexOf('station.connect');
+      assert.ok(drvIdx >= 0, 'Expected driver.connect to be dispatched');
+      assert.ok(stIdx > drvIdx, 'Expected driver.connect before station.connect');
+      assert.equal(stations.get('T8030P0000000841').disconnected, false);
+    } finally {
+      stopWsClient();
+    }
+  });
+
+  it('preserves connected HomeBase stations on driver_not_connected ' + 'and recycles on no_reply', async () => {
+    // Verify: non-timeout cloud errors keep healthy LAN P2P sessions intact; no_reply still recycles wedged stations.
+    const cam = new Camera({
+      serial: 'SN0000000842',
+      name: 'lan_keep_cam',
+      station_serial: 'T8030P0000000842',
+      startup_snapshot: false,
+    });
+    /** @type {string[]} */
+    const sentCommands = [];
+
+    FakeWebSocket.onSend = (sock, msg) => {
+      sentCommands.push(String(msg.command || ''));
+      if (msg.command === 'driver.connect' && sentCommands.length <= 3) {
+        return;
+      }
+      const result =
+        msg.command === 'start_listening'
+          ? {state: {driver: {connected: true}, stations: [], devices: []}}
+          : {connected: true};
+      sock.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result}));
+    };
+
+    try {
+      configureEufyClientHooks({
+        cams: [cam],
+        bySerial: new Map([[cam.getSerial(), cam]]),
+        WebSocket: FakeWebSocket,
+        isShuttingDown: () => false,
+      });
+      connectWs();
+      assert.ok(FakeWebSocket.lastInstance);
+      FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      await flushAsync(4);
+
+      sentCommands.length = 0;
+      await recoverDriverAndStations('driver.poll_refresh driver_not_connected');
+      assert.equal(sentCommands.includes('driver.connect'), true);
+      assert.equal(sentCommands.includes('station.is_connected'), true);
+      assert.equal(
+        sentCommands.includes('station.disconnect'),
+        false,
+        'Connected HomeBase must not be disconnected on driver_not_connected'
+      );
+
+      sentCommands.length = 0;
+      FakeWebSocket.onSend = (sock, msg) => {
+        sentCommands.push(String(msg.command || ''));
+        sock.emit(
+          'message',
+          JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {connected: true}})
+        );
+      };
+      await recoverDriverAndStations('driver.poll_refresh no_reply');
+      assert.equal(sentCommands.includes('driver.connect'), true);
+      assert.equal(sentCommands.includes('station.disconnect'), true);
+      assert.equal(sentCommands.includes('station.connect'), true);
+    } finally {
       stopWsClient();
     }
   });

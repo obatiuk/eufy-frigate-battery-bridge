@@ -67,13 +67,30 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     a recoverable power/link/timeout condition (`shouldPollRefreshWhileOffline()`, skipping `state: 2/4/5` manually
     disabled or unpaired cameras) before querying `device.get_properties` per camera.
   - `ensureInitialDriverAndStationsConnected()` checks `driver.is_connected` and `station.is_connected` after
-    `start_listening` and dispatches `driver.connect` / `station.connect` when disconnected.
-  - If `driver.poll_refresh` fails, `station.is_connected` times out (`no_reply`), a `P2P` wake stalls to retry `>= 2`
-    with zero device events, or an `RTSP` wake retry toggle (`rtspStream: false -> true`) still yields an empty
-    `rtspStreamUrl`, `recoverUnresponsiveStation()` recycles wedged station sessions via
+    `start_listening`, firing `driver.connect` non-blocking so `LAN` `HomeBase` `station.connect` never stalls for
+    `20s` when cloud login is unreachable.
+  - If `driver.poll_refresh` times out (`no_reply`), `station.is_connected` times out (`no_reply`), a `P2P` wake
+    stalls to retry `>= 2` with zero device events, or an `RTSP` wake retry toggle (`rtspStream: false -> true`) still
+    yields an empty `rtspStreamUrl`, `recoverUnresponsiveStation()` recycles wedged station sessions via
     `station.disconnect -> station.connect` (`60s` `STATION_RECOVERY_COOLDOWN_MS`, skipped whenever any camera on that
     station is actively decoding video), resets per-camera hardware sync flags (`resetStationSyncFlags`), and guards
     in-flight `RTSP`/`P2P` recovery steps with `SessionAttempt` (`cam.captureSessionAttempt`) tokens.
+  - Non-timeout `driver.poll_refresh` errors (such as `driver_not_connected` during a `WAN` outage) keep healthy
+    `connected: true` `HomeBase` `LAN` sessions intact without calling `station.disconnect`, load cached
+    `device.get_properties` for non-offline cameras (preserving `wakeTimedOutOffline` per `RT-22`), mark initial
+    telemetry loaded, and suppress unforced `driver.poll_refresh` polls until the cloud driver reconnects (`RT-69`).
+- **`WAN` Outages & Local `HomeBase` `LAN` Resilience (`AT-05`, `AT-08`, `RT-69`):**
+  - Direct `rtsp_url` cameras stream directly from local `LAN` targets, ignore `HomeBase` station disconnect events,
+    and sync `Frigate` masks immediately at startup (`syncStartupFrigateMasks`) and periodically every `60s` even while
+    `eufy-security-ws` is offline.
+  - `event-router.js` handles `driver` `disconnect`, `connect`, `push disconnect`, and `push connect` events with
+    edge-triggered `EpisodeLogGate` warnings (one `WARN` per outage episode, one `INFO` on recovery) and updates
+    `cloudDriverOffline` so local `HomeBase` `P2P` / `RTSP` wakes continue cleanly during `WAN` outages.
+  - Recommended `eufy-security-ws` container settings for `LAN`-first `HomeBase` resilience:
+    `STATION_IP_ADDRESSES="SN0000000001:192.0.2.10"` (static `HomeBase` `LAN` `IP`), `P2P_CONNECTION_SETUP=0` (prefer
+    local `LAN` `P2P`), and `NODE_OPTIONS=--dns-result-order=ipv4first`. Note that `HomeBase` firmware runs periodic
+    `ICMP` canary pings to `8.8.8.8` / `1.1.1.1`; `VLAN` firewall rules that silently drop or isolate `HomeBase`
+    `WAN` traffic should account for that firmware behavior when testing offline operation.
 
 ## `Frigate` HTTP Integration (`src/services/frigate-client.js`, `src/services/frigate-masks.js`)
 
@@ -94,7 +111,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   `'unknown'` (on timeout, non-`2xx`, or malformed JSON) so outages neither extend holds to `stream_max_secs` nor
   confirm early battery-saver sleep (`AT-11`, `AT-12`).
 - **Named Auto-Mask Sync (`syncFrigateMotionMasks`):**
-  - Runs on initial telemetry load, every `60s` (`MASK_SYNC_INTERVAL_MS`), and `6s` after encoder drop recovery.
+  - Runs immediately on startup (`syncStartupFrigateMasks` before `connectWs()`), on initial telemetry load, every
+    `60s` (`MASK_SYNC_INTERVAL_MS`, independent of `eufy-security-ws` readiness), and `6s` after encoder drop recovery.
   - Fetches `GET /api/config` (`5s` timeout) to track `frigateConnected` service health via `UpstreamHealthTracker`
     (`AT-08`, `AT-18`) and inspect each camera's `motion.mask` and `objects.mask`.
   - Applies normalized card polygons (`6px` chroma safety margin) via JSON `PUT /api/config/set` (`8s` timeout,

@@ -74,6 +74,8 @@ class OrchestratorContext {
       maxKeys: MAX_HOUSEKEEPING_ERROR_KEYS,
       cooldownMs: HOUSEKEEPING_ERROR_LOG_COOLDOWN_MS,
     });
+    this.driverOutageLogGate = new EpisodeLogGate();
+    this.pushOutageWarned = false;
 
     if (options && Object.keys(options).length > 0) {
       this.configure(options.cams, options.bySerial, options.isShuttingDown);
@@ -91,6 +93,7 @@ class OrchestratorContext {
     this.cams = Array.isArray(cameraList) ? cameraList : [];
     this.bySerial = serialMap instanceof Map ? serialMap : new Map();
     this.isShuttingDownFn = typeof shuttingDownGetter === 'function' ? shuttingDownGetter : DEFAULT_SHUTTING_DOWN_FN;
+    this.resetDriverOutageLogState();
   }
 
   /**
@@ -123,6 +126,7 @@ class OrchestratorContext {
   reset() {
     this.stopHousekeepingLoop();
     this.resetHousekeepingErrors();
+    this.resetDriverOutageLogState();
     this.cams = [];
     this.bySerial = new Map();
     this.isShuttingDownFn = DEFAULT_SHUTTING_DOWN_FN;
@@ -214,6 +218,52 @@ class OrchestratorContext {
    */
   evaluateHousekeepingError(key, now) {
     return this.housekeepingErrorGate.evaluate(key, {now});
+  }
+
+  /**
+   * Resets deduplicated cloud-driver and push-channel outage log gates.
+   */
+  resetDriverOutageLogState() {
+    this.driverOutageLogGate.reset();
+    this.pushOutageWarned = false;
+  }
+
+  /**
+   * Returns true once per cloud-driver disconnect episode until cleared by `clearDriverDisconnectLog()`.
+   *
+   * @returns {boolean}
+   */
+  acquireDriverDisconnectLog() {
+    return this.driverOutageLogGate.acquire('driver');
+  }
+
+  /**
+   * Re-arms the cloud-driver disconnect log gate when the cloud driver reconnects.
+   */
+  clearDriverDisconnectLog() {
+    this.driverOutageLogGate.clearKey('driver');
+  }
+
+  /**
+   * Returns true once per push-channel disconnect episode until cleared by `consumePushRecoveryLog()`.
+   *
+   * @returns {boolean}
+   */
+  acquirePushDisconnectLog() {
+    this.pushOutageWarned = true;
+    return this.driverOutageLogGate.acquire('push');
+  }
+
+  /**
+   * Clears the push-channel disconnect gate and returns true if a prior disconnect was recorded.
+   *
+   * @returns {boolean}
+   */
+  consumePushRecoveryLog() {
+    const hadOutage = this.pushOutageWarned;
+    this.pushOutageWarned = false;
+    this.driverOutageLogGate.clearKey('push');
+    return hadOutage;
   }
 }
 

@@ -140,9 +140,12 @@ targetAt)`) once the `1.38 MB` raw `YUV420p` pipe drains.
   `station.connect` whenever disconnected. `onEvent` handles `source === 'station'` events (`close`, `connection error`,
   `connect`), cleanly stopping active streams on that station (`initiator=error/station-disconnect`), scheduling
   periodic `station.connect` retries while disconnected, and resetting one-time hardware sync flags on reconnect so
-  dropped property writes and missing `rtspStreamUrl` values are re-synchronized. If `driver.poll_refresh` fails or
-  times out, the bridge skips stale cached property reads and recycles `driver.connect` and
-  `station.disconnect -> station.connect` (`60s` cooldown when no station video is active). On `'rtsp livestream
+  dropped property writes and missing `rtspStreamUrl` values are re-synchronized. If `driver.poll_refresh` times out
+  (`no_reply`), the bridge skips stale cached property reads and recycles `driver.connect` and
+  `station.disconnect -> station.connect` (`60s` cooldown when no station video is active). Non-timeout cloud errors
+  (such as `driver_not_connected` during a `WAN` outage) preserve connected `LAN` `HomeBase` `P2P` sessions without
+  `station.disconnect` recycling, load cached properties only for non-offline cameras, and suppress unforced cloud
+  polls until the cloud driver reconnects (`RT-69`). On `'rtsp livestream
 started'`, the bridge ensures the station is connected and toggles `rtspStream: false -> true` when `rtspStreamUrl` is
   empty without treating `HomeBase`'s immediate `'rtsp livestream started'` RPC echo on the current wake attempt as a
   camera reply; on `RTSP` wake or re-wake retry 1 (`10s` cold, or `3s` `RTSP_REWAKE_FAST_RETRY_MS` on mid-session

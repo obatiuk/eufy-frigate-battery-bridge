@@ -4,6 +4,11 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Improve internet outage resilience for local cameras and `HomeBase` stations by syncing `Frigate` masks immediately
+  on startup and periodically even while `eufy-security-ws` is offline, connecting `LAN` `HomeBase` stations without
+  waiting on hung cloud logins, preserving connected `HomeBase` `P2P` links and cached online camera properties when
+  cloud polling is disconnected, suppressing noisy repeated unforced cloud polls during outages, and logging
+  cloud-driver and push-channel disconnects once per outage episode
 - Fix live stream pipe drain stalls and persistent multi-second buffer lag by keeping steady live frame pacing on the
   single `15 fps` deadline clock, gently thinning sustained live queue backlogs back toward low latency after Wi-Fi or
   connect bursts, awaiting flight-recorder initialization before spawning boot encoders, and calibrating offline trace

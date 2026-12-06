@@ -26,6 +26,8 @@ const {
 } = require('../../../src/services/frigate-masks');
 const {parseFrigateEventsResponse} = require('../../../src/services/frigate-client');
 const {parseGo2rtcStreamTable} = require('../../../src/services/go2rtc-viewers');
+const {isWsReady, stopWsClient} = require('../../../src/services/eufy/ws-transport');
+const {syncStartupFrigateMasks} = require('../../../src/app');
 
 installDefaultFetchStub();
 
@@ -337,6 +339,94 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
       assert.equal(warnings.filter((w) => w.includes('shed_cam')).length, 1);
     } finally {
       log.warn = origWarn;
+      global.fetch = origFetch;
+    }
+  });
+
+  it('syncStartupFrigateMasks applies masks while Eufy WS is offline ' + 'without duplicate PUTs', async () => {
+    // Verify: startup Frigate mask sync runs immediately before Eufy WS connects and stays idempotent on follow-up.
+    stopWsClient();
+    assert.equal(isWsReady(), false);
+
+    const directCam = new Camera({
+      serial: 'SN0000000801',
+      name: 'porch_direct',
+      mode: 'rtsp',
+      rtsp_url: 'rtsp://192.0.2.10:554/live0',
+      card_theme: 'glance',
+      auto_frigate_mask: true,
+    });
+    const eufyCam = new Camera({
+      serial: 'SN0000000802',
+      name: 'driveway_eufy',
+      mode: 'p2p',
+      card_theme: 'glance',
+      auto_frigate_mask: true,
+    });
+    const cams = [directCam, eufyCam];
+
+    /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+    const frigateCameras = {
+      porch_direct: {motion: {mask: {}}, objects: {mask: {}}},
+      driveway_eufy: {motion: {mask: {}}, objects: {mask: {}}},
+    };
+    /**
+     * @type {Array<{
+     *   update_topic: string,
+     *   config_data: {cameras: Record<string, Record<string, {mask: Record<string, unknown>}>>},
+     * }>}
+     */
+    const putCalls = [];
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url, opts = {}) => {
+        if (String(url).endsWith('/api/config')) {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return {cameras: frigateCameras};
+              },
+            })
+          );
+        }
+        if (String(url).includes('/api/config/set')) {
+          const payload = JSON.parse(String(opts.body || ''));
+          putCalls.push(payload);
+          for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+            if (sections.motion && sections.motion.mask) {
+              Object.assign(frigateCameras[camName].motion.mask, sections.motion.mask);
+            }
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async text() {
+                return '';
+              },
+            })
+          );
+        }
+        throw new Error('Unexpected URL: ' + url);
+      }
+    );
+
+    try {
+      await syncStartupFrigateMasks(cams);
+      assert.equal(putCalls.length, 4);
+      assert.deepEqual(
+        putCalls.map((p) => p.update_topic),
+        [
+          'config/cameras/porch_direct/motion',
+          'config/cameras/porch_direct/objects',
+          'config/cameras/driveway_eufy/motion',
+          'config/cameras/driveway_eufy/objects',
+        ]
+      );
+
+      await syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown: false});
+      assert.equal(putCalls.length, 4, 'Follow-up non-forced mask sync must not re-PUT synced masks');
+    } finally {
       global.fetch = origFetch;
     }
   });

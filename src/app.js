@@ -346,6 +346,19 @@ function logStartupSnapshots(cams, snapshots, now = Date.now()) {
 }
 
 /**
+ * Runs the initial Frigate motion/object mask sync on startup without waiting for Eufy WebSocket readiness.
+ *
+ * @param {Camera[]} cams - Active camera collection.
+ * @returns {Promise<void>}
+ */
+function syncStartupFrigateMasks(cams) {
+  return syncFrigateMotionMasks(cams, {
+    forceResync: false,
+    shuttingDown: bridgeShuttingDown,
+  });
+}
+
+/**
  * Starts all background loops, per-camera FFmpeg encoders, and the Eufy WebSocket client.
  * Awaits opt-in flight-recorder initialization first so boot-time `ENC_SPAWN` events are captured in `trace-0.ebtr`.
  *
@@ -377,6 +390,7 @@ async function startServices(cams, snapshots = []) {
   startHousekeepingLoop();
   startTelemetryPoller();
   void verifyUpstreamServiceVersions({isShuttingDown});
+  void syncStartupFrigateMasks(cams);
   connectWs();
 }
 
@@ -410,6 +424,7 @@ if (require.main === module) {
 module.exports = {
   handleSigUsr2SyntheticEventTest,
   logStartupSnapshots,
+  syncStartupFrigateMasks,
   shutdownBridge,
   handleUncaughtException,
   resetBridgeShutdownForTests,
