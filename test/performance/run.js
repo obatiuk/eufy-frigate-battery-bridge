@@ -17,7 +17,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {execFileSync} = require('node:child_process');
+const {execFileSync, spawn} = require('node:child_process');
 
 const {SAMPLER_FLAGS, measureSample, summarizeMetricSamples, aggregateScenarioRuns} = require('./helpers/measure');
 const {PERF_CONFIG_YAML} = require('./helpers/fixtures');
@@ -64,6 +64,7 @@ const HARNESS_NAME = 'perf';
 const HASH_LEN = 12;
 const DIGEST_SHORT_LEN = 8;
 const TWO_DECIMALS = 2;
+const MS_PER_SECOND = 1000;
 
 const SCRUBBED_ENV_REGEX = /^(?:EUFY_WS_|FRIGATE_|GO2RTC_|BRIDGE_|HA_WEBHOOK_URL$)/;
 const STEP_LABEL_PREFIX_REGEX = /^([A-Z]\d+[a-z]?)-(.+)$/;
@@ -214,6 +215,43 @@ async function runChildScenario(scenarioId) {
       await Promise.resolve(spec.teardown(/** @type {never} */ (ctx)));
     }
   }
+}
+
+/**
+ * Spawns one isolated child-process scenario sample, streaming child stderr progress live while capturing
+ * its single JSON result line from stdout.
+ *
+ * @param {string} scenarioId - Scenario ID (`PT-01..PT-34`).
+ * @param {NodeJS.ProcessEnv} childEnv - Scrubbed child environment.
+ * @returns {Promise<string>} Captured child stdout text.
+ */
+function runChildProcessScenario(scenarioId, childEnv) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [...SAMPLER_FLAGS, __filename, '--child-scenario', scenarioId], {
+      cwd: ROOT,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    /** @type {Buffer[]} */
+    const stdoutChunks = [];
+    if (proc.stdout) {
+      proc.stdout.on('data', (/** @type {Buffer} */ chunk) => {
+        stdoutChunks.push(chunk);
+      });
+    }
+    proc.once('error', reject);
+    proc.once('close', (code, signal) => {
+      if (code !== 0) {
+        reject(
+          new Error(
+            'Perf child ' + scenarioId + ' exited with ' + (signal ? 'signal ' + signal : 'code ' + String(code))
+          )
+        );
+        return;
+      }
+      resolve(Buffer.concat(stdoutChunks).toString('utf8'));
+    });
+  });
 }
 
 /**
@@ -564,22 +602,40 @@ async function main(argv) {
   /** @type {Record<string, unknown>} */
   const scenarioResults = {};
 
-  for (const spec of selected) {
+  process.stderr.write('[perf] running ' + selected.length + ' scenario(s) x ' + runs + ' run(s) ...\n');
+
+  for (let scenIdx = 0; scenIdx < selected.length; scenIdx++) {
+    const spec = selected[scenIdx];
     /** @type {Array<Record<string, unknown>>} */
     const rawSamples = [];
     let skippedReason = '';
     for (let runIdx = 0; runIdx < runs; runIdx++) {
-      const stdout = execFileSync(process.execPath, [...SAMPLER_FLAGS, __filename, '--child-scenario', spec.id], {
-        cwd: ROOT,
-        env: childEnv,
-        encoding: 'utf8',
-      });
+      process.stderr.write(
+        '[perf ' +
+          (scenIdx + 1) +
+          '/' +
+          selected.length +
+          '] ' +
+          spec.id +
+          ' (run ' +
+          (runIdx + 1) +
+          '/' +
+          runs +
+          '): ' +
+          spec.title +
+          ' ...\n'
+      );
+      const runStartMs = performance.now();
+      const stdout = await runChildProcessScenario(spec.id, childEnv);
+      const elapsedSec = ((performance.now() - runStartMs) / MS_PER_SECOND).toFixed(TWO_DECIMALS);
       const lastLine = stdout.trim().split('\n').pop() || '{}';
       const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(lastLine));
       if (parsed && parsed.status === 'skipped') {
         skippedReason = String(parsed.reason || 'unavailable');
+        process.stderr.write('  -> ' + spec.id + ' skipped (' + skippedReason + ')\n');
         break;
       }
+      process.stderr.write('  -> ' + spec.id + ' run ' + (runIdx + 1) + '/' + runs + ' done in ' + elapsedSec + 's\n');
       rawSamples.push(parsed);
     }
 

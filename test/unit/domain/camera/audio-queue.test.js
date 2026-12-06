@@ -60,12 +60,68 @@ describe('AudioQueue (src/domain/camera/audio-queue.js)', () => {
   });
 
   it('grows the output buffer only when a tick needs more bytes than it holds', () => {
-    // Verify: the reusable output buffer is enlarged on demand.
+    // Verify: the reusable output ring buffer is enlarged on demand across all 32 slots.
     const queue = new AudioQueue(2);
     queue.push(Buffer.from([1, 2, 3]), 100);
     queue.push(Buffer.from([4, 5, 6]), 100);
     assert.deepEqual([...queue.consume(5, SILENCE, false)], [1, 2, 3, 4, 5]);
-    assert.ok(queue.outBuf.length >= 5);
+    assert.equal(queue.outRing.length, 32);
+    assert.equal(queue.outRingBuf.length, 5 * 32);
+  });
+
+  it('rotates across 32 pre-sliced 2048 B slots in one 64 KB outRingBuf without clobbering in-flight writes', (t) => {
+    // Verify: AudioQueue replaces single-slot outBuf with a 32-slot ring of 2,048 B subarray views backed by one
+    // 65,536 B outRingBuf so 31 queued stdio[3] uv_write_t chunks stay intact with zero per-tick allocations.
+    const queue = new AudioQueue(2048);
+    const silence2k = Buffer.alloc(2048);
+    assert.equal('outBuf' in queue, false);
+    assert.equal(Buffer.isBuffer(queue.outRingBuf), true);
+    assert.equal(queue.outRingBuf.length, 65536);
+    assert.equal(queue.outRing.length, 32);
+
+    /** @type {Array<[Buffer, Buffer]>} */
+    const halfPairs = [];
+    for (let tick = 0; tick < 33; tick++) {
+      halfPairs.push([Buffer.alloc(1024, (tick * 2) & 0xff), Buffer.alloc(1024, (tick * 2 + 1) & 0xff)]);
+    }
+
+    const allocUnsafeSpy = t.mock.method(Buffer, 'allocUnsafe');
+    const allocSpy = t.mock.method(Buffer, 'alloc');
+    const subarraySpy = t.mock.method(Buffer.prototype, 'subarray');
+
+    /** @type {Uint8Array[]} */
+    const inFlight = [];
+    for (let tick = 0; tick < 32; tick++) {
+      const [firstHalf, secondHalf] = halfPairs[tick];
+      queue.push(firstHalf, 131072);
+      queue.push(secondHalf, 131072);
+      const out = queue.consume(2048, silence2k, false);
+      assert.equal(out.length, 2048);
+      assert.equal(out.buffer, queue.outRingBuf.buffer);
+      assert.equal(out.byteOffset, queue.outRingBuf.byteOffset + tick * 2048);
+      inFlight.push(out);
+    }
+
+    for (let tick = 0; tick < 32; tick++) {
+      assert.equal(inFlight[tick][0], (tick * 2) & 0xff, 'in-flight slot ' + tick + ' first half must stay intact');
+      assert.equal(
+        inFlight[tick][1024],
+        (tick * 2 + 1) & 0xff,
+        'in-flight slot ' + tick + ' second half must stay intact'
+      );
+    }
+
+    const [wrapA, wrapB] = halfPairs[32];
+    queue.push(wrapA, 131072);
+    queue.push(wrapB, 131072);
+    const wrapped = queue.consume(2048, silence2k, false);
+    assert.equal(wrapped, inFlight[0], 'tick 33 wraps around to slot 0');
+    assert.equal(wrapped[0], (32 * 2) & 0xff);
+    assert.equal(wrapped[1024], (32 * 2 + 1) & 0xff);
+    assert.equal(inFlight[1][0], 2, 'slot 1 remains untouched when slot 0 wraps');
+    assert.equal(allocUnsafeSpy.mock.callCount(), 0);
+    assert.equal(allocSpy.mock.callCount(), 0);
+    assert.equal(subarraySpy.mock.callCount(), 0);
   });
 
   it('returns the silence buffer when too little audio is queued or output is muted', () => {

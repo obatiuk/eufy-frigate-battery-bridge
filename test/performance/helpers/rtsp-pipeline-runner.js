@@ -70,6 +70,7 @@ const DEFAULT_ENC_BURST_FRAMES = 3;
 const DEFAULT_ENC_BURST_STEP_MS = 20;
 const DEFAULT_ENC_TAIL_FRAMES = 6;
 const ENC_HANDSHAKE_SKIP_FRAMES = 5;
+const ENC_FAST_FORWARD_GAP_MAX_MS = 30;
 const ENC_CLUMP_GAP_MAX_MS = 5;
 const ENC_FLUSH_WAIT_MS = 250;
 const ENC_EXIT_TIMEOUT_MS = 1_500;
@@ -642,6 +643,7 @@ async function runRtspPullDecodeBenchmark(opts = {}) {
  *   maxGapMs?: number,
  *   p99GapMs?: number,
  *   rtpStepJitterMs?: number,
+ *   fastForwardFrames?: number,
  *   clumpedFrames?: number,
  *   nonMonotonicDtsCount?: number,
  *   framesOut?: number,
@@ -783,12 +785,10 @@ async function runRtspEncoderPacingBenchmark(opts = {}) {
       encStderr += String(chunk);
     });
   }
-  const frames = cam.getFrames();
   if (enc.stdin) {
     enc.stdin.on('error', () => {});
     enc.stdin.on('drain', () => {
       const drainNow = Date.now();
-      frames.recordEncoderStdinDrain(drainNow);
       if (cam.shouldDrainEncoderOnReady(drainNow, DEFAULT_LIVE_FRAME_PACE_MS)) {
         pushFrameToEncoder(cam, drainNow);
       }
@@ -896,6 +896,7 @@ async function runRtspEncoderPacingBenchmark(opts = {}) {
       }
     }
 
+    const fastForwardFrames = steadyGaps.gaps.filter((gap) => gap < ENC_FAST_FORWARD_GAP_MAX_MS).length;
     const clumpedFrames = steadyGaps.gaps.filter((gap) => gap <= ENC_CLUMP_GAP_MAX_MS).length;
     const dtsMatches = encStderr.match(/Non-monotonic DTS/gi);
     const nonMonotonicDtsCount = dtsMatches ? dtsMatches.length : 0;
@@ -907,6 +908,7 @@ async function runRtspEncoderPacingBenchmark(opts = {}) {
       maxGapMs: fullGaps.maxGapMs,
       p99GapMs: steadyGaps.p99GapMs,
       rtpStepJitterMs: Math.round(maxRtpJitterMs),
+      fastForwardFrames,
       clumpedFrames,
       nonMonotonicDtsCount,
       framesOut: receivedVideo.length,

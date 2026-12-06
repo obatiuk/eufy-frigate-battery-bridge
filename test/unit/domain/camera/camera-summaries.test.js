@@ -729,4 +729,88 @@ describe('camera-summaries pure projections', () => {
     assert.equal(sesSpy.mock.calls[0].arguments[1], sesSpy.mock.calls[1].arguments[1]);
     assert.equal(postWakeB.session.last_video_ago_secs, 40);
   });
+
+  it('guards in-flight asleep, waking, and busy card buffers via _spareCardBuf when stdin is backpressured', (t) => {
+    // Verify: when frames.isEncoderStdinBackpressured() is true and asleep, _waking, or _busy aliases
+    // frames.getLastSentFrame(), prepareCardRenderContext routes rendering into _spareCardBuf and swaps on commit
+    // so an in-flight enc.stdin.write buffer is never mutated before drain with zero steady-state allocations.
+    const {Camera} = require('../../../../src/domain/camera');
+    const {renderCameraCards} = require('../../../../src/overlay/card-renderer');
+    const cam = new Camera(
+      {
+        serial: 'SN0000000560',
+        name: 'inflight_guard_cam',
+        station_serial: 'T8030P0000000560',
+        card_theme: 'glance',
+        card_position: 'top-left',
+      },
+      {frame: null, lastSeen: '10:00'},
+      renderCameraCards
+    );
+    cam.getCard().getWakingBuffer();
+    cam.getCard().getBusyBuffer();
+    renderCameraCards(cam);
+
+    const mockStdin = {
+      writable: true,
+      writableNeedDrain: false,
+      write() {
+        mockStdin.writableNeedDrain = true;
+        return false;
+      },
+    };
+    cam.attachEncoder({pid: 4242, stdin: mockStdin}, 10_000);
+
+    assert.equal(cam.getFrames().isEncoderStdinBackpressured(), false);
+    const idleCtx = cam.prepareCardRenderContext();
+    assert.equal(idleCtx.asleepBuf, cam.getCard().getAsleepBuffer());
+    assert.equal(cam.getCard()._spareCardBuf, null);
+
+    const inFlightAsleep = cam.getCard().getAsleepBuffer();
+    cam.getFrames().writeVideoFrame(inFlightAsleep, inFlightAsleep, 10_200);
+    const expectedAsleepSnapshot = Buffer.from(inFlightAsleep);
+    assert.equal(cam.getFrames().isEncoderStdinBackpressured(), true);
+    assert.equal(cam.getFrames().getLastSentFrame(), inFlightAsleep);
+
+    cam.getTelemetry().updateServiceHealth({wsConnected: false});
+    renderCameraCards(cam);
+    assert.equal(
+      Buffer.compare(inFlightAsleep, expectedAsleepSnapshot),
+      0,
+      'in-flight asleep buffer must not be mutated in place before drain'
+    );
+    assert.notEqual(cam.getCard().getAsleepBuffer(), inFlightAsleep);
+    assert.notEqual(Buffer.compare(cam.getCard().getAsleepBuffer(), expectedAsleepSnapshot), 0);
+    assert.equal(cam.getCard()._spareCardBuf, inFlightAsleep);
+
+    cam.getTelemetry().updateServiceHealth({wsConnected: true});
+    renderCameraCards(cam);
+    assert.equal(
+      Buffer.compare(inFlightAsleep, expectedAsleepSnapshot),
+      0,
+      'repeated pre-drain card renders must keep the original in-flight buffer untouched'
+    );
+
+    mockStdin.writableNeedDrain = false;
+    const allocSpy = t.mock.method(Buffer, 'allocUnsafe');
+
+    const inFlightWaking = cam.getCard().getWakingBuffer();
+    cam.getFrames().writeVideoFrame(inFlightWaking, inFlightWaking, 10_400);
+    const expectedWakingSnapshot = Buffer.from(inFlightWaking);
+    cam.applyTelemetryProperties({battery: 12, chargingStatus: 0, wifiRssi: -85}, true, 10_450);
+    renderCameraCards(cam);
+    assert.equal(Buffer.compare(inFlightWaking, expectedWakingSnapshot), 0);
+    assert.notEqual(cam.getCard().getWakingBuffer(), inFlightWaking);
+    assert.equal(allocSpy.mock.callCount(), 0);
+
+    mockStdin.writableNeedDrain = false;
+    const inFlightBusy = cam.getCard().getBusyBuffer();
+    cam.getFrames().writeVideoFrame(inFlightBusy, inFlightBusy, 10_600);
+    const expectedBusySnapshot = Buffer.from(inFlightBusy);
+    cam.applyTelemetryProperties({battery: 90, chargingStatus: 4, wifiRssi: -55}, true, 10_650);
+    renderCameraCards(cam);
+    assert.equal(Buffer.compare(inFlightBusy, expectedBusySnapshot), 0);
+    assert.notEqual(cam.getCard().getBusyBuffer(), inFlightBusy);
+    assert.equal(allocSpy.mock.callCount(), 0);
+  });
 });

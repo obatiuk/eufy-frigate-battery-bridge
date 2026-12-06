@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const {execFileSync, spawn} = require('node:child_process');
+const {execFileSync, spawn, spawnSync} = require('node:child_process');
 const net = require('node:net');
 const {afterEach, describe, it, mock} = require('node:test');
 const {setTimeout: delay} = require('node:timers/promises');
@@ -205,13 +205,13 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
       // left liveFrames permanently full; (2) buildRtspVideoFilter dropped 0.1-1.99s of frames when RTCP Sender Reports
       // shifted PTS backward by <2s; (3) 30 fps RTSP streams must still be decimated to <= LIVE_FPS.
       assert.equal(
-        MAX_LIVE_BURST_FRAMES >= 30,
+        MAX_LIVE_BURST_FRAMES >= 45,
         true,
-        'MAX_LIVE_BURST_FRAMES must hold at least 2s (30 frames) of Wi-Fi TCP retransmission burst'
+        'MAX_LIVE_BURST_FRAMES must hold at least 3s (45 frames) of Wi-Fi TCP retransmission burst'
       );
 
       // Part A: In-memory 20-frame Wi-Fi TCP burst + 20 steady 15.00 fps arrivals + out-of-phase 67ms ticker ticks
-      // must drop 0 frames and drain liveFrames back down to <= 1 frame.
+      // must drop 0 frames inside the 45-frame FIFO (without 50 fps sprints) and drain cleanly once arrivals pause.
       const memCam = new Camera(
         {serial: 'T8161T0000640001', name: 'rtsp_burst_cam', mode: 'rtsp', card_show_on_live: false},
         {frame: Buffer.alloc(FRAME, 0x20), lastSeen: '12:00'},
@@ -240,20 +240,25 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
         sampleFrame[0] = b;
         handleDecodedRtspFrame(memCam, sampleFrame, 11_000 + b);
       }
-      // 20 steady 15.00 fps frames ([67, 67, 66] ms) interleaved with out-of-phase 67ms videoTicker ticks (+25ms)
+      // 20 steady 15.00 fps frames ([67, 67, 66] ms) interleaved with out-of-phase 15.00 fps ticker ticks (+25ms)
       const steadyStart = 11_067;
       for (let s = 0; s < 20; s++) {
         const arrivalNow = steadyStart + Math.round((s * 200) / 3);
         sampleFrame[0] = 40 + s;
         handleDecodedRtspFrame(memCam, sampleFrame, arrivalNow);
-        pushFrameToEncoder(memCam, steadyStart + s * 67 + 25);
+        pushFrameToEncoder(memCam, arrivalNow + 25);
       }
-      const memSummary = memCam.toStatusSummary(steadyStart + 1500);
+      assert.equal(memCam.toStatusSummary(steadyStart + 1400).session.dropped_frames, 0, '20-frame burst must drop 0');
+      // Drain remaining burst FIFO cushion at steady 15.00 fps once burst arrivals complete
+      for (let d = 0; d < 20; d++) {
+        pushFrameToEncoder(memCam, steadyStart + 1400 + Math.round((d * 200) / 3));
+      }
+      const memSummary = memCam.toStatusSummary(steadyStart + 2800);
       assert.equal(memSummary.session.dropped_frames, 0, '20-frame Wi-Fi burst must drop 0 frames');
       assert.equal(
         memSummary.session.queued_live_frames <= 1,
         true,
-        '2x catch-up drain must empty burst backlog back to <=1 frame within 20 steady frames, got ' +
+        '15.00 fps steady drain must empty burst backlog back to <=1 frame, got ' +
           memSummary.session.queued_live_frames
       );
       assert.equal(memWrites >= 39, true, 'All burst + steady frames must be forwarded to encoder');
@@ -574,6 +579,11 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
 
       /** @type {Array<{ wallMs: number, rtpTs: number }>} */
       const receivedVideo = [];
+      /** @type {Array<{ rtpTs: number, auHdrBits: number }>} */
+      const receivedAudio = [];
+      /** @type {Buffer[]} */
+      const receivedVideoNals = [];
+      let announceSdp = '';
       /** @type {Set<import('node:net').Socket>} */
       const sockets = new Set();
       let t0 = 0;
@@ -587,6 +597,7 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
         sock.on('error', () => {});
         let buf = Buffer.alloc(0);
         let videoCh = 0;
+        let audioCh = 2;
         sock.on('data', (chunk) => {
           buf = Buffer.concat([buf, chunk]);
           while (buf.length > 0) {
@@ -601,8 +612,21 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
               }
               const rtp = buf.subarray(4, 4 + len);
               buf = buf.subarray(4 + len);
-              if (ch === videoCh && rtp.length >= RTP_HDR_BYTES && (rtp[1] & RTP_MARKER) !== 0) {
-                receivedVideo.push({wallMs: performance.now() - t0, rtpTs: rtp.readUInt32BE(4)});
+              if (ch === videoCh && rtp.length >= RTP_HDR_BYTES) {
+                if (rtp.length > RTP_HDR_BYTES && receivedVideoNals.length < 4) {
+                  const nalType = rtp[RTP_HDR_BYTES] & H264_TYPE_MASK;
+                  if (nalType >= 1 && nalType <= 23) {
+                    receivedVideoNals.push(Buffer.from(rtp.subarray(RTP_HDR_BYTES)));
+                  }
+                }
+                if ((rtp[1] & RTP_MARKER) !== 0) {
+                  receivedVideo.push({wallMs: performance.now() - t0, rtpTs: rtp.readUInt32BE(4)});
+                }
+              } else if (ch === audioCh && rtp.length >= RTP_HDR_BYTES + 4) {
+                receivedAudio.push({
+                  rtpTs: rtp.readUInt32BE(4),
+                  auHdrBits: rtp.readUInt16BE(RTP_HDR_BYTES),
+                });
               }
             } else {
               const end = buf.indexOf('\r\n\r\n');
@@ -617,13 +641,19 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
               if (buf.length < end + 4 + bodyLen) {
                 break;
               }
+              const body = buf.subarray(end + 4, end + 4 + bodyLen).toString('utf8');
               buf = buf.subarray(end + 4 + bodyLen);
+              if (method === 'ANNOUNCE') {
+                announceSdp = body;
+              }
               if (method === 'SETUP') {
                 const tr = lines.find((l) => /^transport:/i.test(l)) || '';
                 const m = tr.match(/interleaved=(\d+-\d+)/i);
                 const inter = m ? m[1] : '0-1';
                 if ((uri || '').includes('streamid=0')) {
                   videoCh = Number(inter.split('-')[0]);
+                } else if ((uri || '').includes('streamid=1')) {
+                  audioCh = Number(inter.split('-')[0]);
                 }
                 sock.write(
                   'RTSP/1.0 200 OK\r\nCSeq: ' +
@@ -682,7 +712,13 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
 
       try {
         await Promise.race([recordReady, delay(1500)]);
-        await delay(25);
+        // Exercise 5 fps idle pacing (200ms steps) after startup before transitioning to 15 fps live
+        cam.getFrames().configureSessionBurst(true, Date.now());
+        for (let idleIdx = 0; idleIdx < 2; idleIdx++) {
+          await delay(205);
+          pushFrameToEncoder(cam, Date.now());
+        }
+        const videoBeforeLive = receivedVideo.length;
         const wakeNow = Date.now();
         cam.beginRtspWakeSession(wakeNow);
         cam.applyMotionTrigger(wakeNow, {reason: 'motion detected', ms: 60_000});
@@ -699,11 +735,11 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
           pushFrameToEncoder(cam, Date.now());
         }
         const waitDeadline = Date.now() + 1500;
-        while (receivedVideo.length < 23 && Date.now() < waitDeadline) {
+        while (receivedVideo.length < videoBeforeLive + 23 && Date.now() < waitDeadline) {
           await delay(20);
         }
 
-        const steady = receivedVideo.slice(3, 23);
+        const steady = receivedVideo.slice(videoBeforeLive + 3, videoBeforeLive + 23);
         assert.equal(steady.length >= 12, true, 'Expected steady RTP frames on loopback sink');
 
         let maxRtpJitterMs = 0;
@@ -720,9 +756,10 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
         }
 
         assert.equal(
-          maxRtpJitterMs <= 16,
+          maxRtpJitterMs <= 1,
           true,
-          'RTP timestamp step jitter must stay <=16ms (not 27ms 1/25s quantization), got ' + maxRtpJitterMs.toFixed(1)
+          '15 fps CFR grid-snap RTP timestamp step jitter must stay <=1ms (exact 6000 ticks), got ' +
+            maxRtpJitterMs.toFixed(2)
         );
         assert.equal(
           clumpedCount <= 2,
@@ -730,6 +767,39 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
           '64ms AAC-aligned audio ticks must prevent [100, 0] ms mux clumping, got clumpedCount=' + clumpedCount
         );
         assert.equal((stderr.match(/Non-monotonic DTS/gi) || []).length, 0, 'Encoder must emit 0 Non-monotonic DTS');
+
+        assert.equal(receivedAudio.length >= 20, true, 'Expected >=20 unbatched AAC RTP packets');
+        for (let i = 0; i < receivedAudio.length; i++) {
+          assert.equal(
+            receivedAudio[i].auHdrBits,
+            16,
+            'Expected 16-bit AU-headers-length (1 unbatched AAC-LC frame per RFC 3640 RTP packet)'
+          );
+          if (i > 0) {
+            assert.equal((receivedAudio[i].rtpTs - receivedAudio[i - 1].rtpTs) >>> 0, 1024);
+          }
+        }
+
+        const sprop = /sprop-parameter-sets=([A-Za-z0-9+/=]+),([A-Za-z0-9+/=]+)/.exec(announceSdp);
+        assert.ok(sprop, 'Expected sprop-parameter-sets in RTSP ANNOUNCE SDP');
+        const sc = Buffer.from([0, 0, 0, 1]);
+        const traceOut = spawnSync(
+          'ffmpeg',
+          ['-hide_banner', '-f', 'h264', '-i', 'pipe:0', '-c:v', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+          {
+            input: Buffer.concat([
+              sc,
+              Buffer.from(sprop[1], 'base64'),
+              sc,
+              Buffer.from(sprop[2], 'base64'),
+              ...receivedVideoNals.flatMap((n) => [sc, n]),
+            ]),
+            encoding: 'utf8',
+          }
+        );
+        assert.match(traceOut.stderr, /num_units_in_tick\s+[01]+\s*=\s*1\b/);
+        assert.match(traceOut.stderr, /time_scale\s+[01]+\s*=\s*30\b/);
+        assert.match(traceOut.stderr, /fixed_frame_rate_flag\s+1\s*=\s*1\b/);
       } finally {
         clearInterval(audioTimer);
         enc.kill('SIGKILL');
@@ -1012,9 +1082,9 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
           '      buf[0] = (20 + s) & 0xff;',
           '      handleDecodedRtspFrame(cam, buf, Date.now());',
           '    }',
-          '    await delay(120);',
+          '    await delay(160);',
           '  } else {',
-          '    for (let d = 0; d < 40; d++) {',
+          '    for (let d = 0; d < 85; d++) {',
           '      await delay(20);',
           '      pushFrameToEncoder(cam, Date.now());',
           '    }',
@@ -1044,13 +1114,13 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
       };
 
       const res60 = runLiveFpsChild(60);
-      assert.equal(res60.rawFps, 360, 'live_fps=60 must set rawvideo -framerate 360 without a 120 clamp');
+      assert.equal(res60.rawFps, 60, 'live_fps=60 must set rawvideo -framerate 60 (1x LIVE_FPS CFR grid-snap)');
       assert.equal(res60.dropped, 0, 'live_fps=60 must drain startup burst without dropping steady 60 fps frames');
       assert.equal(res60.queued <= 2, true, 'live_fps=60 must drain burst backlog back to <=2 queued frames');
       assert.equal(res60.dtsWarn, 0, 'live_fps=60 must emit 0 Non-monotonic DTS');
 
       const res5 = runLiveFpsChild(5);
-      assert.equal(res5.rawFps, 30, 'live_fps=5 must set rawvideo -framerate 30');
+      assert.equal(res5.rawFps, 5, 'live_fps=5 must set rawvideo -framerate 5 (1x LIVE_FPS CFR grid-snap)');
       assert.equal(res5.dropped, 0, 'live_fps=5 must absorb 8-frame burst with 0 drops');
       assert.equal(res5.queued, 0, 'live_fps=5 must drain all 8 burst frames cleanly');
       assert.equal(res5.dtsWarn, 0, 'live_fps=5 burst drain must emit 0 Non-monotonic DTS');

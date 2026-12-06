@@ -20,7 +20,6 @@ const {TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64} = require('../../../../src/tra
 const {
   DEFAULT_LIVE_FRAME_PACE_MS,
   MAX_LIVE_BURST_FRAMES,
-  computeMinEncoderWriteIntervalMs,
   computeRawvideoThreadQueueSize,
   FramePipeline,
 } = require('../../../../src/domain/camera/frame-pipeline');
@@ -176,6 +175,44 @@ describe('FramePipeline hot-path buffers and frame state', () => {
     assert.equal(fp.getCurrentFrame(), null);
     assert.equal(fp.isFrameNew(), false);
     assert.equal(fp.getBufferedLiveFrameCount(), 0);
+
+    // Mid-session detach (resetActiveFrames) copies lastFrame into snapshotHoldBuf when aliasing liveFrameRing[0|1]
+    // and recycles all queued liveFrames into downloadFramePool without mutating an in-flight backpressured lastSent.
+    const detachEnc = makeFakeEncoder();
+    fp.attachEncoder(detachEnc, 1500);
+    const ringSlot0 = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 0xaa));
+    fp.commitDecodedFrame(ringSlot0, ringSlot0, 1500);
+    assert.equal(fp.getLastFrame(), ringSlot0);
+
+    for (let b = 0; b < 3; b++) {
+      const buffered = fp.bufferLiveFrame(Buffer.alloc(FRAME, 0xb0 + b), 1501 + b);
+      assert.equal(buffered.buffered, true);
+    }
+    assert.equal(fp.getBufferedLiveFrameCount(), 3);
+    assert.equal(fp.getDownloadFramePoolCount(), 0);
+
+    fp.resetActiveFrames();
+    assert.equal(fp.getBufferedLiveFrameCount(), 0);
+    assert.equal(fp.getDownloadFramePoolCount(), 3, 'resetActiveFrames must recycle queued liveFrames into pool');
+    const heldSnap1 = fp.getLastFrame();
+    assert.ok(heldSnap1);
+    assert.notEqual(heldSnap1, ringSlot0, 'resetActiveFrames must detach lastFrame from liveFrameRing[0|1]');
+    assert.equal(heldSnap1[0], 0xaa);
+
+    // Overwrite both liveFrameRing slots on re-wake: heldSnap1 must remain intact (0xaa)
+    fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 0xcc));
+    const ringSlotNext = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 0xdd));
+    assert.equal(heldSnap1[0], 0xaa, 'snapshotHoldBuf must isolate lastFrame from subsequent liveFrameRing writes');
+
+    // If heldSnap1 was written to stdin and stdin is still backpressured, a subsequent detach must not overwrite it
+    fp.writeVideoFrame(heldSnap1, heldSnap1, 1600);
+    detachEnc.stdin.writableNeedDrain = true;
+    fp.commitDecodedFrame(ringSlotNext, ringSlotNext, 1610);
+    fp.resetActiveFrames();
+    const heldSnap2 = fp.getLastFrame();
+    assert.ok(heldSnap2);
+    assert.equal(heldSnap2[0], 0xdd);
+    assert.equal(heldSnap1[0], 0xaa, 'in-flight backpressured snapshotHoldBuf must not be mutated in place');
   });
 
   it('paces live burst frames, drops oldest above maxBurstFrames, and advances download frames', () => {
@@ -184,6 +221,7 @@ describe('FramePipeline hot-path buffers and frame state', () => {
     const fp = new FramePipeline({now: 1000});
     const enc = makeFakeEncoder();
     fp.attachEncoder(enc, 1000);
+    assert.equal(MAX_LIVE_BURST_FRAMES, 45, 'MAX_LIVE_BURST_FRAMES must hold 3.0s (45 frames) at 15 fps');
 
     const baseSlot = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 1));
     fp.commitDecodedFrame(baseSlot, baseSlot, 1000);
@@ -214,24 +252,19 @@ describe('FramePipeline hot-path buffers and frame state', () => {
     assert.equal(fp.canAdvanceDownloadFrame(1120, DEFAULT_LIVE_FRAME_PACE_MS, true), false);
     assert.equal(fp.canAdvanceDownloadFrame(1170, DEFAULT_LIVE_FRAME_PACE_MS, true), true);
 
-    assert.equal(computeMinEncoderWriteIntervalMs(5), 50);
-    assert.equal(computeMinEncoderWriteIntervalMs(15), 17);
-    assert.equal(computeMinEncoderWriteIntervalMs(60), 6);
     assert.equal(computeRawvideoThreadQueueSize(5), 2);
     assert.equal(computeRawvideoThreadQueueSize(15), 2);
     assert.equal(computeRawvideoThreadQueueSize(30), 4);
     assert.equal(computeRawvideoThreadQueueSize(60), 8);
-
-    fp.recordEncoderStdinDrain(1180);
-    assert.equal(fp.getRemainingMinWriteSpacingMs(1185, 15), 12);
-    assert.equal(fp.getRemainingMinWriteSpacingMs(1197, 15), 0);
   });
 
   it(
-    'records LIVE_QUEUE_BUF, triggers adaptive trace window on >30 burst overflow, ' + 'and traces BF_FRAME_COMMIT',
+    'records LIVE_QUEUE_BUF, triggers adaptive trace window on >45 burst overflow, ' +
+      'and traces BF_FRAME_COMMIT stamped with the active session corrId',
     async () => {
       // Verify: FramePipeline stamps traceCamId once, emits LIVE_QUEUE_BUF with dropped flag, opens the adaptive trace
-      // window on burst overflow (> 30 frames), and emits BF_FRAME_COMMIT in commitDownloadFrame.
+      // window on burst overflow (> 45 frames), and emits BF_FRAME_COMMIT in commitDownloadFrame; both events carry
+      // the session ID set via setTraceSessionId() in corrId (0 before any session and after it is cleared).
       const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'fp-trace-overflow-'));
       const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
       /** @type {Array<[string, NodeModule]>} */
@@ -251,10 +284,11 @@ describe('FramePipeline hot-path buffers and frame state', () => {
       let isolatedTrace = null;
       try {
         isolatedTrace = /** @type {typeof import('../../../../src/trace')} */ (require('../../../../src/trace'));
-        const {FramePipeline: IsolatedFramePipeline} =
+        const {FramePipeline: IsolatedFramePipeline, MAX_LIVE_BURST_FRAMES: IsolatedMaxBurst} =
           /** @type {typeof import('../../../../src/domain/camera/frame-pipeline')} */ (
             require('../../../../src/domain/camera/frame-pipeline')
           );
+        assert.equal(IsolatedMaxBurst, 45);
 
         assert.equal(isolatedTrace.TRACE_ENABLED, true);
         await isolatedTrace.initTraceSession([{name: 'burst_cam', mode: 'rtsp'}], {
@@ -278,9 +312,12 @@ describe('FramePipeline hot-path buffers and frame state', () => {
         fp.attachEncoder(enc, 1000);
         const baseSlot = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 1));
         fp.commitDecodedFrame(baseSlot, baseSlot, 1000);
+        const preSessionDl = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 170));
+        fp.commitDownloadFrame(preSessionDl, 1005);
+        fp.setTraceSessionId(7);
 
-        // Buffer 30 burst frames: adaptive window stays closed while <= MAX_LIVE_BURST_FRAMES (30)
-        for (let i = 0; i < MAX_LIVE_BURST_FRAMES; i++) {
+        // Buffer 45 burst frames: adaptive window stays closed while <= MAX_LIVE_BURST_FRAMES (45)
+        for (let i = 0; i < IsolatedMaxBurst; i++) {
           const res = fp.bufferLiveFrame(Buffer.alloc(FRAME, 10 + i), 1010 + i);
           assert.equal(res.buffered, true);
           assert.equal(res.dropped, false);
@@ -289,8 +326,8 @@ describe('FramePipeline hot-path buffers and frame state', () => {
         assert.equal(preOverflowSummary.enabled, true);
         assert.equal(preOverflowSummary.window_active, false);
 
-        // Frame 31 overflows liveFrames (> 30): evicts oldest, sets dropped=true, and opens adaptive trace window!
-        const overflowRes = fp.bufferLiveFrame(Buffer.alloc(FRAME, 99), 1050);
+        // Frame 46 overflows liveFrames (> 45): evicts oldest, sets dropped=true, and opens adaptive trace window!
+        const overflowRes = fp.bufferLiveFrame(Buffer.alloc(FRAME, 99), 1060);
         assert.equal(overflowRes.buffered, true);
         assert.equal(overflowRes.dropped, true);
         const postOverflowSummary = isolatedTrace.getTraceSummary();
@@ -300,6 +337,9 @@ describe('FramePipeline hot-path buffers and frame state', () => {
         // While adaptive window is open, commitDownloadFrame records BF_FRAME_COMMIT with YUV hash
         const dlBuf = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 180));
         fp.commitDownloadFrame(dlBuf, 1200);
+        fp.setTraceSessionId(0);
+        const postSessionDl = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 190));
+        fp.commitDownloadFrame(postSessionDl, 1300);
 
         await isolatedTrace.closeTraceSession();
         isolatedTrace = null;
@@ -312,6 +352,7 @@ describe('FramePipeline hot-path buffers and frame state', () => {
          *   eventId: number,
          *   camId: number,
          *   flags: number,
+         *   corrId: number,
          *   v0: number,
          *   v1: number,
          *   v2: number,
@@ -324,6 +365,7 @@ describe('FramePipeline hot-path buffers and frame state', () => {
             eventId: ebtrBuf.readUInt16LE(off + 8),
             camId: ebtrBuf.readUInt8(off + 10),
             flags: ebtrBuf.readUInt8(off + 11),
+            corrId: ebtrBuf.readUInt32LE(off + 12),
             v0: ebtrBuf.readInt32LE(off + 16),
             v1: ebtrBuf.readInt32LE(off + 20),
             v2: ebtrBuf.readInt32LE(off + 24),
@@ -332,24 +374,34 @@ describe('FramePipeline hot-path buffers and frame state', () => {
         }
 
         const queueRecs = records.filter((r) => r.eventId === TRACE_EVENTS.LIVE_QUEUE_BUF);
-        assert.equal(queueRecs.length, MAX_LIVE_BURST_FRAMES + 1);
+        assert.equal(queueRecs.length, IsolatedMaxBurst + 1);
         assert.equal(queueRecs[0].camId, 2);
         assert.equal(queueRecs[0].v0, 1);
         assert.equal(queueRecs[0].v2, 0);
+        assert.deepEqual(
+          queueRecs.map((r) => r.corrId),
+          new Array(IsolatedMaxBurst + 1).fill(7),
+          'every LIVE_QUEUE_BUF during session 7 carries corrId 7'
+        );
 
-        const overflowRec = queueRecs[MAX_LIVE_BURST_FRAMES];
+        const overflowRec = queueRecs[IsolatedMaxBurst];
         assert.equal(overflowRec.camId, 2);
-        assert.equal(overflowRec.v0, MAX_LIVE_BURST_FRAMES);
+        assert.equal(overflowRec.v0, IsolatedMaxBurst);
         assert.equal(overflowRec.v1, 0);
         assert.equal(overflowRec.v2, 1);
         assert.ok((overflowRec.flags & TRACE_FLAGS.DROPPED) !== 0);
 
         const bfRecs = records.filter((r) => r.eventId === TRACE_EVENTS.BF_FRAME_COMMIT);
-        assert.equal(bfRecs.length, 1);
+        assert.equal(bfRecs.length, 3);
         const expectedHash = hashYuvFrame64(dlBuf, W * H, new Int32Array(2));
-        assert.equal(bfRecs[0].camId, 2);
-        assert.equal(bfRecs[0].v0, expectedHash[0]);
-        assert.equal(bfRecs[0].v1, expectedHash[1]);
+        assert.equal(bfRecs[1].camId, 2);
+        assert.equal(bfRecs[1].v0, expectedHash[0]);
+        assert.equal(bfRecs[1].v1, expectedHash[1]);
+        assert.deepEqual(
+          bfRecs.map((r) => r.corrId),
+          [0, 7, 0],
+          'BF_FRAME_COMMIT corrId is 0 before the session, 7 during it, and 0 after it is cleared'
+        );
       } finally {
         if (isolatedTrace) {
           await isolatedTrace.closeTraceSession();
@@ -532,7 +584,6 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
       false,
       '10 fps backfill cadence (96ms) must hold steady frames at +70ms even when persistent encoder liveFps is 15'
     );
-    fp.recordEncoderStdinDrain(8080);
     assert.equal(
       fp.shouldWriteEncoderFrame(
         8100,
@@ -546,7 +597,7 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
         10
       ),
       true,
-      '10 fps backfill frame 20ms after stdin drain must clear persistent 15 fps rawvideo min spacing (17ms)'
+      '10 fps backfill frame 20ms after a stdin drain is written immediately (no rawvideo min-spacing blackout)'
     );
   });
 });

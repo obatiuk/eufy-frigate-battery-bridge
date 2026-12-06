@@ -12,7 +12,11 @@ const assert = require('node:assert/strict');
 
 require('../../../helpers/test-env');
 
-const {StreamSession, SessionAttempt} = require('../../../../src/domain/camera/stream-session');
+const {
+  StreamSession,
+  SessionAttempt,
+  RTSP_REWAKE_FAST_RETRY_MS,
+} = require('../../../../src/domain/camera/stream-session');
 const {Camera} = require('../../../../src/domain/camera');
 
 afterEach(() => {
@@ -424,5 +428,152 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
     assert.equal(s.transitionDecoderTo('decoding', 'skipped handshaking'), 'detached');
     assert.equal(s.decoderState, 'detached');
     assert.deepEqual(refused, ['detached->decoding:skipped handshaking']);
+  });
+
+  it('queues detached backfill video packets during spawn backoff and latches EOF before attachDecoder', () => {
+    // Verify: enqueueOrWriteVideoPacket queues packets while detached only when isBackfillPlayback() &&
+    // canIngestP2pPacket() && !decoderInputEnded, and attachDecoder invokes markInputFlushing() if EOF arrived early.
+    const s = makeSession();
+    s.begin('p2p', 1000, true);
+    assert.equal(
+      s.enqueueOrWriteVideoPacket(Buffer.from([0x11]), true),
+      false,
+      'Live P2P must drop compressed video packets when no decoder is attached'
+    );
+    assert.equal(s.hasPendingVideoPackets(), false);
+
+    s.begin('download', 2000, false);
+    assert.equal(
+      s.enqueueOrWriteVideoPacket(Buffer.from([0x22]), true),
+      false,
+      'Backfill must not queue packets while !canIngestP2pPacket()'
+    );
+    s.markP2pStreamReady(2050, false);
+    assert.equal(s.enqueueOrWriteVideoPacket(Buffer.from([0x31]), true), true);
+    assert.equal(s.enqueueOrWriteVideoPacket(Buffer.from([0x32]), true), true);
+    assert.equal(s.enqueueOrWriteAudioPacket(Buffer.from([0xa1]), true), true);
+    assert.equal(s.getPendingVideoPacketCount(), 2);
+
+    s.markDecoderInputEnded(true);
+    assert.equal(
+      s.enqueueOrWriteVideoPacket(Buffer.from([0x33]), true),
+      false,
+      'Must stop queuing detached backfill packets once decoderInputEnded is latched'
+    );
+    assert.equal(s.getPendingVideoPacketCount(), 2);
+
+    /** @type {Uint8Array[]} */
+    const drainedVideo = [];
+    /** @type {Uint8Array[]} */
+    const drainedAudio = [];
+    let flushingMarked = 0;
+    let videoEnded = false;
+    let audioEnded = false;
+    s.attachDecoder(
+      {
+        stdin: {
+          writable: true,
+          writableNeedDrain: false,
+          write(pkt) {
+            drainedVideo.push(pkt);
+            return true;
+          },
+          end() {
+            videoEnded = true;
+          },
+        },
+        audioStdin: {
+          writable: true,
+          writableNeedDrain: false,
+          write(pkt) {
+            drainedAudio.push(pkt);
+            return true;
+          },
+          end() {
+            audioEnded = true;
+          },
+        },
+        markInputFlushing() {
+          flushingMarked++;
+        },
+      },
+      3050,
+      true
+    );
+    assert.equal(flushingMarked, 1, 'attachDecoder must call markInputFlushing() when decoderInputEnded was set early');
+    assert.equal(drainedVideo.length, 2);
+    assert.equal(drainedAudio.length, 1);
+    assert.equal(videoEnded, true);
+    assert.equal(audioEnded, true);
+    assert.equal(s.decoderState, 'flushing_eof');
+  });
+
+  it('shortens RTSP re-wake Retry 1 to 3000ms at >=3 pre-video handshake failures and latches no-audio URLs', () => {
+    // Verify: rewakeHandshakeFailures increments only on non-zero pre-video RTSP exits during rtspRewaking, shortens
+    // Retry 1 to RTSP_REWAKE_FAST_RETRY_MS (3000ms) at >=3 (keeping <=2 and cold wakes at 10000ms), resets across
+    // lifecycle boundaries, and hasRtspAudioForUrl/markRtspAudioAbsent latches per normalized URL.
+    assert.equal(RTSP_REWAKE_FAST_RETRY_MS, 3000);
+    const s = makeSession();
+
+    // Cold wake: >=3 handshake exits must NOT trigger fast 3s retry
+    s.begin('rtsp', 1000, true);
+    assert.equal(s.recordRtspRewakeHandshakeFailure(1), 0, 'Cold wake must not increment rewakeHandshakeFailures');
+    assert.equal(s.evaluateRtspHealth(4500).action, 'none');
+    assert.equal(s.evaluateRtspHealth(11500).action, 'retry');
+
+    // Establish live RTSP video, then enter mid-session re-wake
+    s.markRtspFrameReceived(12000);
+    s.motionUntil = 45000;
+    s.prepareRtspRewake(15000, {baseHoldMs: 30000, canExtendHold: false});
+    assert.equal(s.rewakeHandshakeFailures, 0);
+
+    // <= 2 non-zero exits (and code 0 / null) stay at 10000ms
+    assert.equal(s.recordRtspRewakeHandshakeFailure(0), 0);
+    assert.equal(s.recordRtspRewakeHandshakeFailure(null), 0);
+    assert.equal(s.recordRtspRewakeHandshakeFailure(1), 1);
+    assert.equal(s.recordRtspRewakeHandshakeFailure(183), 2);
+    assert.equal(s.evaluateRtspHealth(18500).action, 'none', '<= 2 re-wake failures must keep 10000ms Retry 1');
+
+    // 3rd non-zero exit unlocks 3000ms fast Retry 1, and resets counter so Retry 2 stays 10000ms
+    assert.equal(s.recordRtspRewakeHandshakeFailure(1), 3);
+    const fastRetry1 = s.evaluateRtspHealth(18500);
+    assert.equal(fastRetry1.action, 'retry');
+    assert.match(fastRetry1.logMsg, /after 3\.0s \(retry=1\/5\)/);
+    assert.equal(s.rewakeHandshakeFailures, 0, 'Retry 1 must reset rewakeHandshakeFailures');
+
+    s.recordRtspRewakeHandshakeFailure(1);
+    s.recordRtspRewakeHandshakeFailure(1);
+    s.recordRtspRewakeHandshakeFailure(1);
+    assert.equal(s.evaluateRtspHealth(22000).action, 'none', 'Retry 2+ must keep 10000ms interval');
+    assert.equal(s.evaluateRtspHealth(29000).action, 'retry');
+
+    // Resets on prepareRtspRewake, markRtspFrameReceived, begin, and end
+    s.recordRtspRewakeHandshakeFailure(1);
+    s.prepareRtspRewake(30000, {baseHoldMs: 30000, canExtendHold: false});
+    assert.equal(s.rewakeHandshakeFailures, 0);
+    s.recordRtspRewakeHandshakeFailure(1);
+    s.markRtspFrameReceived(31000);
+    assert.equal(s.rewakeHandshakeFailures, 0);
+    s.prepareRtspRewake(32000, {baseHoldMs: 30000, canExtendHold: false});
+    s.recordRtspRewakeHandshakeFailure(1);
+    s.end(33000, true);
+    assert.equal(s.rewakeHandshakeFailures, 0);
+    s.begin('rtsp', 35000, true);
+    assert.equal(s.rewakeHandshakeFailures, 0);
+
+    // Per-URL noAudioRtspUrl latch
+    assert.equal(s.hasRtspAudioForUrl('rtsp://192.0.2.10:554/live0', true), true);
+    assert.equal(s.hasRtspAudioForUrl('rtsp://192.0.2.10:554/live0', false), false);
+    assert.equal(s.markRtspAudioAbsent(''), false);
+    assert.equal(s.markRtspAudioAbsent('rtsp://192.0.2.10:554/live0#backchannel=0'), true);
+    assert.equal(s.hasRtspAudioForUrl('rtsp://192.0.2.10:554/live0', true), false);
+    assert.equal(s.hasRtspAudioForUrl('rtsp://192.0.2.10:554/live1', true), true);
+    s.end(36000, false);
+    s.begin('rtsp', 37000, true);
+    assert.equal(
+      s.hasRtspAudioForUrl('rtsp://192.0.2.10:554/live0', true),
+      false,
+      'Video-only RTSP URL latch persists across sleep/wake for the same URL'
+    );
   });
 });

@@ -4,10 +4,24 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
-- Add an opt-in zero-allocation binary flight recorder with adaptive pre-wake ring buffering, four-segment rotation,
-  automatic runtime, garbage-collection, WebSocket, and HTTP probe correlation, five-clock media continuity tracking, a
-  live trace summary HTTP endpoint, an offline trace inspection and anonymized replay extraction tool, and on-demand
-  tracer and trace-replay performance benchmarks
+- Smooth live and recorded `RTSP` streaming by snapping persistent encoder output onto a constant `15 fps` grid with
+  unbatched `AAC` `RTP` packets and standard audio/video interleaving, switching `VA-API` encoders to variable-bitrate
+  rate control with automatic Constant `QP` and software fallbacks, unifying video and `64ms` audio playback onto
+  drift-compensated deadline clocks without `50 fps` catch-up bursts, and expanding the live burst queue to `3` seconds
+- Improve video decoder color accuracy, packet resilience, and `RTSP` stream continuity by converting explicitly tagged
+  `BT.601` high-definition streams to limited-range `BT.709`, discarding corrupt mid-GOP video slices instead of
+  smearing frames, clamping `RTSP` output timestamps monotonically, accelerating mid-session `HomeBase` `RTSP` re-wakes
+  to `3` seconds after repeated handshake failures, falling back automatically to video-only mode on audio-less `RTSP`
+  streams, and queuing detached backfill packets across spawn retries
+- Guard in-flight media buffers against pipe backpressure corruption by rendering updated status cards into a spare
+  frame buffer, rotating multi-chunk audio pipe ticks across a `32`-slot ring buffer, and isolating cached snapshot
+  frames across mid-session decoder resets
+- Add an opt-in zero-allocation binary flight recorder with adaptive pre-wake ring buffering, four-segment and
+  per-restart run archive rotation with configurable retention limits, `URL`, `IP`, and camera serial redaction with
+  preserved string dictionaries across rotations, automatic runtime, garbage-collection, WebSocket, and HTTP probe
+  correlation, five-clock media continuity tracking with `50ms` backpressure gating and per-stream `RTSP` video
+  progress, a live trace summary HTTP endpoint, an offline trace inspection and multi-session replay extraction tool
+  with archived run discovery and wallclock correlation, and on-demand tracer and calibrated trace-replay benchmarks
 - Scope single-suite test and benchmark helpers into per-category helper folders while keeping cross-suite stubs shared
 - Improve `HomeBase 3` backfill and live stream color accuracy, bitrate headroom, and playback smoothness by normalizing
   full-range and untagged high-definition camera feeds, status cards, diagnostic HUD overlays, and cached `JPEG`

@@ -23,6 +23,7 @@ const {
   SILENCE,
   SHORT_KEYFRAME_BURST_MS,
   STDERR_TAIL_MAX_CHARS,
+  HWACCEL_MODES,
   ACTIVE_HWACCEL,
   HWACCEL_DEVICE,
 } = require('../config');
@@ -30,8 +31,6 @@ const {log, formatErrorMessage, extractFfmpegStderrLines} = require('../logger')
 const {
   DEFAULT_LIVE_FRAME_PACE_MS,
   DEFAULT_ENCODER_WEDGED_TIMEOUT_MS,
-  RAWVIDEO_TIMEBASE_MULTIPLIER,
-  computeMinEncoderWriteIntervalMs,
   computeRawvideoThreadQueueSize,
 } = require('../domain/camera/frame-pipeline');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
@@ -53,13 +52,7 @@ const {DEFAULT_VIDEO_COLOR_RANGE, DEFAULT_VIDEO_COLOR_SPACE, FfmpegArgsBuilder} 
 const DOWNLOAD_PACE_LEAD_MS = 4;
 const FRESH_FRAME_MAX_AGE_MS = 2000;
 const LIVE_HEARTBEAT_WRITE_MS = 200;
-const LIVE_BURST_CATCHUP_MIN_QUEUE = 2;
-const CATCHUP_PACE_NUMERATOR_MS = 300;
-const LIVE_BURST_CATCHUP_PACE_MS = Math.min(
-  DEFAULT_LIVE_FRAME_PACE_MS,
-  Math.max(computeMinEncoderWriteIntervalMs(LIVE_FPS), Math.round(CATCHUP_PACE_NUMERATOR_MS / LIVE_FPS))
-);
-const RTP_VIDEO_ENC_TIME_BASE = '1/90000';
+const DRAIN_BACKPRESSURE_TRACE_GATE_MS = 50;
 const HWACCEL_FAIL_WINDOW_MS = 5000;
 const HWACCEL_FALLBACK_RESTART_MS = 1000;
 const ENCODER_DROP_MIN_UPTIME_MS = 10000;
@@ -103,13 +96,15 @@ const HWACCEL_FAILURE_STDERR_REGEX = new RegExp(
   ].join('|'),
   'i'
 );
+const VAAPI_VBR_UNSUPPORTED_STDERR_REGEX = /rc_mode|rate control|VBR.*not supported|Constant QP/i;
+const RTSP_NETWORK_STDERR_REGEX = /\[(?:rtsp|tcp)\b|Connection refused|Broken pipe/i;
 const MIN_GOP_FRAMES = 4;
 const AUDIO_BITRATE = '32k';
 const RAW_PIPE_PROBESIZE_BYTES = '32';
 const ZERO_ANALYZE_DURATION = '0';
+const ZERO_MUX_MAX_DELAY = '0';
 const RAWVIDEO_THREAD_QUEUE_SIZE = String(computeRawvideoThreadQueueSize(LIVE_FPS, AUDIO_TICK));
 const AUDIO_PIPE_THREAD_QUEUE_SIZE = '8';
-const MIN_MUX_INTERLEAVE_DELTA_US = '1';
 const ENC_STATS_PERIOD_SECS = '0.5';
 const ENC_PROGRESS_PIPE_SPEC = 'pipe:4';
 const ENC_AUDIO_STDIN_FD = 3;
@@ -128,7 +123,6 @@ const UINT16_MASK = 0xffff;
 const BYTE_SHIFT_8 = 8;
 const WORD_SHIFT_16 = 16;
 const SKIP_REASON_BACKPRESSURE = 1;
-const SKIP_REASON_MIN_SPACING = 2;
 const SKIP_REASON_PACE = 3;
 const PROGRESS_LINE_BUF_BYTES = 64;
 const MAX_STDERR_TRACE_BUFFER_CHARS = 512;
@@ -150,10 +144,21 @@ const PROGRESS_KEY_SHORT_Q = Buffer.from('q=', 'ascii');
 const PROGRESS_KEY_DUP_FRAMES = Buffer.from('dup_frames=', 'ascii');
 const PROGRESS_KEY_DROP_FRAMES = Buffer.from('drop_frames=', 'ascii');
 const PROGRESS_KEY_END_MARKER = Buffer.from('progress=', 'ascii');
+const STDERR_LINE_SPLIT_REGEX = /\r\n|\r|\n/;
 const ENC_STDERR_BOILERPLATE_REGEX = new RegExp(
-  '^(?:Conversion failed!|Error opening (?:input|output) files?(?:\\s*:|\\s+file\\b)|' +
+  '^\\s*(?:Conversion failed!|Error opening (?:input|output)(?:\\s+files?\\b|\\s*:)|' +
+    '(?:frame|size)=\\s*\\S+|' +
     '\\[out#\\d+\\/[^\\]]+\\]\\s+(?:video:\\S+\\s+audio:\\S+.*muxing overhead:|' +
     'Nothing was written into output file\\b))',
+  'i'
+);
+const ENC_STDERR_SECONDARY_WRAPPER_REGEX = new RegExp(
+  '^(?:\\[(?:in|out)#\\d+(?:\\/[^\\s\\]]+)?\\s*@\\s*0x[0-9a-f]+\\]\\s*Error ' +
+    '(?:opening (?:input|output)|muxing a packet)\\b|' +
+    '\\[vf#\\d+:\\d+\\s*@\\s*0x[0-9a-f]+\\]\\s*Cannot determine format of input \\d+:\\d+ after EOF\\b|' +
+    '\\[(?:vf|af|vost|aost|vist|aist)#[^\\]]+\\]\\s*(?:\\[(?:dec|enc):[^\\]]+\\]\\s*)?(?:Error ' +
+    '(?:submitting a packet to the muxer|initializing output stream|decoding\\s*frames?)\\b|' +
+    'Could not open encoder before EOF\\b))|\\b(?:Task finished with error code\\b|Terminating thread\\b)',
   'i'
 );
 const ENC_STDERR_ANOMALY_REGEX = new RegExp(
@@ -197,6 +202,7 @@ const encoderHashPair = TRACE_ENABLED ? new Int32Array(TRACE_HASH_PAIR_LEN) : nu
 /**
  * @typedef {{
  *   failures: number,
+ *   vaapiCqpFallback: boolean,
  *   retryTimer: ManagedTimer,
  *   drainTimer: ManagedTimer,
  *   spawnMonoMs: number,
@@ -215,8 +221,6 @@ let isShuttingDownFn = () => false;
 let encoderSpawnFn = spawn;
 /** @type {WeakMap<Camera, EncoderRetryState>} */
 const encoderRetryStateByCam = new WeakMap();
-/** @type {WeakSet<Camera>} */
-const managedEncoderCams = new WeakSet();
 /** @type {Set<ManagedTimer>} */
 const activeDrainTimers = new Set();
 const ignoreEncoderPipeError = () => {};
@@ -256,6 +260,7 @@ function getEncoderRetryState(cam) {
   if (!state) {
     state = {
       failures: 0,
+      vaapiCqpFallback: false,
       retryTimer: new ManagedTimer(),
       drainTimer: new ManagedTimer(),
       spawnMonoMs: 0,
@@ -633,10 +638,9 @@ function emitTickerJitterTrace(eventId, monoMs, meta) {
  * Emits `TRACE_EVENTS.ENC_FRAME_SKIP` when an encoder frame write is skipped while active or backpressured.
  *
  * @param {Camera} cam - Camera state object.
- * @param {number} now - Current epoch timestamp in milliseconds.
  * @param {{ reason: number, flags: number, monoMs?: number }} skipMeta - Skip reason and bitmask flags.
  */
-function emitEncFrameSkipTrace(cam, now, skipMeta) {
+function emitEncFrameSkipTrace(cam, skipMeta) {
   if (!encoderTraceVec) {
     return;
   }
@@ -644,7 +648,7 @@ function emitEncFrameSkipTrace(cam, now, skipMeta) {
   encoderTraceVec[0] = frames.getTraceCamId();
   encoderTraceVec[1] = skipMeta.flags;
   encoderTraceVec[2] = resolveActiveSessionId(cam);
-  encoderTraceVec[3] = frames.getRemainingMinWriteSpacingMs(now, LIVE_FPS);
+  encoderTraceVec[3] = 0;
   encoderTraceVec[4] = frames.getBufferedLiveFrameCount();
   encoderTraceVec[5] = cam.getBackfill().getBufferedFrames().length;
   encoderTraceVec[6] = skipMeta.reason;
@@ -687,7 +691,8 @@ function emitEncStdinWriteTrace(cam, ctx) {
     if (retryState.backpressureSinceMonoMs <= 0) {
       retryState.backpressureSinceMonoMs = ctx.writeEndMonoMs;
     }
-    triggerTraceWindow(ctx.writeEndMonoMs);
+  } else {
+    retryState.backpressureSinceMonoMs = 0;
   }
   const writeCallUs = Math.max(0, Math.round((ctx.writeEndMonoMs - ctx.writeStartMonoMs) * US_PER_MS));
   const sceneTag = resolveEncoderSceneTag(cam, {
@@ -787,13 +792,20 @@ function attachEncoderStderrTracer(cam, enc, hwMode) {
   const hwFlag = hwMode ? 1 : 0;
   let pendingLine = '';
   const flushStderrLine = (/** @type {string} */ rawLine) => {
+    if (ENC_STDERR_BOILERPLATE_REGEX.test(rawLine)) {
+      return;
+    }
     const trimmed = rawLine.trim();
-    if (!trimmed || ENC_STDERR_BOILERPLATE_REGEX.test(trimmed)) {
+    if (!trimmed || ENC_STDERR_BOILERPLATE_REGEX.test(trimmed) || ENC_STDERR_SECONDARY_WRAPPER_REGEX.test(trimmed)) {
       return;
     }
     const cleanedLines = extractFfmpegStderrLines(trimmed);
     for (const cleanLine of cleanedLines) {
-      if (!ENC_STDERR_BOILERPLATE_REGEX.test(cleanLine) && encoderTraceVec) {
+      if (
+        !ENC_STDERR_BOILERPLATE_REGEX.test(cleanLine) &&
+        !ENC_STDERR_SECONDARY_WRAPPER_REGEX.test(cleanLine) &&
+        encoderTraceVec
+      ) {
         const monoMs = performance.now();
         const isAnomaly = ENC_STDERR_ANOMALY_REGEX.test(cleanLine);
         if (isAnomaly) {
@@ -813,7 +825,7 @@ function attachEncoderStderrTracer(cam, enc, hwMode) {
   };
   enc.stderr.on('data', (/** @type {Buffer|string} */ chunk) => {
     const combined = pendingLine + String(chunk);
-    const parts = combined.split(/\r?\n/);
+    const parts = combined.split(STDERR_LINE_SPLIT_REGEX);
     const tail = parts.pop() || '';
     for (const line of parts) {
       flushStderrLine(line);
@@ -883,19 +895,6 @@ function advanceDownloadPlaybackFrame(cam, now) {
 }
 
 /**
- * Resolves the target live frame pace interval for a camera (`LIVE_BURST_CATCHUP_PACE_MS` during multi-frame bursts,
- * else `DEFAULT_LIVE_FRAME_PACE_MS`).
- *
- * @param {Camera} cam - Camera state object.
- * @returns {number}
- */
-function resolveLiveFramePaceMs(cam) {
-  return cam.getFrames().getBufferedLiveFrameCount() >= LIVE_BURST_CATCHUP_MIN_QUEUE
-    ? LIVE_BURST_CATCHUP_PACE_MS
-    : DEFAULT_LIVE_FRAME_PACE_MS;
-}
-
-/**
  * Advances the buffered live burst frame queue by one frame at LIVE_FPS pacing when a live
  * RTSP or P2P stream delivers multi-frame Wi-Fi/TCP bursts.
  *
@@ -903,11 +902,11 @@ function resolveLiveFramePaceMs(cam) {
  * @param {number} now - Current epoch timestamp in milliseconds.
  */
 function advanceLivePlaybackFrame(cam, now) {
-  cam.consumeNextLiveFrame(now, resolveLiveFramePaceMs(cam), true);
+  cam.consumeNextLiveFrame(now, DEFAULT_LIVE_FRAME_PACE_MS, true);
 }
 
 /**
- * Arms a camera's post-drain / burst catch-up timer to flush the next ready frame after `waitMs`.
+ * Arms a camera's post-drain timer to flush the next ready frame after `waitMs`.
  *
  * @param {Camera} cam - Camera state object.
  * @param {number} waitMs - Delay in milliseconds before invoking `pushFrameToEncoder`.
@@ -916,6 +915,7 @@ function armEncoderDrainTimer(cam, waitMs) {
   const frames = cam.getFrames();
   const retryState = getEncoderRetryState(cam);
   const drainTimer = retryState.drainTimer;
+  const targetAt = Date.now() + waitMs;
   if (TRACE_ENABLED) {
     retryState.drainExpectedMonoMs = performance.now() + waitMs;
     retryState.drainWaitMs = waitMs;
@@ -934,14 +934,13 @@ function armEncoderDrainTimer(cam, waitMs) {
       });
     }
     if (frames.hasEncoderProcess() && !isShuttingDownFn()) {
-      pushFrameToEncoder(cam, Date.now());
+      pushFrameToEncoder(cam, Math.max(Date.now(), targetAt));
     }
   });
 }
 
 /**
- * Flushes ready frames on encoder stdin `'drain'` or schedules a bounded post-drain wakeup once minimum write/catch-up
- * spacing clears.
+ * Flushes ready frames on encoder stdin `'drain'` or schedules a bounded post-drain wakeup once frame pacing clears.
  *
  * @param {Camera} cam - Camera state object.
  * @param {number} drainNow - Epoch timestamp when stdin emitted `'drain'`.
@@ -969,8 +968,7 @@ function handleEncoderStdinDrain(cam, drainNow) {
     encoderTraceVec[6] = 0;
     traceEmit(TRACE_EVENTS.ENC_STDIN_DRAIN, encoderTraceVec, drainMonoMs);
   }
-  frames.recordEncoderStdinDrain(drainNow);
-  const paceMs = resolveLiveFramePaceMs(cam);
+  const paceMs = DEFAULT_LIVE_FRAME_PACE_MS;
   const readyIntervalMs = cam.isBackfillPlayback() ? undefined : paceMs;
   if (cam.shouldDrainEncoderOnReady(drainNow, readyIntervalMs)) {
     pushFrameToEncoder(cam, drainNow);
@@ -1056,12 +1054,15 @@ function handleBackpressuredEncoderTick(cam, now) {
     if (retryState.backpressureSinceMonoMs <= 0) {
       retryState.backpressureSinceMonoMs = monoMs;
     }
-    triggerTraceWindow(monoMs);
-    emitEncFrameSkipTrace(cam, now, {
-      reason: SKIP_REASON_BACKPRESSURE,
-      flags: TRACE_FLAGS.BACKPRESSURED | (isWedged ? TRACE_FLAGS.ANOMALY : TRACE_FLAGS.NONE),
-      monoMs,
-    });
+    const blockedMs = monoMs - retryState.backpressureSinceMonoMs;
+    if (blockedMs >= DRAIN_BACKPRESSURE_TRACE_GATE_MS || isWedged) {
+      triggerTraceWindow(monoMs);
+      emitEncFrameSkipTrace(cam, {
+        reason: SKIP_REASON_BACKPRESSURE,
+        flags: TRACE_FLAGS.BACKPRESSURED | TRACE_FLAGS.ANOMALY,
+        monoMs,
+      });
+    }
   }
   if (isWedged) {
     log.error(
@@ -1070,29 +1071,6 @@ function handleBackpressuredEncoderTick(cam, now) {
         'killing encoder process'
     );
     frames.killWedgedEncoder();
-  }
-}
-
-/**
- * Schedules a post-write burst catch-up or backfill frame timer when queued frames remain on a non-backpressured pipe.
- *
- * @param {Camera} cam - Camera state object.
- * @param {number} now - Current epoch timestamp in milliseconds.
- */
-function schedulePostWriteEncoderCatchup(cam, now) {
-  const frames = cam.getFrames();
-  if (!managedEncoderCams.has(cam) || frames.isEncoderStdinBackpressured()) {
-    return;
-  }
-  if (frames.getBufferedLiveFrameCount() >= LIVE_BURST_CATCHUP_MIN_QUEUE) {
-    armEncoderDrainTimer(cam, LIVE_BURST_CATCHUP_PACE_MS);
-    return;
-  }
-  if (cam.hasBufferedBackfillFrames()) {
-    const waitMs = cam.resolveEncoderWakeDelayMs(now, LIVE_BURST_CATCHUP_PACE_MS);
-    if (waitMs > 0) {
-      armEncoderDrainTimer(cam, waitMs);
-    }
   }
 }
 
@@ -1123,9 +1101,8 @@ function pushFrameToEncoder(cam, now = Date.now()) {
 
   if (!shouldWriteEncoderFrame(cam, now, getWriteOptsForFlags(isLive, stateChanged, inBurst))) {
     if (TRACE_ENABLED && cam.isSessionActive()) {
-      const minSpacing = frames.getRemainingMinWriteSpacingMs(now, LIVE_FPS);
-      emitEncFrameSkipTrace(cam, now, {
-        reason: minSpacing > 0 ? SKIP_REASON_MIN_SPACING : SKIP_REASON_PACE,
+      emitEncFrameSkipTrace(cam, {
+        reason: SKIP_REASON_PACE,
         flags: TRACE_FLAGS.NONE,
       });
     }
@@ -1159,8 +1136,6 @@ function pushFrameToEncoder(cam, now = Date.now()) {
       writeEndMonoMs,
     });
   }
-
-  schedulePostWriteEncoderCatchup(cam, now);
 }
 
 /**
@@ -1168,10 +1143,16 @@ function pushFrameToEncoder(cam, now = Date.now()) {
  *
  * @param {string} hwMode - Hardware acceleration mode ('vaapi', 'qsv', 'nvenc', 'v4l2m2m', or '').
  * @param {string} gop - Keyframe interval (GOP size) string.
+ * @param {{
+ *   width?: number,
+ *   height?: number,
+ *   fps?: number,
+ *   vaapiCqpFallback?: boolean,
+ * }} [codecOpts={}] - Optional canvas dimensions, target CFR frame rate, and VA-API Constant QP fallback flag.
  * @returns {readonly string[]}
  */
-function buildVideoCodecArgs(hwMode, gop) {
-  return new FfmpegArgsBuilder().withH264Codec(hwMode, gop).build();
+function buildVideoCodecArgs(hwMode, gop, codecOpts = {}) {
+  return new FfmpegArgsBuilder().withH264Codec(hwMode, gop, codecOpts).build();
 }
 
 /**
@@ -1179,11 +1160,13 @@ function buildVideoCodecArgs(hwMode, gop) {
  *
  * @param {Camera} cam - Camera state object.
  * @param {string} [hwMode=''] - Hardware acceleration mode ('vaapi', 'qsv', 'nvenc', 'v4l2m2m', or '').
+ * @param {{ vaapiCqpFallback?: boolean }} [opts={}] - Optional VA-API Constant QP fallback override.
  * @returns {ReadonlyArray<string>}
  */
-function buildEncoderArgs(cam, hwMode = '') {
+function buildEncoderArgs(cam, hwMode = '', opts = {}) {
   const gop = String(Math.max(MIN_GOP_FRAMES, LIVE_FPS));
-  const rawInputFps = LIVE_FPS * RAWVIDEO_TIMEBASE_MULTIPLIER;
+  const retryState = cam && typeof cam === 'object' ? encoderRetryStateByCam.get(cam) : undefined;
+  const vaapiCqpFallback = Boolean(opts.vaapiCqpFallback ?? retryState?.vaapiCqpFallback);
   const builder = new FfmpegArgsBuilder()
     .hideBanner('warning')
     .withSingleFilterThreads()
@@ -1193,7 +1176,7 @@ function buildEncoderArgs(cam, hwMode = '') {
       analyzeduration: ZERO_ANALYZE_DURATION,
       wallclockTimestamps: true,
       threadQueueSize: RAWVIDEO_THREAD_QUEUE_SIZE,
-      framerate: rawInputFps,
+      framerate: LIVE_FPS,
       colorRange: DEFAULT_VIDEO_COLOR_RANGE,
       colorSpace: DEFAULT_VIDEO_COLOR_SPACE,
     })
@@ -1203,15 +1186,13 @@ function buildEncoderArgs(cam, hwMode = '') {
       sampleRate: RATE,
       threadQueueSize: AUDIO_PIPE_THREAD_QUEUE_SIZE,
     })
-    .option('-fps_mode', 'passthrough')
-    .option('-enc_time_base', RTP_VIDEO_ENC_TIME_BASE)
-    .withH264Codec(hwMode, gop, RAWVIDEO_TIMEBASE_MULTIPLIER);
+    .withH264Codec(hwMode, gop, {vaapiCqpFallback});
 
   if (AUDIO) {
-    builder.option('-af', 'aresample=async=1').option('-c:a', 'aac').option('-b:a', AUDIO_BITRATE);
+    builder.option('-c:a', 'aac').option('-b:a', AUDIO_BITRATE);
   }
   builder
-    .option('-max_interleave_delta', MIN_MUX_INTERLEAVE_DELTA_US)
+    .option('-max_delay', ZERO_MUX_MAX_DELAY)
     .option('-f', 'rtsp')
     .option('-rtsp_transport', 'tcp')
     .output(cfg.rtsp_publish_url.replace('{name}', () => cam.getName()));
@@ -1229,7 +1210,6 @@ function buildEncoderArgs(cam, hwMode = '') {
  * @returns {boolean} True if an active encoder process was stopped or newly marked paused for offline.
  */
 function stopEncoder(cam) {
-  managedEncoderCams.delete(cam);
   clearEncoderRetryTimer(cam);
   const frames = cam.getFrames();
   const hadProcess = frames.hasEncoderProcess();
@@ -1352,6 +1332,72 @@ function emitEncoderExitTrace(cam, retryState, exitInfo) {
 }
 
 /**
+ * Returns true when `proc.stderr` is a live Node.js Readable stream whose EOF/close event has not fired yet,
+ * ensuring fast `< 5ms` FFmpeg startup exits drain buffered `stderr` diagnostics before exit classification.
+ *
+ * @param {import("child_process").ChildProcess} proc - Spawned encoder process or test double.
+ * @returns {boolean}
+ */
+function hasOpenReadableStderr(proc) {
+  const stderr = proc && proc.stderr;
+  return stderr && typeof stderr === 'object' && 'readableEnded' in stderr
+    ? Boolean(!stderr.readableEnded && !stderr.destroyed && typeof stderr.once === 'function')
+    : false;
+}
+
+/**
+ * Evaluates `< 5s` hardware encoder exits for two-tier `vaapi` (`VBR -> -qp 24 -> libx264`) or direct
+ * `libx264` fallback, scheduling a `1s` restart when matched.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {string} hwMode - Active hardware acceleration mode (`vaapi`, `qsv`, `nvenc`, `v4l2m2m`, or `''`).
+ * @param {{ uptimeMs: number, tail: string, errSummary: string }} failure - Exit timing and stderr diagnostics.
+ * @returns {boolean} True when a hardware fallback transition was scheduled.
+ */
+function tryFallbackHwaccelEncoder(cam, hwMode, failure) {
+  if (!hwMode || failure.uptimeMs >= HWACCEL_FAIL_WINDOW_MS) {
+    return false;
+  }
+  const frames = cam.getFrames();
+  const retryState = getEncoderRetryState(cam);
+  const isVaapiVbrUnsupported =
+    hwMode === HWACCEL_MODES.VAAPI &&
+    !retryState.vaapiCqpFallback &&
+    VAAPI_VBR_UNSUPPORTED_STDERR_REGEX.test(failure.tail);
+  if (isVaapiVbrUnsupported) {
+    retryState.vaapiCqpFallback = true;
+    log.warn(
+      cam,
+      'hwaccel (vaapi) VBR rate control unsupported (' +
+        (failure.errSummary || 'rate control rejected') +
+        '), retrying with Constant QP (-qp 24)'
+    );
+    retryState.retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
+      if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
+        startEncoder(cam, cam.isSeedingOfflineSnapshot());
+      }
+    });
+    return true;
+  }
+  const isSecondVaapiExit =
+    hwMode === HWACCEL_MODES.VAAPI && retryState.vaapiCqpFallback && !RTSP_NETWORK_STDERR_REGEX.test(failure.tail);
+  if (!isSecondVaapiExit && !HWACCEL_FAILURE_STDERR_REGEX.test(failure.tail)) {
+    return false;
+  }
+  frames.disableHwaccel();
+  log.warn(
+    cam,
+    'hwaccel (' + hwMode + ') encoder failed (' + failure.errSummary + '), falling back to software libx264'
+  );
+  retryState.retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
+    if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
+      startEncoder(cam, cam.isSeedingOfflineSnapshot());
+    }
+  });
+  return true;
+}
+
+/**
  * Spawns the persistent FFmpeg encoder process for a camera.
  *
  * @param {Camera} cam - Camera state object.
@@ -1367,7 +1413,7 @@ function startEncoder(cam, allowOfflineSeed = false) {
   clearEncoderRetryTimer(cam);
   const wasPausedForOffline = !allowOfflineSeed && cam.clearEncoderOfflinePause();
   const hwMode = frames.resolveActiveHwaccel(ACTIVE_HWACCEL);
-  const args = buildEncoderArgs(cam, hwMode);
+  const args = buildEncoderArgs(cam, hwMode, {vaapiCqpFallback: getEncoderRetryState(cam).vaapiCqpFallback});
   const spawnAt = Date.now();
   /** @type {import("child_process").ChildProcess} */
   let enc;
@@ -1406,7 +1452,6 @@ function startEncoder(cam, allowOfflineSeed = false) {
       return;
     }
     settled = true;
-    managedEncoderCams.delete(cam);
     const retryState = encoderRetryStateByCam.get(cam);
     if (retryState) {
       retryState.drainTimer.clear();
@@ -1429,14 +1474,7 @@ function startEncoder(cam, allowOfflineSeed = false) {
     const errSummary = stderrCollector.getSummary();
     const uptimeMs = Date.now() - spawnAt;
 
-    if (!spawnErr && hwMode && uptimeMs < HWACCEL_FAIL_WINDOW_MS && HWACCEL_FAILURE_STDERR_REGEX.test(tail)) {
-      frames.disableHwaccel();
-      log.warn(cam, 'hwaccel (' + hwMode + ') encoder failed (' + errSummary + '), falling back to software libx264');
-      getEncoderRetryState(cam).retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
-        if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
-          startEncoder(cam, cam.isSeedingOfflineSnapshot());
-        }
-      });
+    if (!spawnErr && tryFallbackHwaccelEncoder(cam, hwMode, {uptimeMs, tail, errSummary})) {
       return;
     }
 
@@ -1473,6 +1511,10 @@ function startEncoder(cam, allowOfflineSeed = false) {
   }
 
   enc.on('exit', (exitCode) => {
+    if (hasOpenReadableStderr(enc) && enc.stderr) {
+      enc.stderr.once('close', () => handleEncoderTerminated(exitCode, null));
+      return;
+    }
     handleEncoderTerminated(exitCode, null);
   });
 
@@ -1500,7 +1542,6 @@ function startEncoder(cam, allowOfflineSeed = false) {
   }
 
   encoderAttached = true;
-  managedEncoderCams.add(cam);
   cam.attachEncoder(enc, spawnAt);
   if (AUDIO) {
     cam.writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
@@ -1513,15 +1554,15 @@ function startEncoder(cam, allowOfflineSeed = false) {
 }
 
 const videoTickerTimer = new ManagedTimer();
-const liveCatchupTimer = new ManagedTimer();
 const audioTickerTimer = new ManagedTimer();
+let mediaTickersActive = false;
 
 /**
  * Stops the periodic video and PCM audio tickers when shutting down or resetting tests.
  */
 function stopMediaTickers() {
+  mediaTickersActive = false;
   videoTickerTimer.clear();
-  liveCatchupTimer.clear();
   audioTickerTimer.clear();
   for (const timer of activeDrainTimers) {
     timer.clear();
@@ -1572,21 +1613,19 @@ function runTracedCameraAudioTick(cam, monoMs) {
 }
 
 /**
- * Starts the periodic video frame ticker (at LIVE_FPS, with mid-tick burst catch-up) and 64ms PCM audio ticker
- * across all configured cameras.
+ * Starts the fractional `1000 / LIVE_FPS` video deadline clock and `64ms` PCM audio deadline clock across all
+ * configured cameras.
  *
  * @param {Camera[]} cams - Array of Camera instances.
  */
 function startMediaTickers(cams) {
   stopMediaTickers();
-  const videoTickIntervalMs = Math.round(MS_PER_SECOND / LIVE_FPS);
-  const catchupDelayMs = Math.max(1, Math.floor(videoTickIntervalMs / 2));
-  const videoIntervalUs = videoTickIntervalMs * US_PER_MS;
-  const catchupIntervalUs = catchupDelayMs * US_PER_MS;
+  mediaTickersActive = true;
+  const videoStepMs = MS_PER_SECOND / LIVE_FPS;
+  const maxVideoDriftMs = videoStepMs * 2;
+  const videoIntervalUs = Math.round(videoStepMs * US_PER_MS);
+  const maxAudioDriftMs = AUDIO_TICK * 2;
   const audioIntervalUs = AUDIO_TICK * US_PER_MS;
-  let expectedVideoMonoMs = TRACE_ENABLED ? performance.now() + videoTickIntervalMs : 0;
-  let expectedCatchupMonoMs = 0;
-  let expectedAudioMonoMs = TRACE_ENABLED ? performance.now() + AUDIO_TICK : 0;
 
   if (TRACE_ENABLED) {
     const initMonoMs = performance.now();
@@ -1603,7 +1642,17 @@ function startMediaTickers(cams) {
     }
   }
 
-  const runVideoFrameTick = () => {
+  let nextVideoDeadlineAt = Date.now() + videoStepMs;
+  const firstVideoWaitMs = Math.max(1, Math.round(nextVideoDeadlineAt - Date.now()));
+  let expectedVideoMonoMs = TRACE_ENABLED ? performance.now() + firstVideoWaitMs : 0;
+
+  const stepVideoTicker = () => {
+    const now = Date.now();
+    if (Math.abs(now - nextVideoDeadlineAt) > maxVideoDriftMs) {
+      nextVideoDeadlineAt = now + videoStepMs;
+    } else {
+      nextVideoDeadlineAt += videoStepMs;
+    }
     if (TRACE_ENABLED) {
       const monoMs = performance.now();
       emitTickerJitterTrace(TRACE_EVENTS.TICK_VIDEO, monoMs, {
@@ -1613,76 +1662,60 @@ function startMediaTickers(cams) {
         intervalUs: videoIntervalUs,
         auxCount: cams.length,
       });
-      expectedVideoMonoMs = monoMs + videoTickIntervalMs;
     }
-    const tickTimestamp = Date.now();
-    let needsCatchup = false;
     for (let i = 0; i < cams.length; i++) {
-      pushFrameToEncoder(cams[i], tickTimestamp);
-      const camFrames = cams[i].getFrames();
-      const queuedLive = camFrames.getBufferedLiveFrameCount();
-      const hasBackfill = cams[i].hasBufferedBackfillFrames();
-      if (
-        queuedLive >= LIVE_BURST_CATCHUP_MIN_QUEUE ||
-        camFrames.isFrameNew() ||
-        ((queuedLive > 0 || hasBackfill) && !camFrames.hasClearedMinWriteSpacing(tickTimestamp))
-      ) {
-        needsCatchup = true;
-      }
+      pushFrameToEncoder(cams[i], now);
     }
-    if (needsCatchup) {
-      if (TRACE_ENABLED) {
-        expectedCatchupMonoMs = performance.now() + catchupDelayMs;
-      }
-      liveCatchupTimer.after(catchupDelayMs, () => {
-        if (TRACE_ENABLED) {
-          const monoMs = performance.now();
-          emitTickerJitterTrace(TRACE_EVENTS.TICK_CATCHUP, monoMs, {
-            camId: DEFAULT_TRACE_CAM_ID,
-            corrId: 0,
-            expectedMonoMs: expectedCatchupMonoMs,
-            intervalUs: catchupIntervalUs,
-            auxCount: cams.length,
-          });
-        }
-        const catchupTimestamp = Date.now();
-        for (let i = 0; i < cams.length; i++) {
-          const camFrames = cams[i].getFrames();
-          if (
-            camFrames.getBufferedLiveFrameCount() > 0 ||
-            cams[i].hasBufferedBackfillFrames() ||
-            camFrames.isFrameNew()
-          ) {
-            pushFrameToEncoder(cams[i], catchupTimestamp);
-          }
-        }
-      });
+    if (!mediaTickersActive) {
+      return;
     }
+    const waitMs = Math.max(1, Math.round(nextVideoDeadlineAt - Date.now()));
+    if (TRACE_ENABLED) {
+      expectedVideoMonoMs = performance.now() + waitMs;
+    }
+    videoTickerTimer.after(waitMs, stepVideoTicker);
   };
-  videoTickerTimer.every(videoTickIntervalMs, runVideoFrameTick);
+  videoTickerTimer.after(firstVideoWaitMs, stepVideoTicker);
 
   if (AUDIO) {
-    const runAudioChunkTick = !TRACE_ENABLED
-      ? () => {
-          for (let i = 0; i < cams.length; i++) {
-            cams[i].writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
-          }
+    let nextAudioDeadlineAt = Date.now() + AUDIO_TICK;
+    const firstAudioWaitMs = Math.max(1, Math.round(nextAudioDeadlineAt - Date.now()));
+    let expectedAudioMonoMs = TRACE_ENABLED ? performance.now() + firstAudioWaitMs : 0;
+
+    const stepAudioTicker = () => {
+      const now = Date.now();
+      if (Math.abs(now - nextAudioDeadlineAt) > maxAudioDriftMs) {
+        nextAudioDeadlineAt = now + AUDIO_TICK;
+      } else {
+        nextAudioDeadlineAt += AUDIO_TICK;
+      }
+      if (!TRACE_ENABLED) {
+        for (let i = 0; i < cams.length; i++) {
+          cams[i].writeEncoderAudioTick(AUDIO_CHUNK, SILENCE);
         }
-      : () => {
-          const monoMs = performance.now();
-          emitTickerJitterTrace(TRACE_EVENTS.TICK_AUDIO, monoMs, {
-            camId: DEFAULT_TRACE_CAM_ID,
-            corrId: 0,
-            expectedMonoMs: expectedAudioMonoMs,
-            intervalUs: audioIntervalUs,
-            auxCount: cams.length,
-          });
-          expectedAudioMonoMs = monoMs + AUDIO_TICK;
-          for (let i = 0; i < cams.length; i++) {
-            runTracedCameraAudioTick(cams[i], monoMs);
-          }
-        };
-    audioTickerTimer.every(AUDIO_TICK, runAudioChunkTick);
+      } else {
+        const monoMs = performance.now();
+        emitTickerJitterTrace(TRACE_EVENTS.TICK_AUDIO, monoMs, {
+          camId: DEFAULT_TRACE_CAM_ID,
+          corrId: 0,
+          expectedMonoMs: expectedAudioMonoMs,
+          intervalUs: audioIntervalUs,
+          auxCount: cams.length,
+        });
+        for (let i = 0; i < cams.length; i++) {
+          runTracedCameraAudioTick(cams[i], monoMs);
+        }
+      }
+      if (!mediaTickersActive) {
+        return;
+      }
+      const waitMs = Math.max(1, Math.round(nextAudioDeadlineAt - Date.now()));
+      if (TRACE_ENABLED) {
+        expectedAudioMonoMs = performance.now() + waitMs;
+      }
+      audioTickerTimer.after(waitMs, stepAudioTicker);
+    };
+    audioTickerTimer.after(firstAudioWaitMs, stepAudioTicker);
   }
 }
 

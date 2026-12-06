@@ -23,14 +23,16 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-19` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-65` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-67` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
   `PT-01..PT-34` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
   [`docs/PERFORMANCE.md`](PERFORMANCE.md))
-- **Inspect or Replay Flight Recorder Traces:** `make trace-inspect TRACE=<path-or-dir>` and
-  `make trace-replay TRACE=<fixture-or-ebtr>` (offline `.ebtr` `5`-clock / `H1..H6` analyzer and `PT-34` `lavfi`
+- **Inspect, Extract, or Replay Flight Recorder Traces:** `make trace-inspect TRACE=<path-or-dir>`,
+  `make trace-extract TRACE=<path-or-dir> [OUT=.tmp/replay.json]`, and
+  `make trace-replay TRACE=<fixture-or-ebtr> [PERF_TRACE_SESSION=<id>]` (offline `.ebtr` `5`-clock / `H1..H6` analyzer,
+  Zero-PII replay bundle extraction across current and archived `run-YYYY-MM-DD_HH-MM-SS/` folders, and `PT-34` `lavfi`
   trace-envelope replay)
 - **Build Image Locally:** `make docker-build` (runs `make check` and executes `node --test` with
   `scripts/test-reporter.js` across `unit`, `integration`, `acceptance`, and `regression` inside the
@@ -226,6 +228,8 @@ diagnostic hooks when unset):
   continuously.
 - `BRIDGE_TRACE_MAX_MB=64` (`4..2048`, default `64`): total size cap across `4` rotating segments (`512` interned
   strings max per segment).
+- `BRIDGE_TRACE_KEEP_RUNS=5` (`1..100`, default `5`): archives prior `trace-*.ebtr` and `trace-*.strings.jsonl` files
+  into timestamped `run-YYYY-MM-DD_HH-MM-SS/` subfolders on bridge restart and prunes oldest run folders past the limit.
 - `BRIDGE_TRACE_REDACT=default|strict` (default `default`): `default` retains configured camera names and sanitized
   `User-Agent`, Frigate `event_id`, and `FFmpeg` `stderr` strings locally (never serials, IPs, or URLs); `strict`
   suppresses all sidecar strings and anonymizes camera descriptors to `cam_0..cam_N`.
@@ -238,17 +242,19 @@ ownership mapping (`:Z,U`):
 Environment=BRIDGE_TRACE_DIR=/traces
 Environment=BRIDGE_TRACE_MODE=adaptive
 Environment=BRIDGE_TRACE_MAX_MB=64
+Environment=BRIDGE_TRACE_KEEP_RUNS=5
 Environment=BRIDGE_TRACE_REDACT=default
 Volume=%h/.local/share/eufy-frigate-battery-bridge/traces:/traces:Z,U
 ```
 
-Offline inspection, Zero-PII fixture extraction, and deterministic `lavfi` replay (`PT-33` and `PT-34`):
+Offline inspection, Zero-PII fixture extraction (including archived `run-YYYY-MM-DD_HH-MM-SS/` folders), and
+deterministic `lavfi` replay (`PT-33` and `PT-34`, selecting a bundle session via `PERF_TRACE_SESSION`):
 
 ```shell
 make trace-inspect TRACE=~/.local/share/eufy-frigate-battery-bridge/traces
+make trace-extract TRACE=~/.local/share/eufy-frigate-battery-bridge/traces OUT=.tmp/replay.json
 .venv/node/bin/node scripts/trace-tool.js inspect ~/.local/share/eufy-frigate-battery-bridge/traces --session 1 --json
-.venv/node/bin/node scripts/trace-tool.js extract ~/.local/share/eufy-frigate-battery-bridge/traces --session 1 --out .tmp/replay.json
-make trace-replay TRACE=.tmp/replay.json
+make trace-replay TRACE=.tmp/replay.json PERF_TRACE_SESSION=1
 ```
 
 ## Quality gates and documentation tooling

@@ -347,3 +347,84 @@ describe('buildCardLayout', () => {
     assert.equal(layoutA.surfaces.length, 3);
   });
 });
+
+describe('StatusCard.acquireRenderTarget & setRenderedFrames swap (C-10a)', () => {
+  it('returns buf when not in flight, lazily allocates _spareCardBuf once when in flight, and swaps on commit', (t) => {
+    // Verify: acquireRenderTarget returns buf untouched when inFlight is false (keeping _spareCardBuf null),
+    // lazily allocates one FRAME-sized _spareCardBuf when inFlight is true, and swaps references on setRenderedFrames.
+    const card = new StatusCard({card_theme: 'glance', card_position: 'top-left'});
+    assert.equal(card._spareCardBuf, null);
+
+    const initialAsleep = card.getAsleepBuffer();
+    initialAsleep.fill(0x11);
+    assert.equal(card.acquireRenderTarget(initialAsleep, false), initialAsleep);
+    assert.equal(card._spareCardBuf, null);
+
+    const allocSpy = t.mock.method(Buffer, 'allocUnsafe');
+    const spare = card.acquireRenderTarget(initialAsleep, true);
+    assert.equal(Buffer.isBuffer(spare), true);
+    assert.equal(spare.length, 1382400);
+    assert.notEqual(spare, initialAsleep);
+    assert.equal(card._spareCardBuf, spare);
+    assert.equal(allocSpy.mock.callCount(), 1);
+
+    spare.fill(0x22);
+    assert.equal(initialAsleep[0], 0x11);
+    assert.equal(initialAsleep[initialAsleep.length - 1], 0x11);
+
+    card.setRenderedFrames({asleep: spare, waking: null, busy: null});
+    assert.equal(card.getAsleepBuffer(), spare);
+    assert.equal(card._spareCardBuf, initialAsleep);
+    assert.equal(initialAsleep[0], 0x11);
+
+    allocSpy.mock.resetCalls();
+    const nextTarget = card.acquireRenderTarget(card.getAsleepBuffer(), true);
+    assert.equal(nextTarget, initialAsleep);
+    assert.equal(allocSpy.mock.callCount(), 0);
+
+    nextTarget.fill(0x33);
+    assert.equal(spare[0], 0x22);
+    card.setRenderedFrames({asleep: nextTarget, waking: null, busy: null});
+    assert.equal(card.getAsleepBuffer(), initialAsleep);
+    assert.equal(card._spareCardBuf, spare);
+  });
+
+  it('swaps waking or busy buffers with _spareCardBuf independently without allocating steady-state buffers', (t) => {
+    // Verify: setRenderedFrames swaps _waking or _busy with _spareCardBuf when that buffer was painted into
+    // _spareCardBuf, keeping non-in-flight sibling buffers in place with zero steady-state allocations.
+    const card = new StatusCard({card_theme: 'glance', card_position: 'bottom-left'});
+    const asleep0 = card.getAsleepBuffer();
+    const waking0 = card.getWakingBuffer();
+    const busy0 = card.getBusyBuffer();
+    asleep0.fill(0x66);
+    waking0.fill(0x44);
+    busy0.fill(0x55);
+
+    const asleepTarget = card.acquireRenderTarget(asleep0, false);
+    const wakingTarget = card.acquireRenderTarget(waking0, true);
+    const busyTarget = card.acquireRenderTarget(busy0, false);
+    assert.equal(asleepTarget, asleep0);
+    assert.notEqual(wakingTarget, waking0);
+    assert.equal(busyTarget, busy0);
+
+    wakingTarget.fill(0x77);
+    assert.equal(waking0[0], 0x44);
+    card.setRenderedFrames({asleep: asleepTarget, waking: wakingTarget, busy: busyTarget});
+    assert.equal(card.getWakingBuffer(), wakingTarget);
+    assert.equal(card._spareCardBuf, waking0);
+    assert.equal(card.getAsleepBuffer(), asleep0);
+    assert.equal(card.getBusyBuffer(), busy0);
+
+    const allocSpy = t.mock.method(Buffer, 'allocUnsafe');
+    const nextBusyTarget = card.acquireRenderTarget(busy0, true);
+    assert.equal(nextBusyTarget, waking0);
+    assert.equal(allocSpy.mock.callCount(), 0);
+
+    nextBusyTarget.fill(0x88);
+    assert.equal(busy0[0], 0x55);
+    card.setRenderedFrames({asleep: asleep0, waking: wakingTarget, busy: nextBusyTarget});
+    assert.equal(card.getBusyBuffer(), nextBusyTarget);
+    assert.equal(card._spareCardBuf, busy0);
+    assert.equal(busy0[0], 0x55);
+  });
+});

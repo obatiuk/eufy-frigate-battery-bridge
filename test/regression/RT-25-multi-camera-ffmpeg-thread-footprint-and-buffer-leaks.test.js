@@ -173,7 +173,10 @@ describe('RT-25: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbo
       assert.ok(asyncDepthIdx >= 0 && vaapiCodec[asyncDepthIdx + 1] === '1');
 
       const qsvCodec = buildVideoCodecArgs('qsv', '15');
-      assert.ok(qsvCodec.includes('format=nv12,hwupload=extra_hw_frames=8'));
+      assert.equal(
+        String(qsvCodec[qsvCodec.indexOf('-vf') + 1] || '').endsWith(',format=nv12,hwupload=extra_hw_frames=8'),
+        true
+      );
       assert.ok(qsvCodec.includes('3500k'));
 
       const swCodec = buildVideoCodecArgs('', '15');

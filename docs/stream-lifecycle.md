@@ -21,7 +21,10 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   preserves active `ffmpeg` handshakes (`isRtspDecoderHandshaking`, `400ms..7500ms`), re-sends `start_rtsp_livestream`
   every `10s` (`DEFAULT_RTSP_RETRY_MS`, up to `5` retries, so a retry never restarts the camera's `7-8.5s` cold wake)
   when idle, immediately re-wakes (`0ms`, or `750ms` if `lastStartAt` was within `2s`, extending `motionUntil` to at
-  least `20s`) on mid-session clip boundary drops, and sleeps cleanly after `25s`
+  least `20s`) on mid-session clip boundary drops - accelerating Retry `1` (`rtspStream: false -> true`) to `3s`
+  (`RTSP_REWAKE_FAST_RETRY_MS`) once `>= 3` consecutive pre-video non-zero `DEC_EXIT`s occur during a mid-session
+  re-wake while keeping `<= 2` failures and cold wakes at `10s` (`RT-66`) - latches video-only `RTSP` URLs
+  (`audioEnabled: false`) if `SDP` advertises zero audio tracks (`RT-66`), and sleeps cleanly after `25s`
   (`initiator=error/rtsp-wake-timeout`) without falling back to `P2P`.
 - **Standalone Direct RTSP Ingestion (`rtsp_url`, `beginRtspDirectProbeSession`, `recordRtspDirectProbeFailure`):**
   When explicit `rtsp_url` is set on a camera (`mode: "rtsp"` or `"auto"`), pulls `RTSP` video/audio directly from
@@ -91,16 +94,18 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   `250ms` P2P handover settle delay. Lower-priority cameras (`pickScore < curScore`) are blocked from preempting an
   active higher-priority event until its motion clears (`motionClearedAt > lastMotionAt`) or stalls (`>= 8s` without
   video).
-- **Drain-Aware & Burst-Paced Frame Pipeline (`live_fps: 15`, `idle_fps: 5`):** Multi-frame live TCP decode bursts are
-  buffered in `FramePipeline`'s `liveFrames` (`bufferLiveFrame`, `consumeNextLiveFrame`) and drained both on the
-  `15 fps` ticker and immediately on decoded frame arrival (`handleDecodedRtspFrame`, `handleDecodedP2pFrame`) so
-  continuous `15 fps` streams never drift into a standing queue backlog, while `RTSP` pull decoders decimate `> 15 fps`
-  inputs via a non-duplicating Bresenham VFR `select` filter (`buildRtspVideoFilter`), `.zxvideo` backfill downloads
-  honor `metadata.videoFPS` (`<= LIVE_FPS` native rate or zero-copy Bresenham decimation to `LIVE_FPS` before pool
-  buffer acquisition) and pace buffered frames on cumulative `1000 / playbackFps` wallclock deadlines (`RT-65`), live
-  viewer keyframe bursts (`inBurst`) pace encoder writes at `15 fps` for sub-second `MSE` keyframe attach, and
-  `enc.stdin.on('drain')` flushes pending `frameNew` frames or arms the exact next backfill frame deadline once the
-  `1.38 MB` raw `YUV420p` pipe drains.
+- **Unified Playout Clocks & Drain-Aware Frame Pipeline (`live_fps: 15`, `idle_fps: 5`):** `startMediaTickers` drives
+  video and audio on drift-compensated `ManagedTimer.after` deadline clocks (`66.667 ms` = `1000 / LIVE_FPS` video and
+  `64.000 ms` = `AUDIO_TICK` audio, resetting bidirectionally on `> 2x` drift, `RT-67`). Multi-frame live TCP decode
+  bursts buffer up to `45` frames (`3.0s` at `15 fps`) in `FramePipeline`'s `liveFrames` (`bufferLiveFrame`,
+  `consumeNextLiveFrame`): Frame `0` commits immediately at `0 ms` on wake while Burst Frames `1..N` drain smoothly on
+  the unified `66.667 ms` clock without `50 fps` catch-up sprints, `RTSP` pull decoders decimate `> 15 fps` inputs via
+  a non-duplicating Bresenham VFR `select` filter (`buildRtspVideoFilter`), `.zxvideo` backfill downloads honor
+  `metadata.videoFPS` (`<= LIVE_FPS` native rate or zero-copy Bresenham decimation to `LIVE_FPS` before pool buffer
+  acquisition) and pace buffered frames on cumulative `1000 / playbackFps` wallclock deadlines (`RT-65`), live viewer
+  keyframe bursts (`inBurst`) pace encoder writes at `15 fps` for sub-second `MSE` keyframe attach, and
+  `enc.stdin.on('drain')` flushes pending `frameNew` frames or arms the exact next deadline (`Math.max(Date.now(),
+targetAt)`) once the `1.38 MB` raw `YUV420p` pipe drains.
 - **Immediate Snapshot Persistence (`lastFrame`, `/config/cache`):** `FramePipeline`'s `lastFrame` (`cam.setLastFrame`)
   and `Telemetry`'s `lastSeen` (`cam.touchLastSeen`) update in RAM on the first decoded frame of every live/backfill
   session (`lastFrame` also updates after `2s` on first-boot `startup_snapshot` probes). Clean un-overlayed `JPEG`
@@ -140,7 +145,8 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   `station.disconnect -> station.connect` (`60s` cooldown when no station video is active). On `'rtsp livestream
 started'`, the bridge ensures the station is connected and toggles `rtspStream: false -> true` when `rtspStreamUrl` is
   empty without treating `HomeBase`'s immediate `'rtsp livestream started'` RPC echo on the current wake attempt as a
-  camera reply; on `RTSP` wake or re-wake retry 1 and `error/rtsp-wake-timeout` teardown, it cycles
+  camera reply; on `RTSP` wake or re-wake retry 1 (`10s` cold, or `3s` `RTSP_REWAKE_FAST_RETRY_MS` on mid-session
+  re-wakes after `>= 3` pre-video non-zero `DEC_EXIT`s, `RT-66`) and `error/rtsp-wake-timeout` teardown, it cycles
   `rtspStream: false -> true` even when `rtspStreamUrl` is already populated, refreshes `device.get_properties`, and
   restarts any handshaking decoder if the URL changes so wedged `HomeBase` `/liveN` mounts reset cleanly; on `RTSP` wake
   retry 2+, `P2P` wake retries, or unresponsive wake timeouts, it recycles zombie station `P2P` sessions (`60s`

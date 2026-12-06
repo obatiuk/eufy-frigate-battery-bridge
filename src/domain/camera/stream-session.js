@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {AUDIO, STREAM_MODES} = require('../../config');
+const {AUDIO, STREAM_MODES, stripRtspUrlFragment} = require('../../config');
 const {ManagedTimer} = require('../timers');
 const {SESSION_STATES, DECODER_STATES, ALLOWED_DECODER_TRANSITIONS} = require('./states');
 
@@ -55,6 +55,8 @@ const MAX_DOWNLOAD_PENDING_AUDIO_PACKETS = 3000;
 const DEFAULT_RTSP_HANDSHAKE_MIN_MS = 400;
 const DEFAULT_RTSP_DEC_STALL_MS = 7500;
 const DEFAULT_RTSP_RETRY_MS = 10000;
+const RTSP_REWAKE_FAST_RETRY_MS = 3000;
+const RTSP_REWAKE_FAST_RETRY_FAILURES = 3;
 const DEFAULT_RTSP_MAX_RETRIES = 5;
 const DEFAULT_RTSP_TIMEOUT_MS = 25000;
 const DEFAULT_RTSP_MID_STALL_MS = 5000;
@@ -214,6 +216,9 @@ class StreamSession {
     this.p2pReady = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
+    this.rewakeHandshakeFailures = 0;
+    /** @type {string} */
+    this.noAudioRtspUrl = '';
     this.rtspStartRpcInFlight = false;
     this.lastRtspStartRpcSettledAt = 0;
     /** @type {ManagedTimer} */
@@ -285,6 +290,7 @@ class StreamSession {
     this.runtimeExtended = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
+    this.rewakeHandshakeFailures = 0;
     this.rtspStartRpcInFlight = false;
     this.lastRtspStartRpcSettledAt = 0;
     this.restarts = 0;
@@ -324,6 +330,7 @@ class StreamSession {
     this.p2pReady = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
+    this.rewakeHandshakeFailures = 0;
     this.rtspStartRpcInFlight = false;
     this.lastRtspStartRpcSettledAt = 0;
     this.motionClearedAt = 0;
@@ -596,6 +603,7 @@ class StreamSession {
       this.startedAt = now;
       this.lastStartAt = now;
       this.restarts = 0;
+      this.rewakeHandshakeFailures = 0;
       return true;
     }
     return false;
@@ -626,6 +634,7 @@ class StreamSession {
    */
   markRtspFrameReceived(now) {
     this.lastVideoAt = now;
+    this.rewakeHandshakeFailures = 0;
     if (!this.firstFrameAt) {
       this.firstFrameAt = now;
     }
@@ -923,6 +932,7 @@ class StreamSession {
     const minHoldMs = opts.minHoldMs ?? DEFAULT_MIN_RTSP_REWAKE_HOLD_MS;
     this.rtspRewaking = true;
     this.rtspRewakeStartedAt = now;
+    this.rewakeHandshakeFailures = 0;
     this.rtspStartRpcInFlight = false;
     this.lastRtspStartRpcSettledAt = 0;
     this.heardFromDevice = false;
@@ -1128,7 +1138,12 @@ class StreamSession {
   _evaluateRtspWakeHealth(now, quietSince, opts) {
     const handshakeMinMs = opts.handshakeMinMs ?? DEFAULT_RTSP_HANDSHAKE_MIN_MS;
     const decStallMs = opts.decStallMs ?? DEFAULT_RTSP_DEC_STALL_MS;
-    const retryMs = opts.retryMs ?? DEFAULT_RTSP_RETRY_MS;
+    const useFastRewakeRetry =
+      opts.retryMs === undefined &&
+      this.rtspRewaking &&
+      this.restarts === 0 &&
+      this.rewakeHandshakeFailures >= RTSP_REWAKE_FAST_RETRY_FAILURES;
+    const retryMs = useFastRewakeRetry ? RTSP_REWAKE_FAST_RETRY_MS : (opts.retryMs ?? DEFAULT_RTSP_RETRY_MS);
     const maxRetries = opts.maxRetries ?? DEFAULT_RTSP_MAX_RETRIES;
     const timeoutMs = opts.timeoutMs ?? DEFAULT_RTSP_TIMEOUT_MS;
     const wakeQuietSince = this.rtspRewaking ? this.lastStartAt : quietSince;
@@ -1151,6 +1166,7 @@ class StreamSession {
     }
     if (now - wakeQuietSince > retryMs && this.restarts < maxRetries) {
       this.restarts++;
+      this.rewakeHandshakeFailures = 0;
       this.lastStartAt = now;
       const retryWaitSecs = (retryMs / MS_PER_SECOND).toFixed(1);
       const killStalledDec = Boolean(this.dec && now - (this.decSpawnedAt || 0) >= decStallMs);
@@ -1593,6 +1609,50 @@ class StreamSession {
   }
 
   /**
+   * Records a non-zero pre-video RTSP decoder exit during a mid-session re-wake.
+   *
+   * @param {number|null|undefined} exitCode - FFmpeg process exit code.
+   * @returns {number} Updated consecutive re-wake handshake failure count.
+   */
+  recordRtspRewakeHandshakeFailure(exitCode) {
+    if (this.rtspRewaking && typeof exitCode === 'number' && exitCode !== 0) {
+      this.rewakeHandshakeFailures++;
+    }
+    return this.rewakeHandshakeFailures;
+  }
+
+  /**
+   * Returns true when RTSP audio decoding is enabled for `rtspUrl` (defaulting to global `AUDIO` unless
+   * `rtspUrl` previously failed pre-video with no audio stream).
+   *
+   * @param {string} rtspUrl - Candidate RTSP URL.
+   * @param {boolean} [audioEnabled=AUDIO] - Global or caller audio enablement flag.
+   * @returns {boolean}
+   */
+  hasRtspAudioForUrl(rtspUrl, audioEnabled = AUDIO) {
+    if (!audioEnabled) {
+      return false;
+    }
+    const normalizedUrl = stripRtspUrlFragment(String(rtspUrl || '').trim());
+    return normalizedUrl ? normalizedUrl !== this.noAudioRtspUrl : true;
+  }
+
+  /**
+   * Latches `rtspUrl` as a video-only RTSP endpoint so subsequent decoder spawns omit `pipe:4` audio mapping.
+   *
+   * @param {string} rtspUrl - RTSP URL whose SDP contained no audio stream.
+   * @returns {boolean} True when a non-empty URL was latched.
+   */
+  markRtspAudioAbsent(rtspUrl) {
+    const normalizedUrl = stripRtspUrlFragment(String(rtspUrl || '').trim());
+    if (!normalizedUrl) {
+      return false;
+    }
+    this.noAudioRtspUrl = normalizedUrl;
+    return true;
+  }
+
+  /**
    * Attaches a spawned FFmpeg decoder process, transitions to HANDSHAKING, and drains queued packets.
    *
    * @param {DecoderProcessLike|null} dec - Spawned FFmpeg ChildProcess.
@@ -1602,6 +1662,9 @@ class StreamSession {
   attachDecoder(dec, spawnedAt = 0, audioEnabled = AUDIO) {
     this.dec = dec;
     this.decSpawnedAt = spawnedAt;
+    if (this.decoderInputEnded && dec && typeof dec.markInputFlushing === 'function') {
+      dec.markInputFlushing();
+    }
     this.transitionDecoderTo(DECODER_STATES.HANDSHAKING, 'decoder attached');
     this.drainPendingDecoderInput(audioEnabled);
   }
@@ -1710,14 +1773,21 @@ class StreamSession {
    * @returns {boolean} True if written or queued.
    */
   enqueueOrWriteVideoPacket(packetBuf, audioEnabled = AUDIO) {
-    const stdin = this.dec ? this.dec.stdin : null;
+    const maxVideoPkts = this.isBackfillPlayback()
+      ? MAX_DOWNLOAD_PENDING_VIDEO_PACKETS
+      : MAX_LIVE_PENDING_VIDEO_PACKETS;
+    if (!this.dec) {
+      if (this.isBackfillPlayback() && this.canIngestP2pPacket() && !this.decoderInputEnded) {
+        this._pushBoundedPacket(this.pendingVideoPackets, packetBuf, maxVideoPkts);
+        return true;
+      }
+      return false;
+    }
+    const stdin = this.dec.stdin;
     if (!stdin || !stdin.writable || typeof stdin.write !== 'function') {
       return false;
     }
     if (this.decoderStdoutPaused || this.pendingVideoPackets.length > 0 || stdin.writableNeedDrain) {
-      const maxVideoPkts = this.isBackfillPlayback()
-        ? MAX_DOWNLOAD_PENDING_VIDEO_PACKETS
-        : MAX_LIVE_PENDING_VIDEO_PACKETS;
       this._pushBoundedPacket(this.pendingVideoPackets, packetBuf, maxVideoPkts);
       if (!this.decoderStdoutPaused && !stdin.writableNeedDrain) {
         this.drainPendingDecoderInput(audioEnabled);
@@ -1857,7 +1927,12 @@ class StreamSession {
     if (this.dec && typeof this.dec.markInputFlushing === 'function') {
       this.dec.markInputFlushing();
     }
-    if (!this.decoderStdoutPaused && this.pendingVideoPackets.length === 0 && this.pendingAudioPackets.length === 0) {
+    if (
+      this.dec &&
+      !this.decoderStdoutPaused &&
+      this.pendingVideoPackets.length === 0 &&
+      this.pendingAudioPackets.length === 0
+    ) {
       this.transitionDecoderTo(DECODER_STATES.FLUSHING_EOF, 'input pipe ended');
     }
     this.drainPendingDecoderInput(audioEnabled);
@@ -2530,6 +2605,7 @@ module.exports = {
   MAX_LIVE_PENDING_VIDEO_PACKETS,
   MAX_DOWNLOAD_PENDING_VIDEO_PACKETS,
   MAX_LIVE_PENDING_AUDIO_PACKETS,
+  RTSP_REWAKE_FAST_RETRY_MS,
   SessionAttempt,
   StreamSession,
 };

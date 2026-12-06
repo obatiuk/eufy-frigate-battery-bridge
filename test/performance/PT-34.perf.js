@@ -9,6 +9,7 @@
 
 const {spawn} = require('node:child_process');
 const net = require('node:net');
+const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 
 const {createBackdropFrame, createIdleCamera} = require('./helpers/fixtures');
@@ -39,8 +40,13 @@ const FAST_FORWARD_GAP_MAX_MS = 30;
 const CLUMP_GAP_MAX_MS = 5;
 const RECORD_READY_TIMEOUT_MS = 2_000;
 const COMPLETE_TIMEOUT_MS = 8_000;
+const COMPLETE_TIMEOUT_MARGIN_MS = 5_000;
+const LIVE_HOLD_MIN_MS = 60_000;
 const POST_FEED_DRAIN_MS = 350;
 const MIN_SLEEP_STEP_MS = 4;
+const PROGRESS_LOG_INTERVAL_MS = 2_000;
+const DISTINCT_FRAME_VARIANTS = 4;
+const VARIANT_LUMA_DELTA = 17;
 const P99_QUANTILE = 0.99;
 
 /**
@@ -124,10 +130,16 @@ function listenLoopback(srv) {
 }
 
 /**
- * Replays a Zero-PII packet + probe timing envelope (`PERF_TRACE_PROFILE` or embedded default) over cached `lavfi`
- * HEVC/AAC Access Units through the real `ffmpeg` P2P decoder and persistent `RTSP` encoder.
+ * Replays a Zero-PII packet + probe timing envelope (`PERF_TRACE_PROFILE` / `PERF_TRACE_SESSION` or embedded default)
+ * over cached `lavfi` HEVC/AAC Access Units (or synthetic YUV420p frames for `mode === 'rtsp'`) through the real
+ * `ffmpeg` decoder and persistent `RTSP` encoder.
  *
- * @param {{ profilePath?: string, ffmpegBin?: string, cacheDir?: string }} [opts={}] - Optional replay overrides.
+ * @param {{
+ *   profilePath?: string,
+ *   sessionSelector?: string,
+ *   ffmpegBin?: string,
+ *   cacheDir?: string,
+ * }} [opts={}] - Optional replay overrides.
  * @returns {Promise<Readonly<Record<string, string|number>>>}
  */
 async function runTraceReplayBenchmark(opts = {}) {
@@ -136,8 +148,16 @@ async function runTraceReplayBenchmark(opts = {}) {
     return Object.freeze({status: 'skipped', reason: 'ffmpeg not found'});
   }
 
-  const {LIVE_FPS} = require('../../src/config');
-  const {configureDecoderHooks, flushDecoderInput, onAudio, onVideo, stopDecoder} = require('../../src/media/decoder');
+  const {LIVE_FPS, SILENCE} = require('../../src/config');
+  const {
+    appendAudioPcmChunk,
+    configureDecoderHooks,
+    flushDecoderInput,
+    handleDecodedRtspFrame,
+    onAudio,
+    onVideo,
+    stopDecoder,
+  } = require('../../src/media/decoder');
   const {
     configureEncoderHooks,
     startEncoder,
@@ -154,15 +174,86 @@ async function runTraceReplayBenchmark(opts = {}) {
     typeof opts.profilePath === 'string' && opts.profilePath.trim()
       ? opts.profilePath.trim()
       : (process.env.PERF_TRACE_PROFILE || '').trim();
-  const envelope = rawProfilePath ? loadReplayEnvelope(rawProfilePath) : buildDefaultReplayEnvelope();
+  const envelope = rawProfilePath
+    ? loadReplayEnvelope(rawProfilePath, {sessionSelector: opts.sessionSelector})
+    : buildDefaultReplayEnvelope();
 
-  const expectedFrames = Math.max(1, envelope.videoPackets.length);
-  const clipDurationSec = Math.max(DEFAULT_REPLAY_SECS, Math.min(12, Math.ceil(expectedFrames / CLIP_FPS) + 2));
-  const clip = ensureCachedMediaClip({
-    ffmpegBin,
-    cacheDir: opts.cacheDir,
-    durationSec: clipDurationSec,
-  });
+  const rawVPkts = envelope.videoPackets;
+  const rawAPkts = envelope.audioPackets;
+  const rawProbes = envelope.probes;
+  const firstVideoUs = rawVPkts.length > 0 ? rawVPkts[0].atUs : Number.POSITIVE_INFINITY;
+  const firstAudioUs = rawAPkts.length > 0 ? rawAPkts[0].atUs : Number.POSITIVE_INFINITY;
+  const firstMediaUs = Math.min(firstVideoUs, firstAudioUs);
+  const mediaOriginUs = Number.isFinite(firstMediaUs) && firstMediaUs > 0 ? firstMediaUs : 0;
+
+  const vPkts =
+    mediaOriginUs > 0 ? rawVPkts.map((pkt) => ({...pkt, atUs: Math.max(0, pkt.atUs - mediaOriginUs)})) : rawVPkts;
+  const aPkts =
+    mediaOriginUs > 0 ? rawAPkts.map((pkt) => ({...pkt, atUs: Math.max(0, pkt.atUs - mediaOriginUs)})) : rawAPkts;
+  const preMediaProbes = mediaOriginUs > 0 ? rawProbes.filter((pr) => pr.atUs < mediaOriginUs) : [];
+  const probes =
+    mediaOriginUs > 0
+      ? rawProbes
+          .filter((pr) => pr.atUs >= mediaOriginUs)
+          .map((pr) => ({...pr, atUs: Math.max(0, pr.atUs - mediaOriginUs)}))
+      : rawProbes;
+
+  const lastVUs = vPkts.length > 0 ? vPkts[vPkts.length - 1].atUs : 0;
+  const lastAUs = aPkts.length > 0 ? aPkts[aPkts.length - 1].atUs : 0;
+  const lastPUs = probes.length > 0 ? probes[probes.length - 1].atUs : 0;
+  const totalReplayUs = Math.max(lastVUs, lastAUs, lastPUs);
+  const totalReplaySec = (totalReplayUs / (MS_PER_SEC * US_PER_MS)).toFixed(1);
+  const trimmedLeadSec = (mediaOriginUs / (MS_PER_SEC * US_PER_MS)).toFixed(1);
+  const profileLabel = rawProfilePath ? path.basename(rawProfilePath) : 'default';
+  const sessSuffix = envelope.sessionId !== undefined ? ':' + envelope.sessionId : '';
+  process.stderr.write(
+    '  [PT-34] profile=' +
+      profileLabel +
+      ' target=' +
+      envelope.camera +
+      sessSuffix +
+      ' mode=' +
+      envelope.mode +
+      ' span=' +
+      totalReplaySec +
+      's' +
+      (mediaOriginUs > 0 ? ' (trimmedLeadIn=' + trimmedLeadSec + 's)' : '') +
+      ' video=' +
+      vPkts.length +
+      ' audio=' +
+      aPkts.length +
+      ' probes=' +
+      rawProbes.length +
+      '\n'
+  );
+
+  const isBackfill = envelope.mode === 'backfill';
+  const isRtsp = envelope.mode === 'rtsp';
+  const expectedFrames = Math.max(1, vPkts.length);
+  const expectedPlaybackMs = Math.ceil((expectedFrames * MS_PER_SEC) / (envelope.fps || CLIP_FPS));
+  const completeTimeoutMs = Math.max(COMPLETE_TIMEOUT_MS, expectedPlaybackMs + COMPLETE_TIMEOUT_MARGIN_MS);
+
+  /** @type {{ videoAus: readonly Buffer[], audioFrames: readonly Buffer[] } | null} */
+  const clip = isRtsp
+    ? null
+    : ensureCachedMediaClip({
+        ffmpegBin,
+        cacheDir: opts.cacheDir,
+        durationSec: Math.max(DEFAULT_REPLAY_SECS, Math.min(12, Math.ceil(expectedFrames / CLIP_FPS) + 2)),
+      });
+
+  /** @type {Buffer[]} */
+  const distinctRtspFrames = [];
+  if (isRtsp) {
+    for (let v = 0; v < DISTINCT_FRAME_VARIANTS; v++) {
+      const base = createBackdropFrame();
+      const shifted = Buffer.from(base);
+      for (let k = 0; k < shifted.length; k += 257) {
+        shifted[k] = (shifted[k] + v * VARIANT_LUMA_DELTA) & 0xff;
+      }
+      distinctRtspFrames.push(shifted);
+    }
+  }
 
   /** @type {Array<{ wallMs: number, rtpTs: number }>} */
   const receivedVideo = [];
@@ -228,9 +319,8 @@ async function runTraceReplayBenchmark(opts = {}) {
   });
 
   const sinkPort = await listenLoopback(sinkServer);
-  const isBackfill = envelope.mode === 'backfill';
   const idle = createIdleCamera({
-    mode: isBackfill ? 'backfill' : 'p2p',
+    mode: isBackfill ? 'backfill' : isRtsp ? 'rtsp' : 'p2p',
     theme: 'minimal',
     attachEncoder: false,
     extraConfig: {card_show_on_live: false, preserve_aspect: true},
@@ -309,6 +399,10 @@ async function runTraceReplayBenchmark(opts = {}) {
     await Promise.race([recordReady, delay(RECORD_READY_TIMEOUT_MS)]);
     await delay(250);
 
+    for (const preProbe of preMediaProbes) {
+      runReplayProbe(preProbe.kind);
+    }
+
     const wakeWall = performance.now() - t0;
     const videoBefore = receivedVideo.length;
     if (isBackfill) {
@@ -324,42 +418,94 @@ async function runTraceReplayBenchmark(opts = {}) {
         Date.now()
       );
       cam.getSession().markP2pStreamReady(Date.now(), false);
+    } else if (isRtsp) {
+      const rtspWakeAt = Date.now();
+      cam.beginRtspWakeSession(rtspWakeAt);
+      cam.applyMotionTrigger(rtspWakeAt, {
+        reason: 'motion detected',
+        ms: Math.max(LIVE_HOLD_MIN_MS, completeTimeoutMs * 2),
+      });
     } else {
       cam.beginSession('p2p', Date.now(), true);
       cam.getSession().markP2pStreamReady(Date.now(), false);
     }
 
-    const vPkts = envelope.videoPackets;
-    const aPkts = envelope.audioPackets;
-    const probes = envelope.probes;
     let vIdx = 0;
     let aIdx = 0;
     let pIdx = 0;
+    let backfillMediaFlushed = false;
     const replayStart = performance.now();
+    let nextProgressLogAtMs = replayStart + PROGRESS_LOG_INTERVAL_MS;
 
     while (vIdx < vPkts.length || aIdx < aPkts.length || pIdx < probes.length) {
-      const elapsedUs = (performance.now() - replayStart) * US_PER_MS;
+      const nowPerf = performance.now();
+      const elapsedUs = (nowPerf - replayStart) * US_PER_MS;
       while (pIdx < probes.length && probes[pIdx].atUs <= elapsedUs) {
         runReplayProbe(probes[pIdx++].kind);
       }
       while (vIdx < vPkts.length && vPkts[vIdx].atUs <= elapsedUs) {
         const pkt = vPkts[vIdx];
-        const auBuf = clip.videoAus[vIdx % clip.videoAus.length];
-        vIdx++;
-        onVideo(cam, {
-          buffer: auBuf,
-          metadata: {
-            videoCodec: 'H265',
-            videoWidth: 1920,
-            videoHeight: 1080,
-            videoFPS: pkt.fps || envelope.fps || CLIP_FPS,
-          },
-        });
+        if (isRtsp) {
+          const frameBuf = distinctRtspFrames[vIdx % distinctRtspFrames.length];
+          vIdx++;
+          handleDecodedRtspFrame(cam, frameBuf, Date.now());
+        } else if (clip) {
+          const auBuf = clip.videoAus[vIdx % clip.videoAus.length];
+          vIdx++;
+          onVideo(cam, {
+            buffer: auBuf,
+            metadata: {
+              videoCodec: 'H265',
+              videoWidth: 1920,
+              videoHeight: 1080,
+              videoFPS: pkt.fps || envelope.fps || CLIP_FPS,
+            },
+          });
+        } else {
+          vIdx++;
+        }
       }
       while (aIdx < aPkts.length && aPkts[aIdx].atUs <= elapsedUs) {
-        const aBuf = clip.audioFrames[aIdx % clip.audioFrames.length];
-        aIdx++;
-        onAudio(cam, {buffer: aBuf});
+        if (isRtsp) {
+          aIdx++;
+          appendAudioPcmChunk(cam, SILENCE);
+        } else if (clip) {
+          const aBuf = clip.audioFrames[aIdx % clip.audioFrames.length];
+          aIdx++;
+          onAudio(cam, {buffer: aBuf});
+        } else {
+          aIdx++;
+        }
+      }
+      if (isBackfill && !backfillMediaFlushed && vIdx >= vPkts.length && aIdx >= aPkts.length) {
+        backfillMediaFlushed = true;
+        flushDecoderInput(cam);
+        cam.markDownloadFinished(Date.now());
+      }
+      if (nowPerf >= nextProgressLogAtMs) {
+        const elapsedSec = ((nowPerf - replayStart) / MS_PER_SEC).toFixed(1);
+        process.stderr.write(
+          '  [PT-34] t=' +
+            elapsedSec +
+            '/' +
+            totalReplaySec +
+            's | video ' +
+            vIdx +
+            '/' +
+            vPkts.length +
+            ' | audio ' +
+            aIdx +
+            '/' +
+            aPkts.length +
+            ' | probes ' +
+            (preMediaProbes.length + pIdx) +
+            '/' +
+            rawProbes.length +
+            ' | rtpOut ' +
+            (receivedVideo.length - videoBefore) +
+            '\n'
+        );
+        nextProgressLogAtMs = nowPerf + PROGRESS_LOG_INTERVAL_MS;
       }
       if (vIdx >= vPkts.length && aIdx >= aPkts.length && pIdx >= probes.length) {
         break;
@@ -372,16 +518,24 @@ async function runTraceReplayBenchmark(opts = {}) {
       await delay(waitMs);
     }
 
+    process.stderr.write(
+      '  [PT-34] draining tail (rtpOut ' + (receivedVideo.length - videoBefore) + '/' + expectedFrames + ') ...\n'
+    );
+
     if (isBackfill) {
-      flushDecoderInput(cam);
-      cam.markDownloadFinished(Date.now());
-      const deadline = Date.now() + COMPLETE_TIMEOUT_MS;
+      if (!backfillMediaFlushed) {
+        flushDecoderInput(cam);
+        cam.markDownloadFinished(Date.now());
+      }
+      const deadline = Date.now() + completeTimeoutMs;
       while (!cam.isDownloadComplete(Date.now(), {postPlaybackHoldMs: 50, minPlaybackMs: 0}) && Date.now() < deadline) {
         await delay(20);
       }
     } else {
-      flushDecoderInput(cam);
-      const drainDeadline = Date.now() + COMPLETE_TIMEOUT_MS;
+      if (!isRtsp) {
+        flushDecoderInput(cam);
+      }
+      const drainDeadline = Date.now() + completeTimeoutMs;
       while (
         (cam.getFrames().getBufferedLiveFrameCount() > 0 || receivedVideo.length - videoBefore < expectedFrames) &&
         Date.now() < drainDeadline

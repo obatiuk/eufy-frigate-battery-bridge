@@ -31,6 +31,7 @@ const RTSP_INTERLEAVED_HDR_BYTES = 4;
 const DEFAULT_BACKFILL_CLIP_SECS = 4;
 const BACKFILL_BURST_SPEED = 6;
 const BURST_FEED_STEP_MS = 30;
+const FAST_FORWARD_GAP_MAX_MS = 30;
 const CLUMP_GAP_MAX_MS = 5;
 const RECORD_READY_TIMEOUT_MS = 2_000;
 const COMPLETE_TIMEOUT_MS = 8_000;
@@ -266,6 +267,7 @@ async function runBackfillMuxBenchmark(opts = {}) {
     const sortedGaps = [...steadyGaps].sort((a, b) => a - b);
     const p99Idx = Math.min(sortedGaps.length - 1, Math.floor(sortedGaps.length * P99_QUANTILE));
     const p99GapMs = sortedGaps.length > 0 ? Math.round(sortedGaps[p99Idx]) : 0;
+    const fastForwardFrames = steadyGaps.filter((g) => g < FAST_FORWARD_GAP_MAX_MS).length;
     const clumpedFrames = steadyGaps.filter((g) => g <= CLUMP_GAP_MAX_MS).length;
     const dtsMatches = encStderr.match(/Non-monotonic DTS/gi);
     const spanMs = steady.length > 1 ? steady[steady.length - 1].wallMs - steady[0].wallMs : 1;
@@ -277,6 +279,7 @@ async function runBackfillMuxBenchmark(opts = {}) {
       maxSteadyGapMs: Math.round(maxSteadyGapMs),
       maxGapMs: Math.round(maxSteadyGapMs),
       p99GapMs,
+      fastForwardFrames,
       rtpStepJitterMs: Math.round(maxRtpJitterMs),
       clumpedFrames,
       nonMonotonicDtsCount: dtsMatches ? dtsMatches.length : 0,
@@ -309,6 +312,7 @@ const SCENARIO = Object.freeze({
     'maxSteadyGapMs',
     'maxGapMs',
     'p99GapMs',
+    'fastForwardFrames',
     'rtpStepJitterMs',
     'clumpedFrames',
     'nonMonotonicDtsCount',

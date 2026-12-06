@@ -39,6 +39,8 @@ const {
   initTraceSession,
   closeTraceSession,
 } = require('../../src/trace');
+const {FSM_KINDS, SESSION_STATES, SESSION_STATE_CODES} = require('../../src/domain/camera/states');
+const traceTool = require('../../scripts/trace-tool');
 
 const EXPECTED_MAGIC = Buffer.from('EBTR\x01\x00\x00\x00', 'utf8');
 const RECORD_BYTE_LEN = 32;
@@ -1444,6 +1446,859 @@ describe('Binary .ebtr Flight Recorder Engine (src/trace.js)', () => {
       } finally {
         console.log = origConsoleLog;
       }
+    }
+  );
+});
+
+describe('Offline trace-tool CLI and Zero-PII extractor (scripts/trace-tool.js)', () => {
+  const SESSION_IDLE = SESSION_STATE_CODES[SESSION_STATES.IDLE];
+  const SESSION_WAKING_RTSP = SESSION_STATE_CODES[SESSION_STATES.WAKING_RTSP];
+  const SESSION_WAKING_P2P = SESSION_STATE_CODES[SESSION_STATES.WAKING_P2P];
+  const SESSION_HANDSHAKING_BF = SESSION_STATE_CODES[SESSION_STATES.HANDSHAKING_BACKFILL];
+  const SESSION_STREAMING_LIVE = SESSION_STATE_CODES[SESSION_STATES.STREAMING_LIVE];
+  const SESSION_PLAYING_BF = SESSION_STATE_CODES[SESSION_STATES.PLAYING_BACKFILL];
+  const SESSION_COOLDOWN = SESSION_STATE_CODES[SESSION_STATES.COOLDOWN];
+
+  /**
+   * Builds an in-memory capture stream compatible with CLI stdout/stderr writers.
+   *
+   * @returns {{ stream: NodeJS.WriteStream, getText: () => string }}
+   */
+  function createCaptureStream() {
+    /** @type {string[]} */
+    const chunks = [];
+    const stream = /** @type {unknown} */ ({
+      write(/** @type {string|Uint8Array} */ chunk) {
+        chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      },
+    });
+    return {
+      stream: /** @type {NodeJS.WriteStream} */ (stream),
+      getText: () => chunks.join(''),
+    };
+  }
+
+  /**
+   * Encodes an `ENC_STDIN_WRITE.v2` word from `(sceneTag, meanY)`.
+   *
+   * @param {number} sceneTag - `SCENE_TAGS.*` code.
+   * @param {number} [meanY=128] - Mean luma byte.
+   * @returns {number}
+   */
+  function packSceneLuma(sceneTag, meanY = 128) {
+    return (sceneTag & 0xff) | ((meanY & 0xff) << 8);
+  }
+
+  it(
+    'infers live p2p mode on backfill-configured cameras, extracts all sessions by default with Zero-PII ' +
+      'metadata, supports --out -, and prints progress',
+    async () => {
+      // Verify: trace-tool inspect/extract resolves lowercase SESSION_STATE_CODES (never misclassifying live P2P on a
+      // backfill camera), extracts all sessions + FSM/clocks/hypotheses without requiring --session, supports default
+      // output path and --out -, and strips camera names/PII from replay fixtures.
+      const traceDir = makeTmpTraceDir('ebtr-trace-tool-');
+      const rec = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        redact: 'default',
+        cameras: [
+          {name: 'secret_porch_backfill_cam', mode: 'backfill'},
+          {name: 'secret_driveway_rtsp_cam', mode: 'rtsp'},
+        ],
+      });
+      await rec.open();
+
+      // Session 1 on cam 0 (configured mode='backfill', actual session is live P2P after a 20s wake gap).
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_IDLE,
+          v2: SESSION_WAKING_P2P,
+          v3: rec.internString('viewer_attached'),
+        },
+        1000
+      );
+      rec.emit(
+        TRACE_EVENTS.HTTP_SERVER_REQ,
+        {camId: 255, flags: TRACE_FLAGS.OK, corrId: 0, v0: HTTP_TRACE_ROUTES.STATUS, v1: 2400, v2: 12, v3: 200},
+        5000
+      );
+      rec.emit(TRACE_EVENTS.DEC_SPAWN, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 1, v1: 4321}, 21000);
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_WAKING_P2P,
+          v2: SESSION_STREAMING_LIVE,
+          v3: 0,
+        },
+        21050
+      );
+      rec.emit(
+        TRACE_EVENTS.P2P_VIDEO_PKT,
+        {camId: 0, flags: TRACE_FLAGS.OK | TRACE_FLAGS.KEYFRAME, corrId: 1, v0: 48000, v1: 15, v2: 15, v3: 0},
+        21000
+      );
+      rec.emit(
+        TRACE_EVENTS.P2P_VIDEO_PKT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 6200, v1: 16, v2: 15, v3: 0},
+        21067
+      );
+      rec.emit(
+        TRACE_EVENTS.P2P_AUDIO_PKT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 160, v1: 0, v2: 0, v3: 0},
+        21020
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_COOLDOWN,
+          v3: 0,
+        },
+        21200
+      );
+
+      // Session 1 on cam 1 (RTSP session with DEC_FRAME_OUT + correlated LIVE_QUEUE_BUF drop).
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 1,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_IDLE,
+          v2: SESSION_WAKING_RTSP,
+          v3: 0,
+        },
+        2000
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_FRAME_OUT,
+        {camId: 1, flags: TRACE_FLAGS.OK, corrId: 1, v0: 111, v1: 120, v2: 0, v3: 3},
+        2500
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_FRAME_OUT,
+        {camId: 1, flags: TRACE_FLAGS.OK, corrId: 1, v0: 222, v1: 121, v2: 450000, v3: 3},
+        2950
+      );
+      rec.emit(
+        TRACE_EVENTS.LIVE_QUEUE_BUF,
+        {camId: 1, flags: TRACE_FLAGS.DROPPED | TRACE_FLAGS.ANOMALY, corrId: 1, v0: 30, v1: 1, v2: 1, v3: 0},
+        2955
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 1,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_WAKING_RTSP,
+          v2: SESSION_COOLDOWN,
+          v3: 0,
+        },
+        3100
+      );
+      await rec.close();
+
+      // 1. inspect --json must classify cam 0 session 1 as 'p2p' (not 'backfill') with zero false H2 hypothesis.
+      assert.equal(typeof traceTool.runCli, 'function');
+      const inspectOut = createCaptureStream();
+      const inspectErr = createCaptureStream();
+      const inspectCode = traceTool.runCli(['inspect', traceDir, '--json'], {
+        stdout: inspectOut.stream,
+        stderr: inspectErr.stream,
+      });
+      assert.equal(inspectCode, 0);
+      const inspectReport = JSON.parse(inspectOut.getText());
+      assert.equal(inspectReport.sessions.length, 2);
+      const sessCam0 = inspectReport.sessions.find((/** @type {{cameraId: number}} */ s) => s.cameraId === 0);
+      assert.ok(sessCam0);
+      assert.equal(sessCam0.mode, 'p2p');
+      assert.equal(
+        sessCam0.hypotheses.some((/** @type {{id: string}} */ h) => h.id === 'H2'),
+        false
+      );
+
+      // 2. extract with no --session and no --out uses defaultOutPath, prints progress, and extracts ALL sessions.
+      const defaultOutPath = path.join(traceDir, 'default-replay.json');
+      const extractOut = createCaptureStream();
+      const extractErr = createCaptureStream();
+      const extractCode = traceTool.runCli(['extract', traceDir], {
+        stdout: extractOut.stream,
+        stderr: extractErr.stream,
+        defaultOutPath,
+      });
+      assert.equal(extractCode, 0);
+      assert.equal(fs.existsSync(defaultOutPath), true);
+      const progressText = extractErr.getText();
+      assert.match(progressText, /\[trace-tool\].*2 session\(s\)/);
+      assert.match(progressText, /cam_0 session 1/);
+      assert.match(progressText, /cam_1 session 1/);
+
+      const rawJson = fs.readFileSync(defaultOutPath, 'utf8');
+      assert.equal(rawJson.includes('secret_porch_backfill_cam'), false);
+      assert.equal(rawJson.includes('secret_driveway_rtsp_cam'), false);
+      assert.equal(rawJson.includes('viewer_attached'), false);
+
+      const bundle = JSON.parse(rawJson);
+      assert.equal(bundle.schema, 1);
+      assert.equal(bundle.camera, 'cam_0');
+      assert.equal(bundle.mode, 'p2p');
+      assert.equal(bundle.leadInMs, 20000);
+      assert.equal(bundle.videoPackets.length, 2);
+      assert.equal(bundle.audioPackets.length, 1);
+      assert.ok(Array.isArray(bundle.fsmTransitions) && bundle.fsmTransitions.length >= 3);
+      assert.equal(bundle.fsmTransitions[0].to, 'waking_p2p');
+      assert.ok(bundle.clocks && typeof bundle.clocks === 'object');
+      assert.equal(Array.isArray(bundle.sessions), true);
+      assert.equal(bundle.sessions.length, 2);
+      assert.deepEqual(bundle.summary.cameras, [
+        {camera: 'cam_0', configuredMode: 'backfill'},
+        {camera: 'cam_1', configuredMode: 'rtsp'},
+      ]);
+
+      // 3. extract --out - writes the bundle to stdout without touching disk.
+      const stdoutCap = createCaptureStream();
+      const stderrCap = createCaptureStream();
+      const stdoutCode = traceTool.runCli(['extract', traceDir, '--out', '-'], {
+        stdout: stdoutCap.stream,
+        stderr: stderrCap.stream,
+      });
+      assert.equal(stdoutCode, 0);
+      const stdoutBundle = JSON.parse(stdoutCap.getText());
+      assert.equal(stdoutBundle.sessions.length, 2);
+      assert.match(stderrCap.getText(), /-> stdout \(/);
+
+      // 4. loadReplayEnvelope loads primary session by default and supports sessionSelector for any extracted session.
+      const primaryEnv = traceTool.loadReplayEnvelope(defaultOutPath);
+      assert.equal(primaryEnv.mode, 'p2p');
+      assert.equal(primaryEnv.camera, 'cam_0');
+      assert.equal(primaryEnv.leadInMs, 20000);
+
+      const secondEnv = traceTool.loadReplayEnvelope(defaultOutPath, {sessionSelector: 'cam_1:1'});
+      assert.equal(secondEnv.mode, 'rtsp');
+      assert.equal(secondEnv.camera, 'cam_1');
+      assert.equal(secondEnv.videoPackets.length, 2);
+    }
+  );
+
+  it(
+    'correlates monoMs events to local YYYY-MM-DD HH:MM:SS.mmm wallclock timestamps and lists rotated run-* ' +
+      'archives in inspect and extract',
+    async () => {
+      // Verify: trace-tool maps monoMs via CLOCK_SYNC / header anchors to local log-correlatable timestamps across
+      // inspect (text + JSON) and extract (summary, sessions, fsmTransitions, probes) and reports rotated run-* dirs.
+      const traceDir = makeTmpTraceDir('ebtr-tool-timestamps-');
+      const run1WallMs = new Date(2026, 11, 2, 11, 0, 0, 0).getTime();
+      const run2WallMs = new Date(2026, 11, 2, 11, 30, 0, 0).getTime();
+
+      const rec1 = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        keepRuns: 5,
+        redact: 'default',
+        epochWallMs: run1WallMs,
+        epochPerfMs: 1000,
+        cameras: [{name: 'private_front_cam', mode: 'p2p'}],
+      });
+      await rec1.open();
+      rec1.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_P2P},
+        1500
+      );
+      await rec1.close();
+
+      const rec2 = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        keepRuns: 5,
+        redact: 'default',
+        epochWallMs: run2WallMs - 10_000,
+        epochPerfMs: 2000,
+        cameras: [{name: 'private_front_cam', mode: 'p2p'}],
+      });
+      await rec2.open();
+      const syncLow = run2WallMs | 0;
+      const syncHigh = Math.floor(run2WallMs / 0x100000000) | 0;
+      rec2.emit(TRACE_EVENTS.CLOCK_SYNC, {camId: 255, v0: syncLow, v1: syncHigh}, 2000);
+      rec2.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 7, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_P2P},
+        3250
+      );
+      rec2.emit(
+        TRACE_EVENTS.HTTP_SERVER_REQ,
+        {camId: 255, flags: TRACE_FLAGS.OK, corrId: 0, v0: HTTP_TRACE_ROUTES.STATUS, v1: 1800, v2: 4, v3: 200},
+        4000
+      );
+      rec2.emit(
+        TRACE_EVENTS.P2P_VIDEO_PKT,
+        {camId: 0, flags: TRACE_FLAGS.OK | TRACE_FLAGS.KEYFRAME, corrId: 7, v0: 32000, v1: 15, v2: 15},
+        5500
+      );
+      rec2.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 7,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_WAKING_P2P,
+          v2: SESSION_COOLDOWN,
+        },
+        7500
+      );
+      await rec2.close();
+
+      const textOut = createCaptureStream();
+      const textErr = createCaptureStream();
+      assert.equal(traceTool.runCli(['inspect', traceDir], {stdout: textOut.stream, stderr: textErr.stream}), 0);
+      const renderedText = textOut.getText();
+      assert.match(renderedText, /2026-12-02 11:30:01\.250 -> 2026-12-02 11:30:05\.500/);
+      assert.match(renderedText, /Archived runs \(1\): run-2026-12-02_11-00-00/);
+
+      const jsonOut = createCaptureStream();
+      assert.equal(
+        traceTool.runCli(['inspect', traceDir, '--json'], {stdout: jsonOut.stream, stderr: textErr.stream}),
+        0
+      );
+      const report = JSON.parse(jsonOut.getText());
+      assert.deepEqual(report.archivedRuns, ['run-2026-12-02_11-00-00']);
+      assert.equal(report.sessions[0].startedAt, '2026-12-02 11:30:01.250');
+      assert.equal(report.sessions[0].endedAt, '2026-12-02 11:30:05.500');
+
+      const archOut = createCaptureStream();
+      assert.equal(
+        traceTool.runCli(['inspect', path.join(traceDir, 'run-2026-12-02_11-00-00'), '--json'], {
+          stdout: archOut.stream,
+          stderr: textErr.stream,
+        }),
+        0
+      );
+      const archReport = JSON.parse(archOut.getText());
+      assert.equal(archReport.sessions[0].sessionId, 1);
+      assert.equal(archReport.sessions[0].startedAt, '2026-12-02 11:00:00.500');
+
+      const outJsonPath = path.join(traceDir, 'extracted-ts.json');
+      const extErr = createCaptureStream();
+      assert.equal(
+        traceTool.runCli(['extract', traceDir, '--out', outJsonPath], {stdout: textOut.stream, stderr: extErr.stream}),
+        0
+      );
+      const rawExtracted = fs.readFileSync(outJsonPath, 'utf8');
+      assert.equal(rawExtracted.includes('private_front_cam'), false);
+      const extracted = JSON.parse(rawExtracted);
+      assert.deepEqual(extracted.summary.archivedRuns, ['run-2026-12-02_11-00-00']);
+      assert.equal(extracted.startedAt, '2026-12-02 11:30:01.250');
+      assert.equal(extracted.endedAt, '2026-12-02 11:30:05.500');
+      assert.equal(extracted.firstMediaAt, '2026-12-02 11:30:03.500');
+      assert.equal(extracted.fsmTransitions[0].ts, '2026-12-02 11:30:01.250');
+      assert.equal(extracted.probes[0].ts, '2026-12-02 11:30:02.000');
+    }
+  );
+
+  it(
+    'caps session capture at terminal SESSION -> IDLE | COOLDOWN and correlates ' + 'LIVE_QUEUE_BUF / BF_FRAME_COMMIT',
+    async () => {
+      // Verify: delayed SIGKILL DEC_EXIT tails after SESSION -> IDLE / COOLDOWN never stretch session duration or sweep
+      // post-end CARD_ASLEEP / ENC_PROGRESS / HTTP probes into ended or overlapping sessions, while LIVE_QUEUE_BUF and
+      // BF_FRAME_COMMIT remain correlated by sessionId.
+      const traceDir = makeTmpTraceDir('ebtr-session-cutoff-');
+      const rec = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        cameras: [{name: 'cam_cutoff', mode: 'rtsp'}],
+      });
+      await rec.open();
+
+      // Session 1: active [1000..4000], ends at SESSION -> IDLE (4000), delayed SIGKILL DEC_EXIT at 6000.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        1000
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 1001, v1: 66667, v2: packSceneLuma(SCENE_TAGS.RAW_LIVE)},
+        2000
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 10, v1: 667, v2: 100, v3: 240},
+        2100
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 40, v1: 2667, v2: 200, v3: 240},
+        3900
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        4000
+      );
+      // Post-end idle writes, progress, and probes at 4300..4800 must NOT leak into session 1.
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 9999, v1: 200000, v2: packSceneLuma(SCENE_TAGS.CARD_ASLEEP)},
+        4300
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 9999, v1: 300000, v2: packSceneLuma(SCENE_TAGS.CARD_ASLEEP)},
+        4600
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 99, v1: 6600, v2: 400, v3: 240},
+        4700
+      );
+      rec.emit(
+        TRACE_EVENTS.HTTP_SERVER_REQ,
+        {camId: 255, flags: TRACE_FLAGS.OK, corrId: 0, v0: HTTP_TRACE_ROUTES.STATUS, v1: 2000, v2: 2, v3: 200},
+        4800
+      );
+      // Session 2 starts at 5000 (backfill with BF_FRAME_COMMIT and LIVE_QUEUE_BUF), before Session 1's DEC_EXIT!
+      rec.emit(
+        TRACE_EVENTS.BF_FRAME_COMMIT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 1, v1: 1, v2: 0, v3: 0},
+        5000
+      );
+      rec.emit(
+        TRACE_EVENTS.LIVE_QUEUE_BUF,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 4, v1: 0, v2: 0, v3: 0},
+        5200
+      );
+      // Delayed SIGKILL DEC_EXIT for Session 1 at 6000 (after Session 2 started).
+      rec.emit(TRACE_EVENTS.DEC_EXIT, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 3, v1: -1}, 6000);
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 2,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_PLAYING_BF,
+          v2: SESSION_COOLDOWN,
+        },
+        7000
+      );
+      await rec.close();
+
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      assert.equal(traceTool.runCli(['inspect', traceDir, '--json'], {stdout: out.stream, stderr: err.stream}), 0);
+      const report = JSON.parse(out.getText());
+      assert.equal(report.sessions.length, 2);
+
+      const s1 = report.sessions.find((/** @type {{sessionId: number}} */ s) => s.sessionId === 1);
+      const s2 = report.sessions.find((/** @type {{sessionId: number}} */ s) => s.sessionId === 2);
+      assert.ok(s1 && s2);
+      assert.equal(s1.durationMs, 3000);
+      assert.equal(s1.clocks.encWriteMono.writes, 1);
+      assert.equal(s1.clocks.encMuxOutTime.muxFrames, 30);
+      assert.equal(s1.clocks.encMuxOutTime.outTimeSpanMs, 2000);
+      assert.equal(s1.probes.httpRequests, 0);
+
+      assert.equal(s2.mode, 'backfill');
+      assert.equal(s2.durationMs, 2000);
+      assert.equal(s2.clocks.decodeMono.maxLiveQueueDepth, 4);
+    }
+  );
+
+  it(
+    'sums monotonic per-spawn deltas for AUDIO_TICK_OUT, ENC_PROGRESS, and DEC_PROGRESS ' +
+      'with 0 span on <= 1 sample',
+    async () => {
+      // Verify: single-sample sessions report 0 span (never raw persistent encoder lifetime counters), and sessions
+      // spanning ENC_SPAWN / DEC_SPAWN resets sum monotonic per-spawn deltas cleanly without bogus PTS jumps or drift.
+      const traceDir = makeTmpTraceDir('ebtr-multispawn-spans-');
+      const rec = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        cameras: [{name: 'cam_spawn', mode: 'rtsp'}],
+      });
+      await rec.open();
+
+      // Session 1: single sample each for AUDIO_TICK_OUT, ENC_PROGRESS, DEC_PROGRESS -> all spans must be 0.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        1000
+      );
+      rec.emit(
+        TRACE_EVENTS.AUDIO_TICK_OUT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 640000, v1: 640000, v2: 0, v3: 0},
+        1100
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 9600, v1: 640000, v2: 5000, v3: 240},
+        1200
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 5, v1: 333, v2: 0, v3: 3},
+        1300
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_WAKING_RTSP,
+          v2: SESSION_IDLE,
+        },
+        1500
+      );
+
+      // Session 2: spans mid-session ENC_SPAWN and DEC_SPAWN resets.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        2000
+      );
+      // Spawn 1 audio (+192 media / +192 wall, baseline drift -50), enc (+30 frames / +2000 ms), dec (+1000 ms).
+      rec.emit(
+        TRACE_EVENTS.AUDIO_TICK_OUT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 1000, v1: 1050, v2: -50, v3: 0},
+        2100
+      );
+      rec.emit(
+        TRACE_EVENTS.AUDIO_TICK_OUT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 1192, v1: 1242, v2: -50, v3: 0},
+        2292
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 100, v1: 6667, v2: 100, v3: 240},
+        2300
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 130, v1: 8667, v2: 200, v3: 240},
+        4300
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 15, v1: 1000, v2: 0, v3: 3},
+        2400
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 30, v1: 2000, v2: 0, v3: 3},
+        3400
+      );
+      // Mid-session encoder + decoder respawn resets counters back near 0.
+      rec.emit(TRACE_EVENTS.ENC_SPAWN, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 1, v1: 999}, 4500);
+      rec.emit(TRACE_EVENTS.DEC_SPAWN, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 3, v1: 1000}, 4510);
+      // Spawn 2 audio (+192 media / +192 wall, baseline drift 0), enc (+40 frames / +2666 ms), dec (+1000 ms).
+      rec.emit(
+        TRACE_EVENTS.AUDIO_TICK_OUT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 64, v1: 64, v2: 0, v3: 0},
+        4600
+      );
+      rec.emit(
+        TRACE_EVENTS.AUDIO_TICK_OUT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 256, v1: 256, v2: 0, v3: 0},
+        4792
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 10, v1: 667, v2: 50, v3: 240},
+        4800
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 0, v0: 50, v1: 3333, v2: 150, v3: 240},
+        7466
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 7, v1: 500, v2: 0, v3: 3},
+        5000
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_PROGRESS,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 22, v1: 1500, v2: 0, v3: 3},
+        6000
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 2,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        7600
+      );
+      await rec.close();
+
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      assert.equal(traceTool.runCli(['inspect', traceDir, '--json'], {stdout: out.stream, stderr: err.stream}), 0);
+      const report = JSON.parse(out.getText());
+      const s1 = report.sessions.find((/** @type {{sessionId: number}} */ s) => s.sessionId === 1);
+      const s2 = report.sessions.find((/** @type {{sessionId: number}} */ s) => s.sessionId === 2);
+      assert.ok(s1 && s2);
+
+      // Single-sample session reports 0 across all cumulative counter spans.
+      assert.equal(s1.clocks.sourcePts.outTimeSpanMs, 0);
+      assert.equal(s1.clocks.audioMedia.audioMediaSpanMs, 0);
+      assert.equal(s1.clocks.audioMedia.wallSpanMs, 0);
+      assert.equal(s1.clocks.audioMedia.sessionDriftMs, 0);
+      assert.equal(s1.clocks.encMuxOutTime.muxFrames, 0);
+      assert.equal(s1.clocks.encMuxOutTime.outTimeSpanMs, 0);
+
+      // Multi-spawn session sums per-spawn monotonic deltas cleanly.
+      assert.equal(s2.clocks.audioMedia.audioMediaSpanMs, 384);
+      assert.equal(s2.clocks.audioMedia.wallSpanMs, 384);
+      assert.equal(s2.clocks.audioMedia.sessionDriftMs, 0);
+      assert.equal(s2.clocks.audioMedia.maxAbsDriftMs, 0);
+      assert.equal(s2.clocks.encMuxOutTime.muxFrames, 70);
+      assert.equal(s2.clocks.encMuxOutTime.outTimeSpanMs, 4666);
+      assert.equal(s2.clocks.sourcePts.outTimeSpanMs, 2000);
+      assert.equal(s2.clocks.sourcePts.ptsJumpCount, 0);
+    }
+  );
+
+  it(
+    'refines H1 (excludes backfill, CARD_*/SNAPSHOT_FALLBACK, static source), ' +
+      'H5 (jitter/nearby pause), and H6 (>=50ms)',
+    async () => {
+      // Verify: H1 skips backfill, CARD_*/SNAPSHOT_FALLBACK, and static live scenes with fresh DEC_FRAME_OUT (<250ms)
+      // while still flagging genuine live freezes; H5 requires >50ms loop/tick jitter or >=20ms GC/HTTP/WS pause within
+      // 250ms of a >250ms write gap; H6 requires >=50ms drain stalls (ignoring transient <50ms drains).
+      const traceDir = makeTmpTraceDir('ebtr-heuristics-');
+      const rec = createFlightRecorder({
+        traceDir,
+        mode: 'full',
+        maxMb: 4,
+        cameras: [{name: 'cam_heur', mode: 'rtsp'}],
+      });
+      await rec.open();
+
+      // Session 1: backfill repeating identical hash for 400ms -> NO H1.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_IDLE,
+          v2: SESSION_HANDSHAKING_BF,
+        },
+        1000
+      );
+      for (let i = 0; i < 7; i++) {
+        rec.emit(
+          TRACE_EVENTS.ENC_STDIN_WRITE,
+          {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: 4242, v1: 66667, v2: packSceneLuma(SCENE_TAGS.RAW_LIVE)},
+          1050 + i * 67
+        );
+      }
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_PLAYING_BF, v2: SESSION_IDLE},
+        1600
+      );
+
+      // Session 2: live RTSP with CARD_WAKING + SNAPSHOT_FALLBACK repeats + static source (fresh DEC_FRAME_OUT <250ms),
+      // plus benign 12ms ENC_STDIN_DRAIN, routine 2ms /api/status, 8ms GC, 40ms tick jitter, and 30ms GC far from gap.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        2000
+      );
+      for (let i = 0; i < 4; i++) {
+        rec.emit(
+          TRACE_EVENTS.ENC_STDIN_WRITE,
+          {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 1111, v1: 200000, v2: packSceneLuma(SCENE_TAGS.CARD_WAKING)},
+          2050 + i * 200
+        );
+      }
+      for (let i = 0; i < 4; i++) {
+        rec.emit(
+          TRACE_EVENTS.ENC_STDIN_WRITE,
+          {
+            camId: 0,
+            flags: TRACE_FLAGS.OK,
+            corrId: 2,
+            v0: 2222,
+            v1: 200000,
+            v2: packSceneLuma(SCENE_TAGS.SNAPSHOT_FALLBACK),
+          },
+          2900 + i * 200
+        );
+      }
+      // Static live scene: identical hash 3333 for 400ms, backed by fresh DEC_FRAME_OUT every 67ms (<250ms).
+      for (let i = 0; i < 7; i++) {
+        const t = 4000 + i * 67;
+        rec.emit(
+          TRACE_EVENTS.DEC_FRAME_OUT,
+          {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 3333, v1: 120, v2: 67000, v3: 3},
+          t
+        );
+        rec.emit(
+          TRACE_EVENTS.ENC_STDIN_WRITE,
+          {
+            camId: 0,
+            flags: TRACE_FLAGS.OK | TRACE_FLAGS.BACKPRESSURED,
+            corrId: 2,
+            v0: 3333,
+            v1: 67000,
+            v2: packSceneLuma(SCENE_TAGS.RAW_LIVE),
+          },
+          t + 5
+        );
+      }
+      // Transient 12ms drain (must NOT trigger H6), 40ms tick jitter (must NOT trigger H5),
+      // 30ms GC at 4600 far from the 300ms write gap at 5200..5500 (must NOT trigger H5).
+      rec.emit(TRACE_EVENTS.ENC_STDIN_DRAIN, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 12000}, 4450);
+      rec.emit(TRACE_EVENTS.TICK_VIDEO, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 40000}, 4500);
+      rec.emit(TRACE_EVENTS.V8_GC, {camId: 255, flags: TRACE_FLAGS.ANOMALY, corrId: 0, v0: 30000, v1: 2, v2: 0}, 4600);
+      rec.emit(
+        TRACE_EVENTS.HTTP_SERVER_REQ,
+        {camId: 255, flags: TRACE_FLAGS.OK, corrId: 0, v0: HTTP_TRACE_ROUTES.STATUS, v1: 2000, v2: 1, v3: 200},
+        5300
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 3334, v1: 67000, v2: packSceneLuma(SCENE_TAGS.RAW_LIVE)},
+        5200
+      );
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 2, v0: 3335, v1: 300000, v2: packSceneLuma(SCENE_TAGS.RAW_LIVE)},
+        5500
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 2,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        5600
+      );
+
+      // Session 3: genuine live freeze (no DEC_FRAME_OUT during 400ms repeat) -> H1,
+      // >=20ms GC within 250ms of >250ms write gap -> H5, and 60ms ENC_STDIN_DRAIN -> H6.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 3, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        6000
+      );
+      rec.emit(
+        TRACE_EVENTS.DEC_FRAME_OUT,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 3, v0: 5555, v1: 120, v2: 0, v3: 3},
+        6050
+      );
+      for (let i = 0; i < 7; i++) {
+        rec.emit(
+          TRACE_EVENTS.ENC_STDIN_WRITE,
+          {camId: 0, flags: TRACE_FLAGS.OK, corrId: 3, v0: 5555, v1: 67000, v2: packSceneLuma(SCENE_TAGS.RAW_LIVE)},
+          6060 + i * 67
+        );
+      }
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 3, v0: 5556, v1: 320000, v2: packSceneLuma(SCENE_TAGS.RAW_LIVE)},
+        6782
+      );
+      rec.emit(TRACE_EVENTS.V8_GC, {camId: 255, flags: TRACE_FLAGS.ANOMALY, corrId: 0, v0: 25000, v1: 2, v2: 0}, 6700);
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_DRAIN,
+        {camId: 0, flags: TRACE_FLAGS.OK | TRACE_FLAGS.ANOMALY, corrId: 3, v0: 60000},
+        6800
+      );
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 3,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        6900
+      );
+
+      // Session 4: >50ms tick jitter alone triggers H5 even without a write gap.
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {camId: 0, flags: TRACE_FLAGS.OK, corrId: 4, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+        7000
+      );
+      rec.emit(TRACE_EVENTS.TICK_VIDEO, {camId: 0, flags: TRACE_FLAGS.OK, corrId: 4, v0: 55000}, 7100);
+      rec.emit(
+        TRACE_EVENTS.FSM_TRANSITION,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 4,
+          v0: FSM_KINDS.SESSION,
+          v1: SESSION_STREAMING_LIVE,
+          v2: SESSION_IDLE,
+        },
+        7200
+      );
+      await rec.close();
+
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      assert.equal(traceTool.runCli(['inspect', traceDir, '--json'], {stdout: out.stream, stderr: err.stream}), 0);
+      const report = JSON.parse(out.getText());
+      const idsFor = (/** @type {number} */ sid) => {
+        const s = report.sessions.find((/** @type {{sessionId: number}} */ item) => item.sessionId === sid);
+        assert.ok(s);
+        return s.hypotheses.map((/** @type {{id: string}} */ h) => h.id);
+      };
+
+      assert.equal(idsFor(1).includes('H1'), false);
+      assert.deepEqual(idsFor(2), []);
+      assert.equal(idsFor(3).includes('H1'), true);
+      assert.equal(idsFor(3).includes('H5'), true);
+      assert.equal(idsFor(3).includes('H6'), true);
+      assert.equal(idsFor(4).includes('H5'), true);
     }
   );
 });

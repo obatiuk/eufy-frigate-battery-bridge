@@ -15,13 +15,13 @@ const {FRAME, LIVE_FPS} = require('../../src/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {handleDecodedRtspFrame, buildScaleFilter, buildRtspDecoderArgs} = require('../../src/media/decoder');
-const {shouldWriteEncoderFrame} = require('../../src/media/encoder');
+const {shouldWriteEncoderFrame, startMediaTickers, stopMediaTickers} = require('../../src/media/encoder');
 
 describe('RT-27: MSE Live Keyframe Burst, Live Frame Drain Drift & High-FPS RTSP Overflow', () => {
   it(
-    'RT-27: paces live keyframe bursts at 15 fps for fast MSE attach, drains due liveFrames on decode ' +
-      'without drift lag, and caps >15 fps RTSP inputs',
-    () => {
+    'RT-27: paces live keyframe bursts at 15 fps for fast MSE attach, drains due liveFrames without ' +
+      'drift lag, and caps >15 fps RTSP inputs',
+    (t) => {
       // Regression: (1) shouldWriteEncoderFrame ignored inBurst when isLive=true, delaying
       // H.264 -g 15 keyframes up to 7.5s on VFR/night streams when Frigate Grid View attached
       // MSE; (2) handleDecodedRtspFrame/handleDecodedP2pFrame did not flush due frames when
@@ -55,8 +55,9 @@ describe('RT-27: MSE Live Keyframe Burst, Live Frame Drain Drift & High-FPS RTSP
           'throttled to heartbeat interval'
       );
 
-      // Continuous 15.00 fps (66ms) RTSP decode after a 2-frame Wi-Fi jitter pair must drain due frames immediately
-      // on frame arrival instead of accumulating a 12-frame (800ms) backlog behind setInterval(67ms).
+      // Continuous 15.00 fps ([67, 66, 67]ms) RTSP decode after a 2-frame Wi-Fi jitter pair must drain on the
+      // fractional 66.6667ms video deadline clock instead of accumulating a 12-frame backlog behind setInterval(67ms).
+      t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: t0});
       /** @type {number[]} */
       const encodedFirstBytes = [];
       const mockStdin = {
@@ -72,29 +73,35 @@ describe('RT-27: MSE Live Keyframe Burst, Live Frame Drain Drift & High-FPS RTSP
       const scratch = Buffer.alloc(FRAME, 0x51);
       const sid = burstCam.getSession().getId();
 
-      // Frame A and Frame B arrive 2ms apart -> A encodes immediately, B queues in liveFrames (length=1)
-      handleDecodedRtspFrame(burstCam, scratch, {now: t0 + 100, sessionId: sid});
-      scratch.fill(0x52);
-      handleDecodedRtspFrame(burstCam, scratch, {now: t0 + 102, sessionId: sid});
-      assert.deepEqual(encodedFirstBytes, [0x51]);
-      assert.equal(burstCam.toStatusSummary(t0 + 102).session.queued_live_frames, 1);
+      try {
+        t.mock.timers.tick(100);
+        startMediaTickers([burstCam]);
+        // Frame A and Frame B arrive 2ms apart -> A encodes immediately, B queues in liveFrames (length=1)
+        handleDecodedRtspFrame(burstCam, scratch, {now: Date.now(), sessionId: sid});
+        t.mock.timers.tick(2);
+        scratch.fill(0x52);
+        handleDecodedRtspFrame(burstCam, scratch, {now: Date.now(), sessionId: sid});
+        assert.deepEqual(encodedFirstBytes, [0x51]);
+        assert.equal(burstCam.toStatusSummary(Date.now()).session.queued_live_frames, 1);
 
-      // Steady 15 fps frames arrive every 66ms before setInterval(67ms) ticks -> each arrival
-      // drains the due frame so queue stays at 1!
-      let now = t0 + 100;
-      for (let i = 0; i < 20; i++) {
-        now += 66;
-        scratch.fill(0x60 + i);
-        handleDecodedRtspFrame(burstCam, scratch, {now, sessionId: sid});
-        assert.equal(
-          burstCam.toStatusSummary(now).session.queued_live_frames,
-          1,
-          'Continuous 15 fps RTSP stream must drain due frame on decode instead of drifting ' +
-            'up to MAX_LIVE_BURST_FRAMES (12)'
-        );
+        // Steady 15.00 fps frames arrive across 20 fractional intervals -> stepVideoTicker drains each due frame
+        const streamStart = t0 + 100;
+        for (let i = 1; i <= 20; i++) {
+          const targetAt = streamStart + Math.round((i * 1000) / LIVE_FPS);
+          t.mock.timers.tick(targetAt - Date.now());
+          scratch.fill(0x60 + i);
+          handleDecodedRtspFrame(burstCam, scratch, {now: Date.now(), sessionId: sid});
+          assert.equal(
+            burstCam.toStatusSummary(Date.now()).session.queued_live_frames,
+            1,
+            'Continuous 15.00 fps RTSP stream must stay at 1 queued frame on fractional 66.67ms ticker without drift'
+          );
+        }
+        assert.equal(encodedFirstBytes.length, 21);
+        burstCam.endSession(Date.now() + 100, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
+      } finally {
+        stopMediaTickers();
       }
-      assert.equal(encodedFirstBytes.length, 21);
-      burstCam.endSession(now + 100, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
 
       // Verify RTSP decoder -vf prepends a non-duplicating select= VFR cap at LIVE_FPS (15 fps) ahead of scale=
       const scale = buildScaleFilter(false);

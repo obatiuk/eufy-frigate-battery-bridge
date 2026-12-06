@@ -943,6 +943,10 @@ function prepareCardRenderContext(ctx) {
     : ctx.telemetry.isLowBattery()
       ? CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY
       : CARD_STATUS_TITLES.ASLEEP;
+  const inFlightFrame = ctx.frames.isEncoderStdinBackpressured() ? ctx.frames.getLastSentFrame() : null;
+  const asleep = ctx.card.getAsleepBuffer();
+  const waking = ctx.card.peekWakingBuffer();
+  const busy = ctx.card.peekBusyBuffer();
   return Object.freeze({
     asleepTitle,
     cardConfig: ctx.card.getConfig(),
@@ -950,9 +954,9 @@ function prepareCardRenderContext(ctx) {
     lastFrame: ctx.frames.getLastFrame(),
     status: ctx.telemetry.toStatusSnapshot(),
     buildHud: ctx.buildHud,
-    asleepBuf: ctx.card.getAsleepBuffer(),
-    wakingBuf: ctx.card.peekWakingBuffer(),
-    busyBuf: ctx.card.peekBusyBuffer(),
+    asleepBuf: ctx.card.acquireRenderTarget(asleep, asleep === inFlightFrame),
+    wakingBuf: waking ? ctx.card.acquireRenderTarget(waking, waking === inFlightFrame) : null,
+    busyBuf: busy ? ctx.card.acquireRenderTarget(busy, busy === inFlightFrame) : null,
   });
 }
 

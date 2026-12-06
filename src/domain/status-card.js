@@ -603,6 +603,8 @@ class StatusCard {
     this._waking = null;
     /** @type {Uint8Array|null} */
     this._busy = null;
+    /** @type {Uint8Array|null} */
+    this._spareCardBuf = null;
     this._wakingDirty = true;
     this._busyDirty = true;
     /** @type {((titleText: string, targetBuf: Uint8Array) => Uint8Array)|null} */
@@ -882,19 +884,47 @@ class StatusCard {
   }
 
   /**
-   * Stores the pre-rendered YUV420p status card buffers (asleep, and optional waking/busy).
+   * Returns `buf` for in-place painting when not in flight, or lazily allocates and returns `_spareCardBuf`
+   * when `inFlight` is true so an in-flight `enc.stdin.write` card buffer is never mutated before `'drain'`.
+   *
+   * @param {Uint8Array} buf - Candidate status card buffer (`asleep`, `_waking`, or `_busy`).
+   * @param {boolean} inFlight - True when `buf` is currently in flight on a backpressured encoder stdin pipe.
+   * @returns {Uint8Array}
+   */
+  acquireRenderTarget(buf, inFlight) {
+    if (!inFlight) {
+      return buf;
+    }
+    if (!Buffer.isBuffer(this._spareCardBuf) || this._spareCardBuf.length !== FRAME || this._spareCardBuf === buf) {
+      this._spareCardBuf = Buffer.allocUnsafe(FRAME);
+    }
+    return this._spareCardBuf;
+  }
+
+  /**
+   * Stores the pre-rendered YUV420p status card buffers (asleep, and optional waking/busy), swapping
+   * references with `_spareCardBuf` when an in-flight card buffer was rendered out-of-place.
    *
    * @param {{ asleep: Uint8Array, waking?: Uint8Array|null, busy?: Uint8Array|null }} rendered - Rendered card buffers.
    */
   setRenderedFrames(rendered) {
+    if (this._spareCardBuf && rendered.asleep === this._spareCardBuf) {
+      this._spareCardBuf = this.asleep;
+    }
     this.asleep = rendered.asleep;
     if (rendered.waking) {
+      if (this._spareCardBuf && rendered.waking === this._spareCardBuf) {
+        this._spareCardBuf = this._waking;
+      }
       this._waking = rendered.waking;
       this._wakingDirty = false;
     } else {
       this._wakingDirty = true;
     }
     if (rendered.busy) {
+      if (this._spareCardBuf && rendered.busy === this._spareCardBuf) {
+        this._spareCardBuf = this._busy;
+      }
       this._busy = rendered.busy;
       this._busyDirty = false;
     } else {

@@ -23,6 +23,7 @@ const SCENARIO = Object.freeze({
     'maxGapMs',
     'p99GapMs',
     'rtpStepJitterMs',
+    'fastForwardFrames',
     'clumpedFrames',
     'nonMonotonicDtsCount',
     'framesOut',

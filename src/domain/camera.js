@@ -573,6 +573,7 @@ class Camera {
     this.radioGuard.onSessionBegin();
     this.unexpectedRtspActive = false;
     const nextState = this.session.begin(mode, now, p2pReady);
+    this.frames.setTraceSessionId(this.session.getId());
     this.sessionLifecycle.transitionTo(nextState, now, resolveSessionStartReason(mode));
     if (mode !== STREAM_MODES.DOWNLOAD) {
       this.backfill.clearActiveForLiveSession();
@@ -601,6 +602,7 @@ class Camera {
     this.frames.resetActiveFrames();
     this.audioQueue.clear();
     this.session.end(now, hadVideo);
+    this.frames.setTraceSessionId(0);
     if (!hadVideo) {
       this.eventFiling.abort('session ended without video');
     }
@@ -2550,7 +2552,7 @@ class Camera {
   shouldDrainEncoderOnReady(now = Date.now(), frameIntervalMs = undefined) {
     const liveIntervalMs = frameIntervalMs ?? DEFAULT_LIVE_FRAME_PACE_MS;
     return Boolean(
-      (this.frames.isFrameNew() && this.frames.hasClearedMinWriteSpacing(now, LIVE_FPS)) ||
+      this.frames.isFrameNew() ||
       this.canAdvanceDownloadFrame(now, frameIntervalMs) ||
       this.frames.canAdvanceLiveFrame(now, liveIntervalMs, this.isActiveLiveSession())
     );
@@ -2565,18 +2567,17 @@ class Camera {
    * @returns {number}
    */
   resolveEncoderWakeDelayMs(now = Date.now(), livePaceMs = DEFAULT_LIVE_FRAME_PACE_MS) {
-    const spacingWaitMs = this.frames.getRemainingMinWriteSpacingMs(now, LIVE_FPS);
     if (this.frames.isFrameNew()) {
-      return Math.max(MIN_WAKE_DELAY_MS, spacingWaitMs);
+      return MIN_WAKE_DELAY_MS;
     }
     if (this.hasBufferedBackfillFrames()) {
       const paceWaitMs = Math.max(0, this.backfill.getFramePaceMs() - (now - this.frames.getLastWriteAt()));
       const targetWaitMs = Math.max(0, this.backfill.resolveNextFrameAt(now) - now);
-      return Math.max(MIN_WAKE_DELAY_MS, spacingWaitMs, paceWaitMs, targetWaitMs);
+      return Math.max(MIN_WAKE_DELAY_MS, paceWaitMs, targetWaitMs);
     }
     if (this.isActiveLiveSession() && this.frames.getBufferedLiveFrameCount() > 0) {
       const paceWaitMs = Math.max(0, livePaceMs - (now - this.frames.getLastWriteAt()));
-      return Math.max(MIN_WAKE_DELAY_MS, spacingWaitMs, paceWaitMs);
+      return Math.max(MIN_WAKE_DELAY_MS, paceWaitMs);
     }
     return 0;
   }

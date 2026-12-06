@@ -383,6 +383,36 @@ describe('Camera & Telemetry Domain Models', () => {
       );
     }
   );
+  it('stamps the active session ID onto frame queue traces on session begin and clears it on session end', () => {
+    // Verify: beginSession() correlates FramePipeline LIVE_QUEUE_BUF / BF_FRAME_COMMIT traces with the new session ID
+    // for live and backfill sessions, and endSession() resets the correlation ID to 0 for post-session idle frames.
+    const cam = new Camera({serial: 'T8214T2222222299', mode: 'backfill'});
+    const stampSpy = mock.method(cam.getFrames(), 'setTraceSessionId');
+    const t0 = 50_000;
+
+    cam.beginSession('p2p', t0, true);
+    const liveId = cam.getSession().getId();
+    assert.ok(liveId > 0);
+    assert.deepEqual(
+      stampSpy.mock.calls.map((c) => c.arguments),
+      [[liveId]]
+    );
+
+    cam.endSession(t0 + 5_000, {hadVideo: true, closedMode: 'p2p'});
+    assert.deepEqual(
+      stampSpy.mock.calls.map((c) => c.arguments),
+      [[liveId], [0]]
+    );
+
+    cam.beginSession('download', t0 + 20_000, true);
+    const backfillId = cam.getSession().getId();
+    assert.notEqual(backfillId, liveId);
+    cam.endSession(t0 + 30_000, {hadVideo: true, closedMode: 'download'});
+    assert.deepEqual(
+      stampSpy.mock.calls.map((c) => c.arguments),
+      [[liveId], [0], [backfillId], [0]]
+    );
+  });
 });
 
 describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', () => {
@@ -1676,11 +1706,10 @@ describe('Camera cross-sub-model coordination', () => {
     assert.equal(cam.resolveEncoderWakeDelayMs(10_103, 62), 64);
   });
 
-  it('gates post-drain frameNew on min write spacing and honors 10 fps backfill event durations and logs', () => {
-    // Verify: (1) shouldDrainEncoderOnReady returns false when frameNew is set inside the 17ms post-drain min-spacing
-    // guard so handleEncoderStdinDrain arms drainTimer via resolveEncoderWakeDelayMs instead of stranding Frame 0;
-    // (2) 10 fps backfill clips use persistent LIVE_FPS (17ms) min-write spacing and compute 66s Frigate event
-    // durations and 10 fps transfer-complete logs even when callers omit liveFps or pass LIVE_FPS (15).
+  it('flushes post-drain frameNew immediately without 17ms blackout and honors 10 fps backfill durations', () => {
+    // Verify: (1) when Frame 0 decodes while stdin is backpressured, handleEncoderStdinDrain flushes Frame 0
+    // immediately on drain (0ms post-drain blackout under CFR grid-snap); (2) 10 fps backfill clips compute 66s
+    // Frigate event durations and 10 fps transfer-complete logs even when callers omit liveFps or pass LIVE_FPS (15).
     const {EventEmitter} = require('node:events');
     const {
       configureEncoderHooks,
@@ -1743,17 +1772,12 @@ describe('Camera cross-sub-model coordination', () => {
       assert.equal(writtenFrames.length, 1);
       assert.equal(cam.getFrames().isFrameNew(), true);
 
-      // Stdin drains at t=10_010 (< 17ms min write spacing): must NOT prematurely return ready and strand frameNew
+      // Stdin drains at t=10_010: retired 17ms lastDrainAt blackout flushes Frame 0 immediately on drain
       mock.timers.tick(5);
+      assert.equal(cam.shouldDrainEncoderOnReady(10_010), true);
+      assert.equal(cam.resolveEncoderWakeDelayMs(10_010), 1);
       fakeStdin.writableNeedDrain = false;
       fakeStdin.emit('drain');
-      assert.equal(writtenFrames.length, 1);
-      assert.equal(cam.shouldDrainEncoderOnReady(10_010), false);
-      assert.equal(cam.resolveEncoderWakeDelayMs(10_010), 17);
-      assert.equal(cam.getFrames().isFrameNew(), true);
-
-      // Armed drainTimer fires 17ms later at t=10_027 and flushes Frame 0 cleanly without any ticker
-      mock.timers.tick(17);
       assert.equal(writtenFrames.length, 2);
       assert.equal(writtenFrames[1], frame0);
       assert.equal(cam.getFrames().isFrameNew(), false);
@@ -1798,8 +1822,7 @@ describe('Camera cross-sub-model coordination', () => {
     bfCam.getFrames().writeVideoFrame(bfFrame0, bfFrame0, 20_100);
     bfCam.bufferDownloadFrame(bfFrame1, 1000);
 
-    // Drain at +80ms (20_180): wake delay to 20_200 (+100ms 10 fps target) is 20ms (uses 17ms 15 fps rawvideo spacing)
-    bfCam.getFrames().recordEncoderStdinDrain(20_180);
+    // Drain at +80ms (20_180): wake delay to 20_200 (+100ms 10 fps target) is 20ms (no rawvideo min-spacing blackout)
     assert.equal(bfCam.resolveEncoderWakeDelayMs(20_180), 20);
     assert.equal(bfCam.canAdvanceDownloadFrame(20_200), true);
     assert.equal(bfCam.shouldWriteEncoderFrame(20_200, {isLive: true, stateChanged: true, inBurst: false}), true);

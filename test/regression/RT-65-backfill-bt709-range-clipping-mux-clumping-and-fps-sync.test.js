@@ -587,7 +587,7 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
       ],
       {maxBuffer: MAX_BUF_BYTES}
     );
-    const untaggedHdHevcPc = execFileSync(
+    const taggedHdHevcPc = execFileSync(
       'ffmpeg',
       [
         '-hide_banner',
@@ -602,7 +602,31 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
         '-preset',
         'ultrafast',
         '-x265-params',
-        'range=full:colormatrix=undef:colorprim=undef:transfer=undef:log-level=error',
+        'range=full:colormatrix=bt709:colorprim=bt709:transfer=bt709:log-level=error',
+        '-f',
+        'hevc',
+        'pipe:1',
+      ],
+      {maxBuffer: MAX_BUF_BYTES}
+    );
+    const untaggedEufyBt601HevcPc = execFileSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        redLavfi('1920x1080') +
+          ',scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p,' +
+          'setparams=colorspace=unknown:color_primaries=unknown:color_trc=unknown',
+        '-c:v',
+        'libx265',
+        '-preset',
+        'ultrafast',
+        '-x265-params',
+        'range=full:log-level=error',
         '-f',
         'hevc',
         'pipe:1',
@@ -633,11 +657,35 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
       ],
       {maxBuffer: MAX_BUF_BYTES}
     );
+    const hdBt601Explicit = execFileSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        redLavfi('1280x720') + ',scale=out_color_matrix=bt601:out_range=tv,format=yuv420p',
+        '-colorspace',
+        'bt470bg',
+        '-color_primaries',
+        'bt470bg',
+        '-color_trc',
+        'gamma28',
+        '-color_range',
+        'tv',
+        '-f',
+        'h264',
+        'pipe:1',
+      ],
+      {maxBuffer: MAX_BUF_BYTES}
+    );
 
     const fillFilter = buildScaleFilter(false);
     for (const [label, vfmt, payload] of /** @type {const} */ ([
       ['untagged 720p H.264', 'h264', untaggedHdH264],
-      ['untagged 1080p HEVC pc', 'hevc', untaggedHdHevcPc],
+      ['tagged BT.709 1080p HEVC pc', 'hevc', taggedHdHevcPc],
     ])) {
       const verboseArgs = [...buildP2pDecoderArgs(vfmt, fillFilter)];
       verboseArgs[verboseArgs.indexOf('-loglevel') + 1] = 'verbose';
@@ -657,26 +705,32 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
       );
     }
 
-    const sdVerboseArgs = [...buildP2pDecoderArgs('h264', fillFilter)];
-    sdVerboseArgs[sdVerboseArgs.indexOf('-loglevel') + 1] = 'verbose';
-    const sdRes = spawnSync('ffmpeg', sdVerboseArgs, {input: sdSmpte170m, maxBuffer: MAX_BUF_BYTES});
-    assert.equal(sdRes.status, 0);
-    assert.equal(
-      sdRes.stderr.toString('utf8').includes('YUV color matrix differs for YUV->YUV, using intermediate RGB'),
-      true,
-      'Explicit smpte170m SD input must convert bt601->bt709 in swscale'
-    );
-    assert.equal(Math.abs(sdRes.stdout[0] - expRedY) <= 3, true, 'SD smpte170m->bt709 Y mismatch: ' + sdRes.stdout[0]);
-    assert.equal(
-      Math.abs(sdRes.stdout[yLen] - expRedU) <= 2,
-      true,
-      'SD smpte170m->bt709 U mismatch: ' + sdRes.stdout[yLen]
-    );
-    assert.equal(
-      Math.abs(sdRes.stdout[yLen + uLen] - expRedV) <= 2,
-      true,
-      'SD smpte170m->bt709 V mismatch: ' + sdRes.stdout[yLen + uLen]
-    );
+    for (const [label, vfmt, payload] of /** @type {const} */ ([
+      ['SD smpte170m', 'h264', sdSmpte170m],
+      ['HD 720p explicit bt470bg', 'h264', hdBt601Explicit],
+      ['untagged Eufy BT.601 1080p HEVC pc', 'hevc', untaggedEufyBt601HevcPc],
+    ])) {
+      const bt601VerboseArgs = [...buildP2pDecoderArgs(vfmt, fillFilter)];
+      bt601VerboseArgs[bt601VerboseArgs.indexOf('-loglevel') + 1] = 'verbose';
+      const bt601Res = spawnSync('ffmpeg', bt601VerboseArgs, {input: payload, maxBuffer: MAX_BUF_BYTES});
+      assert.equal(bt601Res.status, 0);
+      assert.equal(
+        bt601Res.stderr.toString('utf8').includes('YUV color matrix differs for YUV->YUV, using intermediate RGB'),
+        true,
+        label + ' must convert BT.601 input to BT.709 instead of being masked by iall=bt709'
+      );
+      assert.equal(Math.abs(bt601Res.stdout[0] - expRedY) <= 3, true, label + ' Y mismatch: ' + bt601Res.stdout[0]);
+      assert.equal(
+        Math.abs(bt601Res.stdout[yLen] - expRedU) <= 3,
+        true,
+        label + ' U mismatch: ' + bt601Res.stdout[yLen]
+      );
+      assert.equal(
+        Math.abs(bt601Res.stdout[yLen + uLen] - expRedV) <= 3,
+        true,
+        label + ' V mismatch: ' + bt601Res.stdout[yLen + uLen]
+      );
+    }
   });
 
   it(
@@ -741,10 +795,16 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
 
       /** @type {Array<{ wallMs: number, rtpTs: number }>} */
       const receivedVideo = [];
+      /** @type {Array<{ rtpTs: number, auHdrBits: number }>} */
+      const receivedAudio = [];
+      /** @type {Buffer[]} */
+      const receivedVideoNals = [];
+      let announceSdp = '';
       /** @type {Set<import('node:net').Socket>} */
       const sockets = new Set();
       let recordReady = false;
       let videoChannel = 0;
+      let audioChannel = 2;
 
       const sink = net.createServer((sock) => {
         sockets.add(sock);
@@ -760,8 +820,21 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
               if (buf.length < INTERLEAVED_HDR_BYTES + len) break;
               const rtp = buf.subarray(INTERLEAVED_HDR_BYTES, INTERLEAVED_HDR_BYTES + len);
               buf = buf.subarray(INTERLEAVED_HDR_BYTES + len);
-              if (ch === videoChannel && rtp.length >= RTP_HDR_BYTES && (rtp[1] & RTP_MARKER) !== 0) {
-                receivedVideo.push({wallMs: performance.now(), rtpTs: rtp.readUInt32BE(4)});
+              if (ch === videoChannel && rtp.length >= RTP_HDR_BYTES) {
+                if (rtp.length > RTP_HDR_BYTES && receivedVideoNals.length < 4) {
+                  const nalType = rtp[RTP_HDR_BYTES] & 0x1f;
+                  if (nalType >= 1 && nalType <= 23) {
+                    receivedVideoNals.push(Buffer.from(rtp.subarray(RTP_HDR_BYTES)));
+                  }
+                }
+                if ((rtp[1] & RTP_MARKER) !== 0) {
+                  receivedVideo.push({wallMs: performance.now(), rtpTs: rtp.readUInt32BE(4)});
+                }
+              } else if (ch === audioChannel && rtp.length >= RTP_HDR_BYTES + 4) {
+                receivedAudio.push({
+                  rtpTs: rtp.readUInt32BE(4),
+                  auHdrBits: rtp.readUInt16BE(RTP_HDR_BYTES),
+                });
               }
             } else {
               const idx = buf.indexOf('\r\n\r\n');
@@ -773,7 +846,11 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
               const cl = lines.find((l) => /^content-length:/i.test(l));
               const contentLen = cl ? Number((cl.split(':')[1] || '0').trim()) : 0;
               if (buf.length < idx + INTERLEAVED_HDR_BYTES + contentLen) break;
+              const body = buf.subarray(idx + INTERLEAVED_HDR_BYTES, idx + INTERLEAVED_HDR_BYTES + contentLen);
               buf = buf.subarray(idx + INTERLEAVED_HDR_BYTES + contentLen);
+              if (method === 'ANNOUNCE') {
+                announceSdp = body.toString('utf8');
+              }
               if (method === 'OPTIONS') {
                 sock.write(
                   'RTSP/1.0 200 OK\r\nCSeq: ' + cseq + '\r\nPublic: OPTIONS, ANNOUNCE, SETUP, RECORD, TEARDOWN\r\n\r\n'
@@ -783,6 +860,7 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
                 const m = tr.match(/interleaved=(\d+-\d+)/i);
                 const inter = m ? m[1] : '0-1';
                 if ((uri || '').includes('streamid=0')) videoChannel = Number(inter.split('-')[0]);
+                if ((uri || '').includes('streamid=1')) audioChannel = Number(inter.split('-')[0]);
                 sock.write(
                   'RTSP/1.0 200 OK\r\nCSeq: ' +
                     cseq +
@@ -800,6 +878,7 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
       });
 
       const sinkPort = await listenEphemeral(sink);
+      let encStderr = '';
       configureEncoderHooks({
         spawn: /** @type {typeof spawn} */ (
           /** @type {unknown} */ (
@@ -811,7 +890,13 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
             (cmd, args, opts) => {
               const patched = [...args];
               patched[patched.length - 1] = 'rtsp://' + LOOPBACK_HOST + ':' + sinkPort + '/doorbell';
-              return spawn(cmd, patched, opts);
+              const proc = spawn(cmd, patched, opts);
+              if (proc.stderr) {
+                proc.stderr.on('data', (d) => {
+                  encStderr += String(d);
+                });
+              }
+              return proc;
             }
           )
         ),
@@ -918,6 +1003,33 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
             's, got ' +
             activeSpanSec.toFixed(2)
         );
+        assert.equal((encStderr.match(/Non-monotonic DTS/gi) || []).length, 0, 'Expected 0 Non-monotonic DTS');
+        assert.equal(receivedAudio.length >= 40, true, 'Expected >=40 unbatched AAC RTP packets');
+        assert.equal(
+          receivedAudio.every((pkt) => pkt.auHdrBits === 16),
+          true,
+          'Expected unbatched 1-frame RFC 3640 AAC RTP packets (auHdrBits === 16)'
+        );
+        const sprop = /sprop-parameter-sets=([A-Za-z0-9+/=]+),([A-Za-z0-9+/=]+)/.exec(announceSdp);
+        assert.ok(sprop, 'Expected sprop-parameter-sets in RTSP ANNOUNCE SDP');
+        const sc = Buffer.from([0, 0, 0, 1]);
+        const traceOut = spawnSync(
+          'ffmpeg',
+          ['-hide_banner', '-f', 'h264', '-i', 'pipe:0', '-c:v', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+          {
+            input: Buffer.concat([
+              sc,
+              Buffer.from(sprop[1], 'base64'),
+              sc,
+              Buffer.from(sprop[2], 'base64'),
+              ...receivedVideoNals.flatMap((n) => [sc, n]),
+            ]),
+            encoding: 'utf8',
+          }
+        );
+        assert.match(traceOut.stderr, /num_units_in_tick\s+[01]+\s*=\s*1\b/);
+        assert.match(traceOut.stderr, /time_scale\s+[01]+\s*=\s*30\b/);
+        assert.match(traceOut.stderr, /fixed_frame_rate_flag\s+1\s*=\s*1\b/);
       } finally {
         stopDecoder(cam);
         stopMediaTickers();

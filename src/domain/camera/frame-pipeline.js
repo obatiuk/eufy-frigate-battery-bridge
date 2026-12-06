@@ -44,14 +44,11 @@ const pipelineHashPair = TRACE_ENABLED ? new Int32Array(TRACE_HASH_PAIR_LEN) : n
 const TENTHS_ROUNDING_FACTOR = 10;
 const INITIAL_KEYFRAME_BURST_MS = 2000;
 const DOWNLOAD_POOL_EXTRA_SLOTS = 2;
-const DOWNLOAD_POOL_MAX_BUFFERS = DOWNLOAD_FRAME_HIGH_WATERMARK + DOWNLOAD_POOL_EXTRA_SLOTS;
-const MAX_LIVE_BURST_FRAMES = 30;
+const MAX_LIVE_BURST_FRAMES = 45;
+const DOWNLOAD_POOL_MAX_BUFFERS =
+  Math.max(DOWNLOAD_FRAME_HIGH_WATERMARK, MAX_LIVE_BURST_FRAMES) + DOWNLOAD_POOL_EXTRA_SLOTS;
 const DEFAULT_DOWNLOAD_PACE_LEAD_MS = 4;
 const DEFAULT_LIVE_FRAME_PACE_MS = Math.max(1, Math.floor(MS_PER_SECOND / LIVE_FPS) - DEFAULT_DOWNLOAD_PACE_LEAD_MS);
-const RAWVIDEO_TIMEBASE_MULTIPLIER = 6;
-const MIN_WRITE_TICK_NUMERATOR = 3;
-const MIN_WRITE_TICK_DENOMINATOR = 2;
-const MIN_ENCODER_WRITE_INTERVAL_MS = 6;
 const MIN_RAWVIDEO_THREAD_QUEUE_SIZE = 2;
 const RAWVIDEO_QUEUE_CATCHUP_FACTOR = 2;
 const DEFAULT_ENCODER_WEDGED_TIMEOUT_MS = 10000;
@@ -93,23 +90,6 @@ function normalizeTraceCamId(rawId) {
     return rawId;
   }
   return DEFAULT_TRACE_CAM_ID;
-}
-
-/**
- * Computes the minimum safe millisecond spacing between consecutive encoder stdin video writes so two frames
- * never quantize into the same `1 / (liveFps * RAWVIDEO_TIMEBASE_MULTIPLIER)` wallclock PTS tick.
- *
- * @param {number} [liveFps=LIVE_FPS] - Configured live output frame rate.
- * @returns {number}
- */
-function computeMinEncoderWriteIntervalMs(liveFps = LIVE_FPS) {
-  return Math.max(
-    MIN_ENCODER_WRITE_INTERVAL_MS,
-    Math.ceil(
-      (MS_PER_SECOND * MIN_WRITE_TICK_NUMERATOR) /
-        (Math.max(1, liveFps) * RAWVIDEO_TIMEBASE_MULTIPLIER * MIN_WRITE_TICK_DENOMINATOR)
-    )
-  );
 }
 
 /**
@@ -161,6 +141,7 @@ class FramePipeline {
   constructor(opts = {}) {
     const startNow = opts.now ?? Date.now();
     this.traceCamId = normalizeTraceCamId(opts.traceCamId);
+    this.traceSessionId = 0;
     this.useHwaccel = Boolean(opts.useHwaccel ?? ACTIVE_HWACCEL);
     /** @type {EncoderProcessLike|null} */
     this.enc = null;
@@ -177,7 +158,6 @@ class FramePipeline {
     this.frameAt = 0;
     this.frameNew = false;
     this.lastWrite = startNow;
-    this.lastDrainAt = 0;
     /** @type {Uint8Array|null} */
     this.lastSent = null;
     this.fpsWindowStartAt = 0;
@@ -188,6 +168,8 @@ class FramePipeline {
     /** @type {Buffer[]|null} */
     this.liveFrameRing = null;
     this.liveFrameRingIdx = 0;
+    /** @type {Buffer|null} */
+    this.snapshotHoldBuf = null;
     /** @type {Buffer|null} */
     this.decoderReadBuf = null;
     /** @type {Buffer[]} */
@@ -262,6 +244,16 @@ class FramePipeline {
     }
     this.traceCamId = normalized;
     return true;
+  }
+
+  /**
+   * Stamps the active stream session ID (`0` when idle) into `LIVE_QUEUE_BUF` / `BF_FRAME_COMMIT` trace `corrId`
+   * so offline analysis correlates frame queue records with their owning session.
+   *
+   * @param {number} sessionId - Active session ID, or `0` once the session ends.
+   */
+  setTraceSessionId(sessionId) {
+    this.traceSessionId = sessionId > 0 ? sessionId >>> 0 : 0;
   }
 
   /**
@@ -550,10 +542,32 @@ class FramePipeline {
   }
 
   /**
-   * Clears queued live burst frames and active session frame pointers.
+   * Clears queued live burst frames, detaches `lastFrame` from `liveFrameRing` into `snapshotHoldBuf`, and recycles
+   * queued burst buffers into `downloadFramePool`.
    */
   resetActiveFrames() {
-    this.liveFrames = [];
+    if (
+      this.lastFrame &&
+      this.liveFrameRing &&
+      (this.lastFrame === this.liveFrameRing[0] || this.lastFrame === this.liveFrameRing[1])
+    ) {
+      if (
+        !this.snapshotHoldBuf ||
+        this.snapshotHoldBuf.length !== this.lastFrame.length ||
+        (this.isEncoderStdinBackpressured() && this.lastSent === this.snapshotHoldBuf)
+      ) {
+        this.snapshotHoldBuf = Buffer.allocUnsafe(this.lastFrame.length);
+      }
+      this.snapshotHoldBuf.set(this.lastFrame);
+      this.lastFrame = this.snapshotHoldBuf;
+    }
+    for (let i = 0; i < this.liveFrames.length; i++) {
+      const queued = this.liveFrames[i];
+      if (queued !== this.lastFrame) {
+        this._recyclePoolBuffer(queued, true);
+      }
+    }
+    this.liveFrames.length = 0;
     this.frame = null;
     this.frameNew = false;
   }
@@ -631,7 +645,7 @@ class FramePipeline {
     const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
     pipelineTraceVec[0] = this.traceCamId;
     pipelineTraceVec[1] = dropFlags | bpFlag;
-    pipelineTraceVec[2] = 0;
+    pipelineTraceVec[2] = this.traceSessionId;
     pipelineTraceVec[3] = this.liveFrames.length;
     pipelineTraceVec[4] = this.downloadFramePool.length;
     pipelineTraceVec[5] = dropped ? 1 : 0;
@@ -649,11 +663,7 @@ class FramePipeline {
    */
   canAdvanceLiveFrame(now, frameIntervalMs, isActiveLive) {
     return Boolean(
-      isActiveLive &&
-      this.liveFrames.length > 0 &&
-      !this.frameNew &&
-      now - this.lastWrite >= frameIntervalMs &&
-      this.hasClearedMinWriteSpacing(now)
+      isActiveLive && this.liveFrames.length > 0 && !this.frameNew && now - this.lastWrite >= frameIntervalMs
     );
   }
 
@@ -690,12 +700,7 @@ class FramePipeline {
    * @returns {boolean}
    */
   canAdvanceDownloadFrame(now, frameIntervalMs, hasBufferedDownload) {
-    return Boolean(
-      hasBufferedDownload &&
-      !this.frameNew &&
-      now - this.lastWrite >= frameIntervalMs &&
-      this.hasClearedMinWriteSpacing(now)
-    );
+    return Boolean(hasBufferedDownload && !this.frameNew && now - this.lastWrite >= frameIntervalMs);
   }
 
   /**
@@ -734,7 +739,7 @@ class FramePipeline {
     const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
     pipelineTraceVec[0] = this.traceCamId;
     pipelineTraceVec[1] = TRACE_FLAGS.OK | bpFlag;
-    pipelineTraceVec[2] = 0;
+    pipelineTraceVec[2] = this.traceSessionId;
     pipelineTraceVec[3] = pipelineHashPair[0];
     pipelineTraceVec[4] = pipelineHashPair[1];
     pipelineTraceVec[5] = this.downloadFramePool.length;
@@ -824,51 +829,7 @@ class FramePipeline {
     this.encoderConsumerConnected = false;
     this.lastSent = null;
     this.lastWrite = now;
-    this.lastDrainAt = 0;
     this.burstUntil = now + KEYFRAME_BURST_MS;
-  }
-
-  /**
-   * Records when a backpressured encoder stdin pipe finished draining into FFmpeg (`ff_read_packet` stamps wallclock
-   * `PTS` at end-of-frame read) so the next write honors minimum inter-frame wallclock PTS spacing without shifting
-   * normal frame-cadence `lastWrite` anchors.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   */
-  recordEncoderStdinDrain(now = Date.now()) {
-    if (now > this.lastDrainAt) {
-      this.lastDrainAt = now;
-    }
-  }
-
-  /**
-   * Returns the remaining milliseconds required before the next encoder stdin write can safely proceed without
-   * colliding in FFmpeg's `rawvideo` input timebase (`0` when ready immediately).
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [liveFps=LIVE_FPS] - Target live frame rate.
-   * @returns {number}
-   */
-  getRemainingMinWriteSpacingMs(now, liveFps = LIVE_FPS) {
-    if (this.lastSent === null) {
-      return 0;
-    }
-    const minIntervalMs = computeMinEncoderWriteIntervalMs(liveFps);
-    const sinceWrite = minIntervalMs - (now - this.lastWrite);
-    const sinceDrain = this.lastDrainAt > 0 ? minIntervalMs - (now - this.lastDrainAt) : 0;
-    return Math.max(0, sinceWrite, sinceDrain);
-  }
-
-  /**
-   * Returns true when enough wallclock time has elapsed since the previous frame write and any recent stdin drain
-   * to avoid colliding in FFmpeg's `rawvideo` input timebase.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [liveFps=LIVE_FPS] - Target live frame rate.
-   * @returns {boolean}
-   */
-  hasClearedMinWriteSpacing(now, liveFps = LIVE_FPS) {
-    return this.getRemainingMinWriteSpacingMs(now, liveFps) <= 0;
   }
 
   /**
@@ -1055,9 +1016,6 @@ class FramePipeline {
    */
   shouldWriteEncoderFrame(now, opts, backfillOrFps = undefined) {
     const liveFps = opts.liveFps ?? LIVE_FPS;
-    if (!this.hasClearedMinWriteSpacing(now, liveFps)) {
-      return false;
-    }
     const idleFps = opts.idleFps ?? IDLE_FPS;
     const hasExplicitBackfillFps = typeof backfillOrFps === 'number' && backfillOrFps > 0;
     const backfill =
@@ -1190,8 +1148,6 @@ module.exports = {
   DEFAULT_LIVE_FRAME_PACE_MS,
   MAX_LIVE_BURST_FRAMES,
   DEFAULT_ENCODER_WEDGED_TIMEOUT_MS,
-  RAWVIDEO_TIMEBASE_MULTIPLIER,
-  computeMinEncoderWriteIntervalMs,
   computeRawvideoThreadQueueSize,
   FramePipeline,
 };

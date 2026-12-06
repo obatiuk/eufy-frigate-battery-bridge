@@ -293,23 +293,37 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
   );
 
   it(
-    'starts and stops periodic video, mid-tick liveCatchupTimer, and 64ms audio tickers ' + 'deterministically',
+    'paces fractional 66.6667ms video and 64ms audio deadline clocks with bidirectional jump reset ' + 'and clean stop',
     (t) => {
-      // Verify: startMediaTickers schedules mid-tick liveCatchupTimer drains when >=2 burst frames are queued or a
-      // sub-tick frame is deferred, and stopMediaTickers clears all three timers cleanly.
-      t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: 50000});
-      const cam = new Camera(
-        {serial: 'T8161T0000000058', name: 'catchup_ticker_cam', mode: 'rtsp', card_show_on_live: false},
+      // Verify: startMediaTickers steps video deadlines by 1000/LIVE_FPS (150 live / 50 idle writes per 10s without
+      // 33ms liveCatchupTimer) and audio deadlines by 64ms with bidirectional >2x jump resets and clean stop.
+      t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: 50_000});
+      const liveCam = new Camera(
+        {serial: 'SN0000000658', name: 'deadline_live_cam', mode: 'rtsp', card_show_on_live: false},
         {frame: Buffer.alloc(FRAME, 0x20), lastSeen: '12:00'},
         renderCameraCards
       );
-      let videoWrites = 0;
+      const idleCam = new Camera(
+        {serial: 'SN0000000657', name: 'deadline_idle_cam', mode: 'rtsp', card_show_on_live: false},
+        {frame: Buffer.alloc(FRAME, 0x21), lastSeen: '12:00'},
+        renderCameraCards
+      );
+      let liveWrites = 0;
+      let idleWrites = 0;
       let audioWrites = 0;
-      const stdin = {
+      const liveStdin = {
         writable: true,
         writableNeedDrain: false,
         write() {
-          videoWrites++;
+          liveWrites++;
+          return true;
+        },
+      };
+      const idleStdin = {
+        writable: true,
+        writableNeedDrain: false,
+        write() {
+          idleWrites++;
           return true;
         },
       };
@@ -321,56 +335,117 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
           return true;
         },
       };
-      cam.attachEncoder({stdin, stdio: [stdin, null, null, audioPipe]}, 50000);
-      cam.beginRtspWakeSession(50000);
-      cam.applyMotionTrigger(50000, {reason: 'motion detected', ms: 60000});
+      liveCam.attachEncoder({stdin: liveStdin, stdio: [liveStdin, null, null, audioPipe]}, 50_000);
+      idleCam.attachEncoder({stdin: idleStdin, stdio: [idleStdin, null, null, null]}, 50_000);
+      pushFrameToEncoder(idleCam, 50_000);
+      idleWrites = 0;
+      idleCam.getFrames().configureSessionBurst(true, 50_000);
+      idleCam.getFrames().setLastWriteAt(50_000);
+      liveCam.beginRtspWakeSession(50_000);
+      liveCam.applyMotionTrigger(50_000, {reason: 'motion detected', ms: 60_000});
 
-      startMediaTickers([cam]);
+      startMediaTickers([liveCam, idleCam]);
 
-      // Deliver a 6-frame TCP burst within 5ms, then pause incoming frames so only startMediaTickers drains the queue
+      // Deliver a 6-frame TCP burst within 5ms: Frame 0 encodes immediately; Frames 1..5 queue without 33ms mid-tick
       const sample = Buffer.alloc(FRAME, 0x41);
       for (let i = 0; i < 6; i++) {
         sample[0] = 0x41 + i;
-        handleDecodedRtspFrame(cam, sample, 50000 + i);
+        handleDecodedRtspFrame(liveCam, sample, 50_000 + i);
       }
-      assert.equal(videoWrites, 1, 'Frame 0 encodes immediately on burst arrival');
-      assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 5, 'Frames 1..5 queue in liveFrames');
+      assert.equal(liveWrites, 1, 'Frame 0 encodes immediately on burst arrival');
+      assert.equal(liveCam.getFrames().getBufferedLiveFrameCount(), 5, 'Frames 1..5 queue in liveFrames');
 
-      // First 67ms videoTicker tick drains 1 frame (leaving 4 queued >= 2) and arms liveCatchupTimer (+33ms)
-      t.mock.timers.tick(67);
-      assert.equal(videoWrites, 2);
-      assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 4);
-      assert.equal(audioWrites, 1, '64ms audioTicker writes one 2048-byte chunk during the first 67ms');
-
-      // Mid-tick +33ms catchupDelayMs fires liveCatchupTimer without any new decoded frame arriving
+      // At +33ms: retired liveCatchupTimer must NOT fire mid-tick
       t.mock.timers.tick(33);
-      assert.equal(videoWrites, 3, 'liveCatchupTimer must drain a second frame mid-tick at +33ms');
-      assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 3);
+      assert.equal(liveWrites, 1, 'Retired 33ms liveCatchupTimer must not drain burst frames mid-tick');
+      assert.equal(liveCam.getFrames().getBufferedLiveFrameCount(), 5);
 
-      // Next videoTicker tick (+34ms -> 134ms total) drains 1 frame (leaving 2 >= 2) and re-arms liveCatchupTimer
+      // At +67ms (50_067): first video deadline drains 1 frame; 64ms audio deadline wrote 1 chunk
       t.mock.timers.tick(34);
-      assert.equal(videoWrites, 4);
-      assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 2);
-      assert.equal(audioWrites, 2);
+      assert.equal(liveWrites, 2);
+      assert.equal(liveCam.getFrames().getBufferedLiveFrameCount(), 4);
+      assert.equal(audioWrites, 1);
 
-      // Calling stopMediaTickers while liveCatchupTimer is armed must cancel pending mid-tick and periodic timers
+      // Next two fractional steps (+66ms -> 50_133, +67ms -> 50_200) hit exact 200ms 5 fps idle boundary
+      t.mock.timers.tick(66);
+      assert.equal(liveWrites, 3);
+      assert.equal(liveCam.getFrames().getBufferedLiveFrameCount(), 3);
+      assert.equal(audioWrites, 2);
+      assert.equal(idleWrites, 0);
+
+      t.mock.timers.tick(67);
+      assert.equal(liveWrites, 4);
+      assert.equal(liveCam.getFrames().getBufferedLiveFrameCount(), 2);
+      assert.equal(idleWrites, 1, '3 fractional video steps (67+66+67 = 200ms) must hit exact 5 fps idle boundary');
+
+      // Drain remaining 2 burst frames and advance past 1.5s startup burst to measure 10s steady 50 / 150 frame counts
+      t.mock.timers.tick(1800);
+      const idleBefore10s = idleWrites;
+      const liveBefore10s = liveWrites;
+      const windowStart = Date.now();
+      for (let i = 1; i <= 150; i++) {
+        sample[0] = 0x50 + (i & 0x1f);
+        handleDecodedRtspFrame(liveCam, sample, Date.now());
+        const targetAt = windowStart + Math.round((i * 10_000) / 150);
+        t.mock.timers.tick(targetAt - Date.now());
+      }
+      assert.equal(idleWrites - idleBefore10s, 50, 'Fractional video clock must write exact 50 idle frames over 10s');
+      assert.equal(liveWrites - liveBefore10s, 150, 'Fractional video clock must write exact 150 live frames over 10s');
+
+      // Sub-128ms audio slip (+80ms <= 2 * 64ms on CLOCK_REALTIME) catches up early instead of resetting deadline
+      let wallOffsetMs = 0;
+      const mockedDateNow = Date.now;
+      Date.now = () => mockedDateNow() + wallOffsetMs;
+      try {
+        const audioBeforeSlip = audioWrites;
+        wallOffsetMs = 80;
+        t.mock.timers.tick(64);
+        const afterSlipTick = audioWrites;
+        assert.equal(afterSlipTick >= audioBeforeSlip + 1, true);
+        t.mock.timers.tick(20);
+        assert.equal(audioWrites, afterSlipTick + 1, 'Sub-128ms audio lag must schedule early catch-up (< 64ms)');
+
+        // Forward (> +2x) and backward (< -2x) wallclock jumps reset deadlines cleanly without bursts or 500ms hangs
+        wallOffsetMs += 500;
+        t.mock.timers.tick(67);
+        const audioAfterFwdJump = audioWrites;
+        t.mock.timers.tick(10);
+        assert.equal(audioWrites, audioAfterFwdJump, '>128ms forward clock jump must reset nextAudioDeadlineAt');
+
+        wallOffsetMs -= 1000;
+        t.mock.timers.tick(67);
+        const audioAfterBackJump = audioWrites;
+        t.mock.timers.tick(64);
+        assert.equal(
+          audioWrites,
+          audioAfterBackJump + 1,
+          '<-128ms backward clock jump must reset without stalling 500ms'
+        );
+      } finally {
+        Date.now = mockedDateNow;
+      }
+
       stopMediaTickers();
       stopMediaTickers();
+      const liveAtStop = liveWrites;
+      const audioAtStop = audioWrites;
       t.mock.timers.tick(500);
-      assert.equal(videoWrites, 4, 'stopMediaTickers must cancel armed liveCatchupTimer and videoTickerTimer');
-      assert.equal(audioWrites, 2, 'stopMediaTickers must cancel audioTickerTimer');
+      assert.equal(liveWrites, liveAtStop, 'stopMediaTickers must cancel stepVideoTicker');
+      assert.equal(audioWrites, audioAtStop, 'stopMediaTickers must cancel stepAudioTicker');
     }
   );
 
   it(
-    'defers sub-tick stateChanged/frameNew writes and stalled stdin drains without dropping ' + 'transition frames',
+    'flushes Frame 0 and post-drain frames without 17ms blackout, honors 1ms-early drain timers, ' +
+      'and retires 20ms sprints',
     (t) => {
-      // Verify: back-to-back writes closer than ceil(1500 / rawInputFps) ms (17ms at 15 fps) are deferred without
-      // losing frameNew/stateChanged, and stalled RTSP handshake stdin drains enforce minimum post-drain spacing.
-      t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: 70000});
+      // Verify: startEncoder seeds audio before video, Frame 0 writes immediately (0ms wake latency) under CFR
+      // grid-snap, stalled drains (>=62ms) flush immediately without a 17ms blackout, armEncoderDrainTimer passes
+      // Math.max(Date.now(), targetAt) for 1ms-early timer wakeups, and 20ms (50 fps) catch-up sprints are retired.
+      t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: 70_000});
       const {EventEmitter} = require('node:events');
       const cam = new Camera(
-        {serial: 'T8161T0000000059', name: 'subtick_guard_cam', mode: 'rtsp', card_show_on_live: false},
+        {serial: 'SN0000000659', name: 'drain_clock_cam', mode: 'rtsp', card_show_on_live: false},
         {frame: Buffer.alloc(FRAME, 0x18), lastSeen: '12:00'},
         renderCameraCards
       );
@@ -439,37 +514,25 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       // Advance 100ms and transition to Waking Up... card
       t.mock.timers.tick(100);
       cam.beginRtspWakeSession(Date.now());
-      cam.applyMotionTrigger(Date.now(), {reason: 'motion detected', ms: 60000});
+      cam.applyMotionTrigger(Date.now(), {reason: 'motion detected', ms: 60_000});
       pushFrameToEncoder(cam, Date.now());
       assert.equal(writtenFrames.length, 2, 'Waking Up... card writes after 100ms');
 
-      // 2ms later (< 17ms minWriteIntervalMs), Frame 0 decodes: must defer write without losing Frame 0
+      // 2ms later, Frame 0 decodes: writes immediately (0ms wake latency) without 17ms rawvideo spacing deferral
       t.mock.timers.tick(2);
       const frame0 = Buffer.alloc(FRAME, 0x61);
-      cam.recordDecodedFrame(frame0, frame0, {now: Date.now(), lastSeenHm: '12:01'});
-      pushFrameToEncoder(cam, Date.now());
-      assert.equal(
-        writtenFrames.length,
-        2,
-        'Sub-tick Frame 0 arriving 2ms after Waking Up... must wait for minWriteIntervalMs instead of colliding on PTS'
-      );
-      assert.equal(cam.getFrames().isFrameNew(), true, 'Deferred sub-tick Frame 0 must remain marked frameNew');
-
-      // Once 17ms total has elapsed since the Waking Up... write (+15ms more), Frame 0 flushes cleanly
-      t.mock.timers.tick(15);
-      pushFrameToEncoder(cam, Date.now());
-      assert.equal(writtenFrames.length, 3, 'Deferred Frame 0 must write once minWriteIntervalMs elapses');
+      handleDecodedRtspFrame(cam, frame0, Date.now());
+      assert.equal(writtenFrames.length, 3, 'Frame 0 arriving 2ms after Waking Up... must write with 0ms wake latency');
       assert.equal(writtenFrames[2][0], 0x61);
       assert.equal(cam.getFrames().isFrameNew(), false);
 
-      // Simulate stalled RTSP handshake backpressure: Frame 1 writes at +67ms with writableNeedDrain=true,
-      // Frame 2 queues while backpressured, and stdin drains 133ms later (+200ms).
+      // Stalled RTSP handshake backpressure: Frame 1 writes at +67ms with writableNeedDrain=true, Frame 2 queues while
+      // backpressured, and stdin drains 133ms later (>=62ms): flushes Frame 2 immediately without 17ms blackout!
       t.mock.timers.tick(67);
       backpressureOnNextWrite = true;
       const frame1 = Buffer.alloc(FRAME, 0x62);
       const frame2 = Buffer.alloc(FRAME, 0x63);
       handleDecodedRtspFrame(cam, frame1, Date.now());
-      pushFrameToEncoder(cam, Date.now());
       assert.equal(writtenFrames.length, 4);
       assert.equal(writtenFrames[3][0], 0x62);
 
@@ -477,27 +540,18 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       handleDecodedRtspFrame(cam, frame2, Date.now());
       assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 1);
 
-      // 113ms later (133ms after Frame 1 write), ffmpeg finishes RTSP RECORD and drains Frame 1
       t.mock.timers.tick(113);
       fakeStdin.writableNeedDrain = false;
       fakeStdin.emit('drain');
       assert.equal(
         writtenFrames.length,
-        4,
-        'stdin drain after a 133ms handshake stall must not immediately slam Frame 2 into pipe:0 <1ms after Frame 1'
-      );
-
-      // Exactly minWriteIntervalMs (17ms at 15 fps) after stalled drain, post-drain timer flushes Frame 2 automatically
-      t.mock.timers.tick(17);
-      assert.equal(
-        writtenFrames.length,
         5,
-        'stalled stdin drain must arm a post-drain wakeup so queued live frames flush as soon as spacing clears'
+        'stdin drain >=62ms after write must flush queued Frame 2 immediately with 0ms post-drain blackout'
       );
       assert.equal(writtenFrames[4][0], 0x63);
 
-      // Fast 2ms stdin drain with >=2 queued burst frames must schedule catch-up flush at LIVE_BURST_CATCHUP_PACE_MS
-      // (20ms at 15 fps) instead of waiting 62ms DEFAULT_LIVE_FRAME_PACE_MS or stranding the pipe idle.
+      // Fast 2ms stdin drain with 3 queued burst frames must NOT sprint at 20ms (50 fps); instead it arms a 60ms
+      // drain timer (62ms DEFAULT_LIVE_FRAME_PACE_MS - 2ms) and flushes even if setTimeout wakes 1ms early!
       t.mock.timers.tick(67);
       backpressureOnNextWrite = true;
       const burstA = Buffer.alloc(FRAME, 0x64);
@@ -512,28 +566,36 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       handleDecodedRtspFrame(cam, burstD, Date.now());
       assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 3);
 
-      // Drain arrives 2ms after write (< 20ms catch-up pace): must wait remaining 18ms, then flush burstB at +20ms
+      // Drain arrives 2ms after burstA write: arms drainTimer for 60ms (targetAt = burstA + 62ms)
       t.mock.timers.tick(1);
       fakeStdin.writableNeedDrain = false;
       fakeStdin.emit('drain');
       assert.equal(writtenFrames.length, 6);
-      t.mock.timers.tick(18);
+
+      // At +20ms (22ms after burstA): retired 20ms (50 fps) catch-up sprint must NOT have flushed burstB
+      t.mock.timers.tick(20);
+      assert.equal(writtenFrames.length, 6, 'Retired 20ms catch-up sprint must not write burstB at 50 fps');
+
+      // Advance 59ms, shift CLOCK_REALTIME back 1ms so wakeup sees Date.now() = targetAt - 1, and fire the 60ms timer:
+      // Math.max(Date.now(), targetAt) must flush burstB cleanly!
+      t.mock.timers.tick(39);
+      const mockedDateNow = Date.now;
+      Date.now = () => mockedDateNow() - 1;
+      try {
+        t.mock.timers.tick(1);
+      } finally {
+        Date.now = mockedDateNow;
+      }
       assert.equal(
         writtenFrames.length,
         7,
-        'fast stdin drain with >=2 queued burst frames must flush at 20ms catch-up pace without waiting 62ms'
+        'armEncoderDrainTimer must pass Math.max(Date.now(), targetAt) so 1ms-early timer wakeups flush cleanly'
       );
       assert.equal(writtenFrames[6][0], 0x65);
 
-      // When burstB write returns true (no backpressure/drain event) and >=2 frames remain queued (burstC, burstD),
-      // encoder must continue pumping burstC 20ms later without stalling until the coarse ticker.
-      t.mock.timers.tick(20);
-      assert.equal(
-        writtenFrames.length,
-        8,
-        'non-backpressured burst write with >=2 remaining frames must self-pace next catch-up write at 20ms'
-      );
-      assert.equal(writtenFrames[7][0], 0x66);
+      // After non-backpressured burstB write, retired schedulePostWriteEncoderCatchup must NOT self-pump burstC at 20ms
+      t.mock.timers.tick(25);
+      assert.equal(writtenFrames.length, 7, 'Non-backpressured write must not self-pump 20ms catch-up timers');
     }
   );
 
@@ -580,11 +642,11 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
   });
 
   it(
-    'bounds mux interleave delta to 1us, tags rawvideo BT.709 tv, and paces backfill on exact wallclock deadlines ' +
-      'across fast 3ms and late 55ms stdin drains',
+    'sets -max_delay 0 unbatched RTSP muxing, tags rawvideo BT.709 tv at 15 fps CFR, and paces backfill on exact ' +
+      'wallclock deadlines across fast 3ms and late 55ms stdin drains',
     (t) => {
-      // Verify: buildEncoderArgs sets -max_interleave_delta 1 (not 0 = unlimited hold in mux.c) and pipe:0 BT.709 tv,
-      // and backfill playback hits exact 15.00 fps wallclock deadlines without dropping ticks after 55ms drains.
+      // Verify: buildEncoderArgs sets -max_delay 0 before -f rtsp (without -max_interleave_delta 1 or aresample),
+      // tags pipe:0 BT.709 tv at 15 fps CFR, and backfill playback hits exact 15.00 fps wallclock deadlines.
       t.mock.timers.enable({apis: ['Date', 'setTimeout', 'setInterval'], now: 100_000});
       const {EventEmitter} = require('node:events');
       const cam = new Camera(
@@ -594,13 +656,22 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       );
 
       const args = buildEncoderArgs(cam, '');
-      const midIdx = args.indexOf('-max_interleave_delta');
-      assert.notEqual(midIdx, -1);
       assert.equal(
-        args[midIdx + 1],
-        '1',
-        'buildEncoderArgs must set -max_interleave_delta 1 so mux.c never holds 2 video frames across 128ms AAC ticks'
+        args.includes('-max_interleave_delta'),
+        false,
+        'buildEncoderArgs must omit -max_interleave_delta 1 so FFmpeg uses default 10s DTS interleaving'
       );
+      assert.equal(args.includes('-af'), false, 'buildEncoderArgs must omit -af aresample=async=1');
+      const maxDelayIdx = args.indexOf('-max_delay');
+      const rtspFmtIdx = args.lastIndexOf('-f');
+      assert.equal(
+        maxDelayIdx > 0 && maxDelayIdx < rtspFmtIdx && args[maxDelayIdx + 1] === '0',
+        true,
+        'buildEncoderArgs must set -max_delay 0 before -f rtsp for unbatched RFC 3640 AAC RTP'
+      );
+      assert.equal(args[args.indexOf('-framerate') + 1], '15');
+      assert.equal(args[args.indexOf('-r') + 1], '15');
+      assert.equal(args[args.indexOf('-fps_mode') + 1], 'cfr');
       const pipe0Idx = args.indexOf('pipe:0');
       const inRangeIdx = args.indexOf('-color_range');
       const inSpaceIdx = args.indexOf('-colorspace');
@@ -947,21 +1018,27 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         cam.recordDecodedFrame(liveBuf1, liveBuf1, {now: Date.now(), lastSeenHm: '12:01'});
         isolatedEncoder.pushFrameToEncoder(cam, Date.now());
 
-        // Sub-tick 5ms arrival while active -> skipped (ENC_FRAME_SKIP)
+        // Unaligned 5ms tick with no new frame -> skipped for pace (ENC_FRAME_SKIP)
         advanceClock(5);
-        const liveBuf2 = Buffer.alloc(FRAME, 0x68);
-        cam.recordDecodedFrame(liveBuf2, liveBuf2, {now: Date.now(), lastSeenHm: '12:01'});
         isolatedEncoder.pushFrameToEncoder(cam, Date.now());
 
-        // Suppress live overlay -> writes RAW_LIVE once spacing clears (+20ms -> 25ms delta = 25000 us) & backpressures
+        // Suppress live overlay -> writes RAW_LIVE at +25ms (25000 us) & backpressures stdin
         advanceClock(20);
+        const liveBuf2 = Buffer.alloc(FRAME, 0x68);
+        cam.recordDecodedFrame(liveBuf2, liveBuf2, {now: Date.now(), lastSeenHm: '12:01'});
         cam.getCard().setLiveCardSuppressed(true);
         backpressureNextWrite = true;
         isolatedEncoder.pushFrameToEncoder(cam, Date.now());
         cam.getCard().setLiveCardSuppressed(false);
 
-        // Drain 135ms later -> ENC_STDIN_DRAIN records blockedUs = 135000
-        fakeNowMs += 135;
+        // <50ms backpressured tick (+30ms) skips trace; >=50ms tick (+60ms) emits BACKPRESSURED | ANOMALY
+        advanceClock(30);
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+        advanceClock(30);
+        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+
+        // Drain 135ms after RAW_LIVE write (+75ms more) -> ENC_STDIN_DRAIN records blockedUs = 135000
+        fakeNowMs += 75;
         fakeStdin.writableNeedDrain = false;
         fakeStdin.emit('drain');
 
@@ -989,7 +1066,18 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         fakeStderr.emit(
           'data',
           Buffer.from(
-            '[rtsp @ 0x100] Non-monotonic DTS in output stream 0:0; previous: 9000, current: 9000\n' +
+            '   frame=   42 fps= 15 q=21.5 size=     128KiB time=00:00:02.80 bitrate= 374.5kbits/s\r' +
+              '   size=     128KiB time=00:00:02.80 bitrate= 374.5kbits/s\n' +
+              '[rtsp @ 0x100] Non-monotonic DTS in output stream 0:0; previous: 9000, current: 9000\n' +
+              '[tcp @ 0x100] Connection to tcp://127.0.0.1:8554 failed: Connection refused\n' +
+              'Error opening output file rtsp://127.0.0.1:8554/trace_enc_cam.\n' +
+              'Error opening output files: Connection refused\n' +
+              'Error opening input file pipe:0.\n' +
+              '[out#0/rtsp @ 0x100] Error muxing a packet\n' +
+              '[vost#0:0/libx264 @ 0x100] Error submitting a packet to the muxer\n' +
+              '[vost#0:0/h264_vaapi @ 0x100] Could not open encoder before EOF\n' +
+              '[vost#0:0/libx264 @ 0x100] Task finished with error code: -5 (Input/output error)\n' +
+              '[out#0/rtsp @ 0x100] Terminating thread with return code 0 (success)\n' +
               'Conversion failed!\n',
             'utf8'
           )
@@ -1058,9 +1146,17 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         assert.equal(bpWrite.sessionId, activeSessionId);
 
         const skipRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_FRAME_SKIP);
-        assert.ok(skipRecs.length >= 1, 'Expected ENC_FRAME_SKIP when sub-tick active frame is deferred');
-        assert.equal(skipRecs[0].camId, 4);
-        assert.ok(skipRecs[0].v0 > 0, 'Expected positive minSpacingMs on sub-tick ENC_FRAME_SKIP');
+        const paceSkips = skipRecs.filter((r) => r.v3 === 3);
+        const bpSkips = skipRecs.filter((r) => r.v3 === 1);
+        assert.ok(paceSkips.length >= 1, 'Expected SKIP_REASON_PACE (3) on unaligned active tick');
+        assert.equal(paceSkips[0].camId, 4);
+        assert.equal(bpSkips.length, 1, 'Expected 1 >=50ms backpressure skip (30ms tick gated out)');
+        assert.equal(bpSkips[0].camId, 4);
+        assert.equal(
+          bpSkips[0].flags,
+          TRACE_FLAGS.BACKPRESSURED | TRACE_FLAGS.ANOMALY,
+          '>=50ms backpressure skip must stamp BACKPRESSURED | ANOMALY'
+        );
 
         const drainRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_DRAIN);
         assert.equal(drainRecs.length, 1);
@@ -1103,11 +1199,19 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
         });
 
         const stderrRecs = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDERR);
-        assert.equal(stderrRecs.length, 1);
+        assert.equal(stderrRecs.length, 2, 'Expected only root-cause ENC_STDERR lines without wrappers/boilerplate');
         assert.ok((stderrRecs[0].flags & TRACE_FLAGS.ANOMALY) !== 0);
+        assert.equal((stderrRecs[1].flags & TRACE_FLAGS.ANOMALY) === 0, true);
         const stringsText = fs.readFileSync(path.join(traceDir, 'trace-0.strings.jsonl'), 'utf8');
         assert.equal(stringsText.includes('Non-monotonic DTS'), true);
+        assert.equal(stringsText.includes('Connection refused'), true);
         assert.equal(stringsText.includes('Conversion failed'), false);
+        assert.equal(stringsText.includes('Error opening'), false);
+        assert.equal(stringsText.includes('Task finished with error code'), false);
+        assert.equal(stringsText.includes('Terminating thread'), false);
+        assert.equal(stringsText.includes('Error muxing a packet'), false);
+        assert.equal(stringsText.includes('Could not open encoder before EOF'), false);
+        assert.equal(stringsText.includes('bitrate='), false);
       } finally {
         if (isolatedEncoder) {
           isolatedEncoder.stopMediaTickers();
@@ -1304,6 +1408,7 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       }
 
       if (spawnedRealEnc) {
+        isolatedEncoder.configureEncoderHooks({isShuttingDown: () => true});
         const encProc = /** @type {import('node:child_process').ChildProcess} */ (spawnedRealEnc);
         await new Promise((resolve) => {
           encProc.once('exit', () => resolve(null));
@@ -1375,4 +1480,320 @@ describe('Persistent FFmpeg Encoder Pipeline (src/media/encoder.js)', () => {
       fs.rmSync(traceDir, {recursive: true, force: true});
     }
   });
+
+  it(
+    'falls back across real FFmpeg h264_vaapi VBR -> QP 24 -> software libx264 (<5s exits) ' +
+      'and publishes 15 fps CFR RTSP + unbatched AAC RTP with 0 Non-monotonic DTS',
+    async () => {
+      // Verify: when BRIDGE_HWACCEL=vaapi, <5s VBR rate-control rejection latches vaapiCqpFallback=true, logs WARN,
+      // and restarts with -qp 24 after 1s; a second <5s failure disables hwaccel -> libx264, which streams 15 fps CFR
+      // SPS VUI (1/30, fix=1) and 1-frame RFC 3640 AAC RTP with 0 Non-monotonic DTS.
+      const path = require('node:path');
+      const net = require('node:net');
+      const {spawn: realSpawn, spawnSync} = require('node:child_process');
+      const {setTimeout: delay} = require('node:timers/promises');
+
+      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
+      /** @type {Array<[string, NodeModule]>} */
+      const savedCache = [];
+      for (const [key, mod] of Object.entries(require.cache)) {
+        if (key.startsWith(srcPrefix) && mod) {
+          savedCache.push([key, mod]);
+          delete require.cache[key];
+        }
+      }
+      const prevHwaccel = process.env.BRIDGE_HWACCEL;
+      const prevHwDevice = process.env.BRIDGE_HWACCEL_DEVICE;
+      process.env.BRIDGE_HWACCEL = 'vaapi';
+      process.env.BRIDGE_HWACCEL_DEVICE = __filename;
+
+      /** @type {Array<{ args: string[], proc: import('node:child_process').ChildProcess }>} */
+      const spawned = [];
+      /** @type {Set<import('node:net').Socket>} */
+      const sockets = new Set();
+      /** @type {number[]} */
+      const videoRtpTs = [];
+      /** @type {number[]} */
+      const audioAuHdrBits = [];
+      /** @type {Buffer[]} */
+      const videoNals = [];
+      let announceSdp = '';
+      let videoCh = 0;
+      let audioCh = 2;
+      let markRecord = () => {};
+      const recordReady = new Promise((resolve) => {
+        markRecord = () => resolve(undefined);
+      });
+
+      const sink = net.createServer((sock) => {
+        sockets.add(sock);
+        sock.on('error', () => {});
+        let buf = Buffer.alloc(0);
+        sock.on('data', (chunk) => {
+          buf = Buffer.concat([buf, chunk]);
+          while (buf.length > 0) {
+            if (buf[0] === 0x24) {
+              if (buf.length < 4) break;
+              const ch = buf[1];
+              const len = buf.readUInt16BE(2);
+              if (buf.length < 4 + len) break;
+              const rtp = buf.subarray(4, 4 + len);
+              buf = buf.subarray(4 + len);
+              if (ch === videoCh && rtp.length > 12) {
+                const payload = rtp.subarray(12);
+                const nalType = payload[0] & 0x1f;
+                if (nalType >= 1 && nalType <= 23 && videoNals.length < 4) {
+                  videoNals.push(Buffer.from(payload));
+                }
+                if ((rtp[1] & 0x80) !== 0) {
+                  videoRtpTs.push(rtp.readUInt32BE(4));
+                }
+              } else if (ch === audioCh && rtp.length >= 16) {
+                audioAuHdrBits.push(rtp.readUInt16BE(12));
+              }
+            } else {
+              const end = buf.indexOf('\r\n\r\n');
+              if (end < 0) break;
+              const lines = buf.subarray(0, end).toString('utf8').split('\r\n');
+              const [method, uri] = (lines[0] || '').split(' ');
+              const cseq = (((lines.find((l) => /^cseq:/i.test(l)) || 'CSeq: 1').split(':')[1] || '1') + '').trim();
+              const cl = lines.find((l) => /^content-length:/i.test(l));
+              const bodyLen = cl ? Number((cl.split(':')[1] || '0').trim()) : 0;
+              if (buf.length < end + 4 + bodyLen) break;
+              const body = buf.subarray(end + 4, end + 4 + bodyLen).toString('utf8');
+              buf = buf.subarray(end + 4 + bodyLen);
+              if (method === 'ANNOUNCE') announceSdp = body;
+              if (method === 'SETUP') {
+                const tr = lines.find((l) => /^transport:/i.test(l)) || '';
+                const m = tr.match(/interleaved=(\d+-\d+)/i);
+                const inter = m ? m[1] : '0-1';
+                if ((uri || '').includes('streamid=0')) videoCh = Number(inter.split('-')[0]);
+                if ((uri || '').includes('streamid=1')) audioCh = Number(inter.split('-')[0]);
+                sock.write(
+                  'RTSP/1.0 200 OK\r\nCSeq: ' +
+                    cseq +
+                    '\r\nSession: 5\r\nTransport: RTP/AVP/TCP;unicast;mode=record;interleaved=' +
+                    inter +
+                    '\r\n\r\n'
+                );
+              } else {
+                sock.write('RTSP/1.0 200 OK\r\nCSeq: ' + cseq + '\r\nSession: 5\r\n\r\n');
+                if (method === 'RECORD') markRecord();
+              }
+            }
+          }
+        });
+      });
+
+      const port = await new Promise((resolve, reject) => {
+        sink.once('error', reject);
+        sink.listen(0, '127.0.0.1', () => {
+          const addr = sink.address();
+          resolve(addr && typeof addr === 'object' ? addr.port : 0);
+        });
+      });
+
+      /** @type {typeof import('../../../src/media/encoder')|null} */
+      let isolatedEncoder = null;
+      /** @type {typeof import('../../../src/logger')|null} */
+      let isolatedLogger = null;
+      /** @type {(() => void)|null} */
+      let restoreWarn = null;
+      /** @type {string[]} */
+      const warnMessages = [];
+      /** @type {import('../../../src/domain/camera').Camera|null} */
+      let fallbackCam = null;
+      let swStderr = '';
+
+      try {
+        isolatedLogger = /** @type {typeof import('../../../src/logger')} */ (require('../../../src/logger'));
+        const origWarn = isolatedLogger.log.warn;
+        isolatedLogger.log.warn = (_scope, ...parts) => {
+          warnMessages.push(parts.join(' '));
+        };
+        restoreWarn = () => {
+          if (isolatedLogger) {
+            isolatedLogger.log.warn = origWarn;
+          }
+        };
+
+        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+          require('../../../src/domain/camera')
+        );
+        const {renderCameraCards: isolatedRenderCards} =
+          /** @type {typeof import('../../../src/overlay/card-renderer')} */ (
+            require('../../../src/overlay/card-renderer')
+          );
+        isolatedEncoder = /** @type {typeof import('../../../src/media/encoder')} */ (
+          require('../../../src/media/encoder')
+        );
+
+        const cam = new IsolatedCamera(
+          {serial: 'SN0000000505', name: 'vaapi_fallback_cam', mode: 'rtsp', card_show_on_live: false},
+          {frame: Buffer.alloc(FRAME, 0x24), lastSeen: '12:00'},
+          isolatedRenderCards
+        );
+        fallbackCam = cam;
+
+        isolatedEncoder.configureEncoderHooks({
+          isShuttingDown: () => false,
+          spawn: /** @type {typeof import('node:child_process').spawn} */ (
+            /** @type {unknown} */ (
+              (
+                /** @type {string} */ cmd,
+                /** @type {readonly string[]} */ args,
+                /** @type {import('node:child_process').SpawnOptions} */ opts
+              ) => {
+                const origArgs = [...args];
+                const patched = [...args];
+                patched[patched.length - 1] = 'rtsp://127.0.0.1:' + port + '/vaapi_fallback_cam';
+                if (patched.includes('-rc_mode')) {
+                  // Trigger a real FFmpeg h264_vaapi rc_mode rate-control rejection at ost_add before hwdevice open
+                  const hwInitIdx = patched.indexOf('-init_hw_device');
+                  if (hwInitIdx !== -1) {
+                    patched.splice(hwInitIdx, 4);
+                  }
+                  const vfIdx = patched.indexOf('-vf');
+                  if (vfIdx !== -1) {
+                    patched[vfIdx + 1] = patched[vfIdx + 1].replace(',format=nv12,hwupload', ',format=vaapi');
+                  }
+                  patched[patched.indexOf('-rc_mode') + 1] = 'UNSUPPORTED_VBR';
+                } else if (patched.includes('h264_vaapi')) {
+                  // Tier 2 (-qp 24): point init_hw_device at a non-DRM node so real FFmpeg fails VAAPI initialization
+                  const hwInitIdx = patched.indexOf('-init_hw_device');
+                  if (hwInitIdx !== -1) {
+                    patched[hwInitIdx + 1] = 'vaapi=va:/nonexistent/dri/renderD999';
+                  }
+                }
+                const proc = realSpawn(cmd, patched, opts);
+                if (origArgs.includes('libx264') && proc.stderr) {
+                  proc.stderr.on('data', (d) => {
+                    swStderr += String(d);
+                  });
+                }
+                spawned.push({args: origArgs, proc});
+                return proc;
+              }
+            )
+          ),
+        });
+
+        isolatedEncoder.startEncoder(cam);
+        isolatedEncoder.startMediaTickers([cam]);
+
+        // Wait for Tier 1 (vaapi VBR) -> 1s -> Tier 2 (vaapi -qp 24) -> 1s -> Tier 3 (libx264) RTSP RECORD
+        const fallbackDeadline = Date.now() + 3800;
+        while (spawned.length < 3 && Date.now() < fallbackDeadline) {
+          await delay(40);
+        }
+        assert.equal(spawned.length, 3, 'Expected VBR -> QP 24 -> libx264 three-stage spawn sequence');
+
+        // Stage 1: h264_vaapi with VBR 2500k/3500k
+        assert.equal(spawned[0].args.includes('h264_vaapi'), true);
+        assert.equal(spawned[0].args[spawned[0].args.indexOf('-rc_mode') + 1], 'VBR');
+        assert.equal(spawned[0].args[spawned[0].args.indexOf('-b:v') + 1], '2500k');
+        assert.equal(spawned[0].args[spawned[0].args.indexOf('-maxrate') + 1], '3500k');
+        assert.equal(spawned[0].args[spawned[0].args.indexOf('-bufsize') + 1], '3500k');
+
+        // Stage 2: h264_vaapi with Constant QP (-qp 24)
+        assert.equal(spawned[1].args.includes('h264_vaapi'), true);
+        assert.equal(spawned[1].args[spawned[1].args.indexOf('-qp') + 1], '24');
+        assert.equal(spawned[1].args.includes('-rc_mode'), false);
+
+        // Stage 3: software libx264 CFR
+        assert.equal(spawned[2].args.includes('libx264'), true);
+        assert.equal(spawned[2].args.includes('-x264-params'), false);
+        assert.equal(cam.toStatusSummary().encoder.codec, 'libx264');
+        assert.equal(cam.toStatusSummary().encoder.hwaccel_fallback, true);
+        assert.equal(warnMessages.length >= 2, true, 'Expected WARN logs for VBR->QP24 and QP24->libx264 fallbacks');
+
+        await Promise.race([recordReady, delay(2000)]);
+        // Stream 400ms of 5 fps idle via startMediaTickers, then wake into 15 fps live frames
+        await delay(420);
+        const wakeNow = Date.now();
+        cam.beginRtspWakeSession(wakeNow);
+        cam.applyMotionTrigger(wakeNow, {reason: 'motion detected', ms: 60_000});
+        const liveBuf = Buffer.alloc(FRAME, 0x52);
+        for (let i = 0; i < 8; i++) {
+          await delay(67);
+          liveBuf[0] = 0x52 + i;
+          cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now(), lastSeenHm: '12:05'});
+          isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+        }
+        await delay(200);
+
+        isolatedEncoder.configureEncoderHooks({isShuttingDown: () => true});
+        isolatedEncoder.stopMediaTickers();
+        const swProc = spawned[2].proc;
+        if (swProc.stdin) swProc.stdin.end();
+        const audIn = swProc.stdio ? swProc.stdio[3] : null;
+        if (audIn && 'end' in audIn && typeof audIn.end === 'function') audIn.end();
+        await Promise.race([new Promise((r) => swProc.once('close', r)), delay(1500)]);
+
+        assert.equal((swStderr.match(/Non-monotonic DTS/gi) || []).length, 0, 'Expected 0 Non-monotonic DTS');
+        assert.equal(videoRtpTs.length >= 10, true, 'Expected >=10 RTP video packets on fallback libx264 stream');
+        for (let i = 1; i < videoRtpTs.length; i++) {
+          assert.equal((videoRtpTs[i] - videoRtpTs[i - 1]) >>> 0, 6000);
+        }
+        assert.equal(audioAuHdrBits.length >= 8, true);
+        assert.equal(
+          audioAuHdrBits.every((bits) => bits === 16),
+          true
+        );
+
+        const sprop = /sprop-parameter-sets=([A-Za-z0-9+/=]+),([A-Za-z0-9+/=]+)/.exec(announceSdp);
+        assert.ok(sprop);
+        const sc = Buffer.from([0, 0, 0, 1]);
+        const traceOut = spawnSync(
+          'ffmpeg',
+          ['-hide_banner', '-f', 'h264', '-i', 'pipe:0', '-c:v', 'copy', '-bsf:v', 'trace_headers', '-f', 'null', '-'],
+          {
+            input: Buffer.concat([
+              sc,
+              Buffer.from(sprop[1], 'base64'),
+              sc,
+              Buffer.from(sprop[2], 'base64'),
+              ...videoNals.flatMap((n) => [sc, n]),
+            ]),
+            encoding: 'utf8',
+          }
+        );
+        assert.match(traceOut.stderr, /num_units_in_tick\s+[01]+\s*=\s*1\b/);
+        assert.match(traceOut.stderr, /time_scale\s+[01]+\s*=\s*30\b/);
+        assert.match(traceOut.stderr, /fixed_frame_rate_flag\s+1\s*=\s*1\b/);
+      } finally {
+        if (isolatedEncoder) {
+          isolatedEncoder.configureEncoderHooks({isShuttingDown: () => true});
+          isolatedEncoder.stopMediaTickers();
+          if (fallbackCam) {
+            isolatedEncoder.stopEncoder(fallbackCam);
+          }
+        }
+        for (const entry of spawned) {
+          if (entry.proc.exitCode === null) entry.proc.kill('SIGKILL');
+        }
+        await Promise.all(
+          spawned.map((entry) =>
+            entry.proc.exitCode !== null ? Promise.resolve() : new Promise((r) => entry.proc.once('close', r))
+          )
+        );
+        if (isolatedEncoder) {
+          isolatedEncoder.configureEncoderHooks({spawn: null, isShuttingDown: () => false});
+        }
+        if (restoreWarn) restoreWarn();
+        for (const s of sockets) s.destroy();
+        sink.close();
+        for (const key of Object.keys(require.cache)) {
+          if (key.startsWith(srcPrefix)) delete require.cache[key];
+        }
+        for (const [key, mod] of savedCache) {
+          require.cache[key] = mod;
+        }
+        if (prevHwaccel === undefined) delete process.env.BRIDGE_HWACCEL;
+        else process.env.BRIDGE_HWACCEL = prevHwaccel;
+        if (prevHwDevice === undefined) delete process.env.BRIDGE_HWACCEL_DEVICE;
+        else process.env.BRIDGE_HWACCEL_DEVICE = prevHwDevice;
+      }
+    }
+  );
 });
