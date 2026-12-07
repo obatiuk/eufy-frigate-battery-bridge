@@ -358,6 +358,8 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
         setPropCalls.length = 0;
         runHousekeepingTick(fakeNow);
         await flushAsync(8);
+        advanceClock(500);
+        await flushAsync(8);
 
         assert.deepEqual(
           setPropCalls,
@@ -399,6 +401,8 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
         // Retry 1 at +10.5s cycles rtspStream false->true even when rtspUrl is already set
         advanceClock(10500);
         runHousekeepingTick(fakeNow);
+        await flushAsync(8);
+        advanceClock(500);
         await flushAsync(8);
         assert.deepEqual(setPropCalls, ['rtspStream=false', 'rtspStream=true']);
 
@@ -455,7 +459,7 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
 
         void setCameraProperty(garageCam, 'light', false);
         runHousekeepingTick(fakeNow);
-        for (let step = 0; step < 5; step++) {
+        for (let step = 0; step < 10; step++) {
           await flushAsync(8);
           advanceClock(100);
         }
@@ -772,12 +776,14 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
           'Entering mid-session RTSP re-wake must reset heardFromDevice so dead post-stall links are detected'
         );
 
-        // Re-Wake Retry 1 with slow 3s set_property RPCs (6s total > 5s MID_STREAM_RETRIGGER_GRACE_MS)
+        // Re-Wake Retry 1 with slow 3s set_property RPCs (6s + 500ms settle > 5s MID_STREAM_RETRIGGER_GRACE_MS)
         slowSetPropMs = 3000;
         advanceClock(10500);
         runHousekeepingTick(fakeNow);
         await flushAsync(6);
         advanceClock(3100);
+        await flushAsync(6);
+        advanceClock(500);
         await flushAsync(6);
         advanceClock(3100);
         await flushAsync(8);

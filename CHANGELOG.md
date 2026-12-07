@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Pace `HomeBase` `RTSP` recovery resets with a settle pause between disabling and re-enabling `RTSP`, serialize
+  concurrent wake attempts behind in-flight resets, and automatically re-enable `RTSP` and retry when starting a stream
+  is rejected as disabled
 - Add optional Bearer token authentication for HTTP API endpoints while keeping container liveness probes
   unauthenticated, require JSON content types on wake POST requests with a body, and document host loopback binding
 

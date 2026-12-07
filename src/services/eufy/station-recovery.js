@@ -9,6 +9,7 @@
  */
 'use strict';
 
+const {sleep} = require('../../config/constants');
 const {log, formatErrorMessage} = require('../../logger');
 const {stations} = require('../../domain/station');
 const {renderCameraCards} = require('../../overlay/card-renderer');
@@ -22,6 +23,60 @@ const {applyDeviceProperties, refreshCameraRtspProperties, setCameraProperty} = 
 const STATION_RECOVERY_COOLDOWN_MS = 60000;
 const STATION_DISCONNECT_RETRY_MS = 10000;
 const ZOMBIE_STATION_TIMEOUT_THRESHOLD = 1;
+const RTSP_TOGGLE_SETTLE_MS = 500;
+
+/** @type {Map<string, Promise<void>>} */
+const rtspToggleInFlight = new Map();
+
+/**
+ * Awaits any in-flight `rtspStream` (`false -> true`) toggle on `cam` so concurrent wakes never
+ * dispatch `device.start_rtsp_livestream` during the settle pause while `rtspStream` is `false`.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ */
+async function awaitPendingRtspToggle(cam) {
+  const pending = rtspToggleInFlight.get(cam.getSerial());
+  if (pending) {
+    await pending;
+  }
+}
+
+/**
+ * Cycles `rtspStream` (`false -> true`) with a settle pause between writes so HomeBase processes
+ * the disable before the re-enable, deduplicating concurrent calls per camera and always sending
+ * `rtspStream=true` in `finally` so a superseded wake never strands RTSP disabled.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ */
+async function cycleRtspStreamProperty(cam) {
+  const serial = cam.getSerial();
+  const existing = rtspToggleInFlight.get(serial);
+  if (existing) {
+    await existing;
+    return;
+  }
+  if (!isWsReady()) {
+    return;
+  }
+  const run = (async () => {
+    await setCameraProperty(cam, 'rtspStream', false);
+    try {
+      await sleep(RTSP_TOGGLE_SETTLE_MS);
+    } finally {
+      if (isWsReady()) {
+        await setCameraProperty(cam, 'rtspStream', true);
+      }
+    }
+  })();
+  rtspToggleInFlight.set(serial, run);
+  try {
+    await run;
+  } finally {
+    if (rtspToggleInFlight.get(serial) === run) {
+      rtspToggleInFlight.delete(serial);
+    }
+  }
+}
 
 /**
  * Returns true when value is a non-null, non-array plain object.
@@ -253,6 +308,10 @@ async function prepareRtspWakeAttempt(cam, attempt) {
   if (!attempt.isCurrent()) {
     return;
   }
+  await awaitPendingRtspToggle(cam);
+  if (!attempt.isCurrent()) {
+    return;
+  }
   const session = cam.getSession();
   if (session.isFirstWakeAttempt()) {
     if (!cam.hasRtspPropertyChecked() || !cam.getRtspUrl()) {
@@ -270,8 +329,7 @@ async function prepareRtspWakeAttempt(cam, attempt) {
       ? 'RTSP stream stalled without video on retry, toggling rtspStream (false -> true) to reset HomeBase stream'
       : 'RTSP URL still empty on retry, toggling rtspStream (false -> true) to refresh HomeBase URL';
     log.debug(cam, toggleReason + ' (session=' + attempt.id + ')');
-    await setCameraProperty(cam, 'rtspStream', false);
-    await setCameraProperty(cam, 'rtspStream', true);
+    await cycleRtspStreamProperty(cam);
     if (attempt.isCurrent() && (hadRtspUrl || !cam.getRtspUrl())) {
       await syncRtspWakeDeviceProperties(cam);
     }
@@ -335,8 +393,7 @@ async function refreshMissingRtspUrlOnStart(cam, attempt) {
       attempt.id +
       ')'
   );
-  await setCameraProperty(cam, 'rtspStream', false);
-  await setCameraProperty(cam, 'rtspStream', true);
+  await cycleRtspStreamProperty(cam);
   if (cam.getRtspUrl() || !attempt.isCurrent()) {
     return;
   }
@@ -470,6 +527,7 @@ module.exports = {
   noteStationActivity,
   recoverUnresponsiveStation,
   ensureStationReadyForP2pRetry,
+  cycleRtspStreamProperty,
   prepareRtspWakeAttempt,
   ensureRtspUrlAfterWakeStart,
   refreshMissingRtspUrlOnStart,

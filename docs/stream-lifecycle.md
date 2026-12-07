@@ -150,7 +150,9 @@ started'`, the bridge ensures the station is connected and toggles `rtspStream: 
   empty without treating `HomeBase`'s immediate `'rtsp livestream started'` RPC echo on the current wake attempt as a
   camera reply; on `RTSP` wake or re-wake retry 1 (`10s` cold, or `3s` `RTSP_REWAKE_FAST_RETRY_MS` on mid-session
   re-wakes after `>= 3` pre-video non-zero `DEC_EXIT`s, `RT-66`) and `error/rtsp-wake-timeout` teardown, it cycles
-  `rtspStream: false -> true` even when `rtspStreamUrl` is already populated, refreshes `device.get_properties`, and
+  `rtspStream: false -> true` with a `500ms` settle pause (`cycleRtspStreamProperty`, deduplicated per camera so
+  concurrent wakes wait for `rtspStream=true` and `RTSPPropertyNotEnabledError` re-enables and retries once, `RT-70`)
+  even when `rtspStreamUrl` is already populated, refreshes `device.get_properties`, and
   restarts any handshaking decoder if the URL changes so wedged `HomeBase` `/liveN` mounts reset cleanly; on `RTSP` wake
   retry 2+, `P2P` wake retries, or unresponsive wake timeouts, it recycles zombie station `P2P` sessions (`60s`
   cooldown) while suppressing self-inflicted station disconnect events, and ignores spurious `'rtsp livestream started'`

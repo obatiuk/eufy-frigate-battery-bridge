@@ -261,6 +261,84 @@ describe('StreamSession hold window and duration caps', () => {
     s.viewUntil = 200000;
     assert.equal(s.getViewMaxDurationReason(61000), 'reached view_max_secs limit (1m)');
   });
+
+  it('stacks half-duration extensions on mid-stream events and api-wake while coalescing companion bursts', () => {
+    // Verify: new mid-stream events and /api/wake triggers arriving in the first half of an active hold extend
+    // wantUntil additively by half of the requested duration (up to maxMs), while companion bursts coalesce.
+    const s = makeSession({timers: {holdMs: 60000, maxMs: 120000, viewMaxMs: 60000, letEufyDecideEnd: true}});
+    const t0 = 100_000;
+    s.begin('rtsp', t0, true);
+    s.gotVideo = true;
+    s.firstVideoAt = t0 + 1000;
+    s.motionUntil = t0 + 60000;
+    s.lastMotionAt = t0;
+
+    // 1. New mid-stream motion event at t0+15s (first half of 60s hold, past 5s companion burst & 5s grace):
+    //    wantUntil (t0+60s) + 60s/2 (30s) = t0+90s, which exceeds now + 60s (t0+75s).
+    const motionOut = s.applyMotionHold(t0 + 15000, {
+      reason: 'Garage Door (on)',
+      ms: 60000,
+      initiator: 'api-wake',
+      evPriority: 250,
+      prevPriority: 250,
+      midStreamGraceMs: 5000,
+      minExtendMs: 6000,
+      companionBurstMs: 5000,
+      debounceMs: 5000,
+      lowBattery: false,
+      effectivePriorityFn: () => 300,
+    });
+    assert.equal(s.motionUntil, t0 + 90000);
+    assert.equal(motionOut.shouldLog, true);
+    assert.match(motionOut.message, /holdExtendedTo=75s/);
+
+    // 2. Companion burst 2s later (<5s companionBurstMs) must NOT stack another +30s past existing t0+90s.
+    s.applyMotionHold(t0 + 17000, {
+      reason: 'person detected',
+      ms: 60000,
+      initiator: 'eufy-event',
+      evPriority: 250,
+      prevPriority: 250,
+      midStreamGraceMs: 5000,
+      minExtendMs: 6000,
+      companionBurstMs: 5000,
+      debounceMs: 5000,
+      lowBattery: false,
+      effectivePriorityFn: () => 300,
+    });
+    assert.equal(s.motionUntil, t0 + 90000);
+
+    // 3. Another distinct mid-stream event 10s later stacks +30s (t0+90s + 30s = t0+120s, clamped to maxMs).
+    s.applyMotionHold(t0 + 27000, {
+      reason: 'Motion Sensor (on)',
+      ms: 60000,
+      initiator: 'api-wake',
+      evPriority: 250,
+      prevPriority: 250,
+      midStreamGraceMs: 5000,
+      minExtendMs: 6000,
+      companionBurstMs: 5000,
+      debounceMs: 5000,
+      lowBattery: false,
+      effectivePriorityFn: () => 300,
+    });
+    assert.equal(s.motionUntil, t0 + 120000);
+
+    // 4. Mid-stream view-only /api/wake (create_event: false) also extends additively by half-duration up to maxMs.
+    const sv = makeSession({timers: {holdMs: 60000, maxMs: 120000, viewMaxMs: 120000, letEufyDecideEnd: true}});
+    sv.begin('rtsp', t0, false);
+    sv.viewUntil = t0 + 60000;
+    sv.applyViewHold(t0 + 15000, {
+      reason: 'api-view-wake',
+      ms: 60000,
+      initiator: 'api-wake',
+      midStreamGraceMs: 5000,
+      minExtendMs: 6000,
+      debounceMs: 5000,
+      lastApiLogAt: 0,
+    });
+    assert.equal(sv.viewUntil, t0 + 90000);
+  });
 });
 
 describe('StreamSession direct rtsp_url probe rules', () => {

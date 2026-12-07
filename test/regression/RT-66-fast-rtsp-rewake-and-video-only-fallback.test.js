@@ -538,6 +538,8 @@ describe('RT-66: Fast 3s HomeBase RTSP Re-Wake & Video-Only RTSP Fallback', () =
         advanceClock(1500);
         runHousekeepingTick(fakeNow);
         await flushAsync(10);
+        advanceClock(500);
+        await flushAsync(10);
 
         assert.deepEqual(
           propToggles,

@@ -23,6 +23,7 @@ const {
   call,
   refreshCameraRtspProperties,
   setCameraProperty,
+  cycleRtspStreamProperty,
   isWsReady,
   applyDeviceProperties,
   fetchAllCameraTelemetry,
@@ -55,10 +56,13 @@ const RTSP_HANDSHAKE_WINDOW_MS = 5500;
 const ALREADY_RUNNING_RESTART_DELAY_MS = 1000;
 const FAILED_START_BACKOFF_MS = 5000;
 const RTSP_STOP_SETTLE_MS = 250;
+const RTSP_ENABLE_RETRY_SETTLE_MS = 500;
 
 const ALREADY_RUNNING_ERROR_REGEX = /already_running/i;
 const EXPECTED_STOP_ERROR_REGEX = /ws_closed|not_running|not_downloading/i;
 const UNRESPONSIVE_WAKE_RPC_REGEX = /^(?:no_reply|station_not_connected)$/i;
+const RTSP_PROPERTY_NOT_ENABLED_REGEX =
+  /rtsp[_ ]?property[_ ]?not[_ ]?enabled|rtsp.*(?:must be enabled|not[_ ]?enabled)/i;
 
 /**
  * Handles an /api/wake request for a backfill-mode camera while a Eufy trigger, BackfillJob, or backfill playback is
@@ -341,6 +345,22 @@ function maybeRecoverStationOnWakeRpcFailure(stationSn, cmdLabel, errorCode = ''
 }
 
 /**
+ * Sends `device.start_rtsp_livestream` while tracking in-flight RPC timestamps on `cam`'s session.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @returns {Promise<import("../eufy/ws-transport").RpcResponse>}
+ */
+async function callStartRtspLivestream(cam) {
+  const session = cam.getSession();
+  session.markRtspStartCommandSent(Date.now());
+  try {
+    return await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
+  } finally {
+    session.markRtspStartCommandSettled(Date.now());
+  }
+}
+
+/**
  * Starts a HomeBase RTSP pull stream for a camera and requests device.start_rtsp_livestream.
  *
  * @param {Camera} cam - Camera domain instance.
@@ -378,13 +398,23 @@ async function startRtspStream(cam, now = Date.now()) {
   if (!attempt.isCurrent()) {
     return;
   }
-  session.markRtspStartCommandSent(Date.now());
-  /** @type {import("../eufy/ws-transport").RpcResponse} */
-  let r;
-  try {
-    r = await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
-  } finally {
-    session.markRtspStartCommandSettled(Date.now());
+  let r = await callStartRtspLivestream(cam);
+  if (!r.success && RTSP_PROPERTY_NOT_ENABLED_REGEX.test(formatRpcError(r)) && attempt.isCurrent()) {
+    log.warn(
+      cam,
+      'device.start_rtsp_livestream rejected (' +
+        formatRpcError(r) +
+        '), re-enabling rtspStream=true and retrying (session=' +
+        attempt.id +
+        ')'
+    );
+    cam.setRtspPropertyChecked(false);
+    await setCameraProperty(cam, 'rtspStream', true);
+    await sleep(RTSP_ENABLE_RETRY_SETTLE_MS);
+    if (!attempt.isCurrent()) {
+      return;
+    }
+    r = await callStartRtspLivestream(cam);
   }
   if (!r.success && r.errorCode && !ALREADY_RUNNING_ERROR_REGEX.test(r.errorCode)) {
     maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_rtsp_livestream', r.errorCode);
@@ -548,8 +578,7 @@ async function runRtspStopTeardown(cam, opts) {
   }
   if (initiator === STOP_INITIATORS.RTSP_WAKE_TIMEOUT && isWsReady() && !isShuttingDown()) {
     const hadRtspUrl = Boolean(cam.getRtspUrl());
-    await setCameraProperty(cam, 'rtspStream', false);
-    await setCameraProperty(cam, 'rtspStream', true);
+    await cycleRtspStreamProperty(cam);
     if ((hadRtspUrl || !cam.getRtspUrl()) && isWsReady() && !isShuttingDown()) {
       await refreshCameraRtspProperties(cam);
     }

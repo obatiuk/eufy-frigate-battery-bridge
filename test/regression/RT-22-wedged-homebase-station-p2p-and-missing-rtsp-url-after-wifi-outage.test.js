@@ -306,9 +306,12 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
         await flushAsync();
         assert.equal(rtspBfCam.getRtspUrl(), '');
 
+        mock.timers.enable({apis: ['setTimeout']});
         fakeNow += 10500;
         runHousekeepingTick(fakeNow);
-        await flushAsync();
+        await flushAsync(8);
+        mock.timers.tick(500);
+        await flushAsync(8);
         assert.equal(sentCommands.includes('station.connect'), true, 'RTSP retry must reconnect disconnected station');
         assert.equal(
           setPropCalls.includes('T8161T0000000081:rtspStream=false') &&
@@ -317,7 +320,6 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
           'RTSP retry with empty rtspStreamUrl must toggle rtspStream false->true to regenerate URL'
         );
         assert.equal(rtspBfCam.getRtspUrl(), 'rtsp://127.0.0.1:1/live0');
-        mock.timers.enable({apis: ['setTimeout']});
         stop(rtspBfCam, 'test cleanup', {preemptedByViewer: false, initiator: 'bridge'});
         await flushAsync();
         mock.timers.tick(250);
@@ -346,7 +348,9 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
           event: 'rtsp livestream started',
           serialNumber: rtspEmptyUrlCam.getSerial(),
         });
-        await flushAsync();
+        await flushAsync(8);
+        mock.timers.tick(500);
+        await flushAsync(8);
         assert.equal(
           rtspEmptyUrlCam.getRtspUrl(),
           'rtsp://127.0.0.1:1/live0',
