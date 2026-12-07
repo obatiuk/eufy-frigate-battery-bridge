@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Pause the persistent `RTSP` encoder after a configurable grace period (5 minutes by default) when a direct `RTSP`
+  camera stays unreachable or keeps flapping without sustained video or when a `HomeBase` station remains disconnected,
+  so Frigate reports the camera offline and automatically recovers the stream as soon as connectivity stabilizes while
+  keeping encoders running during `eufy-security-ws` outages
 - Reset the one-time `RTSP` property sync flag when a recovery reset cannot finish re-enabling `RTSP` so reconnect
   telemetry sync and the next wake proactively re-enable it
 - Enforce non-alphabetical class member ordering and define-before-use lint checks across source modules and reorder

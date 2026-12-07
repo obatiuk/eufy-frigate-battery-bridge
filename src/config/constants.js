@@ -80,6 +80,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'low_battery_hold_secs',
   'low_battery_wake_on_view',
   'telemetry_poll_secs',
+  'offline_grace_secs',
   'telemetry',
   'forward_face_names',
   'ring_label',
@@ -123,6 +124,7 @@ const ALLOWED_CAMERA_KEYS = new Set([
   'auto_frigate_mask',
   'preserve_aspect_ratio',
   'startup_snapshot',
+  'offline_grace_secs',
   'telemetry',
 ]);
 
@@ -354,6 +356,7 @@ const INTEGER_CONFIG_KEYS = new Set([
   'low_battery_threshold',
   'critical_battery_threshold',
   'telemetry_poll_secs',
+  'offline_grace_secs',
   'priority',
   'recording_clip_length',
   'recording_retrigger_interval',
@@ -521,6 +524,9 @@ const DEFAULT_SNAP_CAPTURE_DELAY_SECS = 3;
 const MIN_TELEMETRY_POLL_SECS = 0;
 const MAX_TELEMETRY_POLL_SECS = 86400;
 const DEFAULT_TELEMETRY_POLL_SECS = 300;
+const MIN_OFFLINE_GRACE_SECS = 0;
+const MAX_OFFLINE_GRACE_SECS = 86400;
+const DEFAULT_OFFLINE_GRACE_SECS = 300;
 const MIN_CRITICAL_BAT_THRESHOLD_PCT = 1;
 const MAX_CRITICAL_BAT_THRESHOLD_PCT = 98;
 const DEFAULT_CRITICAL_BAT_THRESHOLD_PCT = 5;
@@ -685,6 +691,9 @@ module.exports = {
   MIN_TELEMETRY_POLL_SECS,
   MAX_TELEMETRY_POLL_SECS,
   DEFAULT_TELEMETRY_POLL_SECS,
+  MIN_OFFLINE_GRACE_SECS,
+  MAX_OFFLINE_GRACE_SECS,
+  DEFAULT_OFFLINE_GRACE_SECS,
   MIN_CRITICAL_BAT_THRESHOLD_PCT,
   MAX_CRITICAL_BAT_THRESHOLD_PCT,
   DEFAULT_CRITICAL_BAT_THRESHOLD_PCT,

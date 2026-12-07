@@ -1752,18 +1752,53 @@ class Camera {
   /**
    * @param {number|null} code - FFmpeg exit code or null on timeout/stall.
    * @param {string} [reasonText=''] - Exit stderr line or timeout description.
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {ReturnType<StreamSession['evaluateRtspDirectDrop']>}
    */
-  evaluateRtspDirectDrop(code, reasonText = '') {
-    return this.session.evaluateRtspDirectDrop(code, reasonText, (c) => this.recordRtspDirectProbeFailure(c));
+  evaluateRtspDirectDrop(code, reasonText = '', now = Date.now()) {
+    if (this.session.hasGotVideo() && !this.session.hasSustainedVideo()) {
+      this.telemetry.markLinkUnstable(now);
+    }
+    return this.session.evaluateRtspDirectDrop(code, reasonText, (c) => this.recordRtspDirectProbeFailure(c, now));
   }
 
   /**
    * @param {string} [lastLine=''] - Last stderr line or failure reason from FFmpeg.
-   * @returns {Readonly<{ isReachableStandby: boolean, disruptionChanged: boolean }>}
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {ReturnType<typeof WakeAdapters.recordRtspDirectProbeFailure>}
    */
-  recordRtspDirectProbeFailure(lastLine = '') {
-    return WakeAdapters.recordRtspDirectProbeFailure(this, StreamSession.isStandby404(lastLine));
+  recordRtspDirectProbeFailure(lastLine = '', now = Date.now()) {
+    return WakeAdapters.recordRtspDirectProbeFailure(this, StreamSession.isStandby404(lastLine), now);
+  }
+
+  /**
+   * Confirms sustained video stability on a direct rtsp_url camera, clearing any link instability
+   * timer or sustained offline latch once video has flowed continuously past the stability window.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean} True when the camera cleared sustained link offline.
+   */
+  checkDirectRtspVideoStability(now = Date.now()) {
+    if (!this.directRtsp || !this.telemetry.isTrackingLinkInstability() || !this.session.hasActiveSustainedVideo(now)) {
+      return false;
+    }
+    return this.telemetry.markLinkStable();
+  }
+
+  /**
+   * Evaluates whether a direct rtsp_url or HomeBase link outage has exceeded `offline_grace_secs`,
+   * latching sustained offline on transition (and clearing instability first if direct RTSP video
+   * has already stabilized).
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean} True when the camera transitioned into sustained link offline.
+   */
+  evaluateSustainedLinkOffline(now = Date.now()) {
+    if (this.directRtsp && this.telemetry.isTrackingLinkInstability() && this.session.hasActiveSustainedVideo(now)) {
+      this.telemetry.markLinkStable();
+      return false;
+    }
+    return this.telemetry.evaluateSustainedLinkOffline(now);
   }
 
   /** @param {string} [clearReason=''] - Optional diagnostic context for why the viewer queue was cleared. */
@@ -2782,9 +2817,10 @@ class Camera {
    * @returns {{ isFirstVideo: boolean, isRewakeResume: boolean, elapsedSec: string }}
    */
   markRtspFrameReceived(now) {
-    this.telemetry.markDeviceOnline();
-    if (this.directRtsp) {
-      if (this.telemetry.updateServiceHealth({stationConnected: true})) {
+    if (!this.directRtsp) {
+      this.telemetry.markDeviceOnline();
+    } else {
+      if (this.telemetry.updateServiceHealth({stationConnected: true}, now)) {
         if (this.renderCardsFn) {
           this.renderCardsFn(this);
         }
@@ -2794,6 +2830,9 @@ class Camera {
     }
     const wasRewaking = this.session.isRtspRewaking();
     const result = this.session.markRtspFrameReceived(now);
+    if (this.directRtsp && this.telemetry.isTrackingLinkInstability() && this.session.hasActiveSustainedVideo(now)) {
+      this.telemetry.markLinkStable();
+    }
     if (this.session.isActiveRtsp()) {
       this.sessionLifecycle.transitionTo(
         SESSION_STATES.STREAMING_LIVE,

@@ -26,7 +26,7 @@ const {log, formatLocalHm, formatErrorMessage, extractFfmpegStderrLines} = requi
 const {Camera} = require('../domain/camera');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
 const {TRACE_ENABLED, TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64, traceEmit, internTraceString} = require('../trace');
-const {pushFrameToEncoder} = require('./encoder');
+const {pushFrameToEncoder, resumeOfflineEncoder} = require('./encoder');
 const {DEFAULT_VIDEO_COLOR_SPACE, SCALE_BT709_TV_OPTIONS, FfmpegArgsBuilder} = require('./ffmpeg-args');
 
 /** @typedef {import("../domain/camera").Camera} CameraInstance */
@@ -763,6 +763,7 @@ function handleDecodedRtspFrame(cam, rawBuf, nowOrMeta) {
     spawnState.rtspSpawnFailures = 0;
   }
   const {isFirstVideo, isRewakeResume, elapsedSec} = cam.markRtspFrameReceived(now);
+  resumeOfflineEncoder(cam, 'direct RTSP stream stabilized', now);
   const session = cam.getSession();
   const resolvedSessionId = isNum ? session.getId() : nowOrMeta.sessionId;
   if (TRACE_ENABLED && !inStreamFrameDispatch && decoderTraceVec) {

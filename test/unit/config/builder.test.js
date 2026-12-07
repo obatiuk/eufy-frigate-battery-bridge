@@ -88,6 +88,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
       low_battery_hold_secs: built.lowBatHoldMs / MS,
       low_battery_wake_on_view: built.low_battery_wake_on_view,
       telemetry_poll_secs: built.telemetryPollMs / MS,
+      offline_grace_secs: built.offlineGraceMs / MS,
       telemetry: cam.telemetryConfig.enabled,
       forward_face_names: built.forward_face_names,
       ring_label: built.ring_label,
@@ -120,6 +121,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
       auto_frigate_mask: cam.autoFrigateMask,
       preserve_aspect_ratio: cam.preserveAspect,
       startup_snapshot: cam.startupSnapshot,
+      offline_grace_secs: cam.timers.offlineGraceMs / MS,
       telemetry: cam.telemetryConfig.enabled,
     };
     // Keys whose schema default is documentation only, with the reason the builder value cannot be compared.
@@ -208,6 +210,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
           buildTop({low_battery_threshold: 99, critical_battery_threshold: v}).critical_battery_threshold,
         low_battery_hold_secs: (v) => buildTop({hold_secs: 3600, low_battery_hold_secs: v}).lowBatHoldMs / MS,
         telemetry_poll_secs: (v) => buildTop({telemetry_poll_secs: v}).telemetryPollMs / MS,
+        offline_grace_secs: (v) => buildTop({offline_grace_secs: v}).offlineGraceMs / MS,
       };
       /** @type {Record<string, (v: number) => number|null>} */
       const camResolvers = {
@@ -229,6 +232,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
         recording_retrigger_interval: (v) =>
           buildCam({mode: 'custom', power_mode: 'custom', recording_retrigger_interval: v}).hwRecordingConfig
             .recordingRetriggerInterval,
+        offline_grace_secs: (v) => buildCam({offline_grace_secs: v}).timers.offlineGraceMs / MS,
       };
 
       /**
@@ -428,5 +432,58 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
     assert.equal(inRange.cooldownMs, 12500);
     assert.equal(inRange.backfillDelayMs, 7500);
     assert.equal(inRange.snapDelayMs, 4500);
+  });
+
+  it('resolves offline_grace_secs globally and per-camera for both Eufy WS and direct rtsp_url cameras', () => {
+    // Verify: offline_grace_secs defaults to 300s, clamps to 0..86400s, supports per-camera overrides (including 0
+    // to disable), and is honored without ignored-option warnings on direct rtsp_url cameras.
+    /** @type {string[]} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => {
+      warns.push(args.join(' '));
+    };
+    try {
+      const defaults = new BridgeConfigBuilder({
+        cameras: [
+          {serial: 'SN0000000430', name: 'eufy_cam'},
+          {name: 'direct_cam', rtsp_url: 'rtsp://127.0.0.1:8554/direct_cam'},
+        ],
+      }).build();
+      assert.equal(defaults.offlineGraceMs, 300000);
+      assert.equal(defaults.cameras[0].timers.offlineGraceMs, 300000);
+      assert.equal(defaults.cameras[1].timers.offlineGraceMs, 300000);
+
+      const custom = new BridgeConfigBuilder({
+        offline_grace_secs: 180,
+        cameras: [
+          {serial: 'SN0000000431', name: 'eufy_inherit'},
+          {name: 'direct_override', rtsp_url: 'rtsp://127.0.0.1:8554/direct_override', offline_grace_secs: 60},
+          {name: 'direct_disabled', rtsp_url: 'rtsp://127.0.0.1:8554/direct_disabled', offline_grace_secs: 0},
+        ],
+      }).build();
+      assert.equal(custom.offlineGraceMs, 180000);
+      assert.equal(custom.cameras[0].timers.offlineGraceMs, 180000);
+      assert.equal(custom.cameras[1].timers.offlineGraceMs, 60000);
+      assert.equal(custom.cameras[2].timers.offlineGraceMs, 0);
+
+      const clamped = new BridgeConfigBuilder({
+        offline_grace_secs: 999999,
+        cameras: [
+          {name: 'direct_low', rtsp_url: 'rtsp://127.0.0.1:8554/direct_low', offline_grace_secs: -10},
+          {name: 'direct_high', rtsp_url: 'rtsp://127.0.0.1:8554/direct_high'},
+        ],
+      }).build();
+      assert.equal(clamped.offlineGraceMs, 86400000);
+      assert.equal(clamped.cameras[0].timers.offlineGraceMs, 0);
+      assert.equal(clamped.cameras[1].timers.offlineGraceMs, 86400000);
+    } finally {
+      log.warn = origWarn;
+    }
+    assert.equal(
+      warns.some((w) => w.includes('offline_grace_secs')),
+      false,
+      'offline_grace_secs must not trigger ignored-option warnings on direct rtsp_url cameras'
+    );
   });
 });

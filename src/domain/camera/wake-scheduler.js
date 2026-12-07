@@ -427,17 +427,30 @@ function canSleepCameraEarlyOnIdle(cam, spec) {
 }
 
 /**
- * Updates direct-RTSP standby/reachability service health on `cam` and returns the frozen probe outcome.
+ * Updates direct-RTSP standby/reachability service health and sustained outage tracking on `cam`,
+ * returning the frozen probe outcome.
  *
  * @param {import('../camera').Camera} cam - Target Camera instance.
  * @param {boolean} isReachableStandby - True when FFmpeg exited with a standby 404 Not Found.
+ * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
  * @returns {Readonly<{ isReachableStandby: boolean, disruptionChanged: boolean }>}
  */
-function recordRtspDirectProbeFailure(cam, isReachableStandby) {
+function recordRtspDirectProbeFailure(cam, isReachableStandby, now = Date.now()) {
   const telemetry = cam.getTelemetry();
+  if (isReachableStandby) {
+    const recoveredFromOffline = telemetry.markLinkStable();
+    const healthChanged = telemetry.updateServiceHealth({stationConnected: true}, now);
+    return Object.freeze({
+      isReachableStandby: true,
+      disruptionChanged: Boolean(healthChanged || recoveredFromOffline),
+    });
+  }
+  telemetry.markLinkUnstable(now);
+  const healthChanged = telemetry.updateServiceHealth({stationConnected: false}, now);
+  const becameOffline = telemetry.evaluateSustainedLinkOffline(now);
   return Object.freeze({
-    isReachableStandby,
-    disruptionChanged: telemetry.updateServiceHealth({stationConnected: isReachableStandby}),
+    isReachableStandby: false,
+    disruptionChanged: Boolean(healthChanged || becameOffline),
   });
 }
 

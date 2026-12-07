@@ -166,6 +166,7 @@ describe('camera-summaries pure projections', () => {
       'card_show_on_live',
       'auto_frigate_mask',
       'preserve_aspect_ratio',
+      'offline_grace_secs',
       'telemetry',
     ];
 
@@ -497,7 +498,7 @@ describe('camera-summaries pure projections', () => {
     const freezeSpy = t.mock.method(Object, 'freeze');
     const builtCfg = buildCameraConfigSummary(cfgCtx);
     assert.equal(Object.isFrozen(builtCfg), true);
-    assert.equal(Object.keys(builtCfg).length, 36);
+    assert.equal(Object.keys(builtCfg).length, 37);
     const expectedFreezeTargets = freezeSpy.mock.calls.filter(
       (call) => call.arguments[0] === builtCfg || call.arguments[0] === builtCfg.telemetry
     ).length;

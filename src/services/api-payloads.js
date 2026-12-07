@@ -141,6 +141,7 @@ function freezeArrayOrEmpty(items) {
  *   snapshot_capture_delay_secs: number|null,
  *   view_cooldown_secs: number|null,
  *   telemetry_poll_secs: number|null,
+ *   offline_grace_secs: number,
  *   low_battery_threshold: number|null,
  *   critical_battery_threshold: number|null,
  *   power_mode: string|null,
@@ -155,7 +156,7 @@ function freezeArrayOrEmpty(items) {
  */
 
 /**
- * Purely assembles and freezes the 27-key GET/HEAD /api/config JSON payload from any frozen
+ * Purely assembles and freezes the 28-key GET/HEAD /api/config JSON payload from any frozen
  * BridgeConfigBuilder configuration without reading module-level singletons.
  *
  * @template [TCam=Readonly<Record<string, unknown>>]
@@ -194,6 +195,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
     snapshot_capture_delay_secs: null,
     view_cooldown_secs: null,
     telemetry_poll_secs: null,
+    offline_grace_secs: Math.round(Number(bridgeConfig.offlineGraceMs) / MS_PER_SECOND),
     low_battery_threshold: null,
     critical_battery_threshold: null,
     power_mode: null,

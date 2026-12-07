@@ -12,6 +12,8 @@
 const {STREAM_MODES} = require('../../config');
 const {log, formatErrorMessage} = require('../../logger');
 const {WAKE_KINDS, DOWNLOAD_COMPLETED_INITIATOR} = require('../../domain/camera');
+const {renderCameraCards} = require('../../overlay/card-renderer');
+const {resumeOfflineEncoder, stopEncoder} = require('../../media/encoder');
 const {stopDecoder} = require('../../media/decoder');
 const {FRIGATE_CAMERA_STATES, frigateEvent, isFrigateCameraIdle, checkPeriodicMaskSync} = require('../frigate-client');
 const {setCameraProperty, isWsReady, canRunStartupProbeNow} = require('../eufy-client');
@@ -284,6 +286,12 @@ function inspectCameraOnTick(cam, now, clockNow) {
   cam.advanceSessionCooldown(now);
   const eventFiling = cam.getEventFiling();
   eventFiling.refresh(now);
+  if (cam.checkDirectRtspVideoStability(now)) {
+    resumeOfflineEncoder(cam, 'direct RTSP stream stabilized', now);
+  } else if (cam.evaluateSustainedLinkOffline(now)) {
+    renderCameraCards(cam);
+    stopEncoder(cam);
+  }
   const session = cam.getSession();
   const telemetry = cam.getTelemetry();
   if (!session.isActive()) {

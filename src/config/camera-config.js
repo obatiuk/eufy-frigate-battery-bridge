@@ -44,6 +44,7 @@ const DOORBELL_SERIAL_PREFIX = 'T8214';
  *   lingerMs: number,
  *   eventSecs: number,
  *   earlySleepMs: number,
+ *   offlineGraceMs: number,
  *   lowBatThreshold: number,
  *   criticalBatThreshold: number,
  *   lowBatHoldMs: number,

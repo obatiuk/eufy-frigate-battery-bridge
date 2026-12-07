@@ -22,7 +22,7 @@ const {
 } = require('../../../src/services/api-payloads');
 
 describe('API payload helpers (src/services/api-payloads.js)', () => {
-  it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 27-key order', () => {
+  it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 28-key order', () => {
     // Verify: assembleConfigPayload reads injected bridgeConfig without global singletons, preserves exact key order,
     // demotes top-level power_mode="custom" when no custom Eufy camera exists, and nulls all 14 Eufy keys on
     // direct-RTSP-only bridges.
@@ -44,6 +44,7 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
       'snapshot_capture_delay_secs',
       'view_cooldown_secs',
       'telemetry_poll_secs',
+      'offline_grace_secs',
       'low_battery_threshold',
       'critical_battery_threshold',
       'power_mode',
@@ -445,7 +446,7 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
     assert.equal(freezeSpy.mock.callCount(), 1, 'assembleConfigPayload freezes only the final root payload');
     assert.equal(Object.isFrozen(cfgPayload), true);
     assert.equal(Object.isFrozen(cfgPayload.cameras), true);
-    assert.equal(Object.keys(cfgPayload).length, 27);
+    assert.equal(Object.keys(cfgPayload).length, 28);
 
     freezeSpy.mock.resetCalls();
     const emptyStatusA = assembleStatusPayload({

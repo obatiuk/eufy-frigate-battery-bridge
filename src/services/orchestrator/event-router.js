@@ -14,7 +14,7 @@ const {log} = require('../../logger');
 const {WAKE_KINDS} = require('../../domain/camera');
 const {ManagedTimer} = require('../../domain/timers');
 const {renderCameraCards} = require('../../overlay/card-renderer');
-const {pushFrameToEncoder} = require('../../media/encoder');
+const {pushFrameToEncoder, resumeOfflineEncoder} = require('../../media/encoder');
 const {startRtspDecoder, stopDecoder, onVideo, onAudio} = require('../../media/decoder');
 const {frigateEvent} = require('../frigate-client');
 const {
@@ -444,12 +444,17 @@ function handleRtspStreamDropped(cam, code, reasonText) {
   }
   const now = Date.now();
   if (cam.isRtspDirect()) {
-    const out = cam.evaluateRtspDirectDrop(code, reasonText);
+    const out = cam.evaluateRtspDirectDrop(code, reasonText, now);
     stop(cam, out.stopWhy, {preemptedByViewer: false, initiator: out.stopInitiator});
-    if (out.disruptionChanged) {
+    if (out.disruptionChanged && out.statusLog) {
       (out.isReachableStandby ? log.info : log.warn)(cam, out.statusLog);
       renderCameraCards(cam);
-      pushFrameToEncoder(cam);
+    }
+    if (resumeOfflineEncoder(cam, 'direct RTSP endpoint back online (404 standby)', now)) {
+      return;
+    }
+    if (out.disruptionChanged) {
+      pushFrameToEncoder(cam, now);
     }
     return;
   }

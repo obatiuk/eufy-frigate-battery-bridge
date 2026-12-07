@@ -149,6 +149,9 @@
       "default": 300,
       "description": "How often in seconds to refresh battery, Wi-Fi, and temperature while sleeping (0 disables)."
     },
+    "offline_grace_secs": {
+      "$ref": "#/definitions/offlineGraceSecs"
+    },
     "telemetry": {
       "$ref": "#/definitions/telemetry"
     },
@@ -347,6 +350,13 @@
       "type": "boolean",
       "default": false,
       "description": "Allow manual Frigate Live View to wake a camera while its battery is low."
+    },
+    "offlineGraceSecs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400,
+      "default": 300,
+      "description": "Seconds a direct rtsp_url camera or HomeBase station may remain unreachable or flapping before stopping its RTSP encoder so Frigate marks it offline (0 disables)."
     },
     "telemetry": {
       "oneOf": [
@@ -591,6 +601,9 @@
         },
         "startup_snapshot": {
           "$ref": "#/definitions/startupSnapshot"
+        },
+        "offline_grace_secs": {
+          "$ref": "#/definitions/offlineGraceSecs"
         },
         "telemetry": {
           "$ref": "#/definitions/telemetry"

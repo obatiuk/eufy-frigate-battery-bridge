@@ -1854,4 +1854,67 @@ describe('Camera cross-sub-model coordination', () => {
     assert.equal(log1.includes('at 10 fps') && log1.includes('estClipDuration=60.0s'), true);
     assert.equal(log2.includes('at 10 fps') && log2.includes('estClipDuration=60.0s'), true);
   });
+
+  it('requires active sustained frames to clear direct RTSP offline and preserves healthy stream drop history', () => {
+    // Verify: a 1-frame stall never clears direct RTSP offline and marks link unstable on drop; continuous >=10s
+    // video clears offline while fresh, does not clear once frames stall, and is not treated as flapping on late drop.
+    const cam = new Camera({
+      name: 'direct_stability_cam',
+      rtsp_url: 'rtsp://127.0.0.1:8554/direct_stability_cam',
+      offline_grace_secs: 60,
+    });
+    const tel = cam.getTelemetry();
+
+    // 1. Trip sustained offline after 60s of unreachable probes.
+    cam.beginRtspDirectProbeSession(1000);
+    cam.evaluateRtspDirectDrop(1, 'Connection refused', 1000);
+    cam.endSession(1000, {hadVideo: false, closedMode: 'rtsp'});
+    assert.equal(cam.evaluateSustainedLinkOffline(61_000), true);
+    assert.equal(cam.isDeviceOffline(), true);
+
+    // 2. Single decoded frame followed by 10.5s stall must NOT clear offline; 15.5s stall drop keeps link unstable.
+    cam.beginRtspDirectProbeSession(100_000);
+    cam.markRtspFrameReceived(100_500);
+    assert.equal(cam.checkDirectRtspVideoStability(111_000), false);
+    assert.equal(cam.evaluateSustainedLinkOffline(111_000), false);
+    assert.equal(cam.isDeviceOffline(), true);
+    cam.evaluateRtspDirectDrop(null, 'no frames for 15.5s', 116_000);
+    cam.endSession(116_000, {hadVideo: true, closedMode: 'rtsp'});
+    assert.equal(tel.isTrackingLinkInstability(), true);
+    assert.equal(cam.isDeviceOffline(), true);
+
+    // 3. Continuous multi-frame delivery across >=10s clears offline at 10s, and a later stall drop after 60s
+    //    healthy streaming does NOT mark the link unstable.
+    cam.beginRtspDirectProbeSession(200_000);
+    for (let elapsed = 0; elapsed <= 8000; elapsed += 2000) {
+      cam.markRtspFrameReceived(200_000 + elapsed);
+    }
+    assert.equal(cam.isDeviceOffline(), true);
+    cam.markRtspFrameReceived(210_000);
+    assert.equal(cam.isDeviceOffline(), false);
+    assert.equal(tel.isTrackingLinkInstability(), false);
+
+    for (let elapsed = 12_000; elapsed <= 60_000; elapsed += 2000) {
+      cam.markRtspFrameReceived(200_000 + elapsed);
+    }
+    cam.evaluateRtspDirectDrop(null, 'no frames for 15.5s', 275_500);
+    cam.endSession(275_500, {hadVideo: true, closedMode: 'rtsp'});
+    assert.equal(tel.isTrackingLinkInstability(), false);
+
+    // 4. Starting fresh from online: a 1-frame decode that stalls 15.5s and drops MUST mark link unstable.
+    cam.beginRtspDirectProbeSession(300_000);
+    cam.markRtspFrameReceived(300_500);
+    cam.evaluateRtspDirectDrop(null, 'no frames for 15.5s', 316_000);
+    cam.endSession(316_000, {hadVideo: true, closedMode: 'rtsp'});
+    assert.equal(tel.isTrackingLinkInstability(), true);
+
+    // 5. Stale frames (>5s since last frame) must NOT clear instability/offline via checkDirectRtspVideoStability.
+    cam.beginRtspDirectProbeSession(400_000);
+    for (let elapsed = 0; elapsed <= 10_000; elapsed += 2000) {
+      cam.markRtspFrameReceived(400_000 + elapsed);
+    }
+    tel.markLinkUnstable(410_500);
+    assert.equal(cam.checkDirectRtspVideoStability(416_000), false);
+    assert.equal(tel.isTrackingLinkInstability(), true);
+  });
 });

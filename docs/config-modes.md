@@ -143,12 +143,15 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
   battery indicator (purple at or below `critical_battery_threshold`, `5%` default), shorten live event holds to
   `low_battery_hold_secs` (`20s` default, `<= hold_secs`), and block manual Live View wakes unless
   `low_battery_wake_on_view: true` is set.
-- **Frame Rates & Snapshots (`live_fps`, `idle_fps`, `startup_snapshot`, `instant_event_snapshot`,
-  `snapshot_capture_delay_secs`, `telemetry_poll_secs`):** Encoders send `idle_fps` (`5` default, matching Frigate's
-  `detect.fps` so still frames consume `~20-40 kbps` and zero detector checks when `record.continuous.days: 0`) while
-  asleep, switching to `live_fps` (`15` default) during live or backfill playback. `startup_snapshot` (`true`, `false`,
-  or `"always"`) wakes a camera on startup only when `sleep_screen: "snapshot"` has no cached file in
-  `BRIDGE_CACHE_DIR` (`"always"` refreshes on every restart). `instant_event_snapshot: true` files Frigate events after
-  `1s` of live video (`0.8s` on backfill) and falls back to a clean un-overlayed snapshot if a wake times out without
-  video; when `false`, `snapshot_capture_delay_secs` (`3s` default) sets the wait window. `telemetry_poll_secs` (`300s`
-  default, `0` disables) refreshes sleeping telemetry periodically.
+- **Frame Rates, Snapshots & Offline Grace (`live_fps`, `idle_fps`, `startup_snapshot`, `instant_event_snapshot`,
+  `snapshot_capture_delay_secs`, `telemetry_poll_secs`, `offline_grace_secs`):** Encoders send `idle_fps` (`5` default,
+  matching Frigate's `detect.fps` so still frames consume `~20-40 kbps` and zero detector checks when
+  `record.continuous.days: 0`) while asleep, switching to `live_fps` (`15` default) during live or backfill playback.
+  `startup_snapshot` (`true`, `false`, or `"always"`) wakes a camera on startup only when `sleep_screen: "snapshot"` has
+  no cached file in `BRIDGE_CACHE_DIR` (`"always"` refreshes on every restart). `instant_event_snapshot: true` files
+  Frigate events after `1s` of live video (`0.8s` on backfill) and falls back to a clean un-overlayed snapshot if a wake
+  times out without video; when `false`, `snapshot_capture_delay_secs` (`3s` default) sets the wait window.
+  `telemetry_poll_secs` (`300s` default, `0` disables) refreshes sleeping telemetry periodically. `offline_grace_secs`
+  (`300s` default globally and per-camera, `0` disables) pauses a camera's persistent `RTSP` encoder so Frigate marks it
+  offline after sustained direct `rtsp_url` unreachability/flapping or `HomeBase` station disconnects (keeping encoders
+  running during `eufy-security-ws` outages).

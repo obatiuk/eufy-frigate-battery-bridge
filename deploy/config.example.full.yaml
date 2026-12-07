@@ -41,6 +41,7 @@ critical_battery_threshold: 5
 low_battery_hold_secs: 20
 low_battery_wake_on_view: false
 telemetry_poll_secs: 300
+offline_grace_secs: 300
 telemetry:
   enabled: true
   battery: true
@@ -138,6 +139,7 @@ cameras:
     auto_frigate_mask: true
     preserve_aspect_ratio: true
     startup_snapshot: true
+    offline_grace_secs: 300
     telemetry:
       enabled: true
       battery: true

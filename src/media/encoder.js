@@ -34,7 +34,7 @@ const {
   computeRawvideoThreadQueueSize,
 } = require('../domain/camera/frame-pipeline');
 const {ManagedTimer, computeBackoffMs} = require('../domain/timers');
-const {renderLiveFrameWithCard} = require('../overlay/card-renderer');
+const {renderCameraCards, renderLiveFrameWithCard} = require('../overlay/card-renderer');
 const {
   TRACE_ENABLED,
   TRACE_EVENTS,
@@ -1510,6 +1510,27 @@ tryFallbackHwaccelEncoder = (cam, hwMode, failure) => {
 };
 
 /**
+ * Restarts a camera's persistent RTSP encoder if it was paused for offline and is now back online.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {string} reason - Recovery reason for INFO logging.
+ * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+ * @returns {boolean} True if the encoder was resumed.
+ */
+function resumeOfflineEncoder(cam, reason, now = Date.now()) {
+  if (!cam.shouldResumeOfflineEncoder()) {
+    return false;
+  }
+  log.info(cam, reason + ', resuming RTSP encoder');
+  renderCameraCards(cam);
+  startEncoder(cam);
+  if (!cam.isBackfillPlayback()) {
+    pushFrameToEncoder(cam, now);
+  }
+  return true;
+}
+
+/**
  * Briefly runs an offline camera's RTSP encoder to push its cached snapshot frame to Frigate
  * (on bridge startup or Frigate reload) at 15 fps keyframe burst rate and then stops the encoder
  * so Frigate displays its offline state over the last available snapshot. Stops the encoder
@@ -1755,6 +1776,7 @@ module.exports = {
   seedOfflineCameraSnapshot,
   seedOfflineCameraSnapshots,
   startEncoder,
+  resumeOfflineEncoder,
   startMediaTickers,
   stopMediaTickers,
 };

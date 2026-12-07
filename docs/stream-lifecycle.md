@@ -36,9 +36,14 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   decodes), using a `15s` TCP socket and mid-stream stall timeout (`-timeout 15000000`, `15s` `midStallMs`, with an `8s`
   initial probe cap) to ride through Wi-Fi TCP retransmissions, bypassing all session timeouts (`hold_secs`,
   `view_linger_secs`, `stream_max_secs`, `view_max_secs`, `idle_timeout_secs`, `view_cooldown_secs` / `COOLDOWN`, and
-  Frigate hold polls) so active feeds stream continuously until the `RTSP` connection ends or drops, and distinguishing
+  Frigate hold polls) so active feeds stream continuously until the `RTSP` connection ends or drops, distinguishing
   reachable standby (`404 Not Found` -> `Asleep` White) from unreachable/powered-off (`Connection refused` / timeout ->
-  `Disconnected` Grey) while keeping the persistent `5 fps` snapshot encoder running.
+  `Disconnected` Grey), keeping the persistent `5 fps` snapshot encoder running during brief drops, pausing the encoder
+  once continuous unreachability or `< 10s` flapping exceeds `offline_grace_secs` (`300s` default, `0` disables) so
+  Frigate marks the camera offline while `5s` passive probes continue, and automatically restarting the encoder once a
+  probe reaches `404` standby or sustains `>= 10s` of decoded video (with the same `offline_grace_secs` pause and
+  automatic reconnect recovery on `HomeBase` station disconnects, while keeping encoders running during
+  `eufy-security-ws` outages).
 - **Post-Event Clip Download Backfill (`backfill_enabled`, `backfill_only`, `processBackfillQueue`,
   `handleDatabaseQueryResult`):**
   - **Queueing & Priority Upgrade:** Triggered when a camera's station P2P slot is busy, an RTSP wake fails, a live

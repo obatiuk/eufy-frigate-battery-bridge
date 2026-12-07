@@ -383,6 +383,58 @@ describe('StreamSession direct rtsp_url probe rules', () => {
     assert.equal(endedDrop.stopInitiator, 'eufy/rtsp-end');
     assert.equal(endedDrop.isReachableStandby, true);
   });
+
+  it('requires continuous frames for sustained video and separates active freshness from drop history', () => {
+    // Verify: 1-frame stalls and >5s freezes do not satisfy sustained video; active stability checks require fresh
+    // frames while drop evaluation retains long-lived sustained video history across a late mid-stream stall.
+    const s = makeSession({directRtsp: true});
+    const t0 = 10_000;
+    s.begin('rtsp', t0, true);
+
+    // 1. Single decoded frame followed by 10.5s / 15.5s stall must never count as sustained video.
+    s.markRtspFrameReceived(t0 + 500);
+    assert.equal(s.hasSustainedVideo(), false);
+    assert.equal(s.hasActiveSustainedVideo(t0 + 11_000), false);
+    assert.equal(s.evaluateRtspHealth(t0 + 16_000).action, 'dropped');
+    assert.equal(s.hasSustainedVideo(), false);
+    assert.equal(s.hasActiveSustainedVideo(t0 + 16_000), false);
+
+    // 2. Two frames separated by a >5s freeze (10.5s apart) must reset the continuous run, not satisfy >=10s.
+    s.end(t0 + 16_000, true);
+    s.begin('rtsp', t0 + 20_000, true);
+    s.markRtspFrameReceived(t0 + 20_500);
+    s.markRtspFrameReceived(t0 + 31_000);
+    assert.equal(s.hasSustainedVideo(), false);
+    assert.equal(s.hasActiveSustainedVideo(t0 + 31_000), false);
+
+    // 3. Continuous multi-frame delivery across >=10s satisfies both sustained and active checks.
+    s.end(t0 + 32_000, true);
+    const t1 = 100_000;
+    s.begin('rtsp', t1, true);
+    for (let elapsed = 0; elapsed <= 8000; elapsed += 2000) {
+      s.markRtspFrameReceived(t1 + elapsed);
+    }
+    assert.equal(s.hasSustainedVideo(), false);
+    assert.equal(s.hasActiveSustainedVideo(t1 + 8000), false);
+
+    s.markRtspFrameReceived(t1 + 10_000);
+    assert.equal(s.hasSustainedVideo(), true);
+    assert.equal(s.hasActiveSustainedVideo(t1 + 10_000), true);
+    assert.equal(s.hasActiveSustainedVideo(t1 + 14_500), true);
+
+    // 4. Once frames stall >5s, active stability turns false while session history keeps hasSustainedVideo() true.
+    assert.equal(s.hasActiveSustainedVideo(t1 + 15_500), false);
+    assert.equal(s.evaluateRtspHealth(t1 + 25_500).action, 'dropped');
+    assert.equal(s.hasSustainedVideo(), true);
+    assert.equal(s.hasActiveSustainedVideo(t1 + 25_500), false);
+
+    // 5. Starting a new session resets sustained-video tracking so a fresh 1-frame stall starts from 0.
+    s.end(t1 + 25_500, true);
+    s.begin('rtsp', t1 + 30_000, true);
+    s.markRtspFrameReceived(t1 + 30_500);
+    assert.equal(s.hasSustainedVideo(), false);
+    assert.equal(s.hasActiveSustainedVideo(t1 + 41_000), false);
+  });
 });
 
 describe('StreamSession decoder backpressure FSM and packet queues', () => {

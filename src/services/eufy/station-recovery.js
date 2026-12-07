@@ -13,7 +13,7 @@ const {sleep} = require('../../config/constants');
 const {log, formatErrorMessage} = require('../../logger');
 const {stations} = require('../../domain/station');
 const {renderCameraCards} = require('../../overlay/card-renderer');
-const {pushFrameToEncoder} = require('../../media/encoder');
+const {pushFrameToEncoder, resumeOfflineEncoder} = require('../../media/encoder');
 const {isWsReady, getCams, isShuttingDown, call} = require('./ws-transport');
 const {applyDeviceProperties, refreshCameraRtspProperties, setCameraProperty} = require('./telemetry-sync');
 
@@ -110,14 +110,22 @@ function updateStationHealth(stationSn, connected) {
   if (!stationSn) {
     return;
   }
+  const now = Date.now();
   stations.get(stationSn).markDisconnected(!connected);
   for (const cam of getCams()) {
+    if (!cam.isOnStation(stationSn)) {
+      continue;
+    }
     const session = cam.getSession();
     const telemetry = cam.getTelemetry();
-    if (cam.isOnStation(stationSn) && telemetry.updateServiceHealth({stationConnected: connected})) {
+    const changed = telemetry.updateServiceHealth({stationConnected: connected}, now);
+    if (connected && resumeOfflineEncoder(cam, 'HomeBase station (' + stationSn + ') reconnected', now)) {
+      continue;
+    }
+    if (changed) {
       renderCameraCards(cam);
       if (!session.isBackfillPlayback()) {
-        pushFrameToEncoder(cam);
+        pushFrameToEncoder(cam, now);
       }
     }
   }

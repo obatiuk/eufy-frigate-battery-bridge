@@ -1176,4 +1176,66 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
       'consumeTriggerDetectionWarning must iterate Set without Array.from'
     );
   });
+
+  it('tracks sustained direct RTSP and HomeBase disconnects over offline_grace_secs while ignoring WS outages', () => {
+    // Verify: sustained unreachable direct RTSP or HomeBase station links latch isDeviceOffline() after
+    // offline_grace_secs, ignore eufy-security-ws disconnects, respect offline_grace_secs=0, and clear on recovery
+    // without disturbing unrelated battery/state offline flags.
+    const t0 = 1_000_000;
+
+    // 1. Direct rtsp_url: stays online during grace window, trips offline at 300s, ignores bare stationConnected=true
+    //    until markLinkStable() confirms sustained video or 404 standby.
+    const directTel = new Telemetry({name: 'baby_cam', rtsp_url: 'rtsp://127.0.0.1:8554/baby_cam'});
+    directTel.updateServiceHealth({stationConnected: false}, t0);
+    directTel.markLinkUnstable(t0);
+    assert.equal(directTel.evaluateSustainedLinkOffline(t0 + 299_000), false);
+    assert.equal(directTel.isDeviceOffline(), false);
+
+    // A brief flapping frame flips stationConnected=true but must NOT clear the outage timer before stability.
+    directTel.updateServiceHealth({stationConnected: true}, t0 + 120_000);
+    assert.equal(directTel.evaluateSustainedLinkOffline(t0 + 300_000), true);
+    assert.equal(directTel.isDeviceOffline(), true);
+    assert.match(directTel.getOfflineReason(), /direct RTSP/i);
+
+    directTel.markLinkStable();
+    assert.equal(directTel.isDeviceOffline(), false);
+    assert.equal(directTel.getOfflineReason(), '');
+
+    // 2. Direct rtsp_url with offline_grace_secs=0 never latches offline.
+    const disabledTel = new Telemetry({
+      name: 'baby_cam_no_grace',
+      rtsp_url: 'rtsp://127.0.0.1:8554/baby_cam',
+      offline_grace_secs: 0,
+    });
+    disabledTel.updateServiceHealth({stationConnected: false}, t0);
+    disabledTel.markLinkUnstable(t0);
+    assert.equal(disabledTel.evaluateSustainedLinkOffline(t0 + 3_600_000), false);
+    assert.equal(disabledTel.isDeviceOffline(), false);
+
+    // 3. HomeBase station disconnect on Eufy WS camera: trips offline at 300s while WS is up, skips background
+    //    driver.poll_refresh, and clears when station reconnects while preserving depleted-battery offline.
+    const eufyTel = new Telemetry({serial: SERIAL, offline_grace_secs: 300});
+    eufyTel.updateServiceHealth({stationConnected: false}, t0);
+    assert.equal(eufyTel.evaluateSustainedLinkOffline(t0 + 299_000), false);
+    assert.equal(eufyTel.isDeviceOffline(), false);
+    assert.equal(eufyTel.evaluateSustainedLinkOffline(t0 + 300_000), true);
+    assert.equal(eufyTel.isDeviceOffline(), true);
+    assert.match(eufyTel.getOfflineReason(), /HomeBase/i);
+    assert.equal(eufyTel.shouldPollRefreshWhileOffline(), false);
+
+    eufyTel.updateServiceHealth({stationConnected: true}, t0 + 305_000);
+    assert.equal(eufyTel.isDeviceOffline(), false);
+
+    // 4. eufy-security-ws disconnect alone (or mid-grace) never trips sustained offline.
+    const wsOutageTel = new Telemetry({serial: SERIAL, offline_grace_secs: 300});
+    wsOutageTel.updateServiceHealth({wsConnected: false}, t0);
+    assert.equal(wsOutageTel.evaluateSustainedLinkOffline(t0 + 600_000), false);
+    assert.equal(wsOutageTel.isDeviceOffline(), false);
+
+    wsOutageTel.updateServiceHealth({wsConnected: true}, t0 + 601_000);
+    wsOutageTel.updateServiceHealth({stationConnected: false}, t0 + 602_000);
+    wsOutageTel.updateServiceHealth({wsConnected: false}, t0 + 610_000);
+    assert.equal(wsOutageTel.evaluateSustainedLinkOffline(t0 + 1_200_000), false);
+    assert.equal(wsOutageTel.isDeviceOffline(), false);
+  });
 });

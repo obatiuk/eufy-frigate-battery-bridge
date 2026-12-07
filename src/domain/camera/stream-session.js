@@ -64,6 +64,8 @@ const DEFAULT_RTSP_DIRECT_MID_STALL_MS = 15000;
 const DEFAULT_RTSP_DIRECT_TIMEOUT_MS = 8000;
 const DEFAULT_RTSP_DIRECT_PROBE_INTERVAL_MS = 5000;
 const DEFAULT_RTSP_DIRECT_LIVE_RECONNECT_MS = 1000;
+const DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS = 10000;
+const DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS = DEFAULT_RTSP_MID_STALL_MS;
 const DEFAULT_RTSP_START_DEDUP_WINDOW_MS = 2000;
 const DEFAULT_RTSP_RPC_ECHO_GRACE_MS = 1000;
 const DEFAULT_MIN_RTSP_REWAKE_HOLD_MS = 10000;
@@ -272,6 +274,8 @@ class StreamSession {
     this.firstVideoAt = 0;
     this.firstFrameAt = 0;
     this.lastVideoAt = 0;
+    this.stableVideoSince = 0;
+    this.maxSustainedVideoMs = 0;
     this.restarts = 0;
     this.droppedFrames = 0;
     this.heardFromDevice = false;
@@ -377,6 +381,42 @@ class StreamSession {
    */
   hasActiveVideoFlow() {
     return this.active && this.gotVideo ? !this.rtspRewaking : false;
+  }
+
+  /**
+   * Returns true if this active session achieved at least `minDurationMs` of continuous decoded
+   * video delivery (without multi-second stalls), regardless of current frame freshness (used on
+   * drop evaluation to distinguish healthy long-lived streams from short flaps).
+   *
+   * @param {number} [minDurationMs=DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS] - Required sustained video duration in ms.
+   * @returns {boolean}
+   */
+  hasSustainedVideo(minDurationMs = DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS) {
+    return this.active && this.gotVideo && this.firstVideoAt > 0 ? this.maxSustainedVideoMs >= minDurationMs : false;
+  }
+
+  /**
+   * Returns true while this active session is actively delivering continuous decoded video spanning
+   * at least `minDurationMs` with a fresh frame within `maxFrameAgeMs` of `now` (used to clear
+   * direct-RTSP link instability or offline state only while frames are flowing).
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [minDurationMs=DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS] - Required continuous video run in ms.
+   * @param {number} [maxFrameAgeMs=DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS] - Max elapsed ms since last frame.
+   * @returns {boolean}
+   */
+  hasActiveSustainedVideo(
+    now,
+    minDurationMs = DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS,
+    maxFrameAgeMs = DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS
+  ) {
+    return this.active &&
+      this.gotVideo &&
+      this.stableVideoSince > 0 &&
+      this.lastVideoAt >= this.stableVideoSince &&
+      now - this.lastVideoAt <= maxFrameAgeMs
+      ? this.lastVideoAt - this.stableVideoSince >= minDurationMs
+      : false;
   }
 
   /**
@@ -780,6 +820,8 @@ class StreamSession {
     this.restarts = 0;
     this.droppedFrames = 0;
     this.lastVideoAt = 0;
+    this.stableVideoSince = 0;
+    this.maxSustainedVideoMs = 0;
     this.resetDecoderPipeState();
     switch (mode) {
       case STREAM_MODES.RTSP:
@@ -997,6 +1039,7 @@ class StreamSession {
    * @returns {{ isFirstVideo: boolean, isRewakeResume: boolean, elapsedSec: string }}
    */
   markRtspFrameReceived(now) {
+    const prevVideoAt = this.lastVideoAt;
     this.lastVideoAt = now;
     this.rewakeHandshakeFailures = 0;
     if (!this.firstFrameAt) {
@@ -1005,6 +1048,8 @@ class StreamSession {
     if (!this.gotVideo) {
       this.gotVideo = true;
       this.firstVideoAt = now;
+      this.stableVideoSince = now;
+      this.maxSustainedVideoMs = 0;
       this.rtspRewaking = false;
       this.restarts = 0;
       return {
@@ -1013,6 +1058,7 @@ class StreamSession {
         elapsedSec: ((now - this.startedAt) / MS_PER_SECOND).toFixed(1),
       };
     }
+    this._recordContinuousVideoProgress(now, prevVideoAt);
     if (this.rtspRewaking) {
       this.rtspRewaking = false;
       this.restarts = 0;
@@ -1033,12 +1079,16 @@ class StreamSession {
    * @returns {Readonly<{ isFirstVideo: boolean, elapsedSec: string }>}
    */
   markP2pVideoPacketReceived(now) {
+    const prevVideoAt = this.lastVideoAt;
     this.lastVideoAt = now;
     if (!this.gotVideo) {
       this.gotVideo = true;
       this.firstVideoAt = now;
+      this.stableVideoSince = now;
+      this.maxSustainedVideoMs = 0;
       return {isFirstVideo: true, elapsedSec: ((now - this.startedAt) / MS_PER_SECOND).toFixed(1)};
     }
+    this._recordContinuousVideoProgress(now, prevVideoAt);
     return STEADY_P2P_PACKET;
   }
 
@@ -2575,6 +2625,27 @@ class StreamSession {
       } catch (err) {
         // Ignore errors when closing decoder video pipe after draining.
       }
+    }
+  }
+
+  /**
+   * Advances continuous video-delivery tracking on subsequent frames, resetting the current run
+   * after a multi-second stall while preserving the session's longest continuous run.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} prevVideoAt - Previous video frame/packet timestamp in milliseconds.
+   */
+  _recordContinuousVideoProgress(now, prevVideoAt) {
+    if (prevVideoAt > 0 && now - prevVideoAt > DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS) {
+      this.stableVideoSince = now;
+      return;
+    }
+    if (this.stableVideoSince <= 0) {
+      this.stableVideoSince = prevVideoAt || this.firstVideoAt || now;
+    }
+    const runMs = now - this.stableVideoSince;
+    if (runMs > this.maxSustainedVideoMs) {
+      this.maxSustainedVideoMs = runMs;
     }
   }
 

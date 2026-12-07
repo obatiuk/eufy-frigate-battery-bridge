@@ -51,6 +51,9 @@ const {
   MIN_EARLY_SLEEP_SECS,
   MAX_EARLY_SLEEP_SECS,
   DEFAULT_EARLY_SLEEP_SECS,
+  MIN_OFFLINE_GRACE_SECS,
+  MAX_OFFLINE_GRACE_SECS,
+  DEFAULT_OFFLINE_GRACE_SECS,
   MIN_LOW_BAT_HOLD_SECS,
   MAX_LOW_BAT_HOLD_SECS,
   DEFAULT_LOW_BAT_HOLD_SECS,
@@ -740,6 +743,33 @@ function resolveEffectiveStreamingQuality(camConfig, baseCfg, mode) {
 }
 
 /**
+ * Resolves per-camera `offline_grace_secs` (clamped `0..86400s`, default `300s`), inheriting from `baseCfg`.
+ *
+ * @param {Record<string, unknown>} camConfig - Camera configuration entry.
+ * @param {Record<string, unknown>} baseCfg - Global configuration object.
+ * @returns {number} Grace duration in milliseconds (`0` disables).
+ */
+function resolveOfflineGraceMs(camConfig, baseCfg) {
+  const baseGraceMs =
+    typeof baseCfg.offlineGraceMs === 'number'
+      ? baseCfg.offlineGraceMs
+      : clampNum(
+          baseCfg.offline_grace_secs,
+          MIN_OFFLINE_GRACE_SECS,
+          MAX_OFFLINE_GRACE_SECS,
+          DEFAULT_OFFLINE_GRACE_SECS
+        ) * MS_PER_SECOND;
+  return camConfig.offline_grace_secs !== undefined
+    ? clampNum(
+        camConfig.offline_grace_secs,
+        MIN_OFFLINE_GRACE_SECS,
+        MAX_OFFLINE_GRACE_SECS,
+        DEFAULT_OFFLINE_GRACE_SECS
+      ) * MS_PER_SECOND
+    : baseGraceMs;
+}
+
+/**
  * Resolves per-camera stream timing and mode settings with mode-aware defaults and
  * defensive non-contradiction clamping.
  *
@@ -828,6 +858,8 @@ function resolveCameraTimers(camConfig = {}, baseCfg = activeBuiltCfg) {
       ? Boolean(camConfig.low_battery_wake_on_view)
       : Boolean(baseCfg.low_battery_wake_on_view ?? false);
 
+  const offlineGraceMs = resolveOfflineGraceMs(camConfig, baseCfg);
+
   const rawEndEarly =
     camConfig.end_early ??
     (mode === CAMERA_MODES.CUSTOM ? camConfig.recording_end_early : undefined) ??
@@ -847,6 +879,7 @@ function resolveCameraTimers(camConfig = {}, baseCfg = activeBuiltCfg) {
     lingerMs,
     eventSecs,
     earlySleepMs,
+    offlineGraceMs,
     lowBatThreshold,
     criticalBatThreshold,
     lowBatHoldMs,

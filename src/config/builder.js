@@ -33,6 +33,9 @@ const {
   MIN_TELEMETRY_POLL_SECS,
   MAX_TELEMETRY_POLL_SECS,
   DEFAULT_TELEMETRY_POLL_SECS,
+  MIN_OFFLINE_GRACE_SECS,
+  MAX_OFFLINE_GRACE_SECS,
+  DEFAULT_OFFLINE_GRACE_SECS,
   MIN_HOLD_SECS,
   MAX_HOLD_SECS,
   MIN_SESSION_MAX_SECS,
@@ -104,6 +107,7 @@ const {
  *   power_mode: unknown,
  *   streaming_quality: unknown,
  *   telemetryPollMs: number,
+ *   offlineGraceMs: number,
  *   startup_snapshot: unknown,
  *   ring_label: string,
  *   forward_face_names: boolean,
@@ -360,6 +364,13 @@ class BridgeConfigBuilder {
         MIN_TELEMETRY_POLL_SECS,
         MAX_TELEMETRY_POLL_SECS,
         DEFAULT_TELEMETRY_POLL_SECS
+      ) * MS_PER_SECOND;
+    this._built.offlineGraceMs =
+      clampNum(
+        this._raw.offline_grace_secs,
+        MIN_OFFLINE_GRACE_SECS,
+        MAX_OFFLINE_GRACE_SECS,
+        DEFAULT_OFFLINE_GRACE_SECS
       ) * MS_PER_SECOND;
     this._built.startup_snapshot = this._raw.startup_snapshot !== undefined ? this._raw.startup_snapshot : true;
     this._hasTimers = true;

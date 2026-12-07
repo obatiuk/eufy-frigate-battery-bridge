@@ -294,4 +294,157 @@ describe('Stream Orchestrator Housekeeping Loop (src/services/orchestrator/house
       resetFrigateMaskSyncState();
     }
   });
+
+  it(
+    'pauses encoder after offline_grace_secs on sustained unreachable or flapping direct RTSP ' + 'and auto-recovers',
+    async (t) => {
+      // Verify: direct rtsp_url camera stops its encoder after offline_grace_secs of unreachable or flapping probes,
+      // keeps passive 5s probes running while offline, recovers immediately on 404 standby, and recovers from flapping
+      // only after >= 10s of sustained video.
+      const {createScenarioDriver} = require('../../../acceptance/helpers/scenario-driver');
+      const directCam = new Camera({
+        name: 'nursery_direct',
+        rtsp_url: 'rtsp://127.0.0.1:8554/nursery_direct',
+        offline_grace_secs: 60,
+      });
+      const driver = await createScenarioDriver(t, [directCam], {now: 2_000_000, startEncoders: true});
+      const directEncoders = () => driver.spawnedEncoders.filter((p) => p.cameraName === directCam.getName());
+
+      // 1. Unreachable probes stay online during grace window, then stop encoder at 60s.
+      await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+      driver.failRtspProbe(directCam, 'Connection refused');
+      assert.equal(directCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(directCam).running, true);
+
+      await driver.advance(55_000, {stepMs: 5000, housekeeping: true});
+      assert.equal(directCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(directCam).running, true);
+
+      await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+      assert.equal(directCam.isDeviceOffline(), true);
+      assert.equal(driver.getEncoderStatus(directCam).paused_for_offline, true);
+      assert.equal(driver.getEncoderStatus(directCam).running, false);
+
+      // 2. Passive 5s probes continue while offline; 404 Not Found reachable standby immediately resumes encoder.
+      const encCountBefore404 = directEncoders().length;
+      await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+      assert.equal(directCam.isSessionActive(), true);
+      driver.failRtspProbe(directCam, 'Server returned 404 Not Found');
+      assert.equal(directCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(directCam).paused_for_offline, false);
+      assert.equal(driver.getEncoderStatus(directCam).running, true);
+      assert.equal(directEncoders().length > encCountBefore404, true);
+
+      // 3. Flapping stream (brief 3s bursts < 10s then drop) still trips offline after 60s and only resumes after
+      //    >= 10s of sustained video.
+      for (let i = 0; i < 10; i++) {
+        await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+        driver.pushDecodedFrame(directCam, 0x41);
+        await driver.advance(3000, {stepMs: 1000, housekeeping: true});
+        driver.failRtspProbe(directCam, 'Connection reset by peer');
+      }
+      assert.equal(directCam.isDeviceOffline(), true);
+      assert.equal(driver.getEncoderStatus(directCam).paused_for_offline, true);
+
+      // A 1-frame decode followed by a 10.5s / 15.5s stall while offline must NOT clear offline or restart the
+      // encoder, and must still drop as unstable when mid-stall hits 15s.
+      const encCountWhileFlapping = directEncoders().length;
+      await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+      driver.pushDecodedFrame(directCam, 0x42);
+      await driver.advance(10_500, {stepMs: 1500, housekeeping: true});
+      assert.equal(directCam.isDeviceOffline(), true);
+      assert.equal(driver.getEncoderStatus(directCam).paused_for_offline, true);
+      assert.equal(directEncoders().length, encCountWhileFlapping);
+
+      await driver.advance(5500, {stepMs: 1000, housekeeping: true});
+      assert.equal(directCam.isSessionActive(), false);
+      assert.equal(directCam.isDeviceOffline(), true);
+      assert.equal(driver.getEncoderStatus(directCam).paused_for_offline, true);
+      assert.equal(directEncoders().length, encCountWhileFlapping);
+
+      // Sustaining continuous multi-frame video for >= 10s clears offline and immediately restarts the encoder.
+      await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+      driver.pushDecodedFrame(directCam, 0x43);
+      for (let elapsed = 2000; elapsed <= 8000; elapsed += 2000) {
+        await driver.advance(2000, {stepMs: 1000, housekeeping: true});
+        driver.pushDecodedFrame(directCam, 0x43);
+      }
+      assert.equal(directCam.isDeviceOffline(), true);
+      assert.equal(directEncoders().length, encCountWhileFlapping);
+
+      await driver.advance(2000, {stepMs: 1000, housekeeping: true});
+      driver.pushDecodedFrame(directCam, 0x44);
+      assert.equal(directCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(directCam).paused_for_offline, false);
+      assert.equal(driver.getEncoderStatus(directCam).running, true);
+      assert.equal(directEncoders().length > encCountWhileFlapping, true);
+    }
+  );
+
+  it(
+    'pauses encoder after offline_grace_secs on HomeBase disconnect, resumes on reconnect, ' + 'and ignores WS outage',
+    async (t) => {
+      // Verify: sustained HomeBase disconnect stops the encoder after offline_grace_secs and resumes on station
+      // reconnect, while eufy-security-ws disconnects keep encoders running.
+      const {createScenarioDriver} = require('../../../acceptance/helpers/scenario-driver');
+      const eufyCam = new Camera({
+        serial: 'T8161T0000000910',
+        name: 'porch_hb_cam',
+        mode: 'rtsp',
+        station_serial: 'T8030P0000000910',
+        startup_snapshot: false,
+        offline_grace_secs: 60,
+      });
+      let stationDown = false;
+      const driver = await createScenarioDriver(t, [eufyCam], {
+        now: 3_000_000,
+        startEncoders: true,
+        onWsCommand: (rpc) => {
+          if (!stationDown) {
+            return null;
+          }
+          if (rpc.command === 'station.is_connected') {
+            return {response: {success: true, result: {connected: false}}};
+          }
+          if (rpc.command === 'station.connect') {
+            return {response: {success: false, errorCode: 'station_not_connected'}};
+          }
+          return null;
+        },
+      });
+      const camEncoders = () => driver.spawnedEncoders.filter((p) => p.cameraName === eufyCam.getName());
+      await driver.givenDeviceProperties(
+        eufyCam,
+        {stationSerialNumber: {value: 'T8030P0000000910'}, battery: {value: 90}, state: {value: 1}},
+        false
+      );
+
+      // 1. eufy-security-ws outage past 60s keeps encoder running.
+      driver.disconnectWs();
+      await driver.advance(90_000, {stepMs: 15_000, housekeeping: true});
+      assert.equal(eufyCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(eufyCam).running, true);
+      await driver.reconnectWs();
+
+      // 2. HomeBase disconnect pauses encoder after 60s and resumes immediately on station connect.
+      stationDown = true;
+      driver.emitStationEvent('T8030P0000000910', 'close');
+      await driver.advance(55_000, {stepMs: 5000, housekeeping: true});
+      assert.equal(eufyCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(eufyCam).running, true);
+
+      await driver.advance(5000, {stepMs: 5000, housekeeping: true});
+      assert.equal(eufyCam.isDeviceOffline(), true);
+      assert.equal(driver.getEncoderStatus(eufyCam).paused_for_offline, true);
+      assert.equal(driver.getEncoderStatus(eufyCam).running, false);
+
+      const encCountBeforeReconnect = camEncoders().length;
+      stationDown = false;
+      driver.emitStationEvent('T8030P0000000910', 'connect');
+      assert.equal(eufyCam.isDeviceOffline(), false);
+      assert.equal(driver.getEncoderStatus(eufyCam).paused_for_offline, false);
+      assert.equal(driver.getEncoderStatus(eufyCam).running, true);
+      assert.equal(camEncoders().length > encCountBeforeReconnect, true);
+    }
+  );
 });

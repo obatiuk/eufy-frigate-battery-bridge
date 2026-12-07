@@ -37,6 +37,7 @@ const {
   resolveTempVisual,
   evaluateTelemetryState,
 } = require('./telemetry-visuals');
+const {LinkOutageTracker} = require('./camera/offline-state');
 
 const DEFAULT_BATTERY_POWER_SOURCE = 'battery';
 
@@ -823,6 +824,7 @@ class Telemetry {
     /** @type {number|null} */
     this.deviceState = null;
     this.wakeTimedOutOffline = false;
+    this.linkOutage = new LinkOutageTracker(timers.offlineGraceMs, this.capabilities.usesEufyWs);
     this.wsConnected = true;
     this.stationConnected = true;
     this.frigateConnected = true;
@@ -1043,23 +1045,36 @@ class Telemetry {
 
   /**
    * Returns true if the camera is currently offline/dead (reported offline by Eufy state,
-   * depleted to 0% battery while unplugged, or unreachable after a wake timeout).
+   * depleted to 0% battery while unplugged, unreachable after a wake timeout, or past offline_grace_secs
+   * on a direct rtsp_url / HomeBase link disconnect).
    *
    * @returns {boolean}
    */
   isDeviceOffline() {
-    return Boolean(this.isReportedOfflineByState() || this.isBatteryDepleted() || this.wakeTimedOutOffline);
+    return Boolean(
+      this.isReportedOfflineByState() ||
+      this.isBatteryDepleted() ||
+      this.wakeTimedOutOffline ||
+      this.linkOutage.isOffline()
+    );
+  }
+
+  /** @returns {boolean} */
+  isTrackingLinkInstability() {
+    return this.linkOutage.isTracking();
   }
 
   /**
    * Returns true if this camera is offline due to a recoverable power, link, or timeout condition
-   * (excluding `MANUALLY_DISABLED` / `REMOVE_AND_READD` / `RESET_AND_READD`) and warrants a
-   * rate-limited background `driver.poll_refresh`.
+   * (excluding `MANUALLY_DISABLED` / `REMOVE_AND_READD` / `RESET_AND_READD` and HomeBase-station-only
+   * link outages handled by station reconnect timers) and warrants a rate-limited background `driver.poll_refresh`.
    *
    * @returns {boolean}
    */
   shouldPollRefreshWhileOffline() {
-    return this.isDeviceOffline() ? !this.isManuallyDisabledOrRemovedState() : false;
+    const hasRecoverableDeviceOffline =
+      this.isReportedOfflineByState() || this.isBatteryDepleted() || this.wakeTimedOutOffline;
+    return hasRecoverableDeviceOffline ? !this.isManuallyDisabledOrRemovedState() : false;
   }
 
   /**
@@ -1368,7 +1383,7 @@ class Telemetry {
 
   /**
    * Updates service connectivity flags (wsConnected, stationConnected, frigateConnected, go2rtcConnected)
-   * and returns true if any flag or overall service disruption state changed.
+   * and returns true if any flag, offline latch, or overall service disruption state changed.
    *
    * @param {{
    *   wsConnected?: boolean,
@@ -1376,10 +1391,12 @@ class Telemetry {
    *   frigateConnected?: boolean,
    *   go2rtcConnected?: boolean
    * }} [flags={}] - Service health flags.
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    * @returns {boolean}
    */
-  updateServiceHealth(flags = {}) {
+  updateServiceHealth(flags = {}, now = Date.now()) {
     const prevDisrupted = this.hasServiceDisruption();
+    const prevOffline = this.isDeviceOffline();
     let changed = false;
     if (typeof flags.wsConnected === 'boolean' && this.wsConnected !== flags.wsConnected) {
       this.wsConnected = flags.wsConnected;
@@ -1397,11 +1414,40 @@ class Telemetry {
       this.go2rtcConnected = flags.go2rtcConnected;
       changed = true;
     }
-    const stateOrFlagChanged = Boolean(changed || prevDisrupted !== this.hasServiceDisruption());
+    this.linkOutage.syncEufyHealth(flags, this.wsConnected, now);
+    const stateOrFlagChanged = Boolean(
+      changed || prevDisrupted !== this.hasServiceDisruption() || prevOffline !== this.isDeviceOffline()
+    );
     if (stateOrFlagChanged && this.visualStateByTitle.size > 0) {
       this.visualStateByTitle.clear();
     }
     return stateOrFlagChanged;
+  }
+
+  /** @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds. */
+  markLinkUnstable(now = Date.now()) {
+    this.linkOutage.markUnstable(now);
+  }
+
+  /** @returns {boolean} */
+  markLinkStable() {
+    const recovered = this.linkOutage.markStable();
+    if (recovered && this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
+    return recovered;
+  }
+
+  /**
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  evaluateSustainedLinkOffline(now = Date.now()) {
+    const becameOffline = this.linkOutage.evaluateOffline(now, this.wsConnected, this.stationConnected);
+    if (becameOffline && this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
+    return becameOffline;
   }
 
   /**
@@ -1427,6 +1473,9 @@ class Telemetry {
     }
     if (this.isReportedOfflineByState()) {
       return 'device state=' + this.deviceState;
+    }
+    if (this.linkOutage.isOffline()) {
+      return this.linkOutage.formatOfflineReason();
     }
     return 'unreachable (wake timed out)';
   }
@@ -1458,12 +1507,13 @@ class Telemetry {
    */
   markDeviceOnline() {
     const wasTimedOut = this.wakeTimedOutOffline;
+    const wasLinkOffline = this.capabilities.usesEufyWs ? this.linkOutage.markStable() : false;
     const wasNonOnline = this.deviceState !== null && this.deviceState !== EUFY_DEVICE_STATES.ONLINE;
     this.wakeTimedOutOffline = false;
     if (wasNonOnline) {
       this.deviceState = EUFY_DEVICE_STATES.ONLINE;
     }
-    if ((wasTimedOut || wasNonOnline) && this.visualStateByTitle.size > 0) {
+    if ((wasTimedOut || wasLinkOffline || wasNonOnline) && this.visualStateByTitle.size > 0) {
       this.visualStateByTitle.clear();
     }
   }

@@ -205,7 +205,7 @@ function resolveRuntimeStatusFromContext(ctx, usesEufyWs) {
 }
 
 /**
- * Builds an immutable 36-key sanitized summary of one camera's effective configuration for GET /api/config,
+ * Builds an immutable 37-key sanitized summary of one camera's effective configuration for GET /api/config,
  * nulling inapplicable capability slices on direct-RTSP and backfill-only cameras without duplicating the schema.
  *
  * @param {CameraConfigSummaryContext} ctx - Camera identity, mode/timer settings, and composed card/telemetry models.
@@ -253,6 +253,7 @@ function buildCameraConfigSummary(ctx) {
     card_show_on_live: cardCfg.card_show_on_live,
     auto_frigate_mask: ctx.card.hasAutoFrigateMask(),
     preserve_aspect_ratio: Boolean(ctx.preserveAspect),
+    offline_grace_secs: Math.round(ctx.timers.offlineGraceMs / MS_PER_SECOND),
     telemetry: supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,
   };
   if (usesEufyWs) {
@@ -697,7 +698,7 @@ class CameraStatusBuilder {
     d.passive_probe = session.isPassiveRtspDirectProbe();
     d.reachable = usesEufyWs
       ? Boolean(telemetry.isWsConnected() && telemetry.isStationConnected() && !isOffline)
-      : telemetry.isStationConnected();
+      : Boolean(telemetry.isStationConnected() && !isOffline);
     d.disrupted = disrupted;
     d.offline = isOffline;
     d.offline_reason = telemetry.getOfflineReason() || null;
