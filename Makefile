@@ -5,9 +5,10 @@ MAKEFLAGS += --no-builtin-rules --no-builtin-variables --warn-undefined-variable
 
 SHELL := /bin/bash
 
-# ======================================================================================================================
+########################################################################################################################
+#
 # Configuration
-# ======================================================================================================================
+#
 
 MKFILE_PATH := $(realpath $(lastword $(MAKEFILE_LIST)))
 PROJECT_ROOT := $(realpath $(dir $(MKFILE_PATH)))
@@ -96,9 +97,10 @@ TEST_FILES := $(UNIT_TEST_FILES) $(ACCEPTANCE_TEST_FILES) $(INTEGRATION_TEST_FIL
 TEST_REPORTER := $(PROJECT_ROOT)/scripts/test-reporter.js
 CHECK :=
 
-# ======================================================================================================================
-# Helpers
-# ======================================================================================================================
+########################################################################################################################
+#
+# Toolchain
+#
 
 $(TEST_CACHE_DIR):
 	@install -d "$(TEST_CACHE_DIR)"
@@ -115,17 +117,59 @@ $(DEPS_STAMP): $(PROJECT_ROOT)/package.json $(PROJECT_ROOT)/package-lock.json | 
 	@ln -sfn ../../node_modules "$(NODE_DIR)/lib/node"
 	@touch "$(DEPS_STAMP)"
 
-##@ Quality
+########################################################################################################################
+#
+# Packages & Services
+#
+
+##@ Build
+
+.PHONY: docker-build
+docker-build: ## Run checks and build the container image
+docker-build: check
+	@$(DOCKER) build --format docker \
+		--build-arg BUILD_VERSION="$(BUILD_VERSION)" \
+		--build-arg GIT_COMMIT="$(GIT_COMMIT)" \
+		-f "$(DOCKERFILE)" -t $(BUILD_TAG) $(SECONDARY_TAG_ARG) $(REGISTRY_TAG_ARG) $(PROJECT_ROOT)
+
+.PHONY: publish
+publish: ## Build and push the container image when REGISTRY is set
+publish: docker-build
+ifneq ($(REGISTRY_PREFIX),)
+	@$(DOCKER) push --tls-verify=$(TLS_VERIFY) $(REGISTRY_BUILD_TAG)
+ifneq ($(BUILD_VERSION),$(PUBLISH_TAG))
+	@$(DOCKER) push --tls-verify=$(TLS_VERIFY) $(REGISTRY_SECONDARY_TAG)
+endif
+endif
+
+########################################################################################################################
+#
+# Cleaning
+#
+
+##@ Maintenance
+
+.PHONY: clean
+clean: ## Remove local container images, build cache, .tmp, and .venv
+	-@$(DOCKER) rmi $(REGISTRY_BUILD_TAG) $(REGISTRY_SECONDARY_TAG) $(BUILD_TAG) $(SECONDARY_TAG) 2>/dev/null || true
+	-@$(DOCKER) image prune -a -f \
+		--filter "label=org.opencontainers.image.source=$(IMAGE_SOURCE)" 2>/dev/null || true
+	@rm -rf "$(TMP_DIR)" "$(VENV_DIR)" "$(PROJECT_ROOT)/node_modules"
+
+########################################################################################################################
+#
+# Verification
+#
+
+##@ Verification
 
 CHECK += deadcode
-.PHONY: deadcode
 deadcode: ## Check static types (tsc) and unused code/exports (knip)
 deadcode: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(TSC_BIN)" --project "$(TSCONFIG)"
 	@$(LOCAL_ENV) "$(KNIP_BIN)" --directory "$(PROJECT_ROOT)" --tsConfig "$(TSCONFIG)" --no-progress
 
 CHECK += lint
-.PHONY: lint
 lint: ## Run ESLint (structural + 120-col max-len) and Prettier code check
 lint: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(ESLINT_BIN)" $(ESLINT_ARGS) $(LINT_PATHS)
@@ -142,7 +186,6 @@ lint-baseline: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(ESLINT_BIN)" $(ESLINT_ARGS) --suppress-all $(LINT_PATHS) || true
 
 CHECK += docs-check
-.PHONY: docs-check
 docs-check: ## Validate documentation rules, acceptance parity, and formatting
 docs-check: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/scripts/check-docs.js"
@@ -165,7 +208,6 @@ commit-msg-check: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/scripts/check-commit-msg.js" "$(MSG)"
 
 CHECK += test
-.PHONY: test
 test: ## Run syntax checks and all unit, integration, acceptance, and regression suites
 test: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@printf '%s\0' $(SRC_FILES) $(SCRIPT_FILES) $(PERF_FILES) $(TEST_FILES) \
@@ -201,8 +243,7 @@ test-regression: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(NODE_BIN)" --test --test-concurrency=1 \
 		--test-reporter="$(TEST_REPORTER)" $(SERIAL_REGRESSION_FILES)
 
-##@ Performance
-
+# Performance benchmarks and flight-recorder traces
 .PHONY: perf
 perf: ## Measure the current checkout and save a perf report (never part of check or the image build)
 perf: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
@@ -243,44 +284,16 @@ trace-replay: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 		--filter "PT-34" --label "$(if $(strip $(PERF_LABEL)),$(PERF_LABEL),trace-replay)" \
 		--out "$(PERF_REPORT_DIR)"
 
-##@ Build
+########################################################################################################################
+#
+# Main Targets
+#
 
-.PHONY: docker-build
-docker-build: ## Run checks and build the container image
-docker-build: check
-	@$(DOCKER) build --format docker \
-		--build-arg BUILD_VERSION="$(BUILD_VERSION)" \
-		--build-arg GIT_COMMIT="$(GIT_COMMIT)" \
-		-f "$(DOCKERFILE)" -t $(BUILD_TAG) $(SECONDARY_TAG_ARG) $(REGISTRY_TAG_ARG) $(PROJECT_ROOT)
+##@ Bootstrap & General
 
-.PHONY: publish
-publish: ## Build and push the container image when REGISTRY is set
-publish: docker-build
-ifneq ($(REGISTRY_PREFIX),)
-	@$(DOCKER) push --tls-verify=$(TLS_VERIFY) $(REGISTRY_BUILD_TAG)
-ifneq ($(BUILD_VERSION),$(PUBLISH_TAG))
-	@$(DOCKER) push --tls-verify=$(TLS_VERIFY) $(REGISTRY_SECONDARY_TAG)
-endif
-endif
-
-##@ General
-
-.PHONY: help
-help: ## Display this help message
-	@awk 'BEGIN {FS = ":.*##"; printf "Usage:\033[36m\033[0m\n"} \
-	/^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 } \
-	/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' \
-	$(MAKEFILE_LIST)
-
-.PHONY: env
 env: ## Bootstrap the hermetic .venv Node.js toolchain
 env: | $(DEPS_STAMP)
 
-.PHONY: check
-check: ## Run all quality gates (deadcode, lint, docs-check, test)
-check: $(CHECK)
-
-.PHONY: install-hooks
 install-hooks: ## Install the git commit-msg validation hook
 install-hooks: | $(DEPS_STAMP)
 	@install -d "$(PROJECT_ROOT)/.git/hooks"
@@ -288,14 +301,9 @@ install-hooks: | $(DEPS_STAMP)
 		"$(NODE_BIN)" "$(PROJECT_ROOT)" > "$(PROJECT_ROOT)/.git/hooks/commit-msg"
 	@chmod 0755 "$(PROJECT_ROOT)/.git/hooks/commit-msg"
 
-.PHONY: clean
-clean: ## Remove local container images, build cache, .tmp, and .venv
-	-@$(DOCKER) rmi $(REGISTRY_BUILD_TAG) $(REGISTRY_SECONDARY_TAG) $(BUILD_TAG) $(SECONDARY_TAG) 2>/dev/null || true
-	-@$(DOCKER) image prune -a -f \
-		--filter "label=org.opencontainers.image.source=$(IMAGE_SOURCE)" 2>/dev/null || true
-	@rm -rf "$(TMP_DIR)" "$(VENV_DIR)" "$(PROJECT_ROOT)/node_modules"
+check: ## Run all quality gates (deadcode, lint, docs-check, test)
+check: $(CHECK)
 
-.PHONY: print-vars
 print-vars: ## Print resolved build and toolchain variables
 	@echo "PROJECT_NAME=$(PROJECT_NAME)"
 	@echo "DOCKERFILE=$(DOCKERFILE)"
@@ -308,3 +316,16 @@ print-vars: ## Print resolved build and toolchain variables
 	@echo "REGISTRY_SECONDARY_TAG=$(REGISTRY_SECONDARY_TAG)"
 	@echo "BUILD_VERSION=$(BUILD_VERSION)"
 	@echo "GIT_COMMIT=$(GIT_COMMIT)"
+
+help: ## Display this help message
+	@awk -F ':.*## ' ' \
+		BEGIN { printf "Usage:\n  make \033[36m<target>\033[0m\n" } \
+		FNR == 1 { sec = "General" } \
+		/^##@ / { sec = substr($$0, 5) } \
+		!/^[a-zA-Z0-9_.-]+:([^=].*)?## / { next } \
+		!(sec in help) { secs[++n] = sec } \
+		{ help[sec] = help[sec] sprintf("  \033[36m%-26s\033[0m %s\n", $$1, $$2) } \
+		END { for (i = 1; i <= n; i++) printf "\n\033[1m%s\033[0m\n%s", secs[i], help[secs[i]] }' \
+		$(MAKEFILE_LIST)
+
+.PHONY: $(CHECK) env install-hooks check print-vars help

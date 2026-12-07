@@ -23,6 +23,18 @@ const {
   MIN_TRACE_KEEP_RUNS,
   MAX_TRACE_KEEP_RUNS,
   TRACE_SEGMENT_COUNT,
+  MIN_TELEMETRY_POLL_SECS,
+  MAX_TELEMETRY_POLL_SECS,
+  DEFAULT_TELEMETRY_POLL_SECS,
+  MIN_VIEW_COOLDOWN_SECS,
+  MAX_VIEW_COOLDOWN_SECS,
+  DEFAULT_VIEW_COOLDOWN_SECS,
+  MIN_BACKFILL_DELAY_SECS,
+  MAX_BACKFILL_DELAY_SECS,
+  DEFAULT_BACKFILL_DELAY_SECS,
+  MIN_SNAP_CAPTURE_DELAY_SECS,
+  MAX_SNAP_CAPTURE_DELAY_SECS,
+  DEFAULT_SNAP_CAPTURE_DELAY_SECS,
   COLOR_WHITE,
   COLOR_RED,
   COLOR_GREY,
@@ -77,5 +89,21 @@ describe('Configuration Constants & Numeric Clamping (src/config/constants.js)',
     assert.equal(MIN_TRACE_KEEP_RUNS, 1);
     assert.equal(MAX_TRACE_KEEP_RUNS, 100);
     assert.equal(TRACE_SEGMENT_COUNT, 4);
+  });
+
+  it('exports dedicated default and clamp bound constants for global timer options', () => {
+    // Verify: global timer options each have dedicated min, max, and default constants in constants.js.
+    assert.equal(MIN_TELEMETRY_POLL_SECS, 0);
+    assert.equal(MAX_TELEMETRY_POLL_SECS, 86400);
+    assert.equal(DEFAULT_TELEMETRY_POLL_SECS, 300);
+    assert.equal(MIN_VIEW_COOLDOWN_SECS, 0);
+    assert.equal(MAX_VIEW_COOLDOWN_SECS, 3600);
+    assert.equal(DEFAULT_VIEW_COOLDOWN_SECS, 5);
+    assert.equal(MIN_BACKFILL_DELAY_SECS, 2);
+    assert.equal(MAX_BACKFILL_DELAY_SECS, 120);
+    assert.equal(DEFAULT_BACKFILL_DELAY_SECS, 2);
+    assert.equal(MIN_SNAP_CAPTURE_DELAY_SECS, 0);
+    assert.equal(MAX_SNAP_CAPTURE_DELAY_SECS, 60);
+    assert.equal(DEFAULT_SNAP_CAPTURE_DELAY_SECS, 3);
   });
 });

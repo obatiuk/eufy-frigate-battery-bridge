@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Reorder build, cleaning, verification, and general targets onto the standard section spine with grouped help output
+- Give global telemetry polling, viewer cooldown, backfill delay, and snapshot capture delay options dedicated default
+  and clamp bound constants without changing runtime values
 - Pace `HomeBase` `RTSP` recovery resets with a settle pause between disabling and re-enabling `RTSP`, serialize
   concurrent wake attempts behind in-flight resets, and automatically re-enable `RTSP` and retry when starting a stream
   is rejected as disabled

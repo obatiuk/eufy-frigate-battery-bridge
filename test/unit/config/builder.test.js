@@ -16,12 +16,25 @@ const jsYaml = require('js-yaml');
 
 const {REPO_ROOT} = require('../../helpers/test-env');
 const {
+  MS_PER_SECOND,
   CARD_THEMES,
   CARD_POSITIONS,
   SLEEP_SCREENS,
   CAMERA_MODES,
   POWER_MODES,
   STREAMING_QUALITIES,
+  MIN_TELEMETRY_POLL_SECS,
+  MAX_TELEMETRY_POLL_SECS,
+  DEFAULT_TELEMETRY_POLL_SECS,
+  MIN_VIEW_COOLDOWN_SECS,
+  MAX_VIEW_COOLDOWN_SECS,
+  DEFAULT_VIEW_COOLDOWN_SECS,
+  MIN_BACKFILL_DELAY_SECS,
+  MAX_BACKFILL_DELAY_SECS,
+  DEFAULT_BACKFILL_DELAY_SECS,
+  MIN_SNAP_CAPTURE_DELAY_SECS,
+  MAX_SNAP_CAPTURE_DELAY_SECS,
+  DEFAULT_SNAP_CAPTURE_DELAY_SECS,
 } = require('../../../src/config/constants');
 const {CameraConfig} = require('../../../src/config/camera-config');
 const {BridgeConfigBuilder, resolveCameraConfig} = require('../../../src/config/builder');
@@ -351,5 +364,69 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
 
     const viaResolver = resolveCameraConfig({serial: 'SN0000000423', mode: 'backfill'});
     assert.equal(resolveCameraConfig(viaResolver), viaResolver);
+  });
+
+  it('applies dedicated defaults and clamp bounds for global timer options in withTimersAndArbitration()', () => {
+    // Verify: telemetry_poll_secs, view_cooldown_secs, backfill_delay_secs, and snapshot_capture_delay_secs resolve
+    // their dedicated defaults and clamp bounds without altering runtime values.
+    /** @param {Record<string, unknown>} [overrides] */
+    const buildTimers = (overrides = {}) =>
+      new BridgeConfigBuilder({
+        cameras: [{serial: 'SN0000000424'}],
+        ...overrides,
+      })
+        .withTimersAndArbitration()
+        .build();
+
+    const defaults = buildTimers();
+    assert.equal(defaults.telemetryPollMs, DEFAULT_TELEMETRY_POLL_SECS * MS_PER_SECOND);
+    assert.equal(defaults.telemetryPollMs, 300000);
+    assert.equal(defaults.cooldownMs, DEFAULT_VIEW_COOLDOWN_SECS * MS_PER_SECOND);
+    assert.equal(defaults.cooldownMs, 5000);
+    assert.equal(defaults.backfillDelayMs, DEFAULT_BACKFILL_DELAY_SECS * MS_PER_SECOND);
+    assert.equal(defaults.backfillDelayMs, 2000);
+    assert.equal(defaults.snapDelayMs, DEFAULT_SNAP_CAPTURE_DELAY_SECS * MS_PER_SECOND);
+    assert.equal(defaults.snapDelayMs, 3000);
+
+    const clampedLow = buildTimers({
+      telemetry_poll_secs: -10,
+      view_cooldown_secs: -5,
+      backfill_delay_secs: 0,
+      snapshot_capture_delay_secs: -1,
+    });
+    assert.equal(clampedLow.telemetryPollMs, MIN_TELEMETRY_POLL_SECS * MS_PER_SECOND);
+    assert.equal(clampedLow.telemetryPollMs, 0);
+    assert.equal(clampedLow.cooldownMs, MIN_VIEW_COOLDOWN_SECS * MS_PER_SECOND);
+    assert.equal(clampedLow.cooldownMs, 0);
+    assert.equal(clampedLow.backfillDelayMs, MIN_BACKFILL_DELAY_SECS * MS_PER_SECOND);
+    assert.equal(clampedLow.backfillDelayMs, 2000);
+    assert.equal(clampedLow.snapDelayMs, MIN_SNAP_CAPTURE_DELAY_SECS * MS_PER_SECOND);
+    assert.equal(clampedLow.snapDelayMs, 0);
+
+    const clampedHigh = buildTimers({
+      telemetry_poll_secs: 100000,
+      view_cooldown_secs: 5000,
+      backfill_delay_secs: 200,
+      snapshot_capture_delay_secs: 90,
+    });
+    assert.equal(clampedHigh.telemetryPollMs, MAX_TELEMETRY_POLL_SECS * MS_PER_SECOND);
+    assert.equal(clampedHigh.telemetryPollMs, 86400000);
+    assert.equal(clampedHigh.cooldownMs, MAX_VIEW_COOLDOWN_SECS * MS_PER_SECOND);
+    assert.equal(clampedHigh.cooldownMs, 3600000);
+    assert.equal(clampedHigh.backfillDelayMs, MAX_BACKFILL_DELAY_SECS * MS_PER_SECOND);
+    assert.equal(clampedHigh.backfillDelayMs, 120000);
+    assert.equal(clampedHigh.snapDelayMs, MAX_SNAP_CAPTURE_DELAY_SECS * MS_PER_SECOND);
+    assert.equal(clampedHigh.snapDelayMs, 60000);
+
+    const inRange = buildTimers({
+      telemetry_poll_secs: 600,
+      view_cooldown_secs: 12.5,
+      backfill_delay_secs: 7.5,
+      snapshot_capture_delay_secs: 4.5,
+    });
+    assert.equal(inRange.telemetryPollMs, 600000);
+    assert.equal(inRange.cooldownMs, 12500);
+    assert.equal(inRange.backfillDelayMs, 7500);
+    assert.equal(inRange.snapDelayMs, 4500);
   });
 });

@@ -20,10 +20,19 @@ const {
   MIN_VIDEO_HEIGHT,
   MAX_VIDEO_HEIGHT,
   DEFAULT_VIDEO_HEIGHT,
+  MIN_BACKFILL_DELAY_SECS,
+  MAX_BACKFILL_DELAY_SECS,
   DEFAULT_BACKFILL_DELAY_SECS,
   DEFAULT_TRACK_STUCK_SPOTLIGHT,
+  MIN_VIEW_COOLDOWN_SECS,
+  MAX_VIEW_COOLDOWN_SECS,
   DEFAULT_VIEW_COOLDOWN_SECS,
+  MIN_SNAP_CAPTURE_DELAY_SECS,
+  MAX_SNAP_CAPTURE_DELAY_SECS,
   DEFAULT_SNAP_CAPTURE_DELAY_SECS,
+  MIN_TELEMETRY_POLL_SECS,
+  MAX_TELEMETRY_POLL_SECS,
+  DEFAULT_TELEMETRY_POLL_SECS,
   MIN_HOLD_SECS,
   MAX_HOLD_SECS,
   MIN_SESSION_MAX_SECS,
@@ -31,15 +40,12 @@ const {
   DEFAULT_MAX_SECS,
   DEFAULT_VIEW_MAX_SECS,
   DEFAULT_LINGER_SECS,
-  MAX_EVENT_SECS,
   MIN_EARLY_SLEEP_SECS,
   MAX_EARLY_SLEEP_SECS,
   DEFAULT_EARLY_SLEEP_SECS,
   MIN_LOW_BAT_HOLD_SECS,
   MAX_LOW_BAT_HOLD_SECS,
   DEFAULT_LOW_BAT_HOLD_SECS,
-  MAX_RECORDING_CLIP_SECS,
-  MAX_RETRIGGER_INTERVAL_SECS,
   POWER_MODES,
   STREAMING_QUALITIES,
   clampNum,
@@ -301,10 +307,19 @@ class BridgeConfigBuilder {
       clampNum(this._raw.view_linger_secs, MIN_HOLD_SECS, MAX_HOLD_SECS, DEFAULT_LINGER_SECS) * MS_PER_SECOND
     );
     const cooldownMs =
-      clampNum(this._raw.view_cooldown_secs, 0, MAX_EVENT_SECS, DEFAULT_VIEW_COOLDOWN_SECS) * MS_PER_SECOND;
+      clampNum(
+        this._raw.view_cooldown_secs,
+        MIN_VIEW_COOLDOWN_SECS,
+        MAX_VIEW_COOLDOWN_SECS,
+        DEFAULT_VIEW_COOLDOWN_SECS
+      ) * MS_PER_SECOND;
     const snapDelayMs =
-      clampNum(this._raw.snapshot_capture_delay_secs, 0, MAX_RETRIGGER_INTERVAL_SECS, DEFAULT_SNAP_CAPTURE_DELAY_SECS) *
-      MS_PER_SECOND;
+      clampNum(
+        this._raw.snapshot_capture_delay_secs,
+        MIN_SNAP_CAPTURE_DELAY_SECS,
+        MAX_SNAP_CAPTURE_DELAY_SECS,
+        DEFAULT_SNAP_CAPTURE_DELAY_SECS
+      ) * MS_PER_SECOND;
 
     this._built.maxMs = maxMs;
     this._built.viewMaxMs = viewMaxMs;
@@ -315,7 +330,12 @@ class BridgeConfigBuilder {
     this._built.use_rtsp = this._raw.use_rtsp !== false;
     this._built.backfill_enabled = this._raw.backfill_enabled !== false;
     this._built.backfillDelayMs =
-      clampNum(this._raw.backfill_delay_secs, 2, MAX_RECORDING_CLIP_SECS, DEFAULT_BACKFILL_DELAY_SECS) * MS_PER_SECOND;
+      clampNum(
+        this._raw.backfill_delay_secs,
+        MIN_BACKFILL_DELAY_SECS,
+        MAX_BACKFILL_DELAY_SECS,
+        DEFAULT_BACKFILL_DELAY_SECS
+      ) * MS_PER_SECOND;
     this._built.instant_event_snapshot = this._raw.instant_event_snapshot !== false;
     this._built.earlySleepMs =
       clampNum(this._raw.idle_timeout_secs, MIN_EARLY_SLEEP_SECS, MAX_EARLY_SLEEP_SECS, DEFAULT_EARLY_SLEEP_SECS) *
@@ -335,7 +355,12 @@ class BridgeConfigBuilder {
     this._built.power_mode = this._raw.power_mode ?? POWER_MODES.KEEP;
     this._built.streaming_quality = this._raw.streaming_quality ?? STREAMING_QUALITIES.KEEP;
     this._built.telemetryPollMs =
-      clampNum(this._raw.telemetry_poll_secs, 0, MAX_HOLD_SECS, DEFAULT_VIEW_MAX_SECS) * MS_PER_SECOND;
+      clampNum(
+        this._raw.telemetry_poll_secs,
+        MIN_TELEMETRY_POLL_SECS,
+        MAX_TELEMETRY_POLL_SECS,
+        DEFAULT_TELEMETRY_POLL_SECS
+      ) * MS_PER_SECOND;
     this._built.startup_snapshot = this._raw.startup_snapshot !== undefined ? this._raw.startup_snapshot : true;
     this._hasTimers = true;
     return this;
