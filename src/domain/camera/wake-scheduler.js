@@ -191,6 +191,15 @@ class WakeScheduler {
   }
 
   /**
+   * Returns true while a live wake is deferred behind backfill playback.
+   *
+   * @returns {boolean}
+   */
+  hasDeferred() {
+    return Boolean(this.deferred);
+  }
+
+  /**
    * Returns the hold duration (in ms) of the pending paced wake, or 0 when none is pending.
    *
    * @returns {number}
@@ -253,15 +262,6 @@ class WakeScheduler {
       createEvent: Boolean(prevCreateEvent || createEvent),
     };
     return Math.max(0, (this.apiScheduledAt || now) - now);
-  }
-
-  /**
-   * Returns true while a live wake is deferred behind backfill playback.
-   *
-   * @returns {boolean}
-   */
-  hasDeferred() {
-    return Boolean(this.deferred);
   }
 
   /**

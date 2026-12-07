@@ -38,6 +38,15 @@ class OfflineState {
   }
 
   /**
+   * Returns true while a seed window timer is active.
+   *
+   * @returns {boolean}
+   */
+  isSeeding() {
+    return this.seedTimer.isActive();
+  }
+
+  /**
    * Marks the persistent encoder as intentionally stopped for an offline camera.
    */
   markEncoderStopped() {
@@ -74,15 +83,6 @@ class OfflineState {
     const wasPaused = this.encoderStopped;
     this.encoderStopped = false;
     return wasPaused;
-  }
-
-  /**
-   * Returns true while a seed window timer is active.
-   *
-   * @returns {boolean}
-   */
-  isSeeding() {
-    return this.seedTimer.isActive();
   }
 
   /**

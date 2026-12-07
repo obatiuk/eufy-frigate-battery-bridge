@@ -264,9 +264,9 @@ make trace-replay TRACE=.tmp/replay.json PERF_TRACE_SESSION=1
 - `make format`: `prettier --write` (`120` columns, single quotes, 2-space indent) across `src/`, `scripts/`, `test/`,
   `deploy/`, `package.json`, and all Markdown documentation.
 - `make lint`: `eslint` across `src/`, `scripts/`, and `test/` (`max-len` 120 everywhere, plus `max-params` 3,
-  `no-magic-numbers`, `complexity` 25, and `max-lines` 1,500 on `src/`, 2,300 on `src/domain/camera.js`) and
-  `prettier --check` on code and JSON/YAML files. Existing structural violations are recorded in
-  `scripts/eslint-suppressions.json`; only new ones fail.
+  `no-magic-numbers`, `complexity` 25, `no-use-before-define`, `sort-class-members` non-alphabetical member grouping,
+  and `max-lines` 1,500 on `src/`, 2,300 on `src/domain/camera.js`) and `prettier --check` on code and JSON/YAML files.
+  Existing structural violations are recorded in `scripts/eslint-suppressions.json`; only new ones fail.
 - `make lint-prune`: remove suppressions that no longer occur after a cleanup. `make lint-baseline` re-records all
   current violations (use only when deliberately accepting them).
 - `make docs-check`: size budgets (`AGENTS.md` 8 KB target / 16 KB hard limit, `docs/` 20 KB each, `INTEGRATION.md`

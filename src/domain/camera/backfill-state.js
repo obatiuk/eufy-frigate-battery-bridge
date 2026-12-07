@@ -152,12 +152,212 @@ class BackfillState {
   }
 
   /**
-   * Returns the maximum hardware recording wait duration in milliseconds for this camera.
+   * Returns true if a pending/queued BackfillJob or matched clip is waiting to be queried or downloaded.
    *
-   * @returns {number}
+   * @returns {boolean}
    */
-  _maxRecordingWaitMs() {
-    return Math.max(BACKFILL_RECORDING_WAIT_CAP_MS, this.holdMs + BACKFILL_POST_CLEAR_SETTLE_MS);
+  hasPending() {
+    return Boolean(this.pending || this.queued || this.clip || this.clipQueue.length > 0);
+  }
+
+  /**
+   * Returns true while a backfill clip sequence continues after the current download finishes.
+   *
+   * @returns {boolean}
+   */
+  hasContinuation() {
+    return Boolean(this.continuation);
+  }
+
+  /**
+   * Returns true once the HomeBase 'download finished' event has been received for the active transfer.
+   *
+   * @returns {boolean}
+   */
+  isFinished() {
+    return Boolean(this.finished);
+  }
+
+  /**
+   * Returns true when a pending BackfillJob is still actively recording on the camera hardware.
+   *
+   * @returns {boolean}
+   */
+  isActiveRecording() {
+    return Boolean(this.pending && this.pending.isRecordingActive());
+  }
+
+  /**
+   * Returns true when decoded backfill frames are buffered waiting for 15 fps output.
+   *
+   * @returns {boolean}
+   */
+  hasBufferedFrames() {
+    return this.frames.length > 0;
+  }
+
+  /**
+   * Returns true when the buffered backfill frame queue is at or below DOWNLOAD_FRAME_LOW_WATERMARK.
+   *
+   * @returns {boolean}
+   */
+  isBelowLowWatermark() {
+    return this.frames.length <= DOWNLOAD_FRAME_LOW_WATERMARK;
+  }
+
+  /**
+   * Returns true when at least one backfill video frame has been decoded in the active download.
+   *
+   * @returns {boolean}
+   */
+  hasDecodedAnyFrame() {
+    return this.decodedFrames > 0;
+  }
+
+  /**
+   * Returns true once backfill playback has advanced past Frame 0 (or is in a multi-clip continuation).
+   *
+   * @param {number} [threshold=1] - Played frame count threshold for Frame 0.
+   * @returns {boolean}
+   */
+  hasPlayedPastFirstFrame(threshold = 1) {
+    return this.playedFrames > threshold || Boolean(this.continuation);
+  }
+
+  /**
+   * Returns true when a HomeBase database query was dispatched within queryCooldownMs.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} queryCooldownMs - Minimum interval between HomeBase database queries in ms.
+   * @returns {boolean}
+   */
+  isWithinQueryCooldown(now, queryCooldownMs) {
+    return Boolean(this.lastQueryAt > 0 && now - this.lastQueryAt < queryCooldownMs);
+  }
+
+  /**
+   * Returns true when storagePath is recorded in bounded downloadedPaths history.
+   *
+   * @param {string} storagePath - HomeBase .zxvideo storage path.
+   * @returns {boolean}
+   */
+  hasDownloadedPath(storagePath) {
+    return this.downloadedPaths.has(storagePath);
+  }
+
+  /**
+   * Returns true if an urgent SIGUSR1 test BackfillJob is queued.
+   *
+   * @returns {boolean}
+   */
+  hasUrgentTest() {
+    return Boolean(this.pending && this.pending.isUrgentTest());
+  }
+
+  /**
+   * Returns true if pendingBackfill exists and its hardware recording has cleared.
+   *
+   * @returns {boolean}
+   */
+  isRecordingCleared() {
+    return Boolean(this.pending && !this.pending.isRecordingActive());
+  }
+
+  /**
+   * Returns true if the camera is inactive, has a matched clip, and is past any post-failure retry cooldown.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} isSessionActive - Whether a camera session is currently active.
+   * @param {number} [retryCooldownMs=DEFAULT_BACKFILL_DOWNLOAD_RETRY_COOLDOWN_MS] - Retry cooldown in ms.
+   * @returns {boolean}
+   */
+  isReadyForDownload(now, isSessionActive, retryCooldownMs = DEFAULT_BACKFILL_DOWNLOAD_RETRY_COOLDOWN_MS) {
+    const cooldownElapsed = !this.lastDownloadFailedAt || now - this.lastDownloadFailedAt >= retryCooldownMs;
+    return Boolean(this.clip && !isSessionActive && cooldownElapsed);
+  }
+
+  /**
+   * Returns true if this camera is ready to query the HomeBase database for a backfill clip.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} canQueryInState - True when idle or draining a completed transfer tail.
+   * @param {{ minEventAgeMs: number, queryCooldownMs: number }} timing - Query timing thresholds.
+   * @returns {boolean}
+   */
+  canQuery(now, canQueryInState, timing) {
+    return canQueryInState && this.pending && !this.clip && now - this.lastQueryAt >= timing.queryCooldownMs
+      ? this.pending.isReadyToQuery(now, timing.minEventAgeMs, this._maxRecordingWaitMs())
+      : false;
+  }
+
+  /**
+   * Returns true if the pending or active job is settled enough to accept a station-wide database query result.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [minEventAgeMs=BACKFILL_POST_CLEAR_SETTLE_MS] - Minimum event age in milliseconds.
+   * @returns {boolean}
+   */
+  canMatchQueryResult(now, minEventAgeMs = BACKFILL_POST_CLEAR_SETTLE_MS) {
+    if (this.active) {
+      return true;
+    }
+    if (!this.pending) {
+      return false;
+    }
+    if (!this.pending.isRecordingActive()) {
+      return true;
+    }
+    return this.pending.isReadyToQuery(now, minEventAgeMs, this._maxRecordingWaitMs());
+  }
+
+  /**
+   * Returns true when a completed download prepared an immediate split-clip follow-up query.
+   *
+   * @param {string} closedMode - Stream mode that just ended.
+   * @returns {boolean}
+   */
+  shouldClearStationQueryCooldown(closedMode) {
+    return closedMode === STREAM_MODES.DOWNLOAD
+      ? Boolean(this.pending && this.pending.hasFollowUpQueried() && this.lastQueryAt === 0)
+      : false;
+  }
+
+  /**
+   * Evaluates whether an active backfill download has completed transfer, pipe drain, and post-playback hold.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{
+   *   hasDecodedFrame: boolean,
+   *   gotVideo: boolean,
+   *   allPipesDrained: boolean,
+   *   hasDec: boolean,
+   *   startedAt: number,
+   *   lastVideoAt: number,
+   *   idleCompleteMs?: number,
+   *   postPlaybackHoldMs?: number,
+   *   minPlaybackMs?: number,
+   * }} ctx - Session and pipe state plus timing thresholds.
+   * @returns {boolean}
+   */
+  isDownloadComplete(now, ctx) {
+    const idleCompleteMs = ctx.idleCompleteMs ?? DEFAULT_DOWNLOAD_IDLE_COMPLETE_MS;
+    const postPlaybackHoldMs = ctx.postPlaybackHoldMs ?? DEFAULT_DOWNLOAD_POST_PLAYBACK_HOLD_MS;
+    const minPlaybackMs = ctx.minPlaybackMs ?? DEFAULT_DOWNLOAD_MIN_PLAYBACK_MS;
+    const readyToComplete = Boolean(
+      ctx.hasDecodedFrame &&
+      ctx.gotVideo &&
+      this.frames.length === 0 &&
+      ctx.allPipesDrained &&
+      (minPlaybackMs <= 0 || now - ctx.startedAt >= minPlaybackMs)
+    );
+    const decoderFlushed =
+      !ctx.hasDec || now - Math.max(this.finishedAt || 0, ctx.lastVideoAt || 0) >= DOWNLOAD_EOF_FLUSH_SETTLE_MS;
+    const effectivePostHoldMs = this.clipQueue.length > 0 || Boolean(this.pending) ? 0 : postPlaybackHoldMs;
+    return readyToComplete
+      ? this.finished
+        ? Boolean(decoderFlushed && now - ctx.lastVideoAt >= effectivePostHoldMs)
+        : now - ctx.lastVideoAt > idleCompleteMs
+      : false;
   }
 
   /**
@@ -213,42 +413,6 @@ class BackfillState {
   }
 
   /**
-   * Returns true if a pending/queued BackfillJob or matched clip is waiting to be queried or downloaded.
-   *
-   * @returns {boolean}
-   */
-  hasPending() {
-    return Boolean(this.pending || this.queued || this.clip || this.clipQueue.length > 0);
-  }
-
-  /**
-   * Returns true while a backfill clip sequence continues after the current download finishes.
-   *
-   * @returns {boolean}
-   */
-  hasContinuation() {
-    return Boolean(this.continuation);
-  }
-
-  /**
-   * Returns true once the HomeBase 'download finished' event has been received for the active transfer.
-   *
-   * @returns {boolean}
-   */
-  isFinished() {
-    return Boolean(this.finished);
-  }
-
-  /**
-   * Returns true when a pending BackfillJob is still actively recording on the camera hardware.
-   *
-   * @returns {boolean}
-   */
-  isActiveRecording() {
-    return Boolean(this.pending && this.pending.isRecordingActive());
-  }
-
-  /**
    * Returns the recognized person name on the pending or active BackfillJob (or empty string).
    *
    * @returns {string}
@@ -265,31 +429,6 @@ class BackfillState {
    */
   getPendingPerson() {
     return this.pending ? this.pending.getPersonName() : '';
-  }
-
-  /**
-   * Returns true when decoded backfill frames are buffered waiting for 15 fps output.
-   *
-   * @returns {boolean}
-   */
-  hasBufferedFrames() {
-    return this.frames.length > 0;
-  }
-
-  /**
-   * Switches active playback FPS and re-anchors wallclock deadlines when the head of `this.frames` changes rate.
-   *
-   * @param {number} nextFps - Effective playback FPS of the new head frame.
-   */
-  _activateHeadFrameFps(nextFps) {
-    if (nextFps <= 0 || nextFps === this.playbackFps) {
-      return;
-    }
-    this.playbackFps = nextFps;
-    if (this.playbackAnchorAt > 0 && this.playedFrames > 0) {
-      this.playbackAnchorAt = this.lastFrameTargetAt || this.playbackAnchorAt;
-      this.playbackAnchorFrame = this.playedFrames;
-    }
   }
 
   /**
@@ -402,15 +541,6 @@ class BackfillState {
   }
 
   /**
-   * Returns true when the buffered backfill frame queue is at or below DOWNLOAD_FRAME_LOW_WATERMARK.
-   *
-   * @returns {boolean}
-   */
-  isBelowLowWatermark() {
-    return this.frames.length <= DOWNLOAD_FRAME_LOW_WATERMARK;
-  }
-
-  /**
    * Records the epoch timestamp when Frame 0 of the active backfill clip began playback.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -478,34 +608,6 @@ class BackfillState {
   }
 
   /**
-   * Scales compressed packet counts to expected output frames when decimating > LIVE_FPS clips.
-   *
-   * @returns {number}
-   */
-  _estimateOutputFramesFromPackets() {
-    return this.expectedOutputFrames > 0 ? Math.ceil(this.expectedOutputFrames) : this.videoPackets;
-  }
-
-  /**
-   * Returns true when at least one backfill video frame has been decoded in the active download.
-   *
-   * @returns {boolean}
-   */
-  hasDecodedAnyFrame() {
-    return this.decodedFrames > 0;
-  }
-
-  /**
-   * Returns true once backfill playback has advanced past Frame 0 (or is in a multi-clip continuation).
-   *
-   * @param {number} [threshold=1] - Played frame count threshold for Frame 0.
-   * @returns {boolean}
-   */
-  hasPlayedPastFirstFrame(threshold = 1) {
-    return this.playedFrames > threshold || Boolean(this.continuation);
-  }
-
-  /**
    * Computes total remaining backfill frames across buffered frames, queued decoder packets, and packet counters.
    *
    * @param {number} pendingVideoPacketsCount - Queued compressed video packets awaiting decode.
@@ -515,17 +617,6 @@ class BackfillState {
     const expectedFrames = Math.max(this.decodedFrames, this._estimateOutputFramesFromPackets());
     const remainingFromPackets = Math.max(0, expectedFrames - this.playedFrames);
     return Math.max(this.frames.length + pendingVideoPacketsCount + 1, remainingFromPackets);
-  }
-
-  /**
-   * Returns true when a HomeBase database query was dispatched within queryCooldownMs.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} queryCooldownMs - Minimum interval between HomeBase database queries in ms.
-   * @returns {boolean}
-   */
-  isWithinQueryCooldown(now, queryCooldownMs) {
-    return Boolean(this.lastQueryAt > 0 && now - this.lastQueryAt < queryCooldownMs);
   }
 
   /**
@@ -599,40 +690,12 @@ class BackfillState {
   }
 
   /**
-   * Returns true when storagePath is recorded in bounded downloadedPaths history.
-   *
-   * @param {string} storagePath - HomeBase .zxvideo storage path.
-   * @returns {boolean}
-   */
-  hasDownloadedPath(storagePath) {
-    return this.downloadedPaths.has(storagePath);
-  }
-
-  /**
    * Returns the array of decoded YUV420p frames buffered for 15 fps backfill playback.
    *
    * @returns {Uint8Array[]}
    */
   getBufferedFrames() {
     return this.frames;
-  }
-
-  /**
-   * Returns true if an urgent SIGUSR1 test BackfillJob is queued.
-   *
-   * @returns {boolean}
-   */
-  hasUrgentTest() {
-    return Boolean(this.pending && this.pending.isUrgentTest());
-  }
-
-  /**
-   * Returns true if pendingBackfill exists and its hardware recording has cleared.
-   *
-   * @returns {boolean}
-   */
-  isRecordingCleared() {
-    return Boolean(this.pending && !this.pending.isRecordingActive());
   }
 
   /**
@@ -673,53 +736,6 @@ class BackfillState {
    */
   needsLatestInfoQuery() {
     return Boolean(this.pending && !this.clip);
-  }
-
-  /**
-   * Returns true if the camera is inactive, has a matched clip, and is past any post-failure retry cooldown.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {boolean} isSessionActive - Whether a camera session is currently active.
-   * @param {number} [retryCooldownMs=DEFAULT_BACKFILL_DOWNLOAD_RETRY_COOLDOWN_MS] - Retry cooldown in ms.
-   * @returns {boolean}
-   */
-  isReadyForDownload(now, isSessionActive, retryCooldownMs = DEFAULT_BACKFILL_DOWNLOAD_RETRY_COOLDOWN_MS) {
-    const cooldownElapsed = !this.lastDownloadFailedAt || now - this.lastDownloadFailedAt >= retryCooldownMs;
-    return Boolean(this.clip && !isSessionActive && cooldownElapsed);
-  }
-
-  /**
-   * Returns true if this camera is ready to query the HomeBase database for a backfill clip.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {boolean} canQueryInState - True when idle or draining a completed transfer tail.
-   * @param {{ minEventAgeMs: number, queryCooldownMs: number }} timing - Query timing thresholds.
-   * @returns {boolean}
-   */
-  canQuery(now, canQueryInState, timing) {
-    return canQueryInState && this.pending && !this.clip && now - this.lastQueryAt >= timing.queryCooldownMs
-      ? this.pending.isReadyToQuery(now, timing.minEventAgeMs, this._maxRecordingWaitMs())
-      : false;
-  }
-
-  /**
-   * Returns true if the pending or active job is settled enough to accept a station-wide database query result.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [minEventAgeMs=BACKFILL_POST_CLEAR_SETTLE_MS] - Minimum event age in milliseconds.
-   * @returns {boolean}
-   */
-  canMatchQueryResult(now, minEventAgeMs = BACKFILL_POST_CLEAR_SETTLE_MS) {
-    if (this.active) {
-      return true;
-    }
-    if (!this.pending) {
-      return false;
-    }
-    if (!this.pending.isRecordingActive()) {
-      return true;
-    }
-    return this.pending.isReadyToQuery(now, minEventAgeMs, this._maxRecordingWaitMs());
   }
 
   /**
@@ -874,30 +890,6 @@ class BackfillState {
   }
 
   /**
-   * Re-queues an interrupted or failed download clip at the front of clipQueue when attempts remain.
-   *
-   * @param {MatchedBackfillClip|null} activeClip - Active clip descriptor from the ended download.
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   */
-  _requeueFailedClip(activeClip, now) {
-    if (!activeClip) {
-      return;
-    }
-    const attempts = Number(activeClip.downloadAttempts) || 1;
-    if (attempts >= MAX_BACKFILL_CLIP_DOWNLOAD_ATTEMPTS) {
-      return;
-    }
-    this.downloadedPaths.delete(activeClip.storagePath);
-    this.clipQueue = [activeClip, ...this.clipQueue.filter((item) => item.storagePath !== activeClip.storagePath)];
-    this.clip = this.clipQueue[0] || null;
-    if (this.active && !this.pending) {
-      this.active.requeueAfterFailedDownload();
-      this.pending = this.active;
-    }
-    this.lastDownloadFailedAt = now;
-  }
-
-  /**
    * Finalizes clip/job queues, follow-up queries, and continuation state when a DOWNLOAD session ends.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -934,36 +926,6 @@ class BackfillState {
       !preemptedByViewer && downloadSucceeded && (this.clipQueue.length > 0 || Boolean(this.pending))
     );
     this._completeActiveAfterDownload(downloadSucceeded && !preemptedByViewer);
-  }
-
-  /**
-   * Updates active job state once a download attempt finishes or yields to remaining clips.
-   *
-   * @param {boolean} completedCleanly - Whether the clip finished cleanly without viewer preemption.
-   */
-  _completeActiveAfterDownload(completedCleanly) {
-    if (this.clipQueue.length === 0) {
-      if (this.active && !this.pending) {
-        this.active.completeCurrentDownload();
-      }
-      this.active = null;
-      return;
-    }
-    if (completedCleanly && this.active && !this.pending && this.active.hasMatchedClips()) {
-      this.active.completeCurrentDownload();
-    }
-  }
-
-  /**
-   * Returns true when a completed download prepared an immediate split-clip follow-up query.
-   *
-   * @param {string} closedMode - Stream mode that just ended.
-   * @returns {boolean}
-   */
-  shouldClearStationQueryCooldown(closedMode) {
-    return closedMode === STREAM_MODES.DOWNLOAD
-      ? Boolean(this.pending && this.pending.hasFollowUpQueried() && this.lastQueryAt === 0)
-      : false;
   }
 
   /**
@@ -1070,44 +1032,6 @@ class BackfillState {
     this.finished = true;
     this.finishedAt = now;
     return this.frames.length + pendingVideoPacketsCount;
-  }
-
-  /**
-   * Evaluates whether an active backfill download has completed transfer, pipe drain, and post-playback hold.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{
-   *   hasDecodedFrame: boolean,
-   *   gotVideo: boolean,
-   *   allPipesDrained: boolean,
-   *   hasDec: boolean,
-   *   startedAt: number,
-   *   lastVideoAt: number,
-   *   idleCompleteMs?: number,
-   *   postPlaybackHoldMs?: number,
-   *   minPlaybackMs?: number,
-   * }} ctx - Session and pipe state plus timing thresholds.
-   * @returns {boolean}
-   */
-  isDownloadComplete(now, ctx) {
-    const idleCompleteMs = ctx.idleCompleteMs ?? DEFAULT_DOWNLOAD_IDLE_COMPLETE_MS;
-    const postPlaybackHoldMs = ctx.postPlaybackHoldMs ?? DEFAULT_DOWNLOAD_POST_PLAYBACK_HOLD_MS;
-    const minPlaybackMs = ctx.minPlaybackMs ?? DEFAULT_DOWNLOAD_MIN_PLAYBACK_MS;
-    const readyToComplete = Boolean(
-      ctx.hasDecodedFrame &&
-      ctx.gotVideo &&
-      this.frames.length === 0 &&
-      ctx.allPipesDrained &&
-      (minPlaybackMs <= 0 || now - ctx.startedAt >= minPlaybackMs)
-    );
-    const decoderFlushed =
-      !ctx.hasDec || now - Math.max(this.finishedAt || 0, ctx.lastVideoAt || 0) >= DOWNLOAD_EOF_FLUSH_SETTLE_MS;
-    const effectivePostHoldMs = this.clipQueue.length > 0 || Boolean(this.pending) ? 0 : postPlaybackHoldMs;
-    return readyToComplete
-      ? this.finished
-        ? Boolean(decoderFlushed && now - ctx.lastVideoAt >= effectivePostHoldMs)
-        : now - ctx.lastVideoAt > idleCompleteMs
-      : false;
   }
 
   /**
@@ -1259,53 +1183,6 @@ class BackfillState {
   }
 
   /**
-   * Synchronizes queued clip metadata from a mutated BackfillJob.
-   *
-   * @param {BackfillJob} sourceJob - Updated backfill job providing event metadata.
-   */
-  _syncQueuedClipMeta(sourceJob) {
-    const mergeMeta = (/** @type {MatchedBackfillClip} */ clip) =>
-      Object.freeze({
-        ...clip,
-        event: sourceJob.getEvent(),
-        personName: sourceJob.getPersonName(),
-        reason: sourceJob.getReason(),
-      });
-    if (this.clip) {
-      this.clip = mergeMeta(this.clip);
-    }
-    this.clipQueue = this.clipQueue.map(mergeMeta);
-  }
-
-  /**
-   * Updates lastSessionEventInfo with a frozen summary snapshot.
-   *
-   * @param {{
-   *   at: number,
-   *   event: string,
-   *   personName: string,
-   *   reason: string,
-   *   priority: number,
-   *   recordingActive: boolean,
-   *   activeEvents: string[],
-   * }} meta - Session event summary fields.
-   */
-  _setLastSessionEventInfo(meta) {
-    this.lastSessionEventInfo = Object.freeze({
-      name: this.name,
-      at: meta.at,
-      lastActivityAt: meta.at,
-      event: meta.event,
-      personName: meta.personName,
-      reason: meta.reason,
-      priority: meta.priority,
-      attempts: 0,
-      recordingActive: meta.recordingActive,
-      activeEvents: meta.activeEvents,
-    });
-  }
-
-  /**
    * Re-queues a BackfillJob when an active event-driven live session is preempted mid-event.
    *
    * @param {Record<string, unknown>} fallbackMeta - Fallback event descriptor when lastSessionEventInfo is null.
@@ -1314,48 +1191,6 @@ class BackfillState {
     if (!this.pending && this.backfillDownloads) {
       this.pending = new BackfillJob(this.lastSessionEventInfo || fallbackMeta);
     }
-  }
-
-  /**
-   * Upgrades any active, pending, or queued BackfillJobs in place for an /api/wake request.
-   *
-   * @param {(job: BackfillJob) => boolean} upgradeJobInPlace - Single-job upgrade callback.
-   * @param {{ defaultEvent: string, resolvedReason: string, activeEvents: string[] }} meta - Label metadata.
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @returns {{ hadJob: boolean, upgraded: boolean }}
-   */
-  _upgradeExistingForApiWake(upgradeJobInPlace, meta, now) {
-    /** @type {BackfillJob[]} */
-    const jobs = [];
-    if (this.active) {
-      jobs.push(this.active);
-    }
-    if (this.pending && !this.pending.isExpired(now) && this.pending !== this.active) {
-      jobs.push(this.pending);
-    }
-    if (this.queued && !this.queued.isExpired(now)) {
-      jobs.push(this.queued);
-    }
-    if (jobs.length === 0) {
-      return {hadJob: false, upgraded: false};
-    }
-    let upgraded = false;
-    for (const job of jobs) {
-      upgraded = upgradeJobInPlace(job) || upgraded;
-    }
-    const metaSource = jobs[jobs.length - 1];
-    if (upgraded && metaSource) {
-      this._setLastSessionEventInfo({
-        at: now,
-        event: metaSource.getEvent() || meta.defaultEvent,
-        personName: metaSource.getPersonName() || '',
-        reason: metaSource.getReason() || meta.resolvedReason,
-        priority: metaSource.getPriority(),
-        recordingActive: metaSource.isRecordingActive(),
-        activeEvents: meta.activeEvents,
-      });
-    }
-    return {hadJob: true, upgraded};
   }
 
   /**
@@ -1481,49 +1316,6 @@ class BackfillState {
   }
 
   /**
-   * Returns true if pendingBackfill has already settled or matched a clip so new recording triggers queue separately.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {boolean} recordingActive - Whether the incoming event represents active hardware recording.
-   * @returns {boolean}
-   */
-  _isPendingSettledOrMatched(now, recordingActive) {
-    if (!recordingActive || !this.pending) {
-      return false;
-    }
-    return Boolean(this.clip || this.pending.isSettledOrMatched(now));
-  }
-
-  /**
-   * Constructs a new BackfillJob instance for this camera.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} priority - Effective job priority.
-   * @param {{
-   *   eventName: string,
-   *   personName: string,
-   *   reason: string,
-   *   recordingActive: boolean,
-   *   activeEvents: string[],
-   * }} opts - Job options.
-   * @returns {BackfillJob}
-   */
-  _buildJob(now, priority, opts) {
-    return new BackfillJob({
-      name: this.name,
-      at: now,
-      lastActivityAt: now,
-      event: opts.eventName,
-      personName: opts.personName,
-      reason: opts.reason,
-      priority,
-      attempts: 0,
-      recordingActive: opts.recordingActive,
-      activeEvents: opts.activeEvents,
-    });
-  }
-
-  /**
    * Formats the backfill download summary suffix appended to SLEEP log lines.
    *
    * @param {number} effectiveNow - Effective stop timestamp in milliseconds.
@@ -1613,6 +1405,214 @@ class BackfillState {
       )
       .setBackfillQueues(this.clipQueue.length, this.frames.length, Boolean(this.continuation))
       .setBackfillFrames(this.playedFrames || 0, this.decodedFrames || 0, this.hasPending());
+  }
+
+  /**
+   * Returns the maximum hardware recording wait duration in milliseconds for this camera.
+   *
+   * @returns {number}
+   */
+  _maxRecordingWaitMs() {
+    return Math.max(BACKFILL_RECORDING_WAIT_CAP_MS, this.holdMs + BACKFILL_POST_CLEAR_SETTLE_MS);
+  }
+
+  /**
+   * Switches active playback FPS and re-anchors wallclock deadlines when the head of `this.frames` changes rate.
+   *
+   * @param {number} nextFps - Effective playback FPS of the new head frame.
+   */
+  _activateHeadFrameFps(nextFps) {
+    if (nextFps <= 0 || nextFps === this.playbackFps) {
+      return;
+    }
+    this.playbackFps = nextFps;
+    if (this.playbackAnchorAt > 0 && this.playedFrames > 0) {
+      this.playbackAnchorAt = this.lastFrameTargetAt || this.playbackAnchorAt;
+      this.playbackAnchorFrame = this.playedFrames;
+    }
+  }
+
+  /**
+   * Scales compressed packet counts to expected output frames when decimating > LIVE_FPS clips.
+   *
+   * @returns {number}
+   */
+  _estimateOutputFramesFromPackets() {
+    return this.expectedOutputFrames > 0 ? Math.ceil(this.expectedOutputFrames) : this.videoPackets;
+  }
+
+  /**
+   * Re-queues an interrupted or failed download clip at the front of clipQueue when attempts remain.
+   *
+   * @param {MatchedBackfillClip|null} activeClip - Active clip descriptor from the ended download.
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  _requeueFailedClip(activeClip, now) {
+    if (!activeClip) {
+      return;
+    }
+    const attempts = Number(activeClip.downloadAttempts) || 1;
+    if (attempts >= MAX_BACKFILL_CLIP_DOWNLOAD_ATTEMPTS) {
+      return;
+    }
+    this.downloadedPaths.delete(activeClip.storagePath);
+    this.clipQueue = [activeClip, ...this.clipQueue.filter((item) => item.storagePath !== activeClip.storagePath)];
+    this.clip = this.clipQueue[0] || null;
+    if (this.active && !this.pending) {
+      this.active.requeueAfterFailedDownload();
+      this.pending = this.active;
+    }
+    this.lastDownloadFailedAt = now;
+  }
+
+  /**
+   * Updates active job state once a download attempt finishes or yields to remaining clips.
+   *
+   * @param {boolean} completedCleanly - Whether the clip finished cleanly without viewer preemption.
+   */
+  _completeActiveAfterDownload(completedCleanly) {
+    if (this.clipQueue.length === 0) {
+      if (this.active && !this.pending) {
+        this.active.completeCurrentDownload();
+      }
+      this.active = null;
+      return;
+    }
+    if (completedCleanly && this.active && !this.pending && this.active.hasMatchedClips()) {
+      this.active.completeCurrentDownload();
+    }
+  }
+
+  /**
+   * Synchronizes queued clip metadata from a mutated BackfillJob.
+   *
+   * @param {BackfillJob} sourceJob - Updated backfill job providing event metadata.
+   */
+  _syncQueuedClipMeta(sourceJob) {
+    const mergeMeta = (/** @type {MatchedBackfillClip} */ clip) =>
+      Object.freeze({
+        ...clip,
+        event: sourceJob.getEvent(),
+        personName: sourceJob.getPersonName(),
+        reason: sourceJob.getReason(),
+      });
+    if (this.clip) {
+      this.clip = mergeMeta(this.clip);
+    }
+    this.clipQueue = this.clipQueue.map(mergeMeta);
+  }
+
+  /**
+   * Updates lastSessionEventInfo with a frozen summary snapshot.
+   *
+   * @param {{
+   *   at: number,
+   *   event: string,
+   *   personName: string,
+   *   reason: string,
+   *   priority: number,
+   *   recordingActive: boolean,
+   *   activeEvents: string[],
+   * }} meta - Session event summary fields.
+   */
+  _setLastSessionEventInfo(meta) {
+    this.lastSessionEventInfo = Object.freeze({
+      name: this.name,
+      at: meta.at,
+      lastActivityAt: meta.at,
+      event: meta.event,
+      personName: meta.personName,
+      reason: meta.reason,
+      priority: meta.priority,
+      attempts: 0,
+      recordingActive: meta.recordingActive,
+      activeEvents: meta.activeEvents,
+    });
+  }
+
+  /**
+   * Upgrades any active, pending, or queued BackfillJobs in place for an /api/wake request.
+   *
+   * @param {(job: BackfillJob) => boolean} upgradeJobInPlace - Single-job upgrade callback.
+   * @param {{ defaultEvent: string, resolvedReason: string, activeEvents: string[] }} meta - Label metadata.
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @returns {{ hadJob: boolean, upgraded: boolean }}
+   */
+  _upgradeExistingForApiWake(upgradeJobInPlace, meta, now) {
+    /** @type {BackfillJob[]} */
+    const jobs = [];
+    if (this.active) {
+      jobs.push(this.active);
+    }
+    if (this.pending && !this.pending.isExpired(now) && this.pending !== this.active) {
+      jobs.push(this.pending);
+    }
+    if (this.queued && !this.queued.isExpired(now)) {
+      jobs.push(this.queued);
+    }
+    if (jobs.length === 0) {
+      return {hadJob: false, upgraded: false};
+    }
+    let upgraded = false;
+    for (const job of jobs) {
+      upgraded = upgradeJobInPlace(job) || upgraded;
+    }
+    const metaSource = jobs[jobs.length - 1];
+    if (upgraded && metaSource) {
+      this._setLastSessionEventInfo({
+        at: now,
+        event: metaSource.getEvent() || meta.defaultEvent,
+        personName: metaSource.getPersonName() || '',
+        reason: metaSource.getReason() || meta.resolvedReason,
+        priority: metaSource.getPriority(),
+        recordingActive: metaSource.isRecordingActive(),
+        activeEvents: meta.activeEvents,
+      });
+    }
+    return {hadJob: true, upgraded};
+  }
+
+  /**
+   * Returns true if pendingBackfill has already settled or matched a clip so new recording triggers queue separately.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} recordingActive - Whether the incoming event represents active hardware recording.
+   * @returns {boolean}
+   */
+  _isPendingSettledOrMatched(now, recordingActive) {
+    if (!recordingActive || !this.pending) {
+      return false;
+    }
+    return Boolean(this.clip || this.pending.isSettledOrMatched(now));
+  }
+
+  /**
+   * Constructs a new BackfillJob instance for this camera.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} priority - Effective job priority.
+   * @param {{
+   *   eventName: string,
+   *   personName: string,
+   *   reason: string,
+   *   recordingActive: boolean,
+   *   activeEvents: string[],
+   * }} opts - Job options.
+   * @returns {BackfillJob}
+   */
+  _buildJob(now, priority, opts) {
+    return new BackfillJob({
+      name: this.name,
+      at: now,
+      lastActivityAt: now,
+      event: opts.eventName,
+      personName: opts.personName,
+      reason: opts.reason,
+      priority,
+      attempts: 0,
+      recordingActive: opts.recordingActive,
+      activeEvents: opts.activeEvents,
+    });
   }
 }
 

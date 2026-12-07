@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Reset the one-time `RTSP` property sync flag when a recovery reset cannot finish re-enabling `RTSP` so reconnect
+  telemetry sync and the next wake proactively re-enable it
+- Enforce non-alphabetical class member ordering and define-before-use lint checks across source modules and reorder
+  existing source declarations to comply without adding baseline suppressions
 - Reorder build, cleaning, verification, and general targets onto the standard section spine with grouped help output
 - Give global telemetry polling, viewer cooldown, backfill delay, and snapshot capture delay options dedicated default
   and clamp bound constants without changing runtime values

@@ -73,27 +73,6 @@ class FrigateEventFiling {
   }
 
   /**
-   * Moves the lifecycle to next when permitted, reporting real changes to the transition callback.
-   *
-   * @param {string} next - Target FRIGATE_EVENT_STATES value.
-   * @param {string} [reason=''] - Human-readable transition reason.
-   * @returns {string} The resulting state.
-   */
-  transitionTo(next, reason = '') {
-    const prev = this.state;
-    const allowed = ALLOWED_FRIGATE_EVENT_TRANSITIONS[prev];
-    if (prev && !(allowed && allowed.has(next))) {
-      this.onRefused(prev, next, reason);
-      return this.state;
-    }
-    this.state = next;
-    if (prev && prev !== next) {
-      this.onTransition(prev, next, reason);
-    }
-    return this.state;
-  }
-
-  /**
    * Returns true while a dispatch timer or pending filing exists.
    *
    * @returns {boolean}
@@ -114,6 +93,55 @@ class FrigateEventFiling {
       this.state === FRIGATE_EVENT_STATES.QUEUED ||
       this.state === FRIGATE_EVENT_STATES.WAITING_SNAPSHOT
     );
+  }
+
+  /**
+   * Returns true if waitId is the current attempt and it is waiting for a clean snapshot.
+   *
+   * @param {number} waitId - Wait token captured when the event was queued.
+   * @returns {boolean}
+   */
+  isSnapshotWaitActive(waitId) {
+    return this.waitId === waitId ? this.state === FRIGATE_EVENT_STATES.WAITING_SNAPSHOT : false;
+  }
+
+  /**
+   * Returns true when the pending event is a synthetic 'test' event.
+   *
+   * @returns {boolean}
+   */
+  isTestEvent() {
+    return this.label === 'test';
+  }
+
+  /**
+   * Returns true once an event has been dispatched in the current window.
+   *
+   * @returns {boolean}
+   */
+  hasDispatched() {
+    return this.dispatchedAt > 0;
+  }
+
+  /**
+   * Moves the lifecycle to next when permitted, reporting real changes to the transition callback.
+   *
+   * @param {string} next - Target FRIGATE_EVENT_STATES value.
+   * @param {string} [reason=''] - Human-readable transition reason.
+   * @returns {string} The resulting state.
+   */
+  transitionTo(next, reason = '') {
+    const prev = this.state;
+    const allowed = ALLOWED_FRIGATE_EVENT_TRANSITIONS[prev];
+    if (prev && !(allowed && allowed.has(next))) {
+      this.onRefused(prev, next, reason);
+      return this.state;
+    }
+    this.state = next;
+    if (prev && prev !== next) {
+      this.onTransition(prev, next, reason);
+    }
+    return this.state;
   }
 
   /**
@@ -163,16 +191,6 @@ class FrigateEventFiling {
    */
   setTimer(timer) {
     this.dispatchTimer.adopt(timer);
-  }
-
-  /**
-   * Returns true if waitId is the current attempt and it is waiting for a clean snapshot.
-   *
-   * @param {number} waitId - Wait token captured when the event was queued.
-   * @returns {boolean}
-   */
-  isSnapshotWaitActive(waitId) {
-    return this.waitId === waitId ? this.state === FRIGATE_EVENT_STATES.WAITING_SNAPSHOT : false;
   }
 
   /**
@@ -343,15 +361,6 @@ class FrigateEventFiling {
   }
 
   /**
-   * Returns true when the pending event is a synthetic 'test' event.
-   *
-   * @returns {boolean}
-   */
-  isTestEvent() {
-    return this.label === 'test';
-  }
-
-  /**
    * Returns the recognized person name attached to the current Frigate event (or empty string).
    *
    * @returns {string}
@@ -376,15 +385,6 @@ class FrigateEventFiling {
    */
   getUntil() {
     return this.until;
-  }
-
-  /**
-   * Returns true once an event has been dispatched in the current window.
-   *
-   * @returns {boolean}
-   */
-  hasDispatched() {
-    return this.dispatchedAt > 0;
   }
 
   /**

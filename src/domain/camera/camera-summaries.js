@@ -656,19 +656,6 @@ class CameraStatusBuilder {
   }
 
   /**
-   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
-   *
-   * @returns {Record<string, unknown>}
-   */
-  _mutableDraft() {
-    if (this._built) {
-      this._draft = {...this._draft};
-      this._built = false;
-    }
-    return this._draft;
-  }
-
-  /**
    * Populates camera identity, mode, and RTSP routing status fields in schema order.
    *
    * @param {CameraStatusSummaryContext} ctx - Camera identity and routing context.
@@ -777,6 +764,19 @@ class CameraStatusBuilder {
     }
     this._built = true;
     return /** @type {CameraStatusSummary} */ (Object.freeze(this._draft));
+  }
+
+  /**
+   * Returns a mutable draft object, cloning lazily if `.build()` already froze the previous draft.
+   *
+   * @returns {Record<string, unknown>}
+   */
+  _mutableDraft() {
+    if (this._built) {
+      this._draft = {...this._draft};
+      this._built = false;
+    }
+    return this._draft;
   }
 }
 

@@ -731,30 +731,6 @@ class HudRowBuilder {
   }
 
   /**
-   * Reserves `span` consecutive columns and returns their combined character width including internal separators.
-   *
-   * @param {number} span - Number of columns to span (`>= 1`).
-   * @returns {number}
-   */
-  _takeWidth(span) {
-    if (!Number.isInteger(span) || span < 1) {
-      throw new RangeError('HUD cell span must be a positive integer, got ' + span);
-    }
-    if (this._colIndex + span > this._colWidths.length) {
-      throw new RangeError(
-        'HUD row overflow: span ' + span + ' at column ' + this._colIndex + ' exceeds ' + this._colWidths.length
-      );
-    }
-    let width = 0;
-    for (let i = 0; i < span; i++) {
-      width += this._colWidths[this._colIndex + i];
-    }
-    width += (span - 1) * HUD_COL_SEP.length;
-    this._colIndex += span;
-    return width;
-  }
-
-  /**
    * Appends a left-aligned cell spanning `span` columns.
    *
    * @param {unknown} text - Cell text content.
@@ -793,6 +769,30 @@ class HudRowBuilder {
       throw new Error('HUD row consumed ' + this._colIndex + ' of ' + this._colWidths.length + ' columns');
     }
     return this._line;
+  }
+
+  /**
+   * Reserves `span` consecutive columns and returns their combined character width including internal separators.
+   *
+   * @param {number} span - Number of columns to span (`>= 1`).
+   * @returns {number}
+   */
+  _takeWidth(span) {
+    if (!Number.isInteger(span) || span < 1) {
+      throw new RangeError('HUD cell span must be a positive integer, got ' + span);
+    }
+    if (this._colIndex + span > this._colWidths.length) {
+      throw new RangeError(
+        'HUD row overflow: span ' + span + ' at column ' + this._colIndex + ' exceeds ' + this._colWidths.length
+      );
+    }
+    let width = 0;
+    for (let i = 0; i < span; i++) {
+      width += this._colWidths[this._colIndex + i];
+    }
+    width += (span - 1) * HUD_COL_SEP.length;
+    this._colIndex += span;
+    return width;
   }
 }
 

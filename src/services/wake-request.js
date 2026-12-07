@@ -232,42 +232,8 @@ function readJsonBody(req) {
     let settled = false;
     const bodyTimer = new ManagedTimer();
 
-    /** @param {boolean} abortedEarly */
-    const detachStreamListeners = (abortedEarly) => {
-      bodyTimer.clear();
-      if (typeof req.off === 'function') {
-        req.off('data', onData);
-        req.off('end', onEnd);
-        req.off('error', onError);
-      }
-      if (abortedEarly) {
-        if (typeof req.pause === 'function') {
-          req.pause();
-        }
-        if (
-          typeof req.once === 'function' &&
-          typeof req.listenerCount === 'function' &&
-          req.listenerCount('error') === 0
-        ) {
-          req.once('error', () => {
-            // Ignore post-abort stream errors after early 413/408 rejection.
-          });
-        }
-      }
-    };
-
-    /**
-     * @param {JsonBodyReadOutcome} outcome - Resolved body parse outcome.
-     * @param {boolean} [abortedEarly=false] - Whether reading aborted before EOF.
-     */
-    const finish = (outcome, abortedEarly = false) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      detachStreamListeners(abortedEarly);
-      resolve(outcome);
-    };
+    /** @type {(outcome: JsonBodyReadOutcome, abortedEarly?: boolean) => void} */
+    let finish;
 
     /** @param {Buffer|string} chunk */
     const onData = (chunk) => {
@@ -301,6 +267,43 @@ function readJsonBody(req) {
         errorCode: ERROR_CODES.INVALID_REQUEST,
         error: 'Failed to read request body',
       });
+    };
+
+    /** @param {boolean} abortedEarly */
+    const detachStreamListeners = (abortedEarly) => {
+      bodyTimer.clear();
+      if (typeof req.off === 'function') {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+      }
+      if (abortedEarly) {
+        if (typeof req.pause === 'function') {
+          req.pause();
+        }
+        if (
+          typeof req.once === 'function' &&
+          typeof req.listenerCount === 'function' &&
+          req.listenerCount('error') === 0
+        ) {
+          req.once('error', () => {
+            // Ignore post-abort stream errors after early 413/408 rejection.
+          });
+        }
+      }
+    };
+
+    /**
+     * @param {JsonBodyReadOutcome} outcome - Resolved body parse outcome.
+     * @param {boolean} [abortedEarly=false] - Whether reading aborted before EOF.
+     */
+    finish = (outcome, abortedEarly = false) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      detachStreamListeners(abortedEarly);
+      resolve(outcome);
     };
 
     bodyTimer.after(JSON_BODY_READ_TIMEOUT_MS, () => {

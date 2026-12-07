@@ -155,66 +155,152 @@ function isPlainPropBag(value) {
 }
 
 /**
- * Queries `device.get_properties` for `cam` and synchronizes only its discovered station serial,
- * `rtspStreamUrl`, and `rtspStream` flag without feeding cached battery/state fields into
- * `applyTelemetryProperties` (preserving `wakeTimedOutOffline` on dead cameras).
+ * Runs an async per-camera property sync task guarded against duplicate concurrent runs,
+ * WebSocket map resets (`inFlightMap.clear()`), and HomeBase station sync-epoch increments.
  *
- * @param {Camera} cam - Camera domain instance.
+ * @param {Map<string, object>} inFlightMap - Per-camera-serial in-flight token map.
+ * @param {Camera} cam - Target Camera domain instance.
+ * @param {(isCurrentEpoch: () => boolean) => Promise<void>} taskFn - Async property sync work.
+ * @returns {Promise<boolean>} Resolves true when launched, or false when already in flight.
  */
-async function refreshCameraRtspProperties(cam) {
-  const propsRes = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
-  if (propsRes.success && propsRes.result && isPlainPropBag(propsRes.result.properties)) {
-    const p = propsRes.result.properties;
-    syncCameraRtspProperties(cam, {
-      stationSn: unwrapProperty(p.stationSerialNumber),
-      rtspUrlProp: unwrapProperty(p.rtspStreamUrl),
-      rtspStreamProp: unwrapProperty(p.rtspStream),
-    });
+async function runEpochGuardedSync(inFlightMap, cam, taskFn) {
+  const serial = cam.getSerial();
+  if (inFlightMap.has(serial)) {
+    return false;
+  }
+  const token = {};
+  const epoch = cam.getPropertySyncEpoch();
+  inFlightMap.set(serial, token);
+  const isCurrentEpoch = () => inFlightMap.get(serial) === token && cam.getPropertySyncEpoch() === epoch;
+  try {
+    await taskFn(isCurrentEpoch);
+    return true;
+  } finally {
+    if (inFlightMap.get(serial) === token) {
+      inFlightMap.delete(serial);
+    }
   }
 }
 
 /**
- * Sends a serialized `device.set_property` RPC command for `cam`, distinguishing confirmed writes
- * (`ok: true`) from permanent device rejections (`permanentRejection: true`) vs transient RPC failures.
- *
- * @param {Camera} cam - Camera state object.
- * @param {string} name - Eufy property name.
- * @param {unknown} value - Target property value.
- * @returns {Promise<Readonly<{ok: boolean, permanentRejection: boolean}>>}
+ * Coordinates mutually recursive HomeBase RTSP property discovery, serialized `device.set_property`
+ * writes, and post-enable RTSP URL refreshes without module-level mutable state.
  */
-function setCameraPropertyDetailed(cam, name, value) {
-  const targetWs = getOpenWsSocket();
-  if (!targetWs) {
-    return Promise.resolve(FAILED_PROPERTY_WRITE);
-  }
-  const serial = cam.getSerial();
-  return eufySession.enqueuePropertyWrite(serial, async () => {
-    if (getOpenWsSocket() !== targetWs) {
-      return FAILED_PROPERTY_WRITE;
-    }
-    try {
-      const res = await call({
-        command: 'device.set_property',
-        serialNumber: serial,
-        name,
-        value,
+class RtspPropertySync {
+  /**
+   * Queries `device.get_properties` for `cam` and synchronizes only its discovered station serial,
+   * `rtspStreamUrl`, and `rtspStream` flag without feeding cached battery/state fields into
+   * `applyTelemetryProperties` (preserving `wakeTimedOutOffline` on dead cameras).
+   *
+   * @param {Camera} cam - Camera domain instance.
+   */
+  static async refreshCameraRtspProperties(cam) {
+    const propsRes = await call({command: 'device.get_properties', serialNumber: cam.getSerial()});
+    if (propsRes.success && propsRes.result && isPlainPropBag(propsRes.result.properties)) {
+      const p = propsRes.result.properties;
+      RtspPropertySync.syncCameraRtspProperties(cam, {
+        stationSn: unwrapProperty(p.stationSerialNumber),
+        rtspUrlProp: unwrapProperty(p.rtspStreamUrl),
+        rtspStreamProp: unwrapProperty(p.rtspStream),
       });
-      if (!res.success) {
-        const permanentRejection = PERMANENT_SET_PROPERTY_ERROR_CODES.has(String(res.errorCode || ''));
-        const suffix = permanentRejection ? ' (unsupported by device, skipping retries): ' : ': ';
-        log.warn(cam, 'could not set ' + name + suffix + formatRpcError(res));
-        return Object.freeze({ok: false, permanentRejection});
-      }
-      if (name === 'rtspStream' && value === true && !cam.getRtspUrl()) {
-        await refreshCameraRtspProperties(cam);
-      }
-      return Object.freeze({ok: true, permanentRejection: false});
-    } catch (err) {
-      log.warn(cam, 'could not set ' + name + ': ' + formatErrorMessage(err));
-      return FAILED_PROPERTY_WRITE;
     }
-  });
+  }
+
+  /**
+   * Sends a serialized `device.set_property` RPC command for `cam`, distinguishing confirmed writes
+   * (`ok: true`) from permanent device rejections (`permanentRejection: true`) vs transient RPC failures.
+   *
+   * @param {Camera} cam - Camera state object.
+   * @param {string} name - Eufy property name.
+   * @param {unknown} value - Target property value.
+   * @returns {Promise<Readonly<{ok: boolean, permanentRejection: boolean}>>}
+   */
+  static setCameraPropertyDetailed(cam, name, value) {
+    const targetWs = getOpenWsSocket();
+    if (!targetWs) {
+      return Promise.resolve(FAILED_PROPERTY_WRITE);
+    }
+    const serial = cam.getSerial();
+    return eufySession.enqueuePropertyWrite(serial, async () => {
+      if (getOpenWsSocket() !== targetWs) {
+        return FAILED_PROPERTY_WRITE;
+      }
+      try {
+        const res = await call({
+          command: 'device.set_property',
+          serialNumber: serial,
+          name,
+          value,
+        });
+        if (!res.success) {
+          const permanentRejection = PERMANENT_SET_PROPERTY_ERROR_CODES.has(String(res.errorCode || ''));
+          const suffix = permanentRejection ? ' (unsupported by device, skipping retries): ' : ': ';
+          log.warn(cam, 'could not set ' + name + suffix + formatRpcError(res));
+          return Object.freeze({ok: false, permanentRejection});
+        }
+        if (name === 'rtspStream' && value === true && !cam.getRtspUrl()) {
+          await RtspPropertySync.refreshCameraRtspProperties(cam);
+        }
+        return Object.freeze({ok: true, permanentRejection: false});
+      } catch (err) {
+        log.warn(cam, 'could not set ' + name + ': ' + formatErrorMessage(err));
+        return FAILED_PROPERTY_WRITE;
+      }
+    });
+  }
+
+  /**
+   * Enqueues a serialized rtspStream property write and marks rtspEnabledChecked on confirmation
+   * or permanent rejection.
+   *
+   * @param {Camera} cam - Camera state object.
+   * @param {boolean} targetEnabled - Target rtspStream boolean value.
+   */
+  static #enqueueRtspStreamPropertySync(cam, targetEnabled) {
+    const rtspSyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.RTSP);
+    void runEpochGuardedSync(rtspSyncMap, cam, async (isCurrentEpoch) => {
+      const verb = targetEnabled
+        ? 'enabling HomeBase RTSP stream (rtspStream=true)'
+        : 'disabling HomeBase RTSP stream (rtspStream=false)';
+      log.info(cam, verb + ' via eufy-security-ws');
+      const res = await RtspPropertySync.setCameraPropertyDetailed(cam, 'rtspStream', targetEnabled);
+      if (isSettledPropertyWrite(res) && isCurrentEpoch()) {
+        cam.setRtspPropertyChecked(true);
+      }
+    });
+  }
+
+  /**
+   * Applies RTSP URL discovery and automatic rtspStream property enabling/disabling from device properties.
+   *
+   * @param {Camera} cam - Camera state object.
+   * @param {{stationSn: unknown, rtspUrlProp: unknown, rtspStreamProp: unknown}} rtspProps - Unwrapped RTSP values.
+   */
+  static syncCameraRtspProperties(cam, rtspProps) {
+    const {stationSn, rtspUrlProp, rtspStreamProp} = rtspProps;
+    stations.registerKnown(stationSn);
+    const session = cam.getSession();
+    if (cam.updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp)) {
+      log.info(cam, 'discovered HomeBase RTSP URL (' + cam.getMaskedRtspUrl() + ')');
+      if (session.isActiveRtsp() && !session.isEstablishedRtsp() && session.hasDecoderProcess()) {
+        stopDecoder(cam);
+      }
+      if (cam.canSpawnRtspDecoder()) {
+        startRtspDecoder(cam);
+      }
+    }
+    if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.RTSP, cam.getSerial())) {
+      return;
+    }
+    if (cam.shouldEnableRtspProperty(rtspStreamProp)) {
+      RtspPropertySync.#enqueueRtspStreamPropertySync(cam, true);
+    } else if (cam.shouldDisableRtspProperty(rtspStreamProp)) {
+      RtspPropertySync.#enqueueRtspStreamPropertySync(cam, false);
+    }
+  }
 }
+
+const {refreshCameraRtspProperties, setCameraPropertyDetailed, syncCameraRtspProperties} = RtspPropertySync;
 
 /**
  * Sends a device.set_property RPC command for a camera serialized per device serial so
@@ -286,34 +372,6 @@ function logTriggerDetectionWarningIfNeeded(cam) {
       remedy +
       ')'
   );
-}
-
-/**
- * Runs an async per-camera property sync task guarded against duplicate concurrent runs,
- * WebSocket map resets (`inFlightMap.clear()`), and HomeBase station sync-epoch increments.
- *
- * @param {Map<string, object>} inFlightMap - Per-camera-serial in-flight token map.
- * @param {Camera} cam - Target Camera domain instance.
- * @param {(isCurrentEpoch: () => boolean) => Promise<void>} taskFn - Async property sync work.
- * @returns {Promise<boolean>} Resolves true when launched, or false when already in flight.
- */
-async function runEpochGuardedSync(inFlightMap, cam, taskFn) {
-  const serial = cam.getSerial();
-  if (inFlightMap.has(serial)) {
-    return false;
-  }
-  const token = {};
-  const epoch = cam.getPropertySyncEpoch();
-  inFlightMap.set(serial, token);
-  const isCurrentEpoch = () => inFlightMap.get(serial) === token && cam.getPropertySyncEpoch() === epoch;
-  try {
-    await taskFn(isCurrentEpoch);
-    return true;
-  } finally {
-    if (inFlightMap.get(serial) === token) {
-      inFlightMap.delete(serial);
-    }
-  }
 }
 
 /**
@@ -473,55 +531,6 @@ function checkHardwareRecordingSettings(cam, props) {
       }
     }
   });
-}
-
-/**
- * Enqueues a serialized rtspStream property write and marks rtspEnabledChecked on confirmation or permanent rejection.
- *
- * @param {Camera} cam - Camera state object.
- * @param {boolean} targetEnabled - Target rtspStream boolean value.
- */
-function enqueueRtspStreamPropertySync(cam, targetEnabled) {
-  const rtspSyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.RTSP);
-  void runEpochGuardedSync(rtspSyncMap, cam, async (isCurrentEpoch) => {
-    const verb = targetEnabled
-      ? 'enabling HomeBase RTSP stream (rtspStream=true)'
-      : 'disabling HomeBase RTSP stream (rtspStream=false)';
-    log.info(cam, verb + ' via eufy-security-ws');
-    const res = await setCameraPropertyDetailed(cam, 'rtspStream', targetEnabled);
-    if (isSettledPropertyWrite(res) && isCurrentEpoch()) {
-      cam.setRtspPropertyChecked(true);
-    }
-  });
-}
-
-/**
- * Applies RTSP URL discovery and automatic rtspStream property enabling/disabling from device properties.
- *
- * @param {Camera} cam - Camera state object.
- * @param {{stationSn: unknown, rtspUrlProp: unknown, rtspStreamProp: unknown}} rtspProps - Unwrapped RTSP values.
- */
-function syncCameraRtspProperties(cam, rtspProps) {
-  const {stationSn, rtspUrlProp, rtspStreamProp} = rtspProps;
-  stations.registerKnown(stationSn);
-  const session = cam.getSession();
-  if (cam.updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp)) {
-    log.info(cam, 'discovered HomeBase RTSP URL (' + cam.getMaskedRtspUrl() + ')');
-    if (session.isActiveRtsp() && !session.isEstablishedRtsp() && session.hasDecoderProcess()) {
-      stopDecoder(cam);
-    }
-    if (cam.canSpawnRtspDecoder()) {
-      startRtspDecoder(cam);
-    }
-  }
-  if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.RTSP, cam.getSerial())) {
-    return;
-  }
-  if (cam.shouldEnableRtspProperty(rtspStreamProp)) {
-    enqueueRtspStreamPropertySync(cam, true);
-  } else if (cam.shouldDisableRtspProperty(rtspStreamProp)) {
-    enqueueRtspStreamPropertySync(cam, false);
-  }
 }
 
 const PARTIAL_NO_REBUILD_OPTS = Object.freeze({allowCardRebuild: false, fullSync: false});

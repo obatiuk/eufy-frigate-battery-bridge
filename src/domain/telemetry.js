@@ -377,6 +377,20 @@ const RECORDING_MODE_PROPERTIES = Object.freeze([
 ]);
 
 /**
+ * Unwraps a property value returned by eufy-security-ws, handling both direct values
+ * (API schema 10+) and metadata-wrapped { value } objects (older schemas).
+ *
+ * @param {unknown} prop - Raw property entry from eufy-security-ws.
+ * @returns {unknown} Unwrapped primitive or object value.
+ */
+function unwrapProperty(prop) {
+  if (prop !== null && typeof prop === 'object' && 'value' in prop) {
+    return /** @type {{ value: unknown }} */ (prop).value;
+  }
+  return prop;
+}
+
+/**
  * Returns true when `name` is present on `props` with a defined unwrapped value.
  *
  * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
@@ -458,20 +472,6 @@ function resolveQualityCodeFromStates(tier, states) {
     return maxCode;
   }
   return fallback;
-}
-
-/**
- * Unwraps a property value returned by eufy-security-ws, handling both direct values
- * (API schema 10+) and metadata-wrapped { value } objects (older schemas).
- *
- * @param {unknown} prop - Raw property entry from eufy-security-ws.
- * @returns {unknown} Unwrapped primitive or object value.
- */
-function unwrapProperty(prop) {
-  if (prop !== null && typeof prop === 'object' && 'value' in prop) {
-    return /** @type {{ value: unknown }} */ (prop).value;
-  }
-  return prop;
 }
 
 /**
@@ -901,87 +901,6 @@ class Telemetry {
   }
 
   /**
-   * Returns the epoch timestamp when the spotlight turned on (0 when off).
-   *
-   * @returns {number}
-   */
-  getLightOnAt() {
-    return this.lightOnAt || 0;
-  }
-
-  /**
-   * Returns the resolved telemetry visibility configuration object.
-   *
-   * @returns {Record<string, boolean>}
-   */
-  getConfig() {
-    return this.config;
-  }
-
-  /**
-   * Returns the resolved Eufy Power Manager hardware recording configuration.
-   *
-   * @returns {import('../config/camera-config').HardwareRecordingConfig}
-   */
-  getHardwareRecordingConfig() {
-    return this.hwRecordingCfg;
-  }
-
-  /**
-   * Returns the trimmed Eufy device name (or empty string before telemetry loads).
-   *
-   * @returns {string}
-   */
-  getDeviceName() {
-    return this.deviceName;
-  }
-
-  /**
-   * Returns the latest battery percentage reading (or null if unreported).
-   *
-   * @returns {number|null}
-   */
-  getBatteryPct() {
-    return this.battery;
-  }
-
-  /**
-   * Returns the latest negative Wi-Fi RSSI in dBm (or null if unreported).
-   *
-   * @returns {number|null}
-   */
-  getRssi() {
-    return this.rssi;
-  }
-
-  /**
-   * Returns the configured low-battery economy threshold percentage.
-   *
-   * @returns {number}
-   */
-  getLowBatteryThreshold() {
-    return this.lowBatThreshold;
-  }
-
-  /**
-   * Returns the configured critical-battery threshold percentage.
-   *
-   * @returns {number}
-   */
-  getCriticalBatteryThreshold() {
-    return this.criticalBatThreshold;
-  }
-
-  /**
-   * Returns true when viewer wakes are configured to remain allowed in low-battery mode.
-   *
-   * @returns {boolean}
-   */
-  allowsLowBatteryWakeOnView() {
-    return Boolean(this.lowBatWakeOnView);
-  }
-
-  /**
    * Returns true when a live viewer may wake this camera under its current battery and lowBatWakeOnView state.
    *
    * @returns {boolean}
@@ -1009,111 +928,12 @@ class Telemetry {
   }
 
   /**
-   * Resets one-time quality and Power Manager sync flags when a HomeBase station reconnects.
-   */
-  resetSyncChecks() {
-    this.qualityChecked = false;
-    this.qualityStatesLoaded = false;
-    this.recordingModeChecked = false;
-    this.hardwareSettingsSummaryCache = null;
-    this.motionDetectionSummaryCache = null;
-    this.motionDetectionSummaryValid = false;
-  }
-
-  /**
-   * Clears the cached spotlight state once a light=false reset command has been confirmed.
-   */
-  clearLightOn() {
-    this.lightOn = false;
-    this.lightOnAt = 0;
-  }
-
-  /**
-   * Marks the streaming quality check as completed after RPC confirmation.
-   */
-  markQualityChecked() {
-    this.qualityChecked = true;
-  }
-
-  /**
-   * Marks the Power Manager recording mode sync check as completed after RPC confirmation.
-   */
-  markRecordingModeChecked() {
-    this.recordingModeChecked = true;
-  }
-
-  /**
-   * Updates the cached `hwQuality` reading immediately after a `videoStreamingQuality` `set_property` succeeds.
-   *
-   * @param {number} quality - Confirmed numeric streaming quality code.
-   */
-  applyConfirmedStreamingQuality(quality) {
-    const nextQuality = Number(quality);
-    if (this.hwQuality !== nextQuality) {
-      this.hwQuality = nextQuality;
-      this.hardwareSettingsSummaryCache = null;
-    }
-  }
-
-  /**
-   * Updates the cached Power Manager reading immediately after a `device.set_property` write succeeds.
-   *
-   * @param {string} name - Confirmed Eufy property name.
-   * @param {unknown} value - Confirmed target value.
-   */
-  applyConfirmedRecordingProperty(name, value) {
-    if (name === POWER_WORKING_MODE_PROP) {
-      this.hwPowerMode = Number(value);
-      this.hardwareSettingsSummaryCache = null;
-    } else if (name === RECORDING_CLIP_LENGTH_PROP) {
-      this.hwClipLength = Number(value);
-      this.hardwareSettingsSummaryCache = null;
-    } else if (name === RECORDING_END_EARLY_PROP) {
-      this.hwEndEarly = Boolean(value);
-      this.hardwareSettingsSummaryCache = null;
-    }
-  }
-
-  /**
    * Returns true when Eufy Power Manager battery conservation / recording sync is enabled for this camera.
    *
    * @returns {boolean}
    */
   hasPowerConservationEnabled() {
     return this.capabilities.supportsPowerSync;
-  }
-
-  /**
-   * Returns the sanitized telemetry configuration summary for GET /api/config, returning null
-   * when telemetry is unavailable (direct rtsp_url or a hidden card) and effective boolean
-   * flags for all sub-options under the card theme capabilities and parent toggles.
-   *
-   * @param {Readonly<{ isVisible: boolean, hasExtendedTelemetry: boolean }>} cardLayout - Resolved card layout.
-   * @returns {Readonly<Record<string, boolean>>|null}
-   */
-  toConfigSummary(cardLayout) {
-    if (!this.capabilities.supportsTelemetry || !cardLayout.isVisible) {
-      return null;
-    }
-    if (this.configSummaryLayout === cardLayout && this.configSummaryCache !== null) {
-      return this.configSummaryCache;
-    }
-    const enabled = Boolean(this.config.enabled);
-    const hasExtended = cardLayout.hasExtendedTelemetry;
-    const battery = enabled && Boolean(this.config.battery);
-    const wifi = enabled && Boolean(this.config.wifi);
-    const summary = Object.freeze({
-      enabled,
-      battery,
-      power_source: battery && Boolean(this.config.powerSource),
-      wifi,
-      rssi: wifi && Boolean(this.config.rssi),
-      temperature: enabled && hasExtended && Boolean(this.config.temperature),
-      last_seen: enabled && hasExtended && Boolean(this.config.lastSeen),
-    });
-    this.configSummaryLayout = cardLayout;
-    this.configSummaryCache = summary;
-    return summary;
   }
 
   /**
@@ -1150,139 +970,6 @@ class Telemetry {
    */
   isGo2rtcConnected() {
     return Boolean(this.go2rtcConnected);
-  }
-
-  /**
-   * Returns the formatted HH:MM timestamp of the last decoded frame (or empty string if none).
-   *
-   * @returns {string}
-   */
-  getLastSeen() {
-    return this.lastSeen || '';
-  }
-
-  /**
-   * Resolves the normalized power source string ('battery', 'charging', 'plugged', 'solar', or null).
-   *
-   * @returns {string|null}
-   */
-  resolvePowerSource() {
-    if (this.powerLabel) {
-      return this.powerLabel.toLowerCase();
-    }
-    return this.battery !== null || this.charging ? DEFAULT_BATTERY_POWER_SOURCE : null;
-  }
-
-  /**
-   * Resolves the effective hardware clip length in seconds for `GET /api/status` so preset modes
-   * (`0 -> 20s`, `1 -> 60s`, `>= 3 -> null`) do not report leftover `Customize Recording` (`2`) values.
-   *
-   * @returns {number|null}
-   */
-  _resolveEffectiveStatusClipLength() {
-    if (this.hwPowerMode === POWER_WORKING_MODES.BATTERY_SAVER) {
-      return OPTIMAL_BATTERY_MAX_CLIP_SECS;
-    }
-    if (this.hwPowerMode === POWER_WORKING_MODES.SURVEILLANCE) {
-      return SURVEILLANCE_HOLD_SECS;
-    }
-    if (this.hwPowerMode !== null && this.hwPowerMode > POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
-      return null;
-    }
-    return this.hwClipLength;
-  }
-
-  /**
-   * Resolves the effective hardware early-end flag for `GET /api/status` so preset modes
-   * (`0 -> true`, `1 -> true`, `>= 3 -> null`) do not report leftover `Customize Recording` (`2`) values.
-   *
-   * @returns {boolean|null}
-   */
-  _resolveEffectiveStatusEndEarly() {
-    if (
-      this.hwPowerMode === POWER_WORKING_MODES.BATTERY_SAVER ||
-      this.hwPowerMode === POWER_WORKING_MODES.SURVEILLANCE
-    ) {
-      return true;
-    }
-    if (this.hwPowerMode !== null && this.hwPowerMode > POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
-      return null;
-    }
-    return this.hwEndEarly;
-  }
-
-  /**
-   * Builds and caches the frozen `hardware_settings` status sub-object until hardware readings change.
-   *
-   * @returns {Readonly<{
-   *   power_working_mode: number|null,
-   *   recording_clip_length: number|null,
-   *   recording_end_early: boolean|null,
-   *   streaming_quality: number|null,
-   * }>}
-   */
-  _buildHardwareSettingsStatusSummary() {
-    if (this.hardwareSettingsSummaryCache !== null) {
-      return this.hardwareSettingsSummaryCache;
-    }
-    const summary = Object.freeze({
-      power_working_mode: this.hwPowerMode,
-      recording_clip_length: this._resolveEffectiveStatusClipLength(),
-      recording_end_early: this._resolveEffectiveStatusEndEarly(),
-      streaming_quality: this.hwQuality,
-    });
-    this.hardwareSettingsSummaryCache = summary;
-    return summary;
-  }
-
-  /**
-   * Returns an immutable live sensor and hardware-settings summary for GET /api/status,
-   * or null on direct rtsp_url cameras where Eufy hardware telemetry does not apply.
-   *
-   * @returns {Readonly<{
-   *   model: string|null,
-   *   firmware: string|null,
-   *   device_state: number|null,
-   *   battery_pct: number|null,
-   *   charging: boolean,
-   *   power_source: string|null,
-   *   low_battery: boolean,
-   *   critical_battery: boolean,
-   *   wifi_signal: number|null,
-   *   rssi_dbm: number|null,
-   *   temperature_c: number|null,
-   *   light_on: boolean,
-   *   last_seen: string|null,
-   *   hardware_settings: Readonly<{
-   *     power_working_mode: number|null,
-   *     recording_clip_length: number|null,
-   *     recording_end_early: boolean|null,
-   *     streaming_quality: number|null,
-   *   }>,
-   *   motion_detection: ReturnType<Telemetry['_buildMotionDetectionStatusSummary']>,
-   * }>|null}
-   */
-  toStatusSummary() {
-    if (!this.capabilities.supportsTelemetry) {
-      return null;
-    }
-    return Object.freeze({
-      model: this.model || null,
-      firmware: this.firmware || null,
-      device_state: this.deviceState,
-      battery_pct: this.battery,
-      charging: Boolean(this.charging),
-      power_source: this.resolvePowerSource(),
-      low_battery: this.isLowBattery(),
-      critical_battery: this.isCriticalBattery(),
-      wifi_signal: this.wifi,
-      rssi_dbm: this.rssi,
-      temperature_c: this.temp,
-      light_on: Boolean(this.lightOn),
-      last_seen: this.lastSeen || null,
-      hardware_settings: this._buildHardwareSettingsStatusSummary(),
-      motion_detection: this._buildMotionDetectionStatusSummary(),
-    });
   }
 
   /**
@@ -1392,6 +1079,294 @@ class Telemetry {
   }
 
   /**
+   * Returns true once an initial battery percentage has been populated from eufy-security-ws.
+   *
+   * @returns {boolean}
+   */
+  hasBatteryReading() {
+    return this.battery !== null;
+  }
+
+  /**
+   * Returns true when all configured Power Manager recording target keys are present in `props` and already match.
+   *
+   * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
+   * @returns {boolean}
+   */
+  isRecordingModeAligned(props) {
+    if (!this.capabilities.supportsPowerSync || this.recordingModeChecked || !props || typeof props !== 'object') {
+      return false;
+    }
+    const activeSpecs = RECORDING_MODE_PROPERTIES.filter((spec) => this._hasConfiguredRecordingTarget(spec.name));
+    if (activeSpecs.length === 0 || !activeSpecs.every((spec) => hasPresentProperty(props, spec.name))) {
+      return false;
+    }
+    return activeSpecs.every(({name, coerce}) => coerce(unwrapProperty(props[name])) === this.hwRecordingCfg[name]);
+  }
+
+  /**
+   * Pure predicate returning true when the low-battery / offline viewer refresh cooldown has elapsed.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [cooldownMs=LOW_BAT_VIEWER_REFRESH_COOLDOWN_MS] - Minimum interval between refreshes.
+   * @returns {boolean}
+   */
+  shouldRefreshLowBatteryOnView(now = Date.now(), cooldownMs = LOW_BAT_VIEWER_REFRESH_COOLDOWN_MS) {
+    return now - this.lastLowBatRefreshAt > cooldownMs;
+  }
+
+  /**
+   * Returns the epoch timestamp when the spotlight turned on (0 when off).
+   *
+   * @returns {number}
+   */
+  getLightOnAt() {
+    return this.lightOnAt || 0;
+  }
+
+  /**
+   * Returns the resolved telemetry visibility configuration object.
+   *
+   * @returns {Record<string, boolean>}
+   */
+  getConfig() {
+    return this.config;
+  }
+
+  /**
+   * Returns the resolved Eufy Power Manager hardware recording configuration.
+   *
+   * @returns {import('../config/camera-config').HardwareRecordingConfig}
+   */
+  getHardwareRecordingConfig() {
+    return this.hwRecordingCfg;
+  }
+
+  /**
+   * Returns the trimmed Eufy device name (or empty string before telemetry loads).
+   *
+   * @returns {string}
+   */
+  getDeviceName() {
+    return this.deviceName;
+  }
+
+  /**
+   * Returns the latest battery percentage reading (or null if unreported).
+   *
+   * @returns {number|null}
+   */
+  getBatteryPct() {
+    return this.battery;
+  }
+
+  /**
+   * Returns the latest negative Wi-Fi RSSI in dBm (or null if unreported).
+   *
+   * @returns {number|null}
+   */
+  getRssi() {
+    return this.rssi;
+  }
+
+  /**
+   * Returns the configured low-battery economy threshold percentage.
+   *
+   * @returns {number}
+   */
+  getLowBatteryThreshold() {
+    return this.lowBatThreshold;
+  }
+
+  /**
+   * Returns the configured critical-battery threshold percentage.
+   *
+   * @returns {number}
+   */
+  getCriticalBatteryThreshold() {
+    return this.criticalBatThreshold;
+  }
+
+  /**
+   * Returns true when viewer wakes are configured to remain allowed in low-battery mode.
+   *
+   * @returns {boolean}
+   */
+  allowsLowBatteryWakeOnView() {
+    return Boolean(this.lowBatWakeOnView);
+  }
+
+  /**
+   * Resets one-time quality and Power Manager sync flags when a HomeBase station reconnects.
+   */
+  resetSyncChecks() {
+    this.qualityChecked = false;
+    this.qualityStatesLoaded = false;
+    this.recordingModeChecked = false;
+    this.hardwareSettingsSummaryCache = null;
+    this.motionDetectionSummaryCache = null;
+    this.motionDetectionSummaryValid = false;
+  }
+
+  /**
+   * Clears the cached spotlight state once a light=false reset command has been confirmed.
+   */
+  clearLightOn() {
+    this.lightOn = false;
+    this.lightOnAt = 0;
+  }
+
+  /**
+   * Marks the streaming quality check as completed after RPC confirmation.
+   */
+  markQualityChecked() {
+    this.qualityChecked = true;
+  }
+
+  /**
+   * Marks the Power Manager recording mode sync check as completed after RPC confirmation.
+   */
+  markRecordingModeChecked() {
+    this.recordingModeChecked = true;
+  }
+
+  /**
+   * Updates the cached `hwQuality` reading immediately after a `videoStreamingQuality` `set_property` succeeds.
+   *
+   * @param {number} quality - Confirmed numeric streaming quality code.
+   */
+  applyConfirmedStreamingQuality(quality) {
+    const nextQuality = Number(quality);
+    if (this.hwQuality !== nextQuality) {
+      this.hwQuality = nextQuality;
+      this.hardwareSettingsSummaryCache = null;
+    }
+  }
+
+  /**
+   * Updates the cached Power Manager reading immediately after a `device.set_property` write succeeds.
+   *
+   * @param {string} name - Confirmed Eufy property name.
+   * @param {unknown} value - Confirmed target value.
+   */
+  applyConfirmedRecordingProperty(name, value) {
+    if (name === POWER_WORKING_MODE_PROP) {
+      this.hwPowerMode = Number(value);
+      this.hardwareSettingsSummaryCache = null;
+    } else if (name === RECORDING_CLIP_LENGTH_PROP) {
+      this.hwClipLength = Number(value);
+      this.hardwareSettingsSummaryCache = null;
+    } else if (name === RECORDING_END_EARLY_PROP) {
+      this.hwEndEarly = Boolean(value);
+      this.hardwareSettingsSummaryCache = null;
+    }
+  }
+
+  /**
+   * Returns the sanitized telemetry configuration summary for GET /api/config, returning null
+   * when telemetry is unavailable (direct rtsp_url or a hidden card) and effective boolean
+   * flags for all sub-options under the card theme capabilities and parent toggles.
+   *
+   * @param {Readonly<{ isVisible: boolean, hasExtendedTelemetry: boolean }>} cardLayout - Resolved card layout.
+   * @returns {Readonly<Record<string, boolean>>|null}
+   */
+  toConfigSummary(cardLayout) {
+    if (!this.capabilities.supportsTelemetry || !cardLayout.isVisible) {
+      return null;
+    }
+    if (this.configSummaryLayout === cardLayout && this.configSummaryCache !== null) {
+      return this.configSummaryCache;
+    }
+    const enabled = Boolean(this.config.enabled);
+    const hasExtended = cardLayout.hasExtendedTelemetry;
+    const battery = enabled && Boolean(this.config.battery);
+    const wifi = enabled && Boolean(this.config.wifi);
+    const summary = Object.freeze({
+      enabled,
+      battery,
+      power_source: battery && Boolean(this.config.powerSource),
+      wifi,
+      rssi: wifi && Boolean(this.config.rssi),
+      temperature: enabled && hasExtended && Boolean(this.config.temperature),
+      last_seen: enabled && hasExtended && Boolean(this.config.lastSeen),
+    });
+    this.configSummaryLayout = cardLayout;
+    this.configSummaryCache = summary;
+    return summary;
+  }
+
+  /**
+   * Returns the formatted HH:MM timestamp of the last decoded frame (or empty string if none).
+   *
+   * @returns {string}
+   */
+  getLastSeen() {
+    return this.lastSeen || '';
+  }
+
+  /**
+   * Resolves the normalized power source string ('battery', 'charging', 'plugged', 'solar', or null).
+   *
+   * @returns {string|null}
+   */
+  resolvePowerSource() {
+    if (this.powerLabel) {
+      return this.powerLabel.toLowerCase();
+    }
+    return this.battery !== null || this.charging ? DEFAULT_BATTERY_POWER_SOURCE : null;
+  }
+
+  /**
+   * Returns an immutable live sensor and hardware-settings summary for GET /api/status,
+   * or null on direct rtsp_url cameras where Eufy hardware telemetry does not apply.
+   *
+   * @returns {Readonly<{
+   *   model: string|null,
+   *   firmware: string|null,
+   *   device_state: number|null,
+   *   battery_pct: number|null,
+   *   charging: boolean,
+   *   power_source: string|null,
+   *   low_battery: boolean,
+   *   critical_battery: boolean,
+   *   wifi_signal: number|null,
+   *   rssi_dbm: number|null,
+   *   temperature_c: number|null,
+   *   light_on: boolean,
+   *   last_seen: string|null,
+   *   hardware_settings: Readonly<{
+   *     power_working_mode: number|null,
+   *     recording_clip_length: number|null,
+   *     recording_end_early: boolean|null,
+   *     streaming_quality: number|null,
+   *   }>,
+   *   motion_detection: ReturnType<Telemetry['_buildMotionDetectionStatusSummary']>,
+   * }>|null}
+   */
+  toStatusSummary() {
+    if (!this.capabilities.supportsTelemetry) {
+      return null;
+    }
+    return Object.freeze({
+      model: this.model || null,
+      firmware: this.firmware || null,
+      device_state: this.deviceState,
+      battery_pct: this.battery,
+      charging: Boolean(this.charging),
+      power_source: this.resolvePowerSource(),
+      low_battery: this.isLowBattery(),
+      critical_battery: this.isCriticalBattery(),
+      wifi_signal: this.wifi,
+      rssi_dbm: this.rssi,
+      temperature_c: this.temp,
+      light_on: Boolean(this.lightOn),
+      last_seen: this.lastSeen || null,
+      hardware_settings: this._buildHardwareSettingsStatusSummary(),
+      motion_detection: this._buildMotionDetectionStatusSummary(),
+    });
+  }
+
+  /**
    * Updates service connectivity flags (wsConnected, stationConnected, frigateConnected, go2rtcConnected)
    * and returns true if any flag or overall service disruption state changed.
    *
@@ -1491,15 +1466,6 @@ class Telemetry {
     if ((wasTimedOut || wasNonOnline) && this.visualStateByTitle.size > 0) {
       this.visualStateByTitle.clear();
     }
-  }
-
-  /**
-   * Returns true once an initial battery percentage has been populated from eufy-security-ws.
-   *
-   * @returns {boolean}
-   */
-  hasBatteryReading() {
-    return this.battery !== null;
   }
 
   /**
@@ -1609,17 +1575,6 @@ class Telemetry {
   }
 
   /**
-   * Returns true when `hwRecordingCfg` specifies a non-null target value for `name`.
-   *
-   * @param {RecordingModePropertyKey} name - Recording property key.
-   * @returns {boolean}
-   */
-  _hasConfiguredRecordingTarget(name) {
-    const val = this.hwRecordingCfg[name];
-    return val !== null ? val !== undefined : false;
-  }
-
-  /**
    * Pure evaluation of whether the camera's `videoStreamingQuality` property needs to be updated when an
    * explicit `streaming_quality` profile or integer is configured (`"keep"` never writes).
    *
@@ -1671,23 +1626,6 @@ class Telemetry {
   }
 
   /**
-   * Returns true when all configured Power Manager recording target keys are present in `props` and already match.
-   *
-   * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
-   * @returns {boolean}
-   */
-  isRecordingModeAligned(props) {
-    if (!this.capabilities.supportsPowerSync || this.recordingModeChecked || !props || typeof props !== 'object') {
-      return false;
-    }
-    const activeSpecs = RECORDING_MODE_PROPERTIES.filter((spec) => this._hasConfiguredRecordingTarget(spec.name));
-    if (activeSpecs.length === 0 || !activeSpecs.every((spec) => hasPresentProperty(props, spec.name))) {
-      return false;
-    }
-    return activeSpecs.every(({name, coerce}) => coerce(unwrapProperty(props[name])) === this.hwRecordingCfg[name]);
-  }
-
-  /**
    * Builds a structured summary of existing Eufy Power Manager settings vs target overrides for `WARN` logging.
    *
    * @param {Record<string, unknown>} props - Raw properties object from eufy-security-ws.
@@ -1732,6 +1670,348 @@ class Telemetry {
       existingSummary: formatStreamingQualityPair(currentQuality, this.qualityStates),
       targetSummary: formatStreamingQualityPair(targetQuality, this.qualityStates),
     });
+  }
+
+  /**
+   * Evaluates whether reported Eufy Motion Detection settings disable categories active in `trigger_events`,
+   * deduplicating repeated polls until the mismatch signature changes or clears.
+   *
+   * @returns {Readonly<{
+   *   kind: 'master_off'|'disabled_types',
+   *   explicitTriggers: boolean,
+   *   disabledSummary: string,
+   *   enabledSummary: string
+   * }>|null}
+   */
+  consumeTriggerDetectionWarning() {
+    if (!this.capabilities.supportsTelemetry || !this._hasAnyMotionDetectionProperty()) {
+      return null;
+    }
+    if (this.hwDetection[DETECTION_CHANNEL_IDS.ENABLED] === false) {
+      const needsMotion = hasMotionDependentTrigger(this.triggers);
+      if (!needsMotion) {
+        this.lastDetectionWarnSignature = '';
+        return null;
+      }
+      const disabledSummary = MOTION_DETECTION_PROPS.ENABLED + PROP_KV_SEPARATOR + false;
+      const sig = WARN_SIG_PREFIXES.MASTER + disabledSummary;
+      if (sig === this.lastDetectionWarnSignature) {
+        return null;
+      }
+      this.lastDetectionWarnSignature = sig;
+      return Object.freeze({
+        kind: DETECTION_WARN_KINDS.MASTER_OFF,
+        explicitTriggers: this.hasExplicitTriggers,
+        disabledSummary,
+        enabledSummary: DETECTION_CATEGORIES.NONE,
+      });
+    }
+    const disabled = this._collectDisabledTriggerEntries();
+    if (disabled.length === 0) {
+      this.lastDetectionWarnSignature = '';
+      return null;
+    }
+    const disabledSummary = disabled.join(SUMMARY_ITEM_SEPARATOR);
+    const enabledSummary = this._formatEnabledDetectionCategories();
+    const prefix = this.hasExplicitTriggers ? WARN_SIG_PREFIXES.EXPLICIT : WARN_SIG_PREFIXES.DEFAULT;
+    const sig = prefix + disabledSummary + WARN_SIG_SEP + enabledSummary;
+    if (sig === this.lastDetectionWarnSignature) {
+      return null;
+    }
+    this.lastDetectionWarnSignature = sig;
+    return Object.freeze({
+      kind: DETECTION_WARN_KINDS.DISABLED_TYPES,
+      explicitTriggers: this.hasExplicitTriggers,
+      disabledSummary,
+      enabledSummary,
+    });
+  }
+
+  /**
+   * Applies raw Eufy device properties to this Telemetry model and returns change flags.
+   *
+   * @param {Record<string, unknown>} props - Properties object from eufy-security-ws.
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {ReturnType<typeof detectTelemetryChanges>}
+   */
+  applyProperties(props, now = Date.now()) {
+    const prev = this._captureSnapshot();
+    const parsed = parseTelemetryProperties(props);
+    this._applySpotlight(parsed.light, now);
+    this._applyHardwareAndIdentity(parsed);
+    this._applySensorReadings(parsed);
+    this._reconcileOfflineRecovery(prev, parsed);
+    if (this.visualStateByTitle.size > 0) {
+      this.visualStateByTitle.clear();
+    }
+    return detectTelemetryChanges(
+      prev,
+      {
+        battery: this.battery,
+        charging: this.charging,
+        wifi: this.wifi,
+        rssi: this.rssi,
+        temp: this.temp,
+        lightOn: this.lightOn,
+        nowLowBat: this.isLowBattery(),
+        nowCritBat: this.isCriticalBattery(),
+        nowOffline: this.isDeviceOffline(),
+      },
+      {model: parsed.model, swVer: parsed.swVer}
+    );
+  }
+
+  /**
+   * Builds a plain status snapshot object used by the card renderer.
+   *
+   * @returns {import('./telemetry-visuals').TelemetryStatusInput}
+   */
+  toStatusSnapshot() {
+    return {
+      telCfg: this.config,
+      lowBatThreshold: this.lowBatThreshold,
+      criticalBatThreshold: this.criticalBatThreshold,
+      battery: this.battery,
+      charging: this.charging,
+      powerLabel: this.powerLabel,
+      economyMode: this.isLowBattery(),
+      serviceDisrupted: this.hasServiceDisruption(),
+      wifi: this.wifi,
+      rssi: this.rssi,
+      temp: this.temp,
+      lastSeen: this.lastSeen,
+    };
+  }
+
+  /**
+   * Evaluates the 6-color visual state for the given status heading ('Live', 'Asleep', etc.).
+   *
+   * @param {string} titleText - Card heading string.
+   * @returns {import('./telemetry-visuals').EvaluatedTelemetryVisualState}
+   */
+  evaluateVisualState(titleText) {
+    const cached = this.visualStateByTitle.get(titleText);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const evaluated = evaluateTelemetryState(titleText, this.toStatusSnapshot());
+    if (this.visualStateByTitle.size < MAX_CACHED_VISUAL_TITLES) {
+      this.visualStateByTitle.set(titleText, evaluated);
+    }
+    return evaluated;
+  }
+
+  /**
+   * Records that an immediate viewer-triggered HomeBase telemetry refresh was requested at `now`.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   */
+  markLowBatteryRefreshedOnView(now = Date.now()) {
+    this.lastLowBatRefreshAt = now;
+  }
+
+  /**
+   * Resolves the structured log level and message after applying raw Eufy device properties.
+   *
+   * @param {ReturnType<typeof detectTelemetryChanges>} summary - Property application summary.
+   * @returns {{ logLevel: 'warn'|'info'|'debug'|'', logMsg: string }}
+   */
+  resolveLogOutput(summary) {
+    const {hadInitialTelemetry, prevBattery, nowLowBat, nowOffline, stateChanged, minorTelemetryChanged, model, swVer} =
+      summary;
+    if (!hadInitialTelemetry && (this.hasBatteryReading() || nowOffline)) {
+      return {
+        logLevel: nowOffline ? 'warn' : 'info',
+        logMsg: this.formatLoadedLog(model, swVer, nowLowBat),
+      };
+    }
+    if (stateChanged) {
+      return {
+        logLevel: nowOffline ? 'warn' : 'info',
+        logMsg: this.formatStateChangeLog(prevBattery, nowLowBat),
+      };
+    }
+    if (minorTelemetryChanged) {
+      return {
+        logLevel: 'debug',
+        logMsg: this.formatUpdateLog(),
+      };
+    }
+    return {logLevel: '', logMsg: ''};
+  }
+
+  /**
+   * Formats the initial telemetry summary log line when device properties are first loaded.
+   *
+   * @param {unknown} model - Unwrapped camera model name.
+   * @param {unknown} swVer - Unwrapped camera firmware version.
+   * @param {boolean} [nowLowBat=this.isLowBattery()] - Whether low-battery economy mode is active.
+   * @returns {string}
+   */
+  formatLoadedLog(model, swVer, nowLowBat = this.isLowBattery()) {
+    const hwInfo = model || swVer ? 'model=' + (model || 'n/a') + ', fw=' + (swVer || 'n/a') + ', ' : '';
+    const offlineTag = this.isDeviceOffline() ? ' [OFFLINE: ' + this.getOfflineReason() + ']' : '';
+    const pwrMode = (this.powerLabel || (nowLowBat ? 'battery [ECO]' : 'battery')) + offlineTag;
+    return (
+      'telemetry loaded (' +
+      hwInfo +
+      'battery=' +
+      this.battery +
+      '%, power=' +
+      pwrMode +
+      ', wifi=' +
+      (this.wifi ?? 'n/a') +
+      '/4, rssi=' +
+      (this.rssi ?? 'n/a') +
+      'dBm, temp=' +
+      (this.temp ?? 'n/a') +
+      '°C)'
+    );
+  }
+
+  /**
+   * Formats the battery/charging state transition log line.
+   *
+   * @param {number|null} prevBattery - Previous battery percentage.
+   * @param {boolean} [nowLowBat=this.isLowBattery()] - Whether low-battery economy mode is active.
+   * @returns {string}
+   */
+  formatStateChangeLog(prevBattery, nowLowBat = this.isLowBattery()) {
+    let ecoStatus = 'normal mode restored';
+    if (this.isDeviceOffline()) {
+      ecoStatus = 'camera is offline: ' + this.getOfflineReason();
+    } else if (nowLowBat) {
+      ecoStatus = 'entered low-battery economy mode';
+    }
+    return (
+      'battery state updated (' +
+      (prevBattery ?? 'n/a') +
+      '% -> ' +
+      this.battery +
+      '%, power=' +
+      (this.powerLabel || 'battery') +
+      ', ' +
+      ecoStatus +
+      ')'
+    );
+  }
+
+  /**
+   * Formats a routine debug telemetry update log line.
+   *
+   * @returns {string}
+   */
+  formatUpdateLog() {
+    return (
+      'telemetry updated (battery=' +
+      (this.battery ?? 'n/a') +
+      '%, power=' +
+      (this.powerLabel || 'battery') +
+      ', wifi=' +
+      (this.wifi ?? 'n/a') +
+      '/4, rssi=' +
+      (this.rssi ?? 'n/a') +
+      'dBm, temp=' +
+      (this.temp ?? 'n/a') +
+      '°C)'
+    );
+  }
+
+  /**
+   * Populates service connectivity, live sensor telemetry, and synced hardware settings on a DebugHudBuilder.
+   *
+   * @param {import('./camera/debug-hud').DebugHudBuilder} hud - Target HUD builder.
+   * @param {boolean|{ rtspEnabled?: boolean, idleRssiChangeCount?: number }} [optsOrRtsp=false] - RTSP flag or options.
+   * @param {number} [idleRssiChangeCount=0] - Idle RSSI change counter when passing scalar args.
+   */
+  applyHud(hud, optsOrRtsp = false, idleRssiChangeCount = 0) {
+    const hasOptsObj = optsOrRtsp !== null && typeof optsOrRtsp === 'object';
+    const rtspEnabled = hasOptsObj ? Boolean(optsOrRtsp.rtspEnabled) : Boolean(optsOrRtsp);
+    const idleRssiCount = hasOptsObj ? optsOrRtsp.idleRssiChangeCount || 0 : idleRssiChangeCount || 0;
+    hud
+      .setUpstreamServices(
+        !this.capabilities.usesEufyWs || Boolean(this.wsConnected),
+        !this.isDeviceOffline() && Boolean(this.stationConnected)
+      )
+      .setMediaServices(Boolean(this.frigateConnected), Boolean(this.go2rtcConnected))
+      .setBatteryAndLight(this.isLightOn(), this.battery, Boolean(this.charging))
+      .setEconomyAndTemp(this.isLowBattery(), this.temp, this.lastSeen)
+      .setWifiReadings(this.wifi, this.rssi, idleRssiCount)
+      .setHardwareMode(this.hwPowerMode, this.hwClipLength, this.hwEndEarly)
+      .setHardwareStream(this.hwQuality, rtspEnabled);
+  }
+
+  /**
+   * Resolves the effective hardware clip length in seconds for `GET /api/status` so preset modes
+   * (`0 -> 20s`, `1 -> 60s`, `>= 3 -> null`) do not report leftover `Customize Recording` (`2`) values.
+   *
+   * @returns {number|null}
+   */
+  _resolveEffectiveStatusClipLength() {
+    if (this.hwPowerMode === POWER_WORKING_MODES.BATTERY_SAVER) {
+      return OPTIMAL_BATTERY_MAX_CLIP_SECS;
+    }
+    if (this.hwPowerMode === POWER_WORKING_MODES.SURVEILLANCE) {
+      return SURVEILLANCE_HOLD_SECS;
+    }
+    if (this.hwPowerMode !== null && this.hwPowerMode > POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
+      return null;
+    }
+    return this.hwClipLength;
+  }
+
+  /**
+   * Resolves the effective hardware early-end flag for `GET /api/status` so preset modes
+   * (`0 -> true`, `1 -> true`, `>= 3 -> null`) do not report leftover `Customize Recording` (`2`) values.
+   *
+   * @returns {boolean|null}
+   */
+  _resolveEffectiveStatusEndEarly() {
+    if (
+      this.hwPowerMode === POWER_WORKING_MODES.BATTERY_SAVER ||
+      this.hwPowerMode === POWER_WORKING_MODES.SURVEILLANCE
+    ) {
+      return true;
+    }
+    if (this.hwPowerMode !== null && this.hwPowerMode > POWER_WORKING_MODES.CUSTOMIZE_RECORDING) {
+      return null;
+    }
+    return this.hwEndEarly;
+  }
+
+  /**
+   * Builds and caches the frozen `hardware_settings` status sub-object until hardware readings change.
+   *
+   * @returns {Readonly<{
+   *   power_working_mode: number|null,
+   *   recording_clip_length: number|null,
+   *   recording_end_early: boolean|null,
+   *   streaming_quality: number|null,
+   * }>}
+   */
+  _buildHardwareSettingsStatusSummary() {
+    if (this.hardwareSettingsSummaryCache !== null) {
+      return this.hardwareSettingsSummaryCache;
+    }
+    const summary = Object.freeze({
+      power_working_mode: this.hwPowerMode,
+      recording_clip_length: this._resolveEffectiveStatusClipLength(),
+      recording_end_early: this._resolveEffectiveStatusEndEarly(),
+      streaming_quality: this.hwQuality,
+    });
+    this.hardwareSettingsSummaryCache = summary;
+    return summary;
+  }
+
+  /**
+   * Returns true when `hwRecordingCfg` specifies a non-null target value for `name`.
+   *
+   * @param {RecordingModePropertyKey} name - Recording property key.
+   * @returns {boolean}
+   */
+  _hasConfiguredRecordingTarget(name) {
+    const val = this.hwRecordingCfg[name];
+    return val !== null ? val !== undefined : false;
   }
 
   /**
@@ -1968,61 +2248,6 @@ class Telemetry {
   }
 
   /**
-   * Evaluates whether reported Eufy Motion Detection settings disable categories active in `trigger_events`,
-   * deduplicating repeated polls until the mismatch signature changes or clears.
-   *
-   * @returns {Readonly<{
-   *   kind: 'master_off'|'disabled_types',
-   *   explicitTriggers: boolean,
-   *   disabledSummary: string,
-   *   enabledSummary: string
-   * }>|null}
-   */
-  consumeTriggerDetectionWarning() {
-    if (!this.capabilities.supportsTelemetry || !this._hasAnyMotionDetectionProperty()) {
-      return null;
-    }
-    if (this.hwDetection[DETECTION_CHANNEL_IDS.ENABLED] === false) {
-      const needsMotion = hasMotionDependentTrigger(this.triggers);
-      if (!needsMotion) {
-        this.lastDetectionWarnSignature = '';
-        return null;
-      }
-      const disabledSummary = MOTION_DETECTION_PROPS.ENABLED + PROP_KV_SEPARATOR + false;
-      const sig = WARN_SIG_PREFIXES.MASTER + disabledSummary;
-      if (sig === this.lastDetectionWarnSignature) {
-        return null;
-      }
-      this.lastDetectionWarnSignature = sig;
-      return Object.freeze({
-        kind: DETECTION_WARN_KINDS.MASTER_OFF,
-        explicitTriggers: this.hasExplicitTriggers,
-        disabledSummary,
-        enabledSummary: DETECTION_CATEGORIES.NONE,
-      });
-    }
-    const disabled = this._collectDisabledTriggerEntries();
-    if (disabled.length === 0) {
-      this.lastDetectionWarnSignature = '';
-      return null;
-    }
-    const disabledSummary = disabled.join(SUMMARY_ITEM_SEPARATOR);
-    const enabledSummary = this._formatEnabledDetectionCategories();
-    const prefix = this.hasExplicitTriggers ? WARN_SIG_PREFIXES.EXPLICIT : WARN_SIG_PREFIXES.DEFAULT;
-    const sig = prefix + disabledSummary + WARN_SIG_SEP + enabledSummary;
-    if (sig === this.lastDetectionWarnSignature) {
-      return null;
-    }
-    this.lastDetectionWarnSignature = sig;
-    return Object.freeze({
-      kind: DETECTION_WARN_KINDS.DISABLED_TYPES,
-      explicitTriggers: this.hasExplicitTriggers,
-      disabledSummary,
-      enabledSummary,
-    });
-  }
-
-  /**
    * Applies normalized connection state, battery, charging, RSSI, Wi-Fi tier, and temperature readings.
    *
    * @param {ReturnType<typeof parseTelemetryProperties>} parsed - Normalized property values.
@@ -2120,231 +2345,6 @@ class Telemetry {
     if (this.isReportedOfflineByState() && this.deviceState !== EUFY_DEVICE_STATES.OFFLINE) {
       this.clearLinkQuality();
     }
-  }
-
-  /**
-   * Applies raw Eufy device properties to this Telemetry model and returns change flags.
-   *
-   * @param {Record<string, unknown>} props - Properties object from eufy-security-ws.
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @returns {ReturnType<typeof detectTelemetryChanges>}
-   */
-  applyProperties(props, now = Date.now()) {
-    const prev = this._captureSnapshot();
-    const parsed = parseTelemetryProperties(props);
-    this._applySpotlight(parsed.light, now);
-    this._applyHardwareAndIdentity(parsed);
-    this._applySensorReadings(parsed);
-    this._reconcileOfflineRecovery(prev, parsed);
-    if (this.visualStateByTitle.size > 0) {
-      this.visualStateByTitle.clear();
-    }
-    return detectTelemetryChanges(
-      prev,
-      {
-        battery: this.battery,
-        charging: this.charging,
-        wifi: this.wifi,
-        rssi: this.rssi,
-        temp: this.temp,
-        lightOn: this.lightOn,
-        nowLowBat: this.isLowBattery(),
-        nowCritBat: this.isCriticalBattery(),
-        nowOffline: this.isDeviceOffline(),
-      },
-      {model: parsed.model, swVer: parsed.swVer}
-    );
-  }
-
-  /**
-   * Builds a plain status snapshot object used by the card renderer.
-   *
-   * @returns {import('./telemetry-visuals').TelemetryStatusInput}
-   */
-  toStatusSnapshot() {
-    return {
-      telCfg: this.config,
-      lowBatThreshold: this.lowBatThreshold,
-      criticalBatThreshold: this.criticalBatThreshold,
-      battery: this.battery,
-      charging: this.charging,
-      powerLabel: this.powerLabel,
-      economyMode: this.isLowBattery(),
-      serviceDisrupted: this.hasServiceDisruption(),
-      wifi: this.wifi,
-      rssi: this.rssi,
-      temp: this.temp,
-      lastSeen: this.lastSeen,
-    };
-  }
-
-  /**
-   * Evaluates the 6-color visual state for the given status heading ('Live', 'Asleep', etc.).
-   *
-   * @param {string} titleText - Card heading string.
-   * @returns {import('./telemetry-visuals').EvaluatedTelemetryVisualState}
-   */
-  evaluateVisualState(titleText) {
-    const cached = this.visualStateByTitle.get(titleText);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const evaluated = evaluateTelemetryState(titleText, this.toStatusSnapshot());
-    if (this.visualStateByTitle.size < MAX_CACHED_VISUAL_TITLES) {
-      this.visualStateByTitle.set(titleText, evaluated);
-    }
-    return evaluated;
-  }
-
-  /**
-   * Pure predicate returning true when the low-battery / offline viewer refresh cooldown has elapsed.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [cooldownMs=LOW_BAT_VIEWER_REFRESH_COOLDOWN_MS] - Minimum interval between refreshes.
-   * @returns {boolean}
-   */
-  shouldRefreshLowBatteryOnView(now = Date.now(), cooldownMs = LOW_BAT_VIEWER_REFRESH_COOLDOWN_MS) {
-    return now - this.lastLowBatRefreshAt > cooldownMs;
-  }
-
-  /**
-   * Records that an immediate viewer-triggered HomeBase telemetry refresh was requested at `now`.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   */
-  markLowBatteryRefreshedOnView(now = Date.now()) {
-    this.lastLowBatRefreshAt = now;
-  }
-
-  /**
-   * Resolves the structured log level and message after applying raw Eufy device properties.
-   *
-   * @param {ReturnType<typeof detectTelemetryChanges>} summary - Property application summary.
-   * @returns {{ logLevel: 'warn'|'info'|'debug'|'', logMsg: string }}
-   */
-  resolveLogOutput(summary) {
-    const {hadInitialTelemetry, prevBattery, nowLowBat, nowOffline, stateChanged, minorTelemetryChanged, model, swVer} =
-      summary;
-    if (!hadInitialTelemetry && (this.hasBatteryReading() || nowOffline)) {
-      return {
-        logLevel: nowOffline ? 'warn' : 'info',
-        logMsg: this.formatLoadedLog(model, swVer, nowLowBat),
-      };
-    }
-    if (stateChanged) {
-      return {
-        logLevel: nowOffline ? 'warn' : 'info',
-        logMsg: this.formatStateChangeLog(prevBattery, nowLowBat),
-      };
-    }
-    if (minorTelemetryChanged) {
-      return {
-        logLevel: 'debug',
-        logMsg: this.formatUpdateLog(),
-      };
-    }
-    return {logLevel: '', logMsg: ''};
-  }
-
-  /**
-   * Formats the initial telemetry summary log line when device properties are first loaded.
-   *
-   * @param {unknown} model - Unwrapped camera model name.
-   * @param {unknown} swVer - Unwrapped camera firmware version.
-   * @param {boolean} [nowLowBat=this.isLowBattery()] - Whether low-battery economy mode is active.
-   * @returns {string}
-   */
-  formatLoadedLog(model, swVer, nowLowBat = this.isLowBattery()) {
-    const hwInfo = model || swVer ? 'model=' + (model || 'n/a') + ', fw=' + (swVer || 'n/a') + ', ' : '';
-    const offlineTag = this.isDeviceOffline() ? ' [OFFLINE: ' + this.getOfflineReason() + ']' : '';
-    const pwrMode = (this.powerLabel || (nowLowBat ? 'battery [ECO]' : 'battery')) + offlineTag;
-    return (
-      'telemetry loaded (' +
-      hwInfo +
-      'battery=' +
-      this.battery +
-      '%, power=' +
-      pwrMode +
-      ', wifi=' +
-      (this.wifi ?? 'n/a') +
-      '/4, rssi=' +
-      (this.rssi ?? 'n/a') +
-      'dBm, temp=' +
-      (this.temp ?? 'n/a') +
-      '°C)'
-    );
-  }
-
-  /**
-   * Formats the battery/charging state transition log line.
-   *
-   * @param {number|null} prevBattery - Previous battery percentage.
-   * @param {boolean} [nowLowBat=this.isLowBattery()] - Whether low-battery economy mode is active.
-   * @returns {string}
-   */
-  formatStateChangeLog(prevBattery, nowLowBat = this.isLowBattery()) {
-    let ecoStatus = 'normal mode restored';
-    if (this.isDeviceOffline()) {
-      ecoStatus = 'camera is offline: ' + this.getOfflineReason();
-    } else if (nowLowBat) {
-      ecoStatus = 'entered low-battery economy mode';
-    }
-    return (
-      'battery state updated (' +
-      (prevBattery ?? 'n/a') +
-      '% -> ' +
-      this.battery +
-      '%, power=' +
-      (this.powerLabel || 'battery') +
-      ', ' +
-      ecoStatus +
-      ')'
-    );
-  }
-
-  /**
-   * Formats a routine debug telemetry update log line.
-   *
-   * @returns {string}
-   */
-  formatUpdateLog() {
-    return (
-      'telemetry updated (battery=' +
-      (this.battery ?? 'n/a') +
-      '%, power=' +
-      (this.powerLabel || 'battery') +
-      ', wifi=' +
-      (this.wifi ?? 'n/a') +
-      '/4, rssi=' +
-      (this.rssi ?? 'n/a') +
-      'dBm, temp=' +
-      (this.temp ?? 'n/a') +
-      '°C)'
-    );
-  }
-
-  /**
-   * Populates service connectivity, live sensor telemetry, and synced hardware settings on a DebugHudBuilder.
-   *
-   * @param {import('./camera/debug-hud').DebugHudBuilder} hud - Target HUD builder.
-   * @param {boolean|{ rtspEnabled?: boolean, idleRssiChangeCount?: number }} [optsOrRtsp=false] - RTSP flag or options.
-   * @param {number} [idleRssiChangeCount=0] - Idle RSSI change counter when passing scalar args.
-   */
-  applyHud(hud, optsOrRtsp = false, idleRssiChangeCount = 0) {
-    const hasOptsObj = optsOrRtsp !== null && typeof optsOrRtsp === 'object';
-    const rtspEnabled = hasOptsObj ? Boolean(optsOrRtsp.rtspEnabled) : Boolean(optsOrRtsp);
-    const idleRssiCount = hasOptsObj ? optsOrRtsp.idleRssiChangeCount || 0 : idleRssiChangeCount || 0;
-    hud
-      .setUpstreamServices(
-        !this.capabilities.usesEufyWs || Boolean(this.wsConnected),
-        !this.isDeviceOffline() && Boolean(this.stationConnected)
-      )
-      .setMediaServices(Boolean(this.frigateConnected), Boolean(this.go2rtcConnected))
-      .setBatteryAndLight(this.isLightOn(), this.battery, Boolean(this.charging))
-      .setEconomyAndTemp(this.isLowBattery(), this.temp, this.lastSeen)
-      .setWifiReadings(this.wifi, this.rssi, idleRssiCount)
-      .setHardwareMode(this.hwPowerMode, this.hwClipLength, this.hwEndEarly)
-      .setHardwareStream(this.hwQuality, rtspEnabled);
   }
 }
 

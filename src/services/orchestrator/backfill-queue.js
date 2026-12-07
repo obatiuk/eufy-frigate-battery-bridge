@@ -31,31 +31,6 @@ const BACKFILL_QUERY_COOLDOWN_MS = 4000;
 const EXPECTED_STATION_CONNECT_ERROR_REGEX = /already_connected|ws_closed/i;
 
 /**
- * Handles station database query results ("database query local" / "database query latest")
- * to locate and download missed event clips from the HomeBase internal storage.
- *
- * @param {import('../eufy/ws-transport').EufyWsEventPayload} e - Station event payload from eufy-security-ws.
- */
-function handleDatabaseQueryResult(e) {
-  const {eventLog, candidates} = parseDatabaseQueryEvent(e);
-  log.debug('bridge', eventLog);
-  if (!candidates.length) return;
-
-  const now = Date.now();
-  let matchedAny = false;
-  for (const cand of candidates) {
-    const cam = findCameraBySerial(cand.devSn);
-    if (!cam) continue;
-    const backfill = cam.getBackfill();
-    if (backfill.canMatchQueryResult(now) && backfill.tryMatchCandidate(cand)) {
-      matchedAny = true;
-      log.debug(cam, backfill.formatClipMatchLog(cand));
-    }
-  }
-  if (matchedAny) void processBackfillQueue(now);
-}
-
-/**
  * Connects to the HomeBase station and dispatches date-range and latest-info clip queries,
  * logging any unexpected RPC failures.
  *
@@ -222,6 +197,31 @@ async function processBackfillQueue(now = Date.now()) {
   } catch (err) {
     log.error('bridge', 'backfill queue processing failed: ' + formatErrorMessage(err, true));
   }
+}
+
+/**
+ * Handles station database query results ("database query local" / "database query latest")
+ * to locate and download missed event clips from the HomeBase internal storage.
+ *
+ * @param {import('../eufy/ws-transport').EufyWsEventPayload} e - Station event payload from eufy-security-ws.
+ */
+function handleDatabaseQueryResult(e) {
+  const {eventLog, candidates} = parseDatabaseQueryEvent(e);
+  log.debug('bridge', eventLog);
+  if (!candidates.length) return;
+
+  const now = Date.now();
+  let matchedAny = false;
+  for (const cand of candidates) {
+    const cam = findCameraBySerial(cand.devSn);
+    if (!cam) continue;
+    const backfill = cam.getBackfill();
+    if (backfill.canMatchQueryResult(now) && backfill.tryMatchCandidate(cand)) {
+      matchedAny = true;
+      log.debug(cam, backfill.formatClipMatchLog(cand));
+    }
+  }
+  if (matchedAny) void processBackfillQueue(now);
 }
 
 /**

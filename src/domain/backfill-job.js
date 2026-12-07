@@ -326,6 +326,165 @@ class BackfillJob {
   }
 
   /**
+   * Creates a high-priority synthetic BackfillJob for the SIGUSR1 test hook.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp.
+   * @param {string} [cameraName='backfill'] - Camera name for scoped logging.
+   * @returns {BackfillJob}
+   */
+  static createSigUsr1TestJob(now = Date.now(), cameraName = 'backfill') {
+    return new BackfillJob({
+      name: cameraName,
+      at: now - TEST_BACKFILL_OFFSET_MS,
+      ignoreTimeWindow: true,
+      event: 'motion detected',
+      personName: '',
+      reason: 'SIGUSR1 backfill test',
+      priority: TEST_BACKFILL_PRIORITY,
+      attempts: 0,
+    });
+  }
+
+  /**
+   * Evaluates whether the backfill settle or recording wait window has elapsed.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} minEventAgeMs - Fallback minimum event age in milliseconds.
+   * @param {number} maxRecordingWaitMs - Maximum wait while recordingActive is true.
+   * @returns {boolean}
+   */
+  hasElapsedQuerySettleWindow(now, minEventAgeMs, maxRecordingWaitMs) {
+    if (this.isUrgentTest()) {
+      return true;
+    }
+    if (!this.recordingActive && this.clearedAt > 0) {
+      return now - this.clearedAt >= BACKFILL_POST_CLEAR_SETTLE_MS;
+    }
+    if (this.recordingActive) {
+      const hasSubsequentRetrigger = (this.lastActivityAt || this.at) - this.at > INITIAL_COMPANION_ACTIVITY_WINDOW_MS;
+      const refAt = hasSubsequentRetrigger ? this.lastActivityAt : this.at;
+      return now - refAt >= maxRecordingWaitMs || now - this.at >= BACKFILL_MAX_TOTAL_RECORDING_WAIT_MS;
+    }
+    return now - this.at >= minEventAgeMs;
+  }
+
+  /**
+   * Pure predicate returning true if enough time has elapsed (or Eufy reported all activity
+   * cleared + 4s settle) to query the HomeBase local database for the recorded clip.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [minEventAgeMs=DEFAULT_MIN_EVENT_AGE_MS] - Fallback minimum event age in milliseconds.
+   * @param {number} [maxRecordingWaitMs] - Maximum wait while recordingActive is true.
+   * @returns {boolean}
+   */
+  isReadyToQuery(now = Date.now(), minEventAgeMs = DEFAULT_MIN_EVENT_AGE_MS, maxRecordingWaitMs = undefined) {
+    return this.hasElapsedQuerySettleWindow(
+      now,
+      minEventAgeMs,
+      this.resolveMaxRecordingWaitMs(minEventAgeMs, maxRecordingWaitMs)
+    );
+  }
+
+  /**
+   * Pure predicate returning true if this backfill request is older than maxAgeMs (default 5 minutes).
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp.
+   * @param {number} [maxAgeMs=300000] - Maximum age in milliseconds.
+   * @returns {boolean}
+   */
+  isExpired(now = Date.now(), maxAgeMs = DEFAULT_BACKFILL_MAX_AGE_MS) {
+    return now - Math.max(this.at, this.lastActivityAt || this.at) > maxAgeMs;
+  }
+
+  /**
+   * Returns true if this backfill job was triggered by SIGUSR1 and ignores event time windows.
+   *
+   * @returns {boolean}
+   */
+  isUrgentTest() {
+    return Boolean(this.ignoreTimeWindow);
+  }
+
+  /**
+   * Returns true while hardware clip recording is still active on this job.
+   *
+   * @returns {boolean}
+   */
+  isRecordingActive() {
+    return Boolean(this.recordingActive);
+  }
+
+  /**
+   * Returns true if a post-download split-clip follow-up query was scheduled on this job.
+   *
+   * @returns {boolean}
+   */
+  hasFollowUpQueried() {
+    return Boolean(this.followUpQueried);
+  }
+
+  /**
+   * Returns true if hardware recording is active and clipMs is at or after this job's trigger start.
+   *
+   * @param {number} clipMs - Candidate clip start timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  isRecordingNewerOrAt(clipMs) {
+    return Boolean(this.recordingActive && clipMs >= this.at);
+  }
+
+  /**
+   * Returns true once this job has matched a clip, started querying, or completed its post-clear settle window.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [settleMs=BACKFILL_POST_CLEAR_SETTLE_MS] - Post-clear settle window in milliseconds.
+   * @returns {boolean}
+   */
+  isSettledOrMatched(now, settleMs = BACKFILL_POST_CLEAR_SETTLE_MS) {
+    return Boolean(
+      this.state === BACKFILL_STATES.MATCHED ||
+      this.attempts > 0 ||
+      (!this.recordingActive && this.clearedAt > 0 && now - this.clearedAt >= settleMs)
+    );
+  }
+
+  /**
+   * Returns true if this job currently holds at least one matched clip waiting to be dequeued.
+   *
+   * @returns {boolean}
+   */
+  hasMatchedClips() {
+    return this.matchedClips.length > 0;
+  }
+
+  /**
+   * Returns true if storagePath is present in this job's matchedClips queue.
+   *
+   * @param {string} storagePath - HomeBase clip storage path.
+   * @returns {boolean}
+   */
+  hasMatchedClipPath(storagePath) {
+    return this.matchedClips.some((c) => c.storagePath === storagePath);
+  }
+
+  /**
+   * Checks whether a parsed HomeBase clip candidate falls within this job's trigger time window.
+   *
+   * @param {{ devSn?: string, storagePath: string, cipherId?: number, clipMs: number }} candidate - Parsed candidate.
+   * @param {Set<string>} downloadedPaths - Set of already downloaded storage paths.
+   * @returns {boolean}
+   */
+  matchesCandidate(candidate, downloadedPaths) {
+    const endRef = Math.max(this.at, this.lastActivityAt || this.at, this.clearedAt || 0);
+    return candidate && !downloadedPaths.has(candidate.storagePath)
+      ? this.isUrgentTest() ||
+          (candidate.clipMs > 0 &&
+            candidate.clipMs >= this.at - BACKFILL_MATCH_LOOKBACK_MS &&
+            candidate.clipMs <= endRef + BACKFILL_MATCH_LOOKAHEAD_MS)
+      : false;
+  }
+
+  /**
    * Returns the explicit logger scope of this job: the camera name plus the current backfill state.
    *
    * @returns {Readonly<{ name: string, state: string }>}
@@ -446,29 +605,6 @@ class BackfillJob {
   }
 
   /**
-   * Evaluates whether the backfill settle or recording wait window has elapsed.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} minEventAgeMs - Fallback minimum event age in milliseconds.
-   * @param {number} maxRecordingWaitMs - Maximum wait while recordingActive is true.
-   * @returns {boolean}
-   */
-  hasElapsedQuerySettleWindow(now, minEventAgeMs, maxRecordingWaitMs) {
-    if (this.isUrgentTest()) {
-      return true;
-    }
-    if (!this.recordingActive && this.clearedAt > 0) {
-      return now - this.clearedAt >= BACKFILL_POST_CLEAR_SETTLE_MS;
-    }
-    if (this.recordingActive) {
-      const hasSubsequentRetrigger = (this.lastActivityAt || this.at) - this.at > INITIAL_COMPANION_ACTIVITY_WINDOW_MS;
-      const refAt = hasSubsequentRetrigger ? this.lastActivityAt : this.at;
-      return now - refAt >= maxRecordingWaitMs || now - this.at >= BACKFILL_MAX_TOTAL_RECORDING_WAIT_MS;
-    }
-    return now - this.at >= minEventAgeMs;
-  }
-
-  /**
    * Resolves the effective maximum recording wait duration in milliseconds.
    *
    * @param {number} minEventAgeMs - Fallback minimum event age in milliseconds.
@@ -481,23 +617,6 @@ class BackfillJob {
       : minEventAgeMs > DEFAULT_MIN_EVENT_AGE_MS
         ? minEventAgeMs
         : BACKFILL_RECORDING_WAIT_CAP_MS;
-  }
-
-  /**
-   * Pure predicate returning true if enough time has elapsed (or Eufy reported all activity
-   * cleared + 4s settle) to query the HomeBase local database for the recorded clip.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [minEventAgeMs=DEFAULT_MIN_EVENT_AGE_MS] - Fallback minimum event age in milliseconds.
-   * @param {number} [maxRecordingWaitMs] - Maximum wait while recordingActive is true.
-   * @returns {boolean}
-   */
-  isReadyToQuery(now = Date.now(), minEventAgeMs = DEFAULT_MIN_EVENT_AGE_MS, maxRecordingWaitMs = undefined) {
-    return this.hasElapsedQuerySettleWindow(
-      now,
-      minEventAgeMs,
-      this.resolveMaxRecordingWaitMs(minEventAgeMs, maxRecordingWaitMs)
-    );
   }
 
   /**
@@ -521,17 +640,6 @@ class BackfillJob {
   }
 
   /**
-   * Pure predicate returning true if this backfill request is older than maxAgeMs (default 5 minutes).
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp.
-   * @param {number} [maxAgeMs=300000] - Maximum age in milliseconds.
-   * @returns {boolean}
-   */
-  isExpired(now = Date.now(), maxAgeMs = DEFAULT_BACKFILL_MAX_AGE_MS) {
-    return now - Math.max(this.at, this.lastActivityAt || this.at) > maxAgeMs;
-  }
-
-  /**
    * Evaluates expiry via isExpired() and transitions pre-terminal jobs to EXPIRED when maxAgeMs has elapsed.
    *
    * @param {number} [now=Date.now()] - Current epoch timestamp.
@@ -544,24 +652,6 @@ class BackfillJob {
       this.transitionTo(BACKFILL_STATES.EXPIRED, 'max age exceeded');
     }
     return expired;
-  }
-
-  /**
-   * Returns true if this backfill job was triggered by SIGUSR1 and ignores event time windows.
-   *
-   * @returns {boolean}
-   */
-  isUrgentTest() {
-    return Boolean(this.ignoreTimeWindow);
-  }
-
-  /**
-   * Returns true while hardware clip recording is still active on this job.
-   *
-   * @returns {boolean}
-   */
-  isRecordingActive() {
-    return Boolean(this.recordingActive);
   }
 
   /**
@@ -637,59 +727,6 @@ class BackfillJob {
   }
 
   /**
-   * Returns true if a post-download split-clip follow-up query was scheduled on this job.
-   *
-   * @returns {boolean}
-   */
-  hasFollowUpQueried() {
-    return Boolean(this.followUpQueried);
-  }
-
-  /**
-   * Returns true if hardware recording is active and clipMs is at or after this job's trigger start.
-   *
-   * @param {number} clipMs - Candidate clip start timestamp in milliseconds.
-   * @returns {boolean}
-   */
-  isRecordingNewerOrAt(clipMs) {
-    return Boolean(this.recordingActive && clipMs >= this.at);
-  }
-
-  /**
-   * Returns true once this job has matched a clip, started querying, or completed its post-clear settle window.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [settleMs=BACKFILL_POST_CLEAR_SETTLE_MS] - Post-clear settle window in milliseconds.
-   * @returns {boolean}
-   */
-  isSettledOrMatched(now, settleMs = BACKFILL_POST_CLEAR_SETTLE_MS) {
-    return Boolean(
-      this.state === BACKFILL_STATES.MATCHED ||
-      this.attempts > 0 ||
-      (!this.recordingActive && this.clearedAt > 0 && now - this.clearedAt >= settleMs)
-    );
-  }
-
-  /**
-   * Returns true if this job currently holds at least one matched clip waiting to be dequeued.
-   *
-   * @returns {boolean}
-   */
-  hasMatchedClips() {
-    return this.matchedClips.length > 0;
-  }
-
-  /**
-   * Returns true if storagePath is present in this job's matchedClips queue.
-   *
-   * @param {string} storagePath - HomeBase clip storage path.
-   * @returns {boolean}
-   */
-  hasMatchedClipPath(storagePath) {
-    return this.matchedClips.some((c) => c.storagePath === storagePath);
-  }
-
-  /**
    * Finds and returns the matched clip descriptor for storagePath, or null if absent.
    *
    * @param {string} storagePath - HomeBase clip storage path.
@@ -759,23 +796,6 @@ class BackfillJob {
       this.transitionTo(BACKFILL_STATES.EXPIRED, 'max query attempts exhausted');
     }
     return allowed;
-  }
-
-  /**
-   * Checks whether a parsed HomeBase clip candidate falls within this job's trigger time window.
-   *
-   * @param {{ devSn?: string, storagePath: string, cipherId?: number, clipMs: number }} candidate - Parsed candidate.
-   * @param {Set<string>} downloadedPaths - Set of already downloaded storage paths.
-   * @returns {boolean}
-   */
-  matchesCandidate(candidate, downloadedPaths) {
-    const endRef = Math.max(this.at, this.lastActivityAt || this.at, this.clearedAt || 0);
-    return candidate && !downloadedPaths.has(candidate.storagePath)
-      ? this.isUrgentTest() ||
-          (candidate.clipMs > 0 &&
-            candidate.clipMs >= this.at - BACKFILL_MATCH_LOOKBACK_MS &&
-            candidate.clipMs <= endRef + BACKFILL_MATCH_LOOKAHEAD_MS)
-      : false;
   }
 
   /**
@@ -899,26 +919,6 @@ class BackfillJob {
     this.attempts = 0;
     this.transitionTo(BACKFILL_STATES.READY_TO_QUERY, 'follow-up query scheduled');
     return true;
-  }
-
-  /**
-   * Creates a high-priority synthetic BackfillJob for the SIGUSR1 test hook.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp.
-   * @param {string} [cameraName='backfill'] - Camera name for scoped logging.
-   * @returns {BackfillJob}
-   */
-  static createSigUsr1TestJob(now = Date.now(), cameraName = 'backfill') {
-    return new BackfillJob({
-      name: cameraName,
-      at: now - TEST_BACKFILL_OFFSET_MS,
-      ignoreTimeWindow: true,
-      event: 'motion detected',
-      personName: '',
-      reason: 'SIGUSR1 backfill test',
-      priority: TEST_BACKFILL_PRIORITY,
-      attempts: 0,
-    });
   }
 }
 

@@ -612,40 +612,37 @@ class StatusCard {
   }
 
   /**
-   * Returns the pre-computed immutable card layout built at startup.
+   * Returns the waking status card frame buffer, allocating and rendering it on first access.
    *
-   * @returns {CardLayout}
+   * @returns {Uint8Array}
    */
-  getLayout() {
-    return this.layout;
+  get waking() {
+    if (!this._waking) {
+      this._waking = Buffer.allocUnsafe(FRAME);
+      this._wakingDirty = true;
+    }
+    if (this._wakingDirty && this._lazyRenderFn) {
+      this._wakingDirty = false;
+      this._lazyRenderFn(CARD_STATUS_TITLES.WAKING_UP, this._waking);
+    }
+    return this._waking;
   }
 
   /**
-   * Returns the resolved status card configuration ({ theme, position, sleepScreen }).
+   * Returns the busy/waiting status card frame buffer, allocating and rendering it on first access.
    *
-   * @returns {{ theme: string, position: string, sleepScreen: string }}
+   * @returns {Uint8Array}
    */
-  getConfig() {
-    return this.config;
-  }
-
-  /**
-   * Returns the resolved sleep_screen mode ('snapshot', 'slate', or 'black').
-   *
-   * @returns {string}
-   */
-  getSleepScreen() {
-    return this.sleepScreen;
-  }
-
-  /**
-   * Formats the card theme and placement summary (for example 'glance@top-left').
-   *
-   * @param {string} [sep='@'] - Separator character.
-   * @returns {string}
-   */
-  formatPlacementSummary(sep = '@') {
-    return this.theme + sep + this.position;
+  get busy() {
+    if (!this._busy) {
+      this._busy = Buffer.allocUnsafe(FRAME);
+      this._busyDirty = true;
+    }
+    if (this._busyDirty && this._lazyRenderFn) {
+      this._busyDirty = false;
+      this._lazyRenderFn(CARD_STATUS_TITLES.WAITING, this._busy);
+    }
+    return this._busy;
   }
 
   /**
@@ -683,6 +680,82 @@ class StatusCard {
    */
   isLiveCardSuppressed() {
     return Boolean(this.suppressLiveCard);
+  }
+
+  /**
+   * Returns true if the card uses a visible theme placed along the frame perimeter (non-center).
+   *
+   * @returns {boolean}
+   */
+  isCorner() {
+    return this.layout.isCorner;
+  }
+
+  /**
+   * Returns true when the theme repaints every frame from live diagnostics and live overlays are not suppressed
+   * for a clean Frigate event snapshot.
+   *
+   * @returns {boolean}
+   */
+  hasDynamicOverlay() {
+    return this.layout.isDynamic && !this.suppressLiveCard;
+  }
+
+  /**
+   * Returns true if the corner card should be composited onto live video frames.
+   *
+   * @returns {boolean}
+   */
+  shouldOverlayOnLive() {
+    return Boolean(this.showOnLive && !this.suppressLiveCard && this.isCorner());
+  }
+
+  /**
+   * Returns true if the given non-empty polygon is already synced and intact in Frigate.
+   *
+   * @param {string} poly - Normalized polygon string.
+   * @param {boolean} masksIntact - Whether Frigate motion and object masks match poly.
+   * @returns {boolean}
+   */
+  isMaskSynced(poly, masksIntact) {
+    return Boolean(poly && this.lastSyncedMaskPoly === poly && masksIntact);
+  }
+
+  /**
+   * Returns the pre-computed immutable card layout built at startup.
+   *
+   * @returns {CardLayout}
+   */
+  getLayout() {
+    return this.layout;
+  }
+
+  /**
+   * Returns the resolved status card configuration ({ theme, position, sleepScreen }).
+   *
+   * @returns {{ theme: string, position: string, sleepScreen: string }}
+   */
+  getConfig() {
+    return this.config;
+  }
+
+  /**
+   * Returns the resolved sleep_screen mode ('snapshot', 'slate', or 'black').
+   *
+   * @returns {string}
+   */
+  getSleepScreen() {
+    return this.sleepScreen;
+  }
+
+  /**
+   * Formats the card theme and placement summary (for example 'glance@top-left').
+   *
+   * @param {string} [sep='@'] - Separator character.
+   * @returns {string}
+   */
+  formatPlacementSummary(sep = '@') {
+    return this.theme + sep + this.position;
   }
 
   /**
@@ -744,40 +817,6 @@ class StatusCard {
   }
 
   /**
-   * Returns the waking status card frame buffer, allocating and rendering it on first access.
-   *
-   * @returns {Uint8Array}
-   */
-  get waking() {
-    if (!this._waking) {
-      this._waking = Buffer.allocUnsafe(FRAME);
-      this._wakingDirty = true;
-    }
-    if (this._wakingDirty && this._lazyRenderFn) {
-      this._wakingDirty = false;
-      this._lazyRenderFn(CARD_STATUS_TITLES.WAKING_UP, this._waking);
-    }
-    return this._waking;
-  }
-
-  /**
-   * Returns the busy/waiting status card frame buffer, allocating and rendering it on first access.
-   *
-   * @returns {Uint8Array}
-   */
-  get busy() {
-    if (!this._busy) {
-      this._busy = Buffer.allocUnsafe(FRAME);
-      this._busyDirty = true;
-    }
-    if (this._busyDirty && this._lazyRenderFn) {
-      this._busyDirty = false;
-      this._lazyRenderFn(CARD_STATUS_TITLES.WAITING, this._busy);
-    }
-    return this._busy;
-  }
-
-  /**
    * Returns the already-allocated waking card buffer, or null if it has not been requested yet.
    *
    * @returns {Uint8Array|null}
@@ -805,31 +844,12 @@ class StatusCard {
   }
 
   /**
-   * Returns true if the card uses a visible theme placed along the frame perimeter (non-center).
-   *
-   * @returns {boolean}
-   */
-  isCorner() {
-    return this.layout.isCorner;
-  }
-
-  /**
    * Returns true if this card theme and placement can render an overlay during live streaming.
    *
    * @returns {boolean}
    */
   supportsLiveCardOverlay() {
     return this.layout.isDynamic || this.isCorner();
-  }
-
-  /**
-   * Returns true when the theme repaints every frame from live diagnostics and live overlays are not suppressed
-   * for a clean Frigate event snapshot.
-   *
-   * @returns {boolean}
-   */
-  hasDynamicOverlay() {
-    return this.layout.isDynamic && !this.suppressLiveCard;
   }
 
   /**
@@ -845,26 +865,6 @@ class StatusCard {
    */
   toConfigSummary() {
     return this._configSummary;
-  }
-
-  /**
-   * Returns true if the corner card should be composited onto live video frames.
-   *
-   * @returns {boolean}
-   */
-  shouldOverlayOnLive() {
-    return Boolean(this.showOnLive && !this.suppressLiveCard && this.isCorner());
-  }
-
-  /**
-   * Returns true if the given non-empty polygon is already synced and intact in Frigate.
-   *
-   * @param {string} poly - Normalized polygon string.
-   * @param {boolean} masksIntact - Whether Frigate motion and object masks match poly.
-   * @returns {boolean}
-   */
-  isMaskSynced(poly, masksIntact) {
-    return Boolean(poly && this.lastSyncedMaskPoly === poly && masksIntact);
   }
 
   /**

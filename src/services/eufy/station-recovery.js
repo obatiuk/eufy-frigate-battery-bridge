@@ -63,8 +63,9 @@ async function cycleRtspStreamProperty(cam) {
     try {
       await sleep(RTSP_TOGGLE_SETTLE_MS);
     } finally {
-      if (isWsReady()) {
-        await setCameraProperty(cam, 'rtspStream', true);
+      const reenabled = isWsReady() ? await setCameraProperty(cam, 'rtspStream', true) : false;
+      if (!reenabled) {
+        cam.setRtspPropertyChecked(false);
       }
     }
   })();
@@ -148,106 +149,136 @@ function hasActiveVideoOnStation(cam, stationSn) {
 }
 
 /**
- * Recovers a disconnected or zombie HomeBase station P2P session in eufy-security-ws.
- *
- * @param {string} stationSn - Target station serial number.
- * @param {string} reason - Diagnostic reason for recovery.
- * @param {boolean} [forceRecycle=false] - Whether to recycle via station.disconnect -> station.connect
- *   even when station.is_connected reports true.
- * @returns {Promise<boolean>} True if a station reconnect or recycle command was dispatched.
+ * Coordinates mutually recursive HomeBase station reconnect, wedged-session recycling,
+ * and connectivity probe actions without module-level mutable state.
  */
-async function recoverUnresponsiveStation(stationSn, reason, forceRecycle = false) {
-  if (!isWsReady() || !stationSn) {
-    return false;
+class StationRecovery {
+  /**
+   * Schedules a non-blocking periodic station.connect check after a HomeBase station emits 'close' or
+   * 'connection error'.
+   *
+   * @param {string} stationSn - Disconnected station serial number.
+   */
+  static scheduleStationReconnect(stationSn) {
+    if (!stationSn) {
+      return;
+    }
+    stations.get(stationSn).scheduleReconnect(STATION_DISCONNECT_RETRY_MS, async () => {
+      if (!isWsReady() || isShuttingDown()) {
+        return;
+      }
+      await StationRecovery.ensureStationConnected(stationSn);
+      const checkRes = await call({command: 'station.is_connected', serialNumber: stationSn});
+      if (isWsReady() && (!checkRes.success || (checkRes.result && checkRes.result.connected === false))) {
+        StationRecovery.scheduleStationReconnect(stationSn);
+      }
+    });
   }
-  const station = stations.get(stationSn);
-  station.markKnown();
-  const stRes = await call({command: 'station.is_connected', serialNumber: stationSn});
-  if (stRes.success && stRes.result && stRes.result.connected === false) {
-    updateStationHealth(stationSn, false);
+
+  /**
+   * Recovers a disconnected or zombie HomeBase station P2P session in eufy-security-ws.
+   *
+   * @param {string} stationSn - Target station serial number.
+   * @param {string} reason - Diagnostic reason for recovery.
+   * @param {boolean} [forceRecycle=false] - Whether to recycle via station.disconnect -> station.connect
+   *   even when station.is_connected reports true.
+   * @returns {Promise<boolean>} True if a station reconnect or recycle command was dispatched.
+   */
+  static async recoverUnresponsiveStation(stationSn, reason, forceRecycle = false) {
+    if (!isWsReady() || !stationSn) {
+      return false;
+    }
+    const station = stations.get(stationSn);
+    station.markKnown();
+    const stRes = await call({command: 'station.is_connected', serialNumber: stationSn});
+    if (stRes.success && stRes.result && stRes.result.connected === false) {
+      updateStationHealth(stationSn, false);
+      log.warn(
+        'bridge',
+        'HomeBase station (' + stationSn + ') P2P is disconnected (' + reason + '), sending station.connect'
+      );
+      const connRes = await call({command: 'station.connect', serialNumber: stationSn});
+      if (connRes.success) {
+        noteStationActivity(stationSn);
+      } else {
+        StationRecovery.scheduleStationReconnect(stationSn);
+      }
+      return true;
+    }
+    if (!forceRecycle) {
+      return false;
+    }
+
+    const now = Date.now();
+    const cams = getCams();
+    const hasActiveVideo = cams.some((c) => hasActiveVideoOnStation(c, stationSn));
+    if (!station.canRecycle(now, hasActiveVideo, STATION_RECOVERY_COOLDOWN_MS)) {
+      return false;
+    }
+
+    station.markRecycleStarted(now);
+    for (const c of cams) {
+      if (c.isOnStation(stationSn)) {
+        c.resetStationSyncFlags();
+      }
+    }
     log.warn(
       'bridge',
-      'HomeBase station (' + stationSn + ') P2P is disconnected (' + reason + '), sending station.connect'
+      'HomeBase station (' +
+        stationSn +
+        ') P2P session appears wedged (' +
+        reason +
+        '), recycling via station.disconnect -> station.connect'
     );
-    const connRes = await call({command: 'station.connect', serialNumber: stationSn});
-    if (connRes.success) {
-      noteStationActivity(stationSn);
-    } else {
-      scheduleStationReconnect(stationSn);
+    try {
+      await call({command: 'station.disconnect', serialNumber: stationSn});
+      const connRes = await call({command: 'station.connect', serialNumber: stationSn});
+      if (connRes.success) {
+        noteStationActivity(stationSn);
+      }
+    } finally {
+      station.markRecycleFinished();
     }
     return true;
   }
-  if (!forceRecycle) {
+
+  /**
+   * Checks whether stationSn is connected in eufy-security-ws and sends station.connect when disconnected.
+   *
+   * @param {string} stationSn - Station serial number.
+   * @returns {Promise<boolean>} True if a reconnect action was triggered.
+   */
+  static async ensureStationConnected(stationSn) {
+    if (!isWsReady() || !stationSn) {
+      return false;
+    }
+    stations.registerKnown(stationSn);
+    const res = await call({command: 'station.is_connected', serialNumber: stationSn});
+    if (res.success && res.result && res.result.connected === false) {
+      updateStationHealth(stationSn, false);
+      log.warn(
+        'bridge',
+        'HomeBase station (' + stationSn + ') P2P link is disconnected, reconnecting via station.connect'
+      );
+      const connRes = await call({command: 'station.connect', serialNumber: stationSn});
+      if (connRes.success) {
+        noteStationActivity(stationSn);
+      } else {
+        StationRecovery.scheduleStationReconnect(stationSn);
+      }
+      return true;
+    }
+    if (!res.success && res.errorCode === 'no_reply') {
+      return StationRecovery.recoverUnresponsiveStation(stationSn, 'station.is_connected no_reply', true);
+    }
+    if (res.success && res.result && res.result.connected === true) {
+      updateStationHealth(stationSn, true);
+    }
     return false;
   }
-
-  const now = Date.now();
-  const cams = getCams();
-  const hasActiveVideo = cams.some((c) => hasActiveVideoOnStation(c, stationSn));
-  if (!station.canRecycle(now, hasActiveVideo, STATION_RECOVERY_COOLDOWN_MS)) {
-    return false;
-  }
-
-  station.markRecycleStarted(now);
-  for (const c of cams) {
-    if (c.isOnStation(stationSn)) {
-      c.resetStationSyncFlags();
-    }
-  }
-  log.warn(
-    'bridge',
-    'HomeBase station (' +
-      stationSn +
-      ') P2P session appears wedged (' +
-      reason +
-      '), recycling via station.disconnect -> station.connect'
-  );
-  try {
-    await call({command: 'station.disconnect', serialNumber: stationSn});
-    const connRes = await call({command: 'station.connect', serialNumber: stationSn});
-    if (connRes.success) {
-      noteStationActivity(stationSn);
-    }
-  } finally {
-    station.markRecycleFinished();
-  }
-  return true;
 }
 
-/**
- * Checks whether stationSn is connected in eufy-security-ws and sends station.connect when disconnected.
- *
- * @param {string} stationSn - Station serial number.
- * @returns {Promise<boolean>} True if a reconnect action was triggered.
- */
-async function ensureStationConnected(stationSn) {
-  if (!isWsReady() || !stationSn) {
-    return false;
-  }
-  stations.registerKnown(stationSn);
-  const res = await call({command: 'station.is_connected', serialNumber: stationSn});
-  if (res.success && res.result && res.result.connected === false) {
-    updateStationHealth(stationSn, false);
-    log.warn(
-      'bridge',
-      'HomeBase station (' + stationSn + ') P2P link is disconnected, reconnecting via station.connect'
-    );
-    const connRes = await call({command: 'station.connect', serialNumber: stationSn});
-    if (connRes.success) {
-      noteStationActivity(stationSn);
-    } else {
-      scheduleStationReconnect(stationSn);
-    }
-    return true;
-  }
-  if (!res.success && res.errorCode === 'no_reply') {
-    return recoverUnresponsiveStation(stationSn, 'station.is_connected no_reply', true);
-  }
-  if (res.success && res.result && res.result.connected === true) {
-    updateStationHealth(stationSn, true);
-  }
-  return false;
-}
+const {scheduleStationReconnect, recoverUnresponsiveStation, ensureStationConnected} = StationRecovery;
 
 /**
  * Resolves the HomeBase station serial from a captured SessionAttempt or the live camera registry.
@@ -412,27 +443,6 @@ async function recordStationWakeTimeout(stationSn, initiator) {
   }
   const count = stations.get(stationSn).recordWakeTimeout();
   await recoverUnresponsiveStation(stationSn, initiator + ' x' + count, count >= ZOMBIE_STATION_TIMEOUT_THRESHOLD);
-}
-
-/**
- * Schedules a non-blocking periodic station.connect check after a HomeBase station emits 'close' or 'connection error'.
- *
- * @param {string} stationSn - Disconnected station serial number.
- */
-function scheduleStationReconnect(stationSn) {
-  if (!stationSn) {
-    return;
-  }
-  stations.get(stationSn).scheduleReconnect(STATION_DISCONNECT_RETRY_MS, async () => {
-    if (!isWsReady() || isShuttingDown()) {
-      return;
-    }
-    await ensureStationConnected(stationSn);
-    const checkRes = await call({command: 'station.is_connected', serialNumber: stationSn});
-    if (isWsReady() && (!checkRes.success || (checkRes.result && checkRes.result.connected === false))) {
-      scheduleStationReconnect(stationSn);
-    }
-  });
 }
 
 /**

@@ -18,7 +18,13 @@ const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
 const {configureEncoderHooks} = require('../../src/media/encoder');
 const {configureDecoderHooks} = require('../../src/media/decoder');
-const {configureEufyClientHooks, connectWs, stopWsClient} = require('../../src/services/eufy-client');
+const {
+  configureEufyClientHooks,
+  connectWs,
+  stopWsClient,
+  cycleRtspStreamProperty,
+  fetchAllCameraTelemetry,
+} = require('../../src/services/eufy-client');
 const {
   initOrchestrator,
   onEvent,
@@ -450,4 +456,191 @@ describe('RT-70: RTSP Property Toggle Settle & RTSPPropertyNotEnabledError Recov
       }
     }
   );
+
+  it('RT-70: resets rtspEnabledChecked when cycleRtspStreamProperty cannot re-enable RTSP', async (t) => {
+    // Regression: if eufy-security-ws disconnects during the 500ms settle pause or rtspStream=true fails,
+    // rtspEnabledChecked stayed true so reconnect telemetry sync and the next wake skipped re-enabling RTSP.
+    let fakeNow = 1_760_620_000_000;
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: fakeNow});
+    const advanceClock = (/** @type {number} */ ms) => {
+      fakeNow += ms;
+      t.mock.timers.tick(ms);
+    };
+
+    const cam = new Camera({
+      serial: 'SN0000000703',
+      name: 'garage_camera',
+      mode: 'auto',
+      station_serial: 'HB0000000703',
+    });
+    cam.applyTelemetryProperties(
+      {
+        stationSerialNumber: 'HB0000000703',
+        rtspStream: true,
+        rtspStreamUrl: 'rtsp://192.0.2.73/live0',
+        state: 1,
+        battery: 80,
+        wifiRssi: -66,
+      },
+      false,
+      fakeNow
+    );
+    cam.updateDiscoveredRtspConfig('HB0000000703', 'rtsp://192.0.2.73/live0', true);
+    cam.setRtspPropertyChecked(true);
+    const cams = [cam];
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+
+    let rtspEnabledOnStation = true;
+    let failEnableWrite = false;
+    /** @type {string[]} */
+    const setProps = [];
+    /** @type {EventEmitter[]} */
+    const wsInstances = [];
+
+    class ReconnectWs extends EventEmitter {
+      constructor() {
+        super();
+        this.readyState = 1;
+      }
+      send(/** @type {string} */ raw, /** @type {((err?: Error|null) => void)|undefined} */ cb) {
+        const msg = JSON.parse(raw);
+        if (cb) cb(null);
+        queueMicrotask(() => {
+          if (msg.command === 'start_listening') {
+            this.emit(
+              'message',
+              JSON.stringify({
+                type: 'result',
+                messageId: msg.messageId,
+                success: true,
+                result: {
+                  state: {
+                    driver: {connected: true},
+                    stations: [{serialNumber: 'HB0000000703', connected: true}],
+                    devices: [],
+                  },
+                },
+              })
+            );
+            return;
+          }
+          if (msg.command === 'device.set_property') {
+            setProps.push(msg.name + '=' + msg.value);
+            if (msg.name === 'rtspStream' && msg.value === true && failEnableWrite) {
+              this.emit(
+                'message',
+                JSON.stringify({type: 'result', messageId: msg.messageId, success: false, errorCode: 'no_reply'})
+              );
+              return;
+            }
+            if (msg.name === 'rtspStream') {
+              rtspEnabledOnStation = Boolean(msg.value);
+            }
+            this.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}}));
+            return;
+          }
+          if (msg.command === 'device.get_properties') {
+            this.emit(
+              'message',
+              JSON.stringify({
+                type: 'result',
+                messageId: msg.messageId,
+                success: true,
+                result: {
+                  properties: {
+                    stationSerialNumber: {value: 'HB0000000703'},
+                    rtspStream: {value: rtspEnabledOnStation},
+                    rtspStreamUrl: {value: 'rtsp://192.0.2.73/live0'},
+                    battery: {value: 80},
+                    state: {value: 1},
+                  },
+                },
+              })
+            );
+            return;
+          }
+          this.emit('message', JSON.stringify({type: 'result', messageId: msg.messageId, success: true, result: {}}));
+        });
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    configureEncoderHooks({spawn: createFakeEncoderSpawn()});
+    configureDecoderHooks({spawn: createFakeDecoderSpawn()});
+
+    try {
+      initOrchestrator(cams, bySerial, () => false);
+      configureEufyClientHooks({
+        cams,
+        bySerial,
+        isShuttingDown: () => false,
+        onEvent,
+        onDeviceOnlineResume: () => {},
+        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          /** @type {unknown} */ (
+            function MockReconnectWs() {
+              const ws = new ReconnectWs();
+              wsInstances.push(ws);
+              return ws;
+            }
+          )
+        ),
+      });
+      connectWs();
+      wsInstances[0].emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      await flushAsync(6);
+
+      // Case 1: WS disconnects during the 500ms settle pause after rtspStream=false.
+      setProps.length = 0;
+      const cycle1 = cycleRtspStreamProperty(cam);
+      await flushAsync(4);
+      assert.deepEqual(setProps, ['rtspStream=false']);
+      wsInstances[0].emit('close');
+      advanceClock(500);
+      await cycle1;
+      await flushAsync(4);
+
+      assert.equal(
+        cam.hasRtspPropertyChecked(),
+        false,
+        'rtspEnabledChecked must reset when WS disconnects before rtspStream=true is sent'
+      );
+      assert.equal(cam.shouldEnableRtspProperty(false), true);
+
+      // Reconnect WS -> telemetry sync must proactively re-enable rtspStream=true.
+      setProps.length = 0;
+      connectWs();
+      wsInstances[wsInstances.length - 1].emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}));
+      await flushAsync(8);
+      await fetchAllCameraTelemetry(false);
+      await flushAsync(8);
+      assert.equal(
+        setProps.includes('rtspStream=true'),
+        true,
+        'Reconnect telemetry sync must proactively re-enable rtspStream=true'
+      );
+      assert.equal(rtspEnabledOnStation, true);
+
+      // Case 2: WS stays open, but the rtspStream=true write fails transiently.
+      setProps.length = 0;
+      cam.setRtspPropertyChecked(true);
+      failEnableWrite = true;
+      const cycle2 = cycleRtspStreamProperty(cam);
+      await flushAsync(4);
+      advanceClock(500);
+      await cycle2;
+      await flushAsync(4);
+
+      assert.equal(
+        cam.hasRtspPropertyChecked(),
+        false,
+        'rtspEnabledChecked must reset when the rtspStream=true write fails'
+      );
+      assert.equal(rtspEnabledOnStation, false);
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
 });

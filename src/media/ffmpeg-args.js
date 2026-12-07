@@ -88,6 +88,28 @@ class FfmpegArgsBuilder {
   }
 
   /**
+   * Attaches a bounded rolling stderr tail listener to an FFmpeg child process.
+   *
+   * @param {import("child_process").ChildProcess} proc - Spawned FFmpeg child process.
+   * @param {number} [maxChars=STDERR_TAIL_MAX_CHARS] - Maximum tail buffer characters.
+   * @returns {{ getRaw: () => string, getSummary: () => string, getLastLine: () => string }}
+   */
+  static attachStderrTailCollector(proc, maxChars = STDERR_TAIL_MAX_CHARS) {
+    let stderrWindow = '';
+    if (proc && proc.stderr) {
+      proc.stderr.on('data', (stderrChunk) => {
+        const combined = stderrWindow + String(stderrChunk);
+        stderrWindow = combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
+      });
+    }
+    return Object.freeze({
+      getRaw: () => stderrWindow,
+      getSummary: () => extractFfmpegStderrLines(stderrWindow).join(' | '),
+      getLastLine: () => extractFfmpegStderrLines(stderrWindow).pop() || 'no stderr output',
+    });
+  }
+
+  /**
    * Prepends -hide_banner and -loglevel <level>.
    *
    * @param {string} [logLevel='error'] - FFmpeg log level.
@@ -535,28 +557,6 @@ class FfmpegArgsBuilder {
    */
   build() {
     return Object.freeze([...this._args]);
-  }
-
-  /**
-   * Attaches a bounded rolling stderr tail listener to an FFmpeg child process.
-   *
-   * @param {import("child_process").ChildProcess} proc - Spawned FFmpeg child process.
-   * @param {number} [maxChars=STDERR_TAIL_MAX_CHARS] - Maximum tail buffer characters.
-   * @returns {{ getRaw: () => string, getSummary: () => string, getLastLine: () => string }}
-   */
-  static attachStderrTailCollector(proc, maxChars = STDERR_TAIL_MAX_CHARS) {
-    let stderrWindow = '';
-    if (proc && proc.stderr) {
-      proc.stderr.on('data', (stderrChunk) => {
-        const combined = stderrWindow + String(stderrChunk);
-        stderrWindow = combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
-      });
-    }
-    return Object.freeze({
-      getRaw: () => stderrWindow,
-      getSummary: () => extractFfmpegStderrLines(stderrWindow).join(' | '),
-      getLastLine: () => extractFfmpegStderrLines(stderrWindow).pop() || 'no stderr output',
-    });
   }
 }
 

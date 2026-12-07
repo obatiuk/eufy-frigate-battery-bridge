@@ -866,33 +866,6 @@ function clearEncoderRetryTimer(cam) {
 }
 
 /**
- * Computes the exponential backoff delay and schedules an encoder restart timer.
- *
- * @param {Camera} cam - Camera state object.
- * @param {boolean} resetBackoff - True when the encoder ran healthily past ENCODER_DROP_MIN_UPTIME_MS.
- * @returns {number} Scheduled restart delay in milliseconds.
- */
-function scheduleEncoderRestartBackoff(cam, resetBackoff) {
-  const state = getEncoderRetryState(cam);
-  if (resetBackoff) {
-    state.failures = 0;
-  }
-  const delayMs = computeBackoffMs({
-    baseMs: ENCODER_RESTART_DELAY_MS,
-    maxMs: ENCODER_MAX_RESTART_DELAY_MS,
-    attempt: state.failures,
-  });
-  state.failures++;
-  const frames = cam.getFrames();
-  state.retryTimer.after(delayMs, () => {
-    if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
-      startEncoder(cam, cam.isSeedingOfflineSnapshot());
-    }
-  });
-  return delayMs;
-}
-
-/**
  * Advances the buffered download frame queue by one frame at LIVE_FPS pacing when a camera
  * is replaying a post-event HomeBase clip download.
  *
@@ -912,81 +885,6 @@ function advanceDownloadPlaybackFrame(cam, now) {
  */
 function advanceLivePlaybackFrame(cam, now) {
   cam.consumeNextLiveFrame(now, DEFAULT_LIVE_FRAME_PACE_MS, true);
-}
-
-/**
- * Arms a camera's post-drain timer to flush the next ready frame after `waitMs`.
- *
- * @param {Camera} cam - Camera state object.
- * @param {number} waitMs - Delay in milliseconds before invoking `pushFrameToEncoder`.
- */
-function armEncoderDrainTimer(cam, waitMs) {
-  const frames = cam.getFrames();
-  const retryState = getEncoderRetryState(cam);
-  const drainTimer = retryState.drainTimer;
-  const targetAt = Date.now() + waitMs;
-  if (TRACE_ENABLED) {
-    retryState.drainExpectedMonoMs = performance.now() + waitMs;
-    retryState.drainWaitMs = waitMs;
-  }
-  activeDrainTimers.add(drainTimer);
-  drainTimer.after(waitMs, () => {
-    activeDrainTimers.delete(drainTimer);
-    if (TRACE_ENABLED) {
-      const monoMs = performance.now();
-      emitTickerJitterTrace(TRACE_EVENTS.TICK_DRAIN, monoMs, {
-        camId: frames.getTraceCamId(),
-        corrId: resolveActiveSessionId(cam),
-        expectedMonoMs: retryState.drainExpectedMonoMs,
-        intervalUs: Math.round(retryState.drainWaitMs * US_PER_MS),
-        auxCount: frames.getBufferedLiveFrameCount(),
-      });
-    }
-    if (frames.hasEncoderProcess() && !isShuttingDownFn()) {
-      pushFrameToEncoder(cam, Math.max(Date.now(), targetAt));
-    }
-  });
-}
-
-/**
- * Flushes ready frames on encoder stdin `'drain'` or schedules a bounded post-drain wakeup once frame pacing clears.
- *
- * @param {Camera} cam - Camera state object.
- * @param {number} drainNow - Epoch timestamp when stdin emitted `'drain'`.
- */
-function handleEncoderStdinDrain(cam, drainNow) {
-  const frames = cam.getFrames();
-  if (TRACE_ENABLED && encoderTraceVec) {
-    const drainMonoMs = performance.now();
-    const retryState = getEncoderRetryState(cam);
-    const blockedUs =
-      retryState.backpressureSinceMonoMs > 0
-        ? Math.max(0, Math.round((drainMonoMs - retryState.backpressureSinceMonoMs) * US_PER_MS))
-        : 0;
-    retryState.backpressureSinceMonoMs = 0;
-    const isAnomaly = blockedUs >= TICK_JITTER_ANOMALY_US;
-    if (isAnomaly) {
-      triggerTraceWindow(drainMonoMs);
-    }
-    encoderTraceVec[0] = frames.getTraceCamId();
-    encoderTraceVec[1] = isAnomaly ? TRACE_FLAGS.OK | TRACE_FLAGS.ANOMALY : TRACE_FLAGS.OK;
-    encoderTraceVec[2] = resolveActiveSessionId(cam);
-    encoderTraceVec[3] = blockedUs;
-    encoderTraceVec[4] = frames.getBufferedLiveFrameCount();
-    encoderTraceVec[5] = cam.getBackfill().getBufferedFrames().length;
-    encoderTraceVec[6] = 0;
-    traceEmit(TRACE_EVENTS.ENC_STDIN_DRAIN, encoderTraceVec, drainMonoMs);
-  }
-  const readyIntervalMs = cam.isBackfillPlayback() ? undefined : DEFAULT_LIVE_FRAME_PACE_MS;
-  if (cam.shouldDrainEncoderOnReady(drainNow, readyIntervalMs)) {
-    pushFrameToEncoder(cam, drainNow);
-    return;
-  }
-  const waitMs = cam.resolveEncoderWakeDelayMs(drainNow);
-  if (waitMs <= 0 || !cam.shouldDrainEncoderOnReady(drainNow + waitMs, readyIntervalMs)) {
-    return;
-  }
-  armEncoderDrainTimer(cam, waitMs);
 }
 
 /**
@@ -1147,6 +1045,81 @@ function pushFrameToEncoder(cam, now = Date.now()) {
 }
 
 /**
+ * Arms a camera's post-drain timer to flush the next ready frame after `waitMs`.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} waitMs - Delay in milliseconds before invoking `pushFrameToEncoder`.
+ */
+function armEncoderDrainTimer(cam, waitMs) {
+  const frames = cam.getFrames();
+  const retryState = getEncoderRetryState(cam);
+  const drainTimer = retryState.drainTimer;
+  const targetAt = Date.now() + waitMs;
+  if (TRACE_ENABLED) {
+    retryState.drainExpectedMonoMs = performance.now() + waitMs;
+    retryState.drainWaitMs = waitMs;
+  }
+  activeDrainTimers.add(drainTimer);
+  drainTimer.after(waitMs, () => {
+    activeDrainTimers.delete(drainTimer);
+    if (TRACE_ENABLED) {
+      const monoMs = performance.now();
+      emitTickerJitterTrace(TRACE_EVENTS.TICK_DRAIN, monoMs, {
+        camId: frames.getTraceCamId(),
+        corrId: resolveActiveSessionId(cam),
+        expectedMonoMs: retryState.drainExpectedMonoMs,
+        intervalUs: Math.round(retryState.drainWaitMs * US_PER_MS),
+        auxCount: frames.getBufferedLiveFrameCount(),
+      });
+    }
+    if (frames.hasEncoderProcess() && !isShuttingDownFn()) {
+      pushFrameToEncoder(cam, Math.max(Date.now(), targetAt));
+    }
+  });
+}
+
+/**
+ * Flushes ready frames on encoder stdin `'drain'` or schedules a bounded post-drain wakeup once frame pacing clears.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} drainNow - Epoch timestamp when stdin emitted `'drain'`.
+ */
+function handleEncoderStdinDrain(cam, drainNow) {
+  const frames = cam.getFrames();
+  if (TRACE_ENABLED && encoderTraceVec) {
+    const drainMonoMs = performance.now();
+    const retryState = getEncoderRetryState(cam);
+    const blockedUs =
+      retryState.backpressureSinceMonoMs > 0
+        ? Math.max(0, Math.round((drainMonoMs - retryState.backpressureSinceMonoMs) * US_PER_MS))
+        : 0;
+    retryState.backpressureSinceMonoMs = 0;
+    const isAnomaly = blockedUs >= TICK_JITTER_ANOMALY_US;
+    if (isAnomaly) {
+      triggerTraceWindow(drainMonoMs);
+    }
+    encoderTraceVec[0] = frames.getTraceCamId();
+    encoderTraceVec[1] = isAnomaly ? TRACE_FLAGS.OK | TRACE_FLAGS.ANOMALY : TRACE_FLAGS.OK;
+    encoderTraceVec[2] = resolveActiveSessionId(cam);
+    encoderTraceVec[3] = blockedUs;
+    encoderTraceVec[4] = frames.getBufferedLiveFrameCount();
+    encoderTraceVec[5] = cam.getBackfill().getBufferedFrames().length;
+    encoderTraceVec[6] = 0;
+    traceEmit(TRACE_EVENTS.ENC_STDIN_DRAIN, encoderTraceVec, drainMonoMs);
+  }
+  const readyIntervalMs = cam.isBackfillPlayback() ? undefined : DEFAULT_LIVE_FRAME_PACE_MS;
+  if (cam.shouldDrainEncoderOnReady(drainNow, readyIntervalMs)) {
+    pushFrameToEncoder(cam, drainNow);
+    return;
+  }
+  const waitMs = cam.resolveEncoderWakeDelayMs(drainNow);
+  if (waitMs <= 0 || !cam.shouldDrainEncoderOnReady(drainNow + waitMs, readyIntervalMs)) {
+    return;
+  }
+  armEncoderDrainTimer(cam, waitMs);
+}
+
+/**
  * Builds the video encoder codec arguments for the requested hardware acceleration mode.
  *
  * @param {string} hwMode - Hardware acceleration mode ('vaapi', 'qsv', 'nvenc', 'v4l2m2m', or '').
@@ -1244,70 +1217,6 @@ function stopEncoder(cam) {
 }
 
 /**
- * Briefly runs an offline camera's RTSP encoder to push its cached snapshot frame to Frigate
- * (on bridge startup or Frigate reload) at 15 fps keyframe burst rate and then stops the encoder
- * so Frigate displays its offline state over the last available snapshot. Stops the encoder
- * immediately without seeding if sleep_screen is not "snapshot" or no cached snapshot exists.
- *
- * @param {Camera} cam - Camera state object.
- * @param {number} [seedDurationMs=OFFLINE_SNAPSHOT_MAX_WAIT_MS] - Max wait duration before stopping encoder.
- * @returns {'online'|'stopped'|'seeded'} Resulting offline snapshot seed action.
- */
-function seedOfflineCameraSnapshot(cam, seedDurationMs = OFFLINE_SNAPSHOT_MAX_WAIT_MS) {
-  const telemetry = cam.getTelemetry();
-  if (!telemetry.isDeviceOffline()) {
-    return 'online';
-  }
-  if (!cam.hasOfflineSnapshotToSeed()) {
-    stopEncoder(cam);
-    return 'stopped';
-  }
-  const now = Date.now();
-  const waitMs = Math.max(1, Number(seedDurationMs) || OFFLINE_SNAPSHOT_MAX_WAIT_MS);
-  const frames = cam.getFrames();
-  if (!frames.hasEncoderProcess()) {
-    startEncoder(cam, true);
-  }
-  frames.triggerKeyframeBurst(now, waitMs + SHORT_KEYFRAME_BURST_MS);
-  pushFrameToEncoder(cam, now);
-  cam.markEncoderStoppedForOffline();
-  log.info(
-    cam,
-    'seeding cached snapshot to Frigate before stopping offline encoder (' +
-      (telemetry.getOfflineReason() || 'offline') +
-      ')'
-  );
-  cam.scheduleOfflineSeedStop(waitMs, () => {
-    if (telemetry.isDeviceOffline() && !isShuttingDownFn()) {
-      stopEncoder(cam);
-    }
-  });
-  return 'seeded';
-}
-
-/**
- * Seeds cached snapshots for any offline cameras in cams that have a valid snapshot and
- * sleep_screen="snapshot" (used when Frigate recovers or reloads).
- *
- * @param {Camera[]} cams - Array of Camera instances.
- * @param {number} [seedDurationMs=OFFLINE_SNAPSHOT_MAX_WAIT_MS] - Max wait duration in milliseconds.
- */
-function seedOfflineCameraSnapshots(cams, seedDurationMs = OFFLINE_SNAPSHOT_MAX_WAIT_MS) {
-  if (!Array.isArray(cams)) {
-    return;
-  }
-  for (const cam of cams) {
-    if (!cam) {
-      continue;
-    }
-    const telemetry = cam.getTelemetry();
-    if (telemetry.isDeviceOffline() && cam.hasOfflineSnapshotToSeed()) {
-      seedOfflineCameraSnapshot(cam, seedDurationMs);
-    }
-  }
-}
-
-/**
  * Emits `TRACE_EVENTS.ENC_EXIT` when a managed FFmpeg encoder child terminates or fails to spawn.
  *
  * @param {Camera} cam - Camera state object.
@@ -1353,57 +1262,17 @@ function hasOpenReadableStderr(proc) {
     : false;
 }
 
+/** @type {(cam: Camera, resetBackoff: boolean) => number} */
+let scheduleEncoderRestartBackoff;
+
 /**
- * Evaluates `< 5s` hardware encoder exits for two-tier `vaapi` (`VBR -> -qp 24 -> libx264`) or direct
- * `libx264` fallback, scheduling a `1s` restart when matched.
- *
- * @param {Camera} cam - Camera state object.
- * @param {string} hwMode - Active hardware acceleration mode (`vaapi`, `qsv`, `nvenc`, `v4l2m2m`, or `''`).
- * @param {{ uptimeMs: number, tail: string, errSummary: string }} failure - Exit timing and stderr diagnostics.
- * @returns {boolean} True when a hardware fallback transition was scheduled.
+ * @type {(
+ *   cam: Camera,
+ *   hwMode: string,
+ *   failure: { uptimeMs: number, tail: string, errSummary: string }
+ * ) => boolean}
  */
-function tryFallbackHwaccelEncoder(cam, hwMode, failure) {
-  if (!hwMode || failure.uptimeMs >= HWACCEL_FAIL_WINDOW_MS) {
-    return false;
-  }
-  const frames = cam.getFrames();
-  const retryState = getEncoderRetryState(cam);
-  const isVaapiVbrUnsupported =
-    hwMode === HWACCEL_MODES.VAAPI &&
-    !retryState.vaapiCqpFallback &&
-    VAAPI_VBR_UNSUPPORTED_STDERR_REGEX.test(failure.tail);
-  if (isVaapiVbrUnsupported) {
-    retryState.vaapiCqpFallback = true;
-    log.warn(
-      cam,
-      'hwaccel (vaapi) VBR rate control unsupported (' +
-        (failure.errSummary || 'rate control rejected') +
-        '), retrying with Constant QP (-qp 24)'
-    );
-    retryState.retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
-      if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
-        startEncoder(cam, cam.isSeedingOfflineSnapshot());
-      }
-    });
-    return true;
-  }
-  const isSecondVaapiExit =
-    hwMode === HWACCEL_MODES.VAAPI && retryState.vaapiCqpFallback && !RTSP_NETWORK_STDERR_REGEX.test(failure.tail);
-  if (!isSecondVaapiExit && !HWACCEL_FAILURE_STDERR_REGEX.test(failure.tail)) {
-    return false;
-  }
-  frames.disableHwaccel();
-  log.warn(
-    cam,
-    'hwaccel (' + hwMode + ') encoder failed (' + failure.errSummary + '), falling back to software libx264'
-  );
-  retryState.retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
-    if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
-      startEncoder(cam, cam.isSeedingOfflineSnapshot());
-    }
-  });
-  return true;
-}
+let tryFallbackHwaccelEncoder;
 
 /**
  * Spawns the persistent FFmpeg encoder process for a camera.
@@ -1559,6 +1428,149 @@ function startEncoder(cam, allowOfflineSeed = false) {
   const codecLabel = frames.resolveEncoderCodec(ACTIVE_HWACCEL);
   const resumeSuffix = wasPausedForOffline ? ' (resumed after offline recovery)' : '';
   log.info(cam, 'encoder (' + codecLabel + ') publishing to go2rtc' + resumeSuffix);
+}
+
+/**
+ * Computes the exponential backoff delay and schedules an encoder restart timer.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {boolean} resetBackoff - True when the encoder ran healthily past ENCODER_DROP_MIN_UPTIME_MS.
+ * @returns {number} Scheduled restart delay in milliseconds.
+ */
+scheduleEncoderRestartBackoff = (cam, resetBackoff) => {
+  const state = getEncoderRetryState(cam);
+  if (resetBackoff) {
+    state.failures = 0;
+  }
+  const delayMs = computeBackoffMs({
+    baseMs: ENCODER_RESTART_DELAY_MS,
+    maxMs: ENCODER_MAX_RESTART_DELAY_MS,
+    attempt: state.failures,
+  });
+  state.failures++;
+  const frames = cam.getFrames();
+  state.retryTimer.after(delayMs, () => {
+    if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
+      startEncoder(cam, cam.isSeedingOfflineSnapshot());
+    }
+  });
+  return delayMs;
+};
+
+/**
+ * Evaluates `< 5s` hardware encoder exits for two-tier `vaapi` (`VBR -> -qp 24 -> libx264`) or direct
+ * `libx264` fallback, scheduling a `1s` restart when matched.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {string} hwMode - Active hardware acceleration mode (`vaapi`, `qsv`, `nvenc`, `v4l2m2m`, or `''`).
+ * @param {{ uptimeMs: number, tail: string, errSummary: string }} failure - Exit timing and stderr diagnostics.
+ * @returns {boolean} True when a hardware fallback transition was scheduled.
+ */
+tryFallbackHwaccelEncoder = (cam, hwMode, failure) => {
+  if (!hwMode || failure.uptimeMs >= HWACCEL_FAIL_WINDOW_MS) {
+    return false;
+  }
+  const frames = cam.getFrames();
+  const retryState = getEncoderRetryState(cam);
+  const isVaapiVbrUnsupported =
+    hwMode === HWACCEL_MODES.VAAPI &&
+    !retryState.vaapiCqpFallback &&
+    VAAPI_VBR_UNSUPPORTED_STDERR_REGEX.test(failure.tail);
+  if (isVaapiVbrUnsupported) {
+    retryState.vaapiCqpFallback = true;
+    log.warn(
+      cam,
+      'hwaccel (vaapi) VBR rate control unsupported (' +
+        (failure.errSummary || 'rate control rejected') +
+        '), retrying with Constant QP (-qp 24)'
+    );
+    retryState.retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
+      if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
+        startEncoder(cam, cam.isSeedingOfflineSnapshot());
+      }
+    });
+    return true;
+  }
+  const isSecondVaapiExit =
+    hwMode === HWACCEL_MODES.VAAPI && retryState.vaapiCqpFallback && !RTSP_NETWORK_STDERR_REGEX.test(failure.tail);
+  if (!isSecondVaapiExit && !HWACCEL_FAILURE_STDERR_REGEX.test(failure.tail)) {
+    return false;
+  }
+  frames.disableHwaccel();
+  log.warn(
+    cam,
+    'hwaccel (' + hwMode + ') encoder failed (' + failure.errSummary + '), falling back to software libx264'
+  );
+  retryState.retryTimer.after(HWACCEL_FALLBACK_RESTART_MS, () => {
+    if (!frames.hasEncoderProcess() && !isShuttingDownFn()) {
+      startEncoder(cam, cam.isSeedingOfflineSnapshot());
+    }
+  });
+  return true;
+};
+
+/**
+ * Briefly runs an offline camera's RTSP encoder to push its cached snapshot frame to Frigate
+ * (on bridge startup or Frigate reload) at 15 fps keyframe burst rate and then stops the encoder
+ * so Frigate displays its offline state over the last available snapshot. Stops the encoder
+ * immediately without seeding if sleep_screen is not "snapshot" or no cached snapshot exists.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} [seedDurationMs=OFFLINE_SNAPSHOT_MAX_WAIT_MS] - Max wait duration before stopping encoder.
+ * @returns {'online'|'stopped'|'seeded'} Resulting offline snapshot seed action.
+ */
+function seedOfflineCameraSnapshot(cam, seedDurationMs = OFFLINE_SNAPSHOT_MAX_WAIT_MS) {
+  const telemetry = cam.getTelemetry();
+  if (!telemetry.isDeviceOffline()) {
+    return 'online';
+  }
+  if (!cam.hasOfflineSnapshotToSeed()) {
+    stopEncoder(cam);
+    return 'stopped';
+  }
+  const now = Date.now();
+  const waitMs = Math.max(1, Number(seedDurationMs) || OFFLINE_SNAPSHOT_MAX_WAIT_MS);
+  const frames = cam.getFrames();
+  if (!frames.hasEncoderProcess()) {
+    startEncoder(cam, true);
+  }
+  frames.triggerKeyframeBurst(now, waitMs + SHORT_KEYFRAME_BURST_MS);
+  pushFrameToEncoder(cam, now);
+  cam.markEncoderStoppedForOffline();
+  log.info(
+    cam,
+    'seeding cached snapshot to Frigate before stopping offline encoder (' +
+      (telemetry.getOfflineReason() || 'offline') +
+      ')'
+  );
+  cam.scheduleOfflineSeedStop(waitMs, () => {
+    if (telemetry.isDeviceOffline() && !isShuttingDownFn()) {
+      stopEncoder(cam);
+    }
+  });
+  return 'seeded';
+}
+
+/**
+ * Seeds cached snapshots for any offline cameras in cams that have a valid snapshot and
+ * sleep_screen="snapshot" (used when Frigate recovers or reloads).
+ *
+ * @param {Camera[]} cams - Array of Camera instances.
+ * @param {number} [seedDurationMs=OFFLINE_SNAPSHOT_MAX_WAIT_MS] - Max wait duration in milliseconds.
+ */
+function seedOfflineCameraSnapshots(cams, seedDurationMs = OFFLINE_SNAPSHOT_MAX_WAIT_MS) {
+  if (!Array.isArray(cams)) {
+    return;
+  }
+  for (const cam of cams) {
+    if (!cam) {
+      continue;
+    }
+    const telemetry = cam.getTelemetry();
+    if (telemetry.isDeviceOffline() && cam.hasOfflineSnapshotToSeed()) {
+      seedOfflineCameraSnapshot(cam, seedDurationMs);
+    }
+  }
 }
 
 const videoTickerTimer = new ManagedTimer();

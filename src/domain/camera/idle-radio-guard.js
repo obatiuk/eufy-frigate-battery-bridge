@@ -66,38 +66,12 @@ class IdleRadioGuard {
   }
 
   /**
-   * Clears stoppingP2p and resets the idle RSSI churn window when a session begins.
-   */
-  onSessionBegin() {
-    this.stoppingP2p = false;
-    this.turningOffLight = false;
-    this.resetIdleRssiWindow();
-  }
-
-  /**
-   * Resets the idle RSSI churn counter and window start timestamp.
-   */
-  resetIdleRssiWindow() {
-    this.idleRssiChangeCount = 0;
-    this.idleRssiWindowStartAt = 0;
-  }
-
-  /**
    * Returns true while a P2P stop_livestream command (or wedged-radio stop pulse) is in flight.
    *
    * @returns {boolean}
    */
   isStoppingP2p() {
     return Boolean(this.stoppingP2p);
-  }
-
-  /**
-   * Updates whether a P2P stop_livestream command is currently in flight.
-   *
-   * @param {boolean} stopping - In-flight flag.
-   */
-  setStoppingP2p(stopping) {
-    this.stoppingP2p = Boolean(stopping);
   }
 
   /**
@@ -145,15 +119,6 @@ class IdleRadioGuard {
   }
 
   /**
-   * Updates whether an asynchronous light=false stuck-spotlight RPC is currently in flight.
-   *
-   * @param {boolean} inFlight - In-flight flag.
-   */
-  setTurningOffStuckLight(inFlight) {
-    this.turningOffLight = Boolean(inFlight);
-  }
-
-  /**
    * Returns true while stoppingP2p is active or stoppedRef is within guardMs.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -163,6 +128,41 @@ class IdleRadioGuard {
    */
   isWithinPostSleepGuard(now, stoppedRef, guardMs = DEFAULT_UNSOLICITED_VIDEO_DELAY_MS) {
     return Boolean(this.stoppingP2p || (stoppedRef > 0 && now - stoppedRef <= guardMs));
+  }
+
+  /**
+   * Clears stoppingP2p and resets the idle RSSI churn window when a session begins.
+   */
+  onSessionBegin() {
+    this.stoppingP2p = false;
+    this.turningOffLight = false;
+    this.resetIdleRssiWindow();
+  }
+
+  /**
+   * Resets the idle RSSI churn counter and window start timestamp.
+   */
+  resetIdleRssiWindow() {
+    this.idleRssiChangeCount = 0;
+    this.idleRssiWindowStartAt = 0;
+  }
+
+  /**
+   * Updates whether a P2P stop_livestream command is currently in flight.
+   *
+   * @param {boolean} stopping - In-flight flag.
+   */
+  setStoppingP2p(stopping) {
+    this.stoppingP2p = Boolean(stopping);
+  }
+
+  /**
+   * Updates whether an asynchronous light=false stuck-spotlight RPC is currently in flight.
+   *
+   * @param {boolean} inFlight - In-flight flag.
+   */
+  setTurningOffStuckLight(inFlight) {
+    this.turningOffLight = Boolean(inFlight);
   }
 
   /**

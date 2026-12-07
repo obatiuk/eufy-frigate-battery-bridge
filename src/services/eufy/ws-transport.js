@@ -605,6 +605,75 @@ class EufyWsSession {
     }
   }
 
+  /** @returns {boolean} */
+  isReady() {
+    return this.wsReady;
+  }
+
+  /** @returns {boolean} */
+  isInitialTelemetryLoaded() {
+    return this.initialTelemetryLoaded;
+  }
+
+  /** @returns {boolean} */
+  isShuttingDown() {
+    return this.isShuttingDownFn();
+  }
+
+  /**
+   * Returns true when the WebSocket connection has been open and settled for at least settleMs.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} settleMs - Required post-connect settle window in milliseconds.
+   * @returns {boolean}
+   */
+  isSettledForEvents(now, settleMs) {
+    return this.wsReady ? now - this.wsReadyAt > settleMs : false;
+  }
+
+  /**
+   * Returns true when the WebSocket connection is ready, initial telemetry has loaded,
+   * and the post-connect startup probe delay has elapsed.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} readyDelayMs - Required post-connect delay before startup probes.
+   * @returns {boolean}
+   */
+  canRunStartupProbeNow(now, readyDelayMs) {
+    return this.wsReady && this.initialTelemetryLoaded ? now - this.wsReadyAt > readyDelayMs : false;
+  }
+
+  /**
+   * Returns true while an epoch-guarded property sync of `kind` is already in flight for `serial`.
+   *
+   * @param {string} kind - Sync category from PROPERTY_SYNC_KINDS.
+   * @param {string} serial - Camera hardware serial number.
+   * @returns {boolean}
+   */
+  hasPropertySyncInFlight(kind, serial) {
+    return this.getPropertySyncMap(kind).has(serial);
+  }
+
+  /**
+   * Returns true if the unforced offline HomeBase `driver.poll_refresh` cooldown has elapsed.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} cooldownMs - Cooldown duration in milliseconds.
+   * @returns {boolean}
+   */
+  isOfflinePollRefreshDue(now, cooldownMs) {
+    return this.lastPollRefreshAt === null ? true : now - this.lastPollRefreshAt >= cooldownMs;
+  }
+
+  /**
+   * Returns true when the eufy-security-ws cloud driver is known to be disconnected (e.g., WAN outage).
+   *
+   * @returns {boolean}
+   */
+  isCloudDriverOffline() {
+    return this.cloudDriverOffline;
+  }
+
   /**
    * Registers cross-module handshake, recovery, and property-sync callbacks.
    *
@@ -758,51 +827,6 @@ class EufyWsSession {
   }
 
   /**
-   * Resolves the flight-recorder camera ID (`0..254`, or `255` default) for a serial number on this session.
-   *
-   * @param {unknown} rawSerial - Candidate camera serial string.
-   * @returns {number}
-   */
-  _resolveSerialTraceCamId(rawSerial) {
-    if (typeof rawSerial !== 'string' || !rawSerial) {
-      return DEFAULT_TRACE_CAM_ID;
-    }
-    const cam = this.bySerial.get(rawSerial);
-    return cam ? cam.getFrames().getTraceCamId() : DEFAULT_TRACE_CAM_ID;
-  }
-
-  /**
-   * Emits a `TRACE_EVENTS.WS_RPC` binary record for an outbound JSON-RPC call or WebSocket keepalive ping.
-   *
-   * @param {{
-   *   camId: number,
-   *   corrId: number,
-   *   cmdCode: number,
-   *   rttUs: number,
-   *   ok: boolean,
-   *   timedOut: boolean,
-   *   inFlightCount: number,
-   *   monoMs: number,
-   * }} meta - RPC timing and status metadata.
-   */
-  _emitWsRpcTrace(meta) {
-    if (!wsTraceVec) {
-      return;
-    }
-    if (meta.timedOut) {
-      triggerTraceWindow(meta.monoMs);
-    }
-    wsTraceVec[0] = meta.camId;
-    wsTraceVec[1] = (meta.ok ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) | (meta.timedOut ? TRACE_FLAGS.ANOMALY : 0);
-    wsTraceVec[2] = meta.corrId | 0;
-    wsTraceVec[3] = meta.cmdCode | 0;
-    wsTraceVec[4] = meta.rttUs | 0;
-    wsTraceVec[5] = meta.ok ? 1 : 0;
-    wsTraceVec[6] = meta.inFlightCount | 0;
-    traceEmit(TRACE_EVENTS.WS_RPC, wsTraceVec, meta.monoMs);
-  }
-
-  /**
    * Records `ping -> pong` round-trip latency when `TRACE_ENABLED` is true and satisfies keepalive tracking.
    *
    * @param {WsSocketLike} socket - Active socket instance.
@@ -909,16 +933,6 @@ class EufyWsSession {
     return delaySecs;
   }
 
-  /** @returns {boolean} */
-  isReady() {
-    return this.wsReady;
-  }
-
-  /** @returns {boolean} */
-  isInitialTelemetryLoaded() {
-    return this.initialTelemetryLoaded;
-  }
-
   /** @returns {Camera[]} */
   getCams() {
     return this.cams;
@@ -930,11 +944,6 @@ class EufyWsSession {
    */
   findCameraBySerial(serial) {
     return this.bySerial.get(serial);
-  }
-
-  /** @returns {boolean} */
-  isShuttingDown() {
-    return this.isShuttingDownFn();
   }
 
   /** @returns {((cam: Camera) => void)|null} */
@@ -977,29 +986,6 @@ class EufyWsSession {
   }
 
   /**
-   * Returns true when the WebSocket connection has been open and settled for at least settleMs.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} settleMs - Required post-connect settle window in milliseconds.
-   * @returns {boolean}
-   */
-  isSettledForEvents(now, settleMs) {
-    return this.wsReady ? now - this.wsReadyAt > settleMs : false;
-  }
-
-  /**
-   * Returns true when the WebSocket connection is ready, initial telemetry has loaded,
-   * and the post-connect startup probe delay has elapsed.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} readyDelayMs - Required post-connect delay before startup probes.
-   * @returns {boolean}
-   */
-  canRunStartupProbeNow(now, readyDelayMs) {
-    return this.wsReady && this.initialTelemetryLoaded ? now - this.wsReadyAt > readyDelayMs : false;
-  }
-
-  /**
    * Enqueues a serialized `device.set_property` task onto this session's per-camera-serial promise chain.
    *
    * @param {string} serial - Camera hardware serial number.
@@ -1033,37 +1019,6 @@ class EufyWsSession {
       default:
         return this.rtspSyncInFlight;
     }
-  }
-
-  /**
-   * Returns true while an epoch-guarded property sync of `kind` is already in flight for `serial`.
-   *
-   * @param {string} kind - Sync category from PROPERTY_SYNC_KINDS.
-   * @param {string} serial - Camera hardware serial number.
-   * @returns {boolean}
-   */
-  hasPropertySyncInFlight(kind, serial) {
-    return this.getPropertySyncMap(kind).has(serial);
-  }
-
-  /**
-   * Returns true if the unforced offline HomeBase `driver.poll_refresh` cooldown has elapsed.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} cooldownMs - Cooldown duration in milliseconds.
-   * @returns {boolean}
-   */
-  isOfflinePollRefreshDue(now, cooldownMs) {
-    return this.lastPollRefreshAt === null ? true : now - this.lastPollRefreshAt >= cooldownMs;
-  }
-
-  /**
-   * Returns true when the eufy-security-ws cloud driver is known to be disconnected (e.g., WAN outage).
-   *
-   * @returns {boolean}
-   */
-  isCloudDriverOffline() {
-    return this.cloudDriverOffline;
   }
 
   /**
@@ -1334,57 +1289,6 @@ class EufyWsSession {
   }
 
   /**
-   * Decodes an inbound WebSocket frame while recording `TRACE_EVENTS.WS_MSG_IN` (`rawBytes`, `parseUs`, `kindCode`)
-   * and opening the adaptive capture window when `parseUs >= 15_000`.
-   *
-   * @param {unknown} rawFrame - Raw UTF-8 string or Buffer frame from `ws`.
-   * @returns {Record<string, unknown>|string}
-   */
-  _decodeAndTraceSocketMessage(rawFrame) {
-    const rawBytes = measureWsFrameByteLength(rawFrame);
-    const startMonoMs = performance.now();
-    const decoded = decodeWsJsonObject(rawFrame);
-    const endMonoMs = performance.now();
-    const parseUs = Math.max(0, Math.round((endMonoMs - startMonoMs) * US_PER_MS));
-    const isSlowParse = parseUs >= WS_SLOW_PARSE_THRESHOLD_US;
-    if (isSlowParse) {
-      triggerTraceWindow(endMonoMs);
-    }
-    if (wsTraceVec) {
-      let camId = DEFAULT_TRACE_CAM_ID;
-      let corrId = 0;
-      if (
-        typeof decoded !== 'string' &&
-        decoded.type === INBOUND_WS_MESSAGE_KINDS.EVENT &&
-        isPlainWsObject(decoded.event)
-      ) {
-        const ev = decoded.event;
-        const serial =
-          typeof ev.serialNumber === 'string' && ev.serialNumber
-            ? ev.serialNumber
-            : isPlainWsObject(ev.device) && typeof ev.device.serialNumber === 'string'
-              ? ev.device.serialNumber
-              : '';
-        const cam = serial ? this.bySerial.get(serial) : undefined;
-        if (cam) {
-          camId = cam.getFrames().getTraceCamId();
-          corrId = cam.isSessionActive() ? cam.getSession().getId() : 0;
-        }
-      }
-      wsTraceVec[0] = camId;
-      wsTraceVec[1] =
-        (typeof decoded !== 'string' ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) | (isSlowParse ? TRACE_FLAGS.ANOMALY : 0);
-      wsTraceVec[2] = corrId | 0;
-      wsTraceVec[3] = rawBytes | 0;
-      wsTraceVec[4] = parseUs | 0;
-      wsTraceVec[5] = classifyWsInboundKindCode(decoded);
-      wsTraceVec[6] = 0;
-      traceEmit(TRACE_EVENTS.WS_MSG_IN, wsTraceVec, endMonoMs);
-    }
-    return decoded;
-  }
-
-  /**
    * Synchronously narrows and dispatches an inbound WebSocket frame, returning a Promise only for
    * the initial 'version' handshake so high-rate event and result frames never allocate a Promise.
    *
@@ -1433,6 +1337,7 @@ class EufyWsSession {
         return undefined;
     }
   }
+
   /**
    * Rejects all in-flight RPC requests with ws_closed when the WebSocket disconnects or resets.
    */
@@ -1556,6 +1461,102 @@ class EufyWsSession {
         // Ignore errors closing socket during shutdown.
       }
     }
+  }
+
+  /**
+   * Resolves the flight-recorder camera ID (`0..254`, or `255` default) for a serial number on this session.
+   *
+   * @param {unknown} rawSerial - Candidate camera serial string.
+   * @returns {number}
+   */
+  _resolveSerialTraceCamId(rawSerial) {
+    if (typeof rawSerial !== 'string' || !rawSerial) {
+      return DEFAULT_TRACE_CAM_ID;
+    }
+    const cam = this.bySerial.get(rawSerial);
+    return cam ? cam.getFrames().getTraceCamId() : DEFAULT_TRACE_CAM_ID;
+  }
+
+  /**
+   * Emits a `TRACE_EVENTS.WS_RPC` binary record for an outbound JSON-RPC call or WebSocket keepalive ping.
+   *
+   * @param {{
+   *   camId: number,
+   *   corrId: number,
+   *   cmdCode: number,
+   *   rttUs: number,
+   *   ok: boolean,
+   *   timedOut: boolean,
+   *   inFlightCount: number,
+   *   monoMs: number,
+   * }} meta - RPC timing and status metadata.
+   */
+  _emitWsRpcTrace(meta) {
+    if (!wsTraceVec) {
+      return;
+    }
+    if (meta.timedOut) {
+      triggerTraceWindow(meta.monoMs);
+    }
+    wsTraceVec[0] = meta.camId;
+    wsTraceVec[1] = (meta.ok ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) | (meta.timedOut ? TRACE_FLAGS.ANOMALY : 0);
+    wsTraceVec[2] = meta.corrId | 0;
+    wsTraceVec[3] = meta.cmdCode | 0;
+    wsTraceVec[4] = meta.rttUs | 0;
+    wsTraceVec[5] = meta.ok ? 1 : 0;
+    wsTraceVec[6] = meta.inFlightCount | 0;
+    traceEmit(TRACE_EVENTS.WS_RPC, wsTraceVec, meta.monoMs);
+  }
+
+  /**
+   * Decodes an inbound WebSocket frame while recording `TRACE_EVENTS.WS_MSG_IN` (`rawBytes`, `parseUs`, `kindCode`)
+   * and opening the adaptive capture window when `parseUs >= 15_000`.
+   *
+   * @param {unknown} rawFrame - Raw UTF-8 string or Buffer frame from `ws`.
+   * @returns {Record<string, unknown>|string}
+   */
+  _decodeAndTraceSocketMessage(rawFrame) {
+    const rawBytes = measureWsFrameByteLength(rawFrame);
+    const startMonoMs = performance.now();
+    const decoded = decodeWsJsonObject(rawFrame);
+    const endMonoMs = performance.now();
+    const parseUs = Math.max(0, Math.round((endMonoMs - startMonoMs) * US_PER_MS));
+    const isSlowParse = parseUs >= WS_SLOW_PARSE_THRESHOLD_US;
+    if (isSlowParse) {
+      triggerTraceWindow(endMonoMs);
+    }
+    if (wsTraceVec) {
+      let camId = DEFAULT_TRACE_CAM_ID;
+      let corrId = 0;
+      if (
+        typeof decoded !== 'string' &&
+        decoded.type === INBOUND_WS_MESSAGE_KINDS.EVENT &&
+        isPlainWsObject(decoded.event)
+      ) {
+        const ev = decoded.event;
+        const serial =
+          typeof ev.serialNumber === 'string' && ev.serialNumber
+            ? ev.serialNumber
+            : isPlainWsObject(ev.device) && typeof ev.device.serialNumber === 'string'
+              ? ev.device.serialNumber
+              : '';
+        const cam = serial ? this.bySerial.get(serial) : undefined;
+        if (cam) {
+          camId = cam.getFrames().getTraceCamId();
+          corrId = cam.isSessionActive() ? cam.getSession().getId() : 0;
+        }
+      }
+      wsTraceVec[0] = camId;
+      wsTraceVec[1] =
+        (typeof decoded !== 'string' ? TRACE_FLAGS.OK : TRACE_FLAGS.NONE) | (isSlowParse ? TRACE_FLAGS.ANOMALY : 0);
+      wsTraceVec[2] = corrId | 0;
+      wsTraceVec[3] = rawBytes | 0;
+      wsTraceVec[4] = parseUs | 0;
+      wsTraceVec[5] = classifyWsInboundKindCode(decoded);
+      wsTraceVec[6] = 0;
+      traceEmit(TRACE_EVENTS.WS_MSG_IN, wsTraceVec, endMonoMs);
+    }
+    return decoded;
   }
 }
 

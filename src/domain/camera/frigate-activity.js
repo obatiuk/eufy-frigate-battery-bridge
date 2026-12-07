@@ -52,32 +52,12 @@ class FrigateActivityTracker {
   }
 
   /**
-   * Resets per-session object detection and hold-extension poll state on session begin or end.
-   */
-  resetForSession() {
-    this.frigateSawObject = false;
-    this.lastFrigateObjectAt = 0;
-    this.lastExtendCheckAt = 0;
-    this.extendCheckInFlight = false;
-  }
-
-  /**
    * Returns true once Frigate has confirmed a real object during the active session.
    *
    * @returns {boolean}
    */
   hasSawObject() {
     return Boolean(this.frigateSawObject);
-  }
-
-  /**
-   * Records that Frigate detected an active or recently-ended real object at now.
-   *
-   * @param {number} [now=Date.now()] - Object timestamp in milliseconds.
-   */
-  confirmObjectDetected(now = Date.now()) {
-    this.frigateSawObject = true;
-    this.lastFrigateObjectAt = Math.max(this.lastFrigateObjectAt || 0, now);
   }
 
   /**
@@ -108,6 +88,35 @@ class FrigateActivityTracker {
       return true;
     }
     return Boolean(ev && (!filing.person || ev.sub_label !== filing.person));
+  }
+
+  /**
+   * Returns true while an asynchronous Frigate object-detection poll is in flight.
+   *
+   * @returns {boolean}
+   */
+  isExtendCheckInFlight() {
+    return Boolean(this.extendCheckInFlight);
+  }
+
+  /**
+   * Resets per-session object detection and hold-extension poll state on session begin or end.
+   */
+  resetForSession() {
+    this.frigateSawObject = false;
+    this.lastFrigateObjectAt = 0;
+    this.lastExtendCheckAt = 0;
+    this.extendCheckInFlight = false;
+  }
+
+  /**
+   * Records that Frigate detected an active or recently-ended real object at now.
+   *
+   * @param {number} [now=Date.now()] - Object timestamp in milliseconds.
+   */
+  confirmObjectDetected(now = Date.now()) {
+    this.frigateSawObject = true;
+    this.lastFrigateObjectAt = Math.max(this.lastFrigateObjectAt || 0, now);
   }
 
   /**
@@ -149,15 +158,6 @@ class FrigateActivityTracker {
       }
     }
     return Object.freeze({active: sawActiveOrRecent, latestEventMs: latestEventMs || now});
-  }
-
-  /**
-   * Returns true while an asynchronous Frigate object-detection poll is in flight.
-   *
-   * @returns {boolean}
-   */
-  isExtendCheckInFlight() {
-    return Boolean(this.extendCheckInFlight);
   }
 
   /**

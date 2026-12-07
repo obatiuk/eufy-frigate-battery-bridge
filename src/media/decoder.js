@@ -939,6 +939,216 @@ function consumeRtspMuxStatsChunk(chunk, state, onSample) {
 }
 
 /**
+ * @typedef {{
+ *   pid?: number,
+ *   exitCode?: number|null,
+ *   signalCode?: string|null,
+ *   stdin?: { end?: () => unknown }|null,
+ *   kill?: (signal?: NodeJS.Signals|number) => unknown,
+ *   once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ *   removeListener?: (event: string, listener: (...args: unknown[]) => void) => unknown,
+ * }} SignallableDecoderChild
+ */
+
+/**
+ * Returns true when a child process has already reported an exit code or terminating signal.
+ *
+ * @param {{ exitCode?: number|null, signalCode?: string|null }|null|undefined} proc - Candidate child process.
+ * @returns {boolean}
+ */
+function hasChildProcessExited(proc) {
+  return proc
+    ? (proc.exitCode !== null && proc.exitCode !== undefined) ||
+        (proc.signalCode !== null && proc.signalCode !== undefined)
+    : true;
+}
+
+/**
+ * Closes stdin and terminates an FFmpeg child process with SIGTERM followed by a 2s SIGKILL escalation.
+ *
+ * @param {SignallableDecoderChild|null|undefined} proc - Target FFmpeg child process or test double.
+ * @param {ManagedTimer} killTimer - Timer governing the SIGKILL escalation window.
+ */
+function stopDecoderChild(proc, killTimer) {
+  killTimer.clear();
+  if (!proc) {
+    return;
+  }
+  try {
+    if (proc.stdin && proc.stdin.end) {
+      proc.stdin.end();
+    }
+  } catch (err) {
+    // Ignore errors when closing decoder stdin.
+  }
+  if (!Camera.canSignalProcess(proc) || hasChildProcessExited(proc)) {
+    return;
+  }
+  let exited = false;
+  const onExit = () => {
+    exited = true;
+    killTimer.clear();
+  };
+  if (typeof proc.once === 'function') {
+    proc.once('exit', onExit);
+  }
+  try {
+    if (proc.kill) {
+      proc.kill(PROCESS_SIGNALS.SIGTERM);
+    }
+  } catch (err) {
+    // Ignore errors when sending SIGTERM.
+  }
+  if (exited || hasChildProcessExited(proc)) {
+    if (typeof proc.removeListener === 'function') {
+      proc.removeListener('exit', onExit);
+    }
+    killTimer.clear();
+    return;
+  }
+  killTimer.after(DECODER_SIGKILL_DELAY_MS, () => {
+    if (typeof proc.removeListener === 'function') {
+      proc.removeListener('exit', onExit);
+    }
+    if (exited || !Camera.canSignalProcess(proc) || hasChildProcessExited(proc)) {
+      return;
+    }
+    try {
+      if (proc.kill) {
+        proc.kill(PROCESS_SIGNALS.SIGKILL);
+      }
+    } catch (err) {
+      // Ignore errors if decoder already exited before SIGKILL.
+    }
+  });
+}
+
+/**
+ * Owns a P2P video FFmpeg child and optional standalone AAC audio FFmpeg child together with their
+ * EOF audio drain coordination and SIGTERM/SIGKILL teardown.
+ */
+class P2pDecoderPair {
+  /**
+   * @param {import("child_process").ChildProcess} videoProc - Spawned video FFmpeg child.
+   * @param {import("child_process").ChildProcess|null} audioProc - Optional spawned AAC audio FFmpeg child.
+   * @param {number} [traceMode=DEC_TRACE_MODE_P2P] - Numeric decoder trace mode (`DEC_TRACE_MODE_*`).
+   */
+  constructor(videoProc, audioProc, traceMode = DEC_TRACE_MODE_P2P) {
+    /** @type {import("child_process").ChildProcess} */
+    this.videoProc = videoProc;
+    /** @type {import("child_process").ChildProcess|null} */
+    this.audioProc = audioProc;
+    /** @type {number} */
+    this.traceMode = traceMode;
+    /** @type {import("node:stream").Writable|null} */
+    this.stdin = videoProc.stdin;
+    /** @type {import("node:stream").Readable|null} */
+    this.stdout = videoProc.stdout;
+    /** @type {import("node:stream").Readable|null} */
+    this.stderr = videoProc.stderr;
+    /** @type {import("node:stream").Writable|null} */
+    this.audioStdin = audioProc ? audioProc.stdin : null;
+    /** @type {import("node:stream").Readable|null} */
+    this.audioStdout = audioProc ? audioProc.stdout : null;
+    /** @type {boolean} */
+    this.inputFlushing = false;
+    /** @type {boolean} */
+    this.audioSettled = !audioProc;
+    /** @type {ManagedTimer} */
+    this.audioEofTimer = new ManagedTimer();
+    /** @type {ManagedTimer} */
+    this.videoKillTimer = new ManagedTimer();
+    /** @type {ManagedTimer} */
+    this.audioKillTimer = new ManagedTimer();
+    /** @type {(() => void)|null} */
+    this.onAudioSettled = null;
+  }
+
+  /**
+   * Returns true when an exiting video decoder should wait for the standalone audio child to finish EOF drain.
+   *
+   * @param {boolean} isBackfill - Whether the session is playing a backfill clip.
+   * @param {number|null} code - Video FFmpeg exit code.
+   * @returns {boolean}
+   */
+  shouldWaitForAudioEof(isBackfill, code) {
+    return !this.audioSettled ? Boolean(this.inputFlushing || (isBackfill && code === 0)) : false;
+  }
+
+  /**
+   * Marks input pipes as flushing EOF so an exiting video child waits for trailing PCM audio.
+   */
+  markInputFlushing() {
+    if (!this.audioSettled) {
+      this.inputFlushing = true;
+    }
+  }
+
+  /**
+   * Detaches the audio child stdin reference once the audio child errors or exits.
+   */
+  clearAudioStdin() {
+    this.audioStdin = null;
+  }
+
+  /**
+   * Marks the standalone AAC audio child settled, clears its EOF timer, and runs any deferred detach callback.
+   */
+  settleAudio() {
+    if (this.audioSettled) {
+      return;
+    }
+    this.audioSettled = true;
+    this.audioEofTimer.clear();
+    const cb = this.onAudioSettled;
+    this.onAudioSettled = null;
+    if (cb) {
+      cb();
+    }
+  }
+
+  /**
+   * Registers a bounded EOF drain callback for the standalone audio child.
+   *
+   * @param {{ timeoutMs: number, onTimeout: () => void, onSettled: () => void }} opts - EOF wait callbacks.
+   */
+  waitForAudioEof(opts) {
+    if (this.audioSettled) {
+      opts.onSettled();
+      return;
+    }
+    this.onAudioSettled = opts.onSettled;
+    this.audioEofTimer.after(opts.timeoutMs, () => {
+      const pendingCb = this.onAudioSettled;
+      this.stopAudio();
+      opts.onTimeout();
+      if (pendingCb) {
+        pendingCb();
+      }
+    });
+  }
+
+  /**
+   * Terminates only the standalone AAC audio child and clears any pending EOF timer.
+   */
+  stopAudio() {
+    this.audioSettled = true;
+    this.audioEofTimer.clear();
+    this.onAudioSettled = null;
+    this.audioStdin = null;
+    stopDecoderChild(this.audioProc, this.audioKillTimer);
+  }
+
+  /**
+   * Terminates both the standalone AAC audio child and the video FFmpeg child.
+   */
+  stop() {
+    this.stopAudio();
+    stopDecoderChild(this.videoProc, this.videoKillTimer);
+  }
+}
+
+/**
  * Attaches an in-place progress/stats pipe listener (`pipe:3` `-progress` on P2P, `pipe:5` `{n} {pts}` on RTSP)
  * emitting `DEC_PROGRESS`.
  *
@@ -1086,216 +1296,6 @@ function hasUnclosedReadablePipe(stream) {
     !('readableEnded' in stream && stream.readableEnded) &&
     typeof stream.once === 'function'
   );
-}
-
-/**
- * @typedef {{
- *   pid?: number,
- *   exitCode?: number|null,
- *   signalCode?: string|null,
- *   stdin?: { end?: () => unknown }|null,
- *   kill?: (signal?: NodeJS.Signals|number) => unknown,
- *   once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
- *   removeListener?: (event: string, listener: (...args: unknown[]) => void) => unknown,
- * }} SignallableDecoderChild
- */
-
-/**
- * Returns true when a child process has already reported an exit code or terminating signal.
- *
- * @param {{ exitCode?: number|null, signalCode?: string|null }|null|undefined} proc - Candidate child process.
- * @returns {boolean}
- */
-function hasChildProcessExited(proc) {
-  return proc
-    ? (proc.exitCode !== null && proc.exitCode !== undefined) ||
-        (proc.signalCode !== null && proc.signalCode !== undefined)
-    : true;
-}
-
-/**
- * Closes stdin and terminates an FFmpeg child process with SIGTERM followed by a 2s SIGKILL escalation.
- *
- * @param {SignallableDecoderChild|null|undefined} proc - Target FFmpeg child process or test double.
- * @param {ManagedTimer} killTimer - Timer governing the SIGKILL escalation window.
- */
-function stopDecoderChild(proc, killTimer) {
-  killTimer.clear();
-  if (!proc) {
-    return;
-  }
-  try {
-    if (proc.stdin && proc.stdin.end) {
-      proc.stdin.end();
-    }
-  } catch (err) {
-    // Ignore errors when closing decoder stdin.
-  }
-  if (!Camera.canSignalProcess(proc) || hasChildProcessExited(proc)) {
-    return;
-  }
-  let exited = false;
-  const onExit = () => {
-    exited = true;
-    killTimer.clear();
-  };
-  if (typeof proc.once === 'function') {
-    proc.once('exit', onExit);
-  }
-  try {
-    if (proc.kill) {
-      proc.kill(PROCESS_SIGNALS.SIGTERM);
-    }
-  } catch (err) {
-    // Ignore errors when sending SIGTERM.
-  }
-  if (exited || hasChildProcessExited(proc)) {
-    if (typeof proc.removeListener === 'function') {
-      proc.removeListener('exit', onExit);
-    }
-    killTimer.clear();
-    return;
-  }
-  killTimer.after(DECODER_SIGKILL_DELAY_MS, () => {
-    if (typeof proc.removeListener === 'function') {
-      proc.removeListener('exit', onExit);
-    }
-    if (exited || !Camera.canSignalProcess(proc) || hasChildProcessExited(proc)) {
-      return;
-    }
-    try {
-      if (proc.kill) {
-        proc.kill(PROCESS_SIGNALS.SIGKILL);
-      }
-    } catch (err) {
-      // Ignore errors if decoder already exited before SIGKILL.
-    }
-  });
-}
-
-/**
- * Owns a P2P video FFmpeg child and optional standalone AAC audio FFmpeg child together with their
- * EOF audio drain coordination and SIGTERM/SIGKILL teardown.
- */
-class P2pDecoderPair {
-  /**
-   * @param {import("child_process").ChildProcess} videoProc - Spawned video FFmpeg child.
-   * @param {import("child_process").ChildProcess|null} audioProc - Optional spawned AAC audio FFmpeg child.
-   * @param {number} [traceMode=DEC_TRACE_MODE_P2P] - Numeric decoder trace mode (`DEC_TRACE_MODE_*`).
-   */
-  constructor(videoProc, audioProc, traceMode = DEC_TRACE_MODE_P2P) {
-    /** @type {import("child_process").ChildProcess} */
-    this.videoProc = videoProc;
-    /** @type {import("child_process").ChildProcess|null} */
-    this.audioProc = audioProc;
-    /** @type {number} */
-    this.traceMode = traceMode;
-    /** @type {import("node:stream").Writable|null} */
-    this.stdin = videoProc.stdin;
-    /** @type {import("node:stream").Readable|null} */
-    this.stdout = videoProc.stdout;
-    /** @type {import("node:stream").Readable|null} */
-    this.stderr = videoProc.stderr;
-    /** @type {import("node:stream").Writable|null} */
-    this.audioStdin = audioProc ? audioProc.stdin : null;
-    /** @type {import("node:stream").Readable|null} */
-    this.audioStdout = audioProc ? audioProc.stdout : null;
-    /** @type {boolean} */
-    this.inputFlushing = false;
-    /** @type {boolean} */
-    this.audioSettled = !audioProc;
-    /** @type {ManagedTimer} */
-    this.audioEofTimer = new ManagedTimer();
-    /** @type {ManagedTimer} */
-    this.videoKillTimer = new ManagedTimer();
-    /** @type {ManagedTimer} */
-    this.audioKillTimer = new ManagedTimer();
-    /** @type {(() => void)|null} */
-    this.onAudioSettled = null;
-  }
-
-  /**
-   * Marks input pipes as flushing EOF so an exiting video child waits for trailing PCM audio.
-   */
-  markInputFlushing() {
-    if (!this.audioSettled) {
-      this.inputFlushing = true;
-    }
-  }
-
-  /**
-   * Detaches the audio child stdin reference once the audio child errors or exits.
-   */
-  clearAudioStdin() {
-    this.audioStdin = null;
-  }
-
-  /**
-   * Marks the standalone AAC audio child settled, clears its EOF timer, and runs any deferred detach callback.
-   */
-  settleAudio() {
-    if (this.audioSettled) {
-      return;
-    }
-    this.audioSettled = true;
-    this.audioEofTimer.clear();
-    const cb = this.onAudioSettled;
-    this.onAudioSettled = null;
-    if (cb) {
-      cb();
-    }
-  }
-
-  /**
-   * Returns true when an exiting video decoder should wait for the standalone audio child to finish EOF drain.
-   *
-   * @param {boolean} isBackfill - Whether the session is playing a backfill clip.
-   * @param {number|null} code - Video FFmpeg exit code.
-   * @returns {boolean}
-   */
-  shouldWaitForAudioEof(isBackfill, code) {
-    return !this.audioSettled ? Boolean(this.inputFlushing || (isBackfill && code === 0)) : false;
-  }
-
-  /**
-   * Registers a bounded EOF drain callback for the standalone audio child.
-   *
-   * @param {{ timeoutMs: number, onTimeout: () => void, onSettled: () => void }} opts - EOF wait callbacks.
-   */
-  waitForAudioEof(opts) {
-    if (this.audioSettled) {
-      opts.onSettled();
-      return;
-    }
-    this.onAudioSettled = opts.onSettled;
-    this.audioEofTimer.after(opts.timeoutMs, () => {
-      const pendingCb = this.onAudioSettled;
-      this.stopAudio();
-      opts.onTimeout();
-      if (pendingCb) {
-        pendingCb();
-      }
-    });
-  }
-
-  /**
-   * Terminates only the standalone AAC audio child and clears any pending EOF timer.
-   */
-  stopAudio() {
-    this.audioSettled = true;
-    this.audioEofTimer.clear();
-    this.onAudioSettled = null;
-    this.audioStdin = null;
-    stopDecoderChild(this.audioProc, this.audioKillTimer);
-  }
-
-  /**
-   * Terminates both the standalone AAC audio child and the video FFmpeg child.
-   */
-  stop() {
-    this.stopAudio();
-    stopDecoderChild(this.videoProc, this.videoKillTimer);
-  }
 }
 
 /**
@@ -1481,22 +1481,6 @@ function handleP2pDecoderExit(cam, dec, exitMeta) {
 }
 
 /**
- * Schedules a deferred P2P/backfill decoder spawn retry when queued packets remain on the active session.
- *
- * @param {Camera} cam - Camera state object.
- * @param {number} mySession - Session identifier.
- * @param {number} delayMs - Backoff delay in milliseconds.
- */
-function scheduleP2pDecoderSpawnRetry(cam, mySession, delayMs) {
-  const session = cam.getSession();
-  getDecoderSpawnState(cam).p2pRetryTimer.after(delayMs, () => {
-    if (!session.hasDecoderProcess() && session.isCurrent(mySession) && session.hasPendingVideoPackets()) {
-      startDecoder(cam);
-    }
-  });
-}
-
-/**
  * Spawns the standalone lightweight P2P AAC audio decoder child when AUDIO is enabled.
  *
  * @param {Camera} cam - Camera state object.
@@ -1553,6 +1537,9 @@ function bindP2pAudioLifecycle(cam, pair) {
     audioDec.on('close', () => pair.settleAudio());
   }
 }
+
+/** @type {(cam: Camera, mySession: number, delayMs: number) => void} */
+let scheduleP2pDecoderSpawnRetry;
 
 /**
  * Spawns a low-latency per-session FFmpeg decoder pair for an active camera livestream or backfill download.
@@ -1654,20 +1641,23 @@ function startDecoder(cam, codec = cam.getSession().getVideoCodec()) {
 }
 
 /**
- * Schedules an RTSP decoder retry timer for a specific session ID.
+ * Schedules a deferred P2P/backfill decoder spawn retry when queued packets remain on the active session.
  *
  * @param {Camera} cam - Camera state object.
  * @param {number} mySession - Session identifier.
- * @param {number} delayMs - Retry delay in milliseconds.
+ * @param {number} delayMs - Backoff delay in milliseconds.
  */
-function scheduleRtspRetryForSession(cam, mySession, delayMs) {
+scheduleP2pDecoderSpawnRetry = (cam, mySession, delayMs) => {
   const session = cam.getSession();
-  session.scheduleRtspDecoderRetry(delayMs, () => {
-    if (cam.canSpawnRtspDecoder(mySession)) {
-      startRtspDecoder(cam);
+  getDecoderSpawnState(cam).p2pRetryTimer.after(delayMs, () => {
+    if (!session.hasDecoderProcess() && session.isCurrent(mySession) && session.hasPendingVideoPackets()) {
+      startDecoder(cam);
     }
   });
-}
+};
+
+/** @type {(cam: Camera, mySession: number, delayMs: number) => void} */
+let scheduleRtspRetryForSession;
 
 /**
  * Spawns a low-latency FFmpeg RTSP client decoder that pulls directly from a camera's HomeBase
@@ -1797,6 +1787,22 @@ function startRtspDecoder(cam, opts = {}) {
   session.attachDecoder(rtspProcess, Date.now(), audioEnabled);
   log.debug(cam, 'started FFmpeg RTSP pull decoder (session=' + mySession + ')');
 }
+
+/**
+ * Schedules an RTSP decoder retry timer for a specific session ID.
+ *
+ * @param {Camera} cam - Camera state object.
+ * @param {number} mySession - Session identifier.
+ * @param {number} delayMs - Retry delay in milliseconds.
+ */
+scheduleRtspRetryForSession = (cam, mySession, delayMs) => {
+  const session = cam.getSession();
+  session.scheduleRtspDecoderRetry(delayMs, () => {
+    if (cam.canSpawnRtspDecoder(mySession)) {
+      startRtspDecoder(cam);
+    }
+  });
+};
 
 /**
  * Closes the active FFmpeg decoder's video and audio input pipes on EOF (such as when a

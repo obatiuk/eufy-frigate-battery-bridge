@@ -39,15 +39,6 @@ class Station {
   }
 
   /**
-   * Returns the canonical serial number or station key of this station.
-   *
-   * @returns {string}
-   */
-  getSerial() {
-    return this.serial;
-  }
-
-  /**
    * Returns true if this station has been registered as known for P2P health tracking.
    *
    * @returns {boolean}
@@ -57,19 +48,58 @@ class Station {
   }
 
   /**
-   * Marks this station as known for P2P health tracking and recovery.
-   */
-  markKnown() {
-    this.known = true;
-  }
-
-  /**
    * Returns true while a station.disconnect -> station.connect recycle is in progress.
    *
    * @returns {boolean}
    */
   isRecycling() {
     return Boolean(this.recycling);
+  }
+
+  /**
+   * Returns true while an asynchronous stop/teardown transition promise is active on this station.
+   *
+   * @returns {boolean}
+   */
+  hasActiveTransition() {
+    return Boolean(this.transitionPromise);
+  }
+
+  /**
+   * Returns true when this station is eligible for a forced disconnect -> connect recycle.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} hasActiveVideo - True if any camera on this station is actively receiving video.
+   * @param {number} cooldownMs - Minimum interval between recycles in milliseconds.
+   * @returns {boolean}
+   */
+  canRecycle(now, hasActiveVideo, cooldownMs) {
+    return !hasActiveVideo && !(this.lastRecoveryAt > 0 && now - this.lastRecoveryAt < cooldownMs);
+  }
+
+  /**
+   * Returns true when a periodic station.connect retry timer is scheduled.
+   *
+   * @returns {boolean}
+   */
+  isReconnecting() {
+    return this.reconnectTimer.isActive();
+  }
+
+  /**
+   * Returns the canonical serial number or station key of this station.
+   *
+   * @returns {string}
+   */
+  getSerial() {
+    return this.serial;
+  }
+
+  /**
+   * Marks this station as known for P2P health tracking and recovery.
+   */
+  markKnown() {
+    this.known = true;
   }
 
   /**
@@ -88,15 +118,6 @@ class Station {
    */
   getTransition() {
     return this.transitionPromise || Promise.resolve();
-  }
-
-  /**
-   * Returns true while an asynchronous stop/teardown transition promise is active on this station.
-   *
-   * @returns {boolean}
-   */
-  hasActiveTransition() {
-    return Boolean(this.transitionPromise);
   }
 
   /**
@@ -237,18 +258,6 @@ class Station {
   }
 
   /**
-   * Returns true when this station is eligible for a forced disconnect -> connect recycle.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {boolean} hasActiveVideo - True if any camera on this station is actively receiving video.
-   * @param {number} cooldownMs - Minimum interval between recycles in milliseconds.
-   * @returns {boolean}
-   */
-  canRecycle(now, hasActiveVideo, cooldownMs) {
-    return !hasActiveVideo && !(this.lastRecoveryAt > 0 && now - this.lastRecoveryAt < cooldownMs);
-  }
-
-  /**
    * Marks the start of a station.disconnect -> station.connect recycle at now.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -264,15 +273,6 @@ class Station {
    */
   markRecycleFinished() {
     this.recycling = false;
-  }
-
-  /**
-   * Returns true when a periodic station.connect retry timer is scheduled.
-   *
-   * @returns {boolean}
-   */
-  isReconnecting() {
-    return this.reconnectTimer.isActive();
   }
 
   /**

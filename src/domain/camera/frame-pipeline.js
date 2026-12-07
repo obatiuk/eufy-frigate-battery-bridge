@@ -225,6 +225,203 @@ class FramePipeline {
   }
 
   /**
+   * Returns true when a current session frame buffer is present.
+   *
+   * @returns {boolean}
+   */
+  hasCurrentFrame() {
+    return Boolean(this.frame);
+  }
+
+  /**
+   * Returns true when a cached Buffer snapshot is held in lastFrame.
+   *
+   * @returns {boolean}
+   */
+  hasCachedSnapshot() {
+    return Buffer.isBuffer(this.lastFrame);
+  }
+
+  /**
+   * Returns true when lastFrame is a full-length YUV420p Buffer of size FRAME.
+   *
+   * @returns {boolean}
+   */
+  hasValidSnapshotFrame() {
+    return Buffer.isBuffer(this.lastFrame) && this.lastFrame.length === FRAME;
+  }
+
+  /**
+   * Returns true when frame is a full-length YUV420p Buffer of size FRAME.
+   *
+   * @returns {boolean}
+   */
+  hasFreshSessionFrame() {
+    return Buffer.isBuffer(this.frame) && this.frame.length === FRAME;
+  }
+
+  /**
+   * Returns true when a current frame exists and is newer than maxAgeMs.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} maxAgeMs - Maximum frame age in milliseconds.
+   * @returns {boolean}
+   */
+  hasFreshFrame(now, maxAgeMs) {
+    return Boolean(this.frame && now - this.frameAt < maxAgeMs);
+  }
+
+  /**
+   * Returns true when a newly committed frame is waiting to be written to the encoder.
+   *
+   * @returns {boolean}
+   */
+  isFrameNew() {
+    return Boolean(this.frameNew);
+  }
+
+  /**
+   * Returns true if frame differs from the last buffer sent to the encoder.
+   *
+   * @param {Uint8Array|null} frame - Candidate source frame buffer.
+   * @returns {boolean}
+   */
+  hasEncoderSourceChanged(frame) {
+    return frame !== this.lastSent;
+  }
+
+  /**
+   * Returns true if an incoming decoded live video frame should be queued in liveFrames rather than overwriting frame.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{ canBuffer?: boolean, minIntervalMs?: number }} [opts={}] - Session eligibility and minimum pace interval.
+   * @returns {boolean}
+   */
+  shouldBufferLiveFrame(now, opts = {}) {
+    const canBuffer = opts.canBuffer ?? true;
+    const minIntervalMs = opts.minIntervalMs ?? DEFAULT_LIVE_FRAME_PACE_MS;
+    if (!canBuffer || !this.hasWritableEncoderStdin() || !this.frame) {
+      return false;
+    }
+    return Boolean(
+      this.frameNew ||
+      this.isEncoderStdinBackpressured() ||
+      this.liveFrames.length > 0 ||
+      now - this.lastWrite < minIntervalMs
+    );
+  }
+
+  /**
+   * Returns true when buffered live burst frames are ready to advance without overwriting an unencoded frame.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} frameIntervalMs - Minimum interval between live frames in milliseconds.
+   * @param {boolean} isActiveLive - Whether the camera is in an active live (non-download) session.
+   * @returns {boolean}
+   */
+  canAdvanceLiveFrame(now, frameIntervalMs, isActiveLive) {
+    return Boolean(
+      isActiveLive && this.liveFrames.length > 0 && !this.frameNew && now - this.lastWrite >= frameIntervalMs
+    );
+  }
+
+  /**
+   * Returns true when buffered backfill download frames are ready to advance without overwriting an unencoded frame.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} frameIntervalMs - Minimum interval between download frames in milliseconds.
+   * @param {boolean} hasBufferedDownload - Whether backfill playback has queued frames.
+   * @returns {boolean}
+   */
+  canAdvanceDownloadFrame(now, frameIntervalMs, hasBufferedDownload) {
+    return Boolean(hasBufferedDownload && !this.frameNew && now - this.lastWrite >= frameIntervalMs);
+  }
+
+  /**
+   * Returns true when now is inside an active keyframe burst window.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  isInKeyframeBurst(now = Date.now()) {
+    return now < (this.burstUntil || 0);
+  }
+
+  /**
+   * Returns true when an FFmpeg encoder process is currently attached.
+   *
+   * @returns {boolean}
+   */
+  hasEncoderProcess() {
+    return Boolean(this.enc);
+  }
+
+  /**
+   * Returns true when the attached FFmpeg encoder has a writable stdin pipe.
+   *
+   * @returns {boolean}
+   */
+  hasWritableEncoderStdin() {
+    return Boolean(this.enc && this.enc.stdin && this.enc.stdin.writable);
+  }
+
+  /**
+   * Returns true when the attached FFmpeg encoder stdin pipe is currently applying backpressure.
+   *
+   * @returns {boolean}
+   */
+  isEncoderStdinBackpressured() {
+    return Boolean(this.enc && this.enc.stdin && this.enc.stdin.writableNeedDrain);
+  }
+
+  /**
+   * Returns true if the encoder has not accepted a frame within timeoutMs.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [timeoutMs=DEFAULT_ENCODER_WEDGED_TIMEOUT_MS] - Wedged timeout threshold in ms.
+   * @returns {boolean}
+   */
+  isEncoderWedged(now = Date.now(), timeoutMs = DEFAULT_ENCODER_WEDGED_TIMEOUT_MS) {
+    return Boolean(now - this.lastWrite > timeoutMs);
+  }
+
+  /**
+   * Determines whether a frame should be written to encoder stdin on the current tick.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {{
+   *   isLive: boolean,
+   *   isBackfill?: boolean,
+   *   stateChanged: boolean,
+   *   inBurst: boolean,
+   *   liveFps?: number,
+   *   idleFps?: number,
+   *   downloadPaceLeadMs?: number,
+   *   liveHeartbeatWriteMs?: number,
+   * }} opts - Frame pacing parameters.
+   * @param {boolean|number} [backfillOrFps] - Explicit backfill flag or positive backfill playback FPS.
+   * @returns {boolean}
+   */
+  shouldWriteEncoderFrame(now, opts, backfillOrFps = undefined) {
+    const liveFps = opts.liveFps ?? LIVE_FPS;
+    const idleFps = opts.idleFps ?? IDLE_FPS;
+    const hasExplicitBackfillFps = typeof backfillOrFps === 'number' && backfillOrFps > 0;
+    const backfill =
+      typeof backfillOrFps === 'number' ? hasExplicitBackfillFps : (backfillOrFps ?? Boolean(opts.isBackfill));
+    const cadenceFps = hasExplicitBackfillFps ? backfillOrFps : liveFps;
+    const downloadPaceLeadMs = opts.downloadPaceLeadMs ?? DEFAULT_DOWNLOAD_PACE_LEAD_MS;
+    const liveHeartbeatWriteMs = opts.liveHeartbeatWriteMs ?? DEFAULT_LIVE_HEARTBEAT_WRITE_MS;
+    const elapsedMs = now - this.lastWrite;
+    const livePaceMs = Math.floor(MS_PER_SECOND / cadenceFps) - downloadPaceLeadMs;
+    const liveBurstMs = Math.ceil(MS_PER_SECOND / liveFps);
+    const liveIntervalMs = backfill ? livePaceMs : opts.inBurst ? liveBurstMs : liveHeartbeatWriteMs;
+    const idleIntervalMs = opts.inBurst ? livePaceMs : MS_PER_SECOND / idleFps;
+    return opts.isLive
+      ? Boolean(this.frameNew || opts.stateChanged || elapsedMs >= liveIntervalMs)
+      : Boolean(opts.stateChanged || elapsedMs >= idleIntervalMs);
+  }
+
+  /**
    * Returns the integer flight-recorder camera ID (`0..254`, or `255` before stamping).
    *
    * @returns {number}
@@ -280,15 +477,6 @@ class FramePipeline {
   }
 
   /**
-   * Returns true when a current session frame buffer is present.
-   *
-   * @returns {boolean}
-   */
-  hasCurrentFrame() {
-    return Boolean(this.frame);
-  }
-
-  /**
    * Returns the latest clean snapshot YUV420p frame buffer (or null if none).
    *
    * @returns {Uint8Array|null}
@@ -304,33 +492,6 @@ class FramePipeline {
    */
   setLastFrame(frame) {
     this.lastFrame = frame;
-  }
-
-  /**
-   * Returns true when a cached Buffer snapshot is held in lastFrame.
-   *
-   * @returns {boolean}
-   */
-  hasCachedSnapshot() {
-    return Buffer.isBuffer(this.lastFrame);
-  }
-
-  /**
-   * Returns true when lastFrame is a full-length YUV420p Buffer of size FRAME.
-   *
-   * @returns {boolean}
-   */
-  hasValidSnapshotFrame() {
-    return Buffer.isBuffer(this.lastFrame) && this.lastFrame.length === FRAME;
-  }
-
-  /**
-   * Returns true when frame is a full-length YUV420p Buffer of size FRAME.
-   *
-   * @returns {boolean}
-   */
-  hasFreshSessionFrame() {
-    return Buffer.isBuffer(this.frame) && this.frame.length === FRAME;
   }
 
   /**
@@ -362,26 +523,6 @@ class FramePipeline {
    */
   setFrameTimestamp(ts) {
     this.frameAt = ts;
-  }
-
-  /**
-   * Returns true when a current frame exists and is newer than maxAgeMs.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} maxAgeMs - Maximum frame age in milliseconds.
-   * @returns {boolean}
-   */
-  hasFreshFrame(now, maxAgeMs) {
-    return Boolean(this.frame && now - this.frameAt < maxAgeMs);
-  }
-
-  /**
-   * Returns true when a newly committed frame is waiting to be written to the encoder.
-   *
-   * @returns {boolean}
-   */
-  isFrameNew() {
-    return Boolean(this.frameNew);
   }
 
   /**
@@ -418,16 +559,6 @@ class FramePipeline {
    */
   getLastSentFrame() {
     return this.lastSent;
-  }
-
-  /**
-   * Returns true if frame differs from the last buffer sent to the encoder.
-   *
-   * @param {Uint8Array|null} frame - Candidate source frame buffer.
-   * @returns {boolean}
-   */
-  hasEncoderSourceChanged(frame) {
-    return frame !== this.lastSent;
   }
 
   /**
@@ -506,22 +637,6 @@ class FramePipeline {
   }
 
   /**
-   * Returns a pooled Buffer to downloadFramePool when below DOWNLOAD_POOL_MAX_BUFFERS and outside liveFrameRing.
-   *
-   * @param {Uint8Array|null} buf - Candidate buffer to recycle.
-   * @param {boolean} [checkRing=false] - Whether to exclude liveFrameRing buffers.
-   */
-  _recyclePoolBuffer(buf, checkRing = false) {
-    if (!Buffer.isBuffer(buf) || this.downloadFramePool.length >= DOWNLOAD_POOL_MAX_BUFFERS) {
-      return;
-    }
-    if (checkRing && this.liveFrameRing && (buf === this.liveFrameRing[0] || buf === this.liveFrameRing[1])) {
-      return;
-    }
-    this.downloadFramePool.push(buf);
-  }
-
-  /**
    * Returns the number of reusable frame buffers currently pooled in downloadFramePool.
    *
    * @returns {number}
@@ -580,27 +695,6 @@ class FramePipeline {
   }
 
   /**
-   * Returns true if an incoming decoded live video frame should be queued in liveFrames rather than overwriting frame.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{ canBuffer?: boolean, minIntervalMs?: number }} [opts={}] - Session eligibility and minimum pace interval.
-   * @returns {boolean}
-   */
-  shouldBufferLiveFrame(now, opts = {}) {
-    const canBuffer = opts.canBuffer ?? true;
-    const minIntervalMs = opts.minIntervalMs ?? DEFAULT_LIVE_FRAME_PACE_MS;
-    if (!canBuffer || !this.hasWritableEncoderStdin() || !this.frame) {
-      return false;
-    }
-    return Boolean(
-      this.frameNew ||
-      this.isEncoderStdinBackpressured() ||
-      this.liveFrames.length > 0 ||
-      now - this.lastWrite < minIntervalMs
-    );
-  }
-
-  /**
    * Buffers a decoded live video frame during a multi-frame TCP burst, dropping and recycling the oldest frame if full.
    *
    * @param {Uint8Array} rawBuf - Raw decoded YUV420p frame buffer.
@@ -636,71 +730,6 @@ class FramePipeline {
   }
 
   /**
-   * Emits `TRACE_EVENTS.LIVE_QUEUE_BUF` and triggers the adaptive trace window on burst overflow drops.
-   *
-   * @param {boolean} dropped - Whether the oldest queued live frame was evicted.
-   * @param {number} maxBurstFrames - Configured live burst queue capacity.
-   */
-  _emitLiveQueueTrace(dropped, maxBurstFrames) {
-    if (!pipelineTraceVec) {
-      return;
-    }
-    const monoMs = performance.now();
-    if (dropped) {
-      triggerTraceWindow(monoMs);
-    }
-    const dropFlags = dropped ? TRACE_FLAGS.DROPPED | TRACE_FLAGS.ANOMALY : TRACE_FLAGS.NONE;
-    const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
-    pipelineTraceVec[0] = this.traceCamId;
-    pipelineTraceVec[1] = dropFlags | bpFlag;
-    pipelineTraceVec[2] = this.traceSessionId;
-    pipelineTraceVec[3] = this.liveFrames.length;
-    pipelineTraceVec[4] = this.downloadFramePool.length;
-    pipelineTraceVec[5] = dropped ? 1 : 0;
-    pipelineTraceVec[6] = maxBurstFrames;
-    traceEmit(TRACE_EVENTS.LIVE_QUEUE_BUF, pipelineTraceVec, monoMs);
-  }
-
-  /**
-   * Returns true when buffered live burst frames are ready to advance without overwriting an unencoded frame.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} frameIntervalMs - Minimum interval between live frames in milliseconds.
-   * @param {boolean} isActiveLive - Whether the camera is in an active live (non-download) session.
-   * @returns {boolean}
-   */
-  canAdvanceLiveFrame(now, frameIntervalMs, isActiveLive) {
-    return Boolean(
-      isActiveLive && this.liveFrames.length > 0 && !this.frameNew && now - this.lastWrite >= frameIntervalMs
-    );
-  }
-
-  /**
-   * Gently thins one oldest queued live frame every `LIVE_QUEUE_THIN_STRIDE` consumed ticks once a standing backlog
-   * persists above `LIVE_QUEUE_LATENCY_TARGET_FRAMES` for `LIVE_QUEUE_SUSTAINED_TICKS` ticks (or after overflow),
-   * recovering real-time latency and burst headroom while keeping steady `LIVE_FPS` CFR output.
-   */
-  _thinSustainedLiveBacklog() {
-    if (this.liveFrames.length <= LIVE_QUEUE_LATENCY_TARGET_FRAMES) {
-      this.liveBacklogTicks = 0;
-      this.liveThinCounter = 0;
-      return;
-    }
-    if (this.liveBacklogTicks < LIVE_QUEUE_SUSTAINED_TICKS) {
-      this.liveBacklogTicks += 1;
-      return;
-    }
-    this.liveThinCounter += 1;
-    if (this.liveThinCounter >= LIVE_QUEUE_THIN_STRIDE) {
-      this.liveThinCounter = 0;
-      const thinned = this.liveFrames.shift() || null;
-      if (thinned !== this.lastFrame) {
-        this._recyclePoolBuffer(thinned, true);
-      }
-    }
-  }
-
-  /**
    * Advances liveFrames by one frame when due and recycles the previous non-ring buffer into downloadFramePool.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -726,18 +755,6 @@ class FramePipeline {
   }
 
   /**
-   * Returns true when buffered backfill download frames are ready to advance without overwriting an unencoded frame.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} frameIntervalMs - Minimum interval between download frames in milliseconds.
-   * @param {boolean} hasBufferedDownload - Whether backfill playback has queued frames.
-   * @returns {boolean}
-   */
-  canAdvanceDownloadFrame(now, frameIntervalMs, hasBufferedDownload) {
-    return Boolean(hasBufferedDownload && !this.frameNew && now - this.lastWrite >= frameIntervalMs);
-  }
-
-  /**
    * Commits the next buffered backfill download frame and recycles the previous buffer into downloadFramePool.
    *
    * @param {Uint8Array} nextBuf - Next buffered backfill frame.
@@ -757,28 +774,6 @@ class FramePipeline {
       this._emitBackfillCommitTrace(nextBuf, now);
     }
     return nextBuf;
-  }
-
-  /**
-   * Emits `TRACE_EVENTS.BF_FRAME_COMMIT` with YUV420p luma hash, pool depth, and elapsed write delta.
-   *
-   * @param {Uint8Array} nextBuf - Committed backfill YUV420p frame buffer.
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   */
-  _emitBackfillCommitTrace(nextBuf, now) {
-    if (!pipelineTraceVec || !pipelineHashPair) {
-      return;
-    }
-    hashYuvFrame64(nextBuf, LUMA_PLANE_BYTES, pipelineHashPair);
-    const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
-    pipelineTraceVec[0] = this.traceCamId;
-    pipelineTraceVec[1] = TRACE_FLAGS.OK | bpFlag;
-    pipelineTraceVec[2] = this.traceSessionId;
-    pipelineTraceVec[3] = pipelineHashPair[0];
-    pipelineTraceVec[4] = pipelineHashPair[1];
-    pipelineTraceVec[5] = this.downloadFramePool.length;
-    pipelineTraceVec[6] = Math.max(0, Math.round(now - this.lastWrite));
-    traceEmit(TRACE_EVENTS.BF_FRAME_COMMIT, pipelineTraceVec);
   }
 
   /**
@@ -814,16 +809,6 @@ class FramePipeline {
    */
   configureSessionBurst(suppressBurst, now) {
     this.burstUntil = suppressBurst ? 0 : now + KEYFRAME_BURST_MS;
-  }
-
-  /**
-   * Returns true when now is inside an active keyframe burst window.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @returns {boolean}
-   */
-  isInKeyframeBurst(now = Date.now()) {
-    return now < (this.burstUntil || 0);
   }
 
   /**
@@ -954,44 +939,6 @@ class FramePipeline {
   }
 
   /**
-   * Returns true when an FFmpeg encoder process is currently attached.
-   *
-   * @returns {boolean}
-   */
-  hasEncoderProcess() {
-    return Boolean(this.enc);
-  }
-
-  /**
-   * Returns true when the attached FFmpeg encoder has a writable stdin pipe.
-   *
-   * @returns {boolean}
-   */
-  hasWritableEncoderStdin() {
-    return Boolean(this.enc && this.enc.stdin && this.enc.stdin.writable);
-  }
-
-  /**
-   * Returns true when the attached FFmpeg encoder stdin pipe is currently applying backpressure.
-   *
-   * @returns {boolean}
-   */
-  isEncoderStdinBackpressured() {
-    return Boolean(this.enc && this.enc.stdin && this.enc.stdin.writableNeedDrain);
-  }
-
-  /**
-   * Returns true if the encoder has not accepted a frame within timeoutMs.
-   *
-   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
-   * @param {number} [timeoutMs=DEFAULT_ENCODER_WEDGED_TIMEOUT_MS] - Wedged timeout threshold in ms.
-   * @returns {boolean}
-   */
-  isEncoderWedged(now = Date.now(), timeoutMs = DEFAULT_ENCODER_WEDGED_TIMEOUT_MS) {
-    return Boolean(now - this.lastWrite > timeoutMs);
-  }
-
-  /**
    * Force-kills a wedged FFmpeg encoder process with SIGKILL.
    */
   killWedgedEncoder() {
@@ -1029,42 +976,6 @@ class FramePipeline {
     this.lastWrite = now;
     this.lastSent = frame;
     this.frameNew = false;
-  }
-
-  /**
-   * Determines whether a frame should be written to encoder stdin on the current tick.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{
-   *   isLive: boolean,
-   *   isBackfill?: boolean,
-   *   stateChanged: boolean,
-   *   inBurst: boolean,
-   *   liveFps?: number,
-   *   idleFps?: number,
-   *   downloadPaceLeadMs?: number,
-   *   liveHeartbeatWriteMs?: number,
-   * }} opts - Frame pacing parameters.
-   * @param {boolean|number} [backfillOrFps] - Explicit backfill flag or positive backfill playback FPS.
-   * @returns {boolean}
-   */
-  shouldWriteEncoderFrame(now, opts, backfillOrFps = undefined) {
-    const liveFps = opts.liveFps ?? LIVE_FPS;
-    const idleFps = opts.idleFps ?? IDLE_FPS;
-    const hasExplicitBackfillFps = typeof backfillOrFps === 'number' && backfillOrFps > 0;
-    const backfill =
-      typeof backfillOrFps === 'number' ? hasExplicitBackfillFps : (backfillOrFps ?? Boolean(opts.isBackfill));
-    const cadenceFps = hasExplicitBackfillFps ? backfillOrFps : liveFps;
-    const downloadPaceLeadMs = opts.downloadPaceLeadMs ?? DEFAULT_DOWNLOAD_PACE_LEAD_MS;
-    const liveHeartbeatWriteMs = opts.liveHeartbeatWriteMs ?? DEFAULT_LIVE_HEARTBEAT_WRITE_MS;
-    const elapsedMs = now - this.lastWrite;
-    const livePaceMs = Math.floor(MS_PER_SECOND / cadenceFps) - downloadPaceLeadMs;
-    const liveBurstMs = Math.ceil(MS_PER_SECOND / liveFps);
-    const liveIntervalMs = backfill ? livePaceMs : opts.inBurst ? liveBurstMs : liveHeartbeatWriteMs;
-    const idleIntervalMs = opts.inBurst ? livePaceMs : MS_PER_SECOND / idleFps;
-    return opts.isLive
-      ? Boolean(this.frameNew || opts.stateChanged || elapsedMs >= liveIntervalMs)
-      : Boolean(opts.stateChanged || elapsedMs >= idleIntervalMs);
   }
 
   /**
@@ -1175,6 +1086,95 @@ class FramePipeline {
       last_write_ago_secs: Math.max(0, roundTenths((now - this.lastWrite) / MS_PER_SECOND)),
       has_cached_snapshot: this.hasCachedSnapshot(),
     });
+  }
+
+  /**
+   * Returns a pooled Buffer to downloadFramePool when below DOWNLOAD_POOL_MAX_BUFFERS and outside liveFrameRing.
+   *
+   * @param {Uint8Array|null} buf - Candidate buffer to recycle.
+   * @param {boolean} [checkRing=false] - Whether to exclude liveFrameRing buffers.
+   */
+  _recyclePoolBuffer(buf, checkRing = false) {
+    if (!Buffer.isBuffer(buf) || this.downloadFramePool.length >= DOWNLOAD_POOL_MAX_BUFFERS) {
+      return;
+    }
+    if (checkRing && this.liveFrameRing && (buf === this.liveFrameRing[0] || buf === this.liveFrameRing[1])) {
+      return;
+    }
+    this.downloadFramePool.push(buf);
+  }
+
+  /**
+   * Emits `TRACE_EVENTS.LIVE_QUEUE_BUF` and triggers the adaptive trace window on burst overflow drops.
+   *
+   * @param {boolean} dropped - Whether the oldest queued live frame was evicted.
+   * @param {number} maxBurstFrames - Configured live burst queue capacity.
+   */
+  _emitLiveQueueTrace(dropped, maxBurstFrames) {
+    if (!pipelineTraceVec) {
+      return;
+    }
+    const monoMs = performance.now();
+    if (dropped) {
+      triggerTraceWindow(monoMs);
+    }
+    const dropFlags = dropped ? TRACE_FLAGS.DROPPED | TRACE_FLAGS.ANOMALY : TRACE_FLAGS.NONE;
+    const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
+    pipelineTraceVec[0] = this.traceCamId;
+    pipelineTraceVec[1] = dropFlags | bpFlag;
+    pipelineTraceVec[2] = this.traceSessionId;
+    pipelineTraceVec[3] = this.liveFrames.length;
+    pipelineTraceVec[4] = this.downloadFramePool.length;
+    pipelineTraceVec[5] = dropped ? 1 : 0;
+    pipelineTraceVec[6] = maxBurstFrames;
+    traceEmit(TRACE_EVENTS.LIVE_QUEUE_BUF, pipelineTraceVec, monoMs);
+  }
+
+  /**
+   * Gently thins one oldest queued live frame every `LIVE_QUEUE_THIN_STRIDE` consumed ticks once a standing backlog
+   * persists above `LIVE_QUEUE_LATENCY_TARGET_FRAMES` for `LIVE_QUEUE_SUSTAINED_TICKS` ticks (or after overflow),
+   * recovering real-time latency and burst headroom while keeping steady `LIVE_FPS` CFR output.
+   */
+  _thinSustainedLiveBacklog() {
+    if (this.liveFrames.length <= LIVE_QUEUE_LATENCY_TARGET_FRAMES) {
+      this.liveBacklogTicks = 0;
+      this.liveThinCounter = 0;
+      return;
+    }
+    if (this.liveBacklogTicks < LIVE_QUEUE_SUSTAINED_TICKS) {
+      this.liveBacklogTicks += 1;
+      return;
+    }
+    this.liveThinCounter += 1;
+    if (this.liveThinCounter >= LIVE_QUEUE_THIN_STRIDE) {
+      this.liveThinCounter = 0;
+      const thinned = this.liveFrames.shift() || null;
+      if (thinned !== this.lastFrame) {
+        this._recyclePoolBuffer(thinned, true);
+      }
+    }
+  }
+
+  /**
+   * Emits `TRACE_EVENTS.BF_FRAME_COMMIT` with YUV420p luma hash, pool depth, and elapsed write delta.
+   *
+   * @param {Uint8Array} nextBuf - Committed backfill YUV420p frame buffer.
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   */
+  _emitBackfillCommitTrace(nextBuf, now) {
+    if (!pipelineTraceVec || !pipelineHashPair) {
+      return;
+    }
+    hashYuvFrame64(nextBuf, LUMA_PLANE_BYTES, pipelineHashPair);
+    const bpFlag = this.isEncoderStdinBackpressured() ? TRACE_FLAGS.BACKPRESSURED : TRACE_FLAGS.NONE;
+    pipelineTraceVec[0] = this.traceCamId;
+    pipelineTraceVec[1] = TRACE_FLAGS.OK | bpFlag;
+    pipelineTraceVec[2] = this.traceSessionId;
+    pipelineTraceVec[3] = pipelineHashPair[0];
+    pipelineTraceVec[4] = pipelineHashPair[1];
+    pipelineTraceVec[5] = this.downloadFramePool.length;
+    pipelineTraceVec[6] = Math.max(0, Math.round(now - this.lastWrite));
+    traceEmit(TRACE_EVENTS.BF_FRAME_COMMIT, pipelineTraceVec);
   }
 }
 

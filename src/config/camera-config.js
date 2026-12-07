@@ -156,33 +156,6 @@ function resolveSnapshotTimestamp(at = Date.now()) {
 }
 
 /**
- * Extracts normalized `{ name, serial, explicitSerial }` from either a Camera domain object
- * (with `getName` / `getSerial`) or a raw/CameraConfig configuration object.
- *
- * @param {unknown} rawCam - Camera configuration or domain instance.
- * @returns {{ name: string, serial: string, explicitSerial: string }}
- */
-function extractCameraIdentity(rawCam) {
-  const hasGetters =
-    rawCam &&
-    typeof rawCam === 'object' &&
-    typeof (/** @type {{ getName?: unknown }} */ (rawCam).getName) === 'function' &&
-    typeof (/** @type {{ getSerial?: unknown }} */ (rawCam).getSerial) === 'function';
-  if (hasGetters) {
-    const camObj = /** @type {{ getName: () => string, getSerial: () => string, isRtspDirect?: () => boolean }} */ (
-      rawCam
-    );
-    const name = camObj.getName();
-    const serial = camObj.getSerial();
-    const isDirect = typeof camObj.isRtspDirect === 'function' ? camObj.isRtspDirect() : false;
-    const explicitSerial = !isDirect || serial !== name ? serial : '';
-    return {name, serial, explicitSerial};
-  }
-  const {name, serial, explicitSerial} = CameraConfig.normalizeIdentity(rawCam);
-  return {name, serial, explicitSerial};
-}
-
-/**
  * Strips any RFC 3986 URI `#fragment` suffix (such as go2rtc's `#backchannel=0`) after the
  * RTSP authority (`rtsp://[user:pass@]host[:port]`) without altering `#` inside credentials.
  *
@@ -339,63 +312,6 @@ class CameraConfig {
   }
 
   /**
-   * Returns the frozen startup capability traits stamped onto this camera configuration.
-   *
-   * @returns {CameraCapabilities}
-   */
-  getCapabilities() {
-    return this.capabilities;
-  }
-
-  /**
-   * Returns the normalized internal camera stream name.
-   *
-   * @returns {string}
-   */
-  getName() {
-    return this.name;
-  }
-
-  /**
-   * Returns the normalized hardware serial number.
-   *
-   * @returns {string}
-   */
-  getSerial() {
-    return this.serial;
-  }
-
-  /**
-   * Returns the structured logger scope name for this camera.
-   *
-   * @param {string} [fallback='bridge'] - Fallback scope when name and serial are empty.
-   * @returns {string}
-   */
-  getScopeName(fallback = 'bridge') {
-    return this.name || this.serial || fallback;
-  }
-
-  /**
-   * Returns the unique timestamped snapshot cache filename (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when
-   * `serial === name`, or `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when they differ) for this camera.
-   *
-   * @param {Date|number|string} [at] - Optional explicit capture timestamp or Date.
-   * @returns {string}
-   */
-  getCacheFileName(at = undefined) {
-    return CameraConfig.formatCacheFileName(this.name, this.serial, at);
-  }
-
-  /**
-   * Returns true if this camera configuration has a valid non-empty serial and name.
-   *
-   * @returns {boolean}
-   */
-  hasValidIdentity() {
-    return Boolean(this.serial && this.name);
-  }
-
-  /**
    * Returns true if camConfig is an already-built and frozen CameraConfig instance.
    *
    * @param {unknown} camConfig - Candidate camera configuration object.
@@ -431,6 +347,33 @@ class CameraConfig {
     const serial = rawSerial || (hasDirectRtspUrl(rec) ? rawName : '');
     const name = rawName || serial;
     return Object.freeze({serial, name, explicitSerial});
+  }
+
+  /**
+   * Extracts normalized `{ name, serial, explicitSerial }` from either a Camera domain object
+   * (with `getName` / `getSerial`) or a raw/CameraConfig configuration object.
+   *
+   * @param {unknown} rawCam - Camera configuration or domain instance.
+   * @returns {{ name: string, serial: string, explicitSerial: string }}
+   */
+  static #extractCameraIdentity(rawCam) {
+    const hasGetters =
+      rawCam &&
+      typeof rawCam === 'object' &&
+      typeof (/** @type {{ getName?: unknown }} */ (rawCam).getName) === 'function' &&
+      typeof (/** @type {{ getSerial?: unknown }} */ (rawCam).getSerial) === 'function';
+    if (hasGetters) {
+      const camObj = /** @type {{ getName: () => string, getSerial: () => string, isRtspDirect?: () => boolean }} */ (
+        rawCam
+      );
+      const name = camObj.getName();
+      const serial = camObj.getSerial();
+      const isDirect = typeof camObj.isRtspDirect === 'function' ? camObj.isRtspDirect() : false;
+      const explicitSerial = !isDirect || serial !== name ? serial : '';
+      return {name, serial, explicitSerial};
+    }
+    const {name, serial, explicitSerial} = CameraConfig.normalizeIdentity(rawCam);
+    return {name, serial, explicitSerial};
   }
 
   /**
@@ -490,7 +433,7 @@ class CameraConfig {
    * @returns {string}
    */
   static resolveCacheFilePrefix(rawCam) {
-    const {name, serial} = extractCameraIdentity(rawCam);
+    const {name, serial} = CameraConfig.#extractCameraIdentity(rawCam);
     return CameraConfig.formatCacheFilePrefix(name, serial);
   }
 
@@ -501,7 +444,7 @@ class CameraConfig {
    * @returns {string}
    */
   static resolveExplicitSerial(rawCam) {
-    return extractCameraIdentity(rawCam).explicitSerial;
+    return CameraConfig.#extractCameraIdentity(rawCam).explicitSerial;
   }
 
   /**
@@ -562,7 +505,7 @@ class CameraConfig {
    * @returns {readonly string[]}
    */
   static resolveLegacyCacheFileNames(rawCam) {
-    const {name, serial} = extractCameraIdentity(rawCam);
+    const {name, serial} = CameraConfig.#extractCameraIdentity(rawCam);
     const stem = serial && serial !== name ? name + NAME_SERIAL_SEP + serial : name || serial;
     if (!stem) {
       return Object.freeze([]);
@@ -573,6 +516,7 @@ class CameraConfig {
     }
     return Object.freeze([primaryLegacy]);
   }
+
   /**
    * Returns true when serial belongs to a P2P-only Eufy Video Doorbell (T8214*).
    *
@@ -581,6 +525,63 @@ class CameraConfig {
    */
   static isDoorbellSerial(serial) {
     return isDoorbellSerial(serial);
+  }
+
+  /**
+   * Returns true if this camera configuration has a valid non-empty serial and name.
+   *
+   * @returns {boolean}
+   */
+  hasValidIdentity() {
+    return Boolean(this.serial && this.name);
+  }
+
+  /**
+   * Returns the frozen startup capability traits stamped onto this camera configuration.
+   *
+   * @returns {CameraCapabilities}
+   */
+  getCapabilities() {
+    return this.capabilities;
+  }
+
+  /**
+   * Returns the normalized internal camera stream name.
+   *
+   * @returns {string}
+   */
+  getName() {
+    return this.name;
+  }
+
+  /**
+   * Returns the normalized hardware serial number.
+   *
+   * @returns {string}
+   */
+  getSerial() {
+    return this.serial;
+  }
+
+  /**
+   * Returns the structured logger scope name for this camera.
+   *
+   * @param {string} [fallback='bridge'] - Fallback scope when name and serial are empty.
+   * @returns {string}
+   */
+  getScopeName(fallback = 'bridge') {
+    return this.name || this.serial || fallback;
+  }
+
+  /**
+   * Returns the unique timestamped snapshot cache filename (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when
+   * `serial === name`, or `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when they differ) for this camera.
+   *
+   * @param {Date|number|string} [at] - Optional explicit capture timestamp or Date.
+   * @returns {string}
+   */
+  getCacheFileName(at = undefined) {
+    return CameraConfig.formatCacheFileName(this.name, this.serial, at);
   }
 }
 

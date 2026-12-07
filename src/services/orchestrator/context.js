@@ -82,6 +82,11 @@ class OrchestratorContext {
     }
   }
 
+  /** @returns {boolean} */
+  isShuttingDown() {
+    return this.isShuttingDownFn();
+  }
+
   /**
    * Configures the active camera collection, serial index, and shutdown state getter.
    *
@@ -145,11 +150,6 @@ class OrchestratorContext {
    */
   findCameraBySerial(serial) {
     return this.bySerial.get(serial);
-  }
-
-  /** @returns {boolean} */
-  isShuttingDown() {
-    return this.isShuttingDownFn();
   }
 
   /**

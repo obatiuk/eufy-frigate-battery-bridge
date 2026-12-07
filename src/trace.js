@@ -373,6 +373,142 @@ function hashYuvFrame64(buf, lumaBytes, outPair = sharedHashPair) {
 }
 
 /**
+ * @typedef {{
+ *   count: number,
+ *   max: number,
+ *   percentile: (p: number) => number,
+ *   enable: () => void,
+ *   disable: () => void,
+ *   reset: () => void,
+ * }} LoopDelayHistogramLike
+ */
+
+/**
+ * @typedef {{
+ *   observe: (opts: { entryTypes: string[] }) => void,
+ *   disconnect: () => void,
+ * }} GcObserverLike
+ */
+
+/**
+ * @typedef {{
+ *   fsImpl?: typeof fs,
+ *   procStatPath?: string,
+ *   nowPerf?: () => number,
+ *   nowWall?: () => number,
+ *   memoryUsage?: () => NodeJS.MemoryUsage,
+ *   resourceUsage?: () => NodeJS.ResourceUsage,
+ *   loopHistogram?: LoopDelayHistogramLike,
+ *   PerformanceObserverImpl?: unknown,
+ * }} AutoTraceProbeOptions
+ */
+
+/**
+ * @typedef {Partial<FlightRecorderOptions> & {
+ *   probeOpts?: AutoTraceProbeOptions,
+ *   autoProbes?: boolean,
+ * }} InitTraceSessionOptions
+ */
+
+/**
+ * @typedef {Readonly<{
+ *   loopP99Us: number,
+ *   loopMaxUs: number,
+ *   userCpuDeltaUs: number,
+ *   sysCpuDeltaUs: number,
+ *   involCtxSwitches: number,
+ *   heapUsedKb: number,
+ *   rssKb: number,
+ *   hostCpuBusyPct: number,
+ * }>} Runtime1sMetrics
+ */
+
+/**
+ * @typedef {{
+ *   startMonoMs: number,
+ *   targetCode: number,
+ *   statusCode: number,
+ *   seq: number,
+ * }} UndiciTrackedRequest
+ */
+
+/**
+ * @typedef {{
+ *   stopped: boolean,
+ *   fsImpl: typeof fs,
+ *   procStatPath: string,
+ *   procStatBuf: Buffer,
+ *   procStatTotals: Float64Array,
+ *   procStatAvailable: boolean,
+ *   procStatInFlight: boolean,
+ *   prevHostTotalTicks: number,
+ *   prevHostIdleTicks: number,
+ *   lastHostBusyPct: number,
+ *   baselinePromise: Promise<number>|null,
+ *   inFlightWaiters: Array<() => void>,
+ *   nowPerf: () => number,
+ *   nowWall: () => number,
+ *   memoryUsage: () => NodeJS.MemoryUsage,
+ *   resourceUsage: () => NodeJS.ResourceUsage,
+ *   prevUserCpuUs: number,
+ *   prevSysCpuUs: number,
+ *   prevInvolSwitches: number,
+ *   tickCount: number,
+ *   inFlightFetch: number,
+ *   reqSeq: number,
+ *   undiciMap: WeakMap<object, UndiciTrackedRequest>,
+ *   endpoints: { go2rtcOrigin: string, frigateOrigin: string, haWebhookUrl: string },
+ *   emitVec: Int32Array,
+ *   loopHistogram: LoopDelayHistogramLike,
+ *   gcObserver: GcObserverLike|null,
+ *   runtimeTimer: ManagedTimer,
+ *   onHttpServerStart: (msg: unknown) => void,
+ *   onUndiciCreate: (msg: unknown) => void,
+ *   onUndiciHeaders: (msg: unknown) => void,
+ *   onUndiciTrailers: (msg: unknown) => void,
+ *   onUndiciError: (msg: unknown) => void,
+ * }} AutoTraceProbeState
+ */
+
+/** @type {FlightRecorder|null} */
+let activeRecorder = null;
+
+/** @type {AutoTraceProbeState|null} */
+let activeProbeState = null;
+
+/**
+ * Unsubscribes all `diagnostics_channel` listeners, disconnects `PerformanceObserver`, disables
+ * `monitorEventLoopDelay`, and clears the `1s` runtime `ManagedTimer`.
+ */
+function stopAutoTraceProbes() {
+  if (activeProbeState === null) {
+    return;
+  }
+  const state = activeProbeState;
+  activeProbeState = null;
+  state.stopped = true;
+  state.runtimeTimer.clear();
+  diagnosticsChannel.unsubscribe(CH_HTTP_SERVER_START, state.onHttpServerStart);
+  diagnosticsChannel.unsubscribe(CH_UNDICI_CREATE, state.onUndiciCreate);
+  diagnosticsChannel.unsubscribe(CH_UNDICI_HEADERS, state.onUndiciHeaders);
+  diagnosticsChannel.unsubscribe(CH_UNDICI_TRAILERS, state.onUndiciTrailers);
+  diagnosticsChannel.unsubscribe(CH_UNDICI_ERROR, state.onUndiciError);
+  if (state.gcObserver !== null) {
+    try {
+      state.gcObserver.disconnect();
+    } catch (err) {
+      // Ignore disconnect errors on shutdown.
+    }
+    state.gcObserver = null;
+  }
+  try {
+    state.loopHistogram.disable();
+  } catch (err) {
+    // Ignore histogram disable errors on shutdown.
+  }
+}
+
+/**
  * Zero-allocation binary `.ebtr` flight recorder with double-buffered 64 KB slabs, an adaptive
  * 2,048-record circular pre-wake ring, 4-file segment rotation, and bounded string interning.
  */
@@ -1049,109 +1185,52 @@ function createFlightRecorder(opts) {
   return new FlightRecorder(opts);
 }
 
-/** @type {FlightRecorder|null} */
-let activeRecorder = null;
+/**
+ * Emits a 32-byte record to the active flight recorder session (zero-overhead no-op when inactive).
+ *
+ * @param {number} eventId - Event identifier from `TRACE_EVENTS`.
+ * @param {TraceRecordFields|Int32Array|null} [fields] - Pre-allocated `Int32Array` tuple or record fields.
+ * @param {number} [monoMs] - Optional monotonic timestamp in milliseconds.
+ */
+function traceEmit(eventId, fields, monoMs) {
+  if (activeRecorder === null) {
+    return;
+  }
+  activeRecorder.emit(eventId, fields, monoMs);
+}
 
 /**
- * @typedef {{
- *   count: number,
- *   max: number,
- *   percentile: (p: number) => number,
- *   enable: () => void,
- *   disable: () => void,
- *   reset: () => void,
- * }} LoopDelayHistogramLike
+ * Interns a diagnostic string in the active flight recorder's `.strings.jsonl` sidecar (`0` when inactive/strict).
+ *
+ * @param {string} rawValue - Raw diagnostic string.
+ * @returns {number}
  */
+function internTraceString(rawValue) {
+  return activeRecorder === null ? 0 : activeRecorder.internString(rawValue);
+}
 
 /**
- * @typedef {{
- *   observe: (opts: { entryTypes: string[] }) => void,
- *   disconnect: () => void,
- * }} GcObserverLike
+ * Flushes the adaptive pre-wake ring and opens a 100% recording window on the active flight recorder.
+ *
+ * @param {number} [nowMs] - Monotonic trigger timestamp in milliseconds.
+ * @param {number} [holdMs] - Window duration in milliseconds.
  */
+function triggerTraceWindow(nowMs, holdMs) {
+  if (activeRecorder === null) {
+    return;
+  }
+  activeRecorder.triggerWindow(nowMs, holdMs);
+}
 
 /**
- * @typedef {{
- *   fsImpl?: typeof fs,
- *   procStatPath?: string,
- *   nowPerf?: () => number,
- *   nowWall?: () => number,
- *   memoryUsage?: () => NodeJS.MemoryUsage,
- *   resourceUsage?: () => NodeJS.ResourceUsage,
- *   loopHistogram?: LoopDelayHistogramLike,
- *   PerformanceObserverImpl?: unknown,
- * }} AutoTraceProbeOptions
+ * Returns a frozen status summary for `/api/trace/summary` (`{ok: true, enabled: false}` when inactive).
+ *
+ * @param {number} [nowMs] - Optional monotonic timestamp for evaluating `window_active`.
+ * @returns {TraceSummary}
  */
-
-/**
- * @typedef {Partial<FlightRecorderOptions> & {
- *   probeOpts?: AutoTraceProbeOptions,
- *   autoProbes?: boolean,
- * }} InitTraceSessionOptions
- */
-
-/**
- * @typedef {Readonly<{
- *   loopP99Us: number,
- *   loopMaxUs: number,
- *   userCpuDeltaUs: number,
- *   sysCpuDeltaUs: number,
- *   involCtxSwitches: number,
- *   heapUsedKb: number,
- *   rssKb: number,
- *   hostCpuBusyPct: number,
- * }>} Runtime1sMetrics
- */
-
-/**
- * @typedef {{
- *   startMonoMs: number,
- *   targetCode: number,
- *   statusCode: number,
- *   seq: number,
- * }} UndiciTrackedRequest
- */
-
-/**
- * @typedef {{
- *   stopped: boolean,
- *   fsImpl: typeof fs,
- *   procStatPath: string,
- *   procStatBuf: Buffer,
- *   procStatTotals: Float64Array,
- *   procStatAvailable: boolean,
- *   procStatInFlight: boolean,
- *   prevHostTotalTicks: number,
- *   prevHostIdleTicks: number,
- *   lastHostBusyPct: number,
- *   baselinePromise: Promise<number>|null,
- *   inFlightWaiters: Array<() => void>,
- *   nowPerf: () => number,
- *   nowWall: () => number,
- *   memoryUsage: () => NodeJS.MemoryUsage,
- *   resourceUsage: () => NodeJS.ResourceUsage,
- *   prevUserCpuUs: number,
- *   prevSysCpuUs: number,
- *   prevInvolSwitches: number,
- *   tickCount: number,
- *   inFlightFetch: number,
- *   reqSeq: number,
- *   undiciMap: WeakMap<object, UndiciTrackedRequest>,
- *   endpoints: { go2rtcOrigin: string, frigateOrigin: string, haWebhookUrl: string },
- *   emitVec: Int32Array,
- *   loopHistogram: LoopDelayHistogramLike,
- *   gcObserver: GcObserverLike|null,
- *   runtimeTimer: ManagedTimer,
- *   onHttpServerStart: (msg: unknown) => void,
- *   onUndiciCreate: (msg: unknown) => void,
- *   onUndiciHeaders: (msg: unknown) => void,
- *   onUndiciTrailers: (msg: unknown) => void,
- *   onUndiciError: (msg: unknown) => void,
- * }} AutoTraceProbeState
- */
-
-/** @type {AutoTraceProbeState|null} */
-let activeProbeState = null;
+function getTraceSummary(nowMs) {
+  return activeRecorder === null ? DISABLED_TRACE_SUMMARY : activeRecorder.getSummary(nowMs);
+}
 
 /**
  * Clamps a numeric value into `[0, maxVal]` as an unsigned integer.
@@ -1664,6 +1743,15 @@ function handleServerRequestStart(state, rawMsg) {
   const startHeapBytes = state.memoryUsage().heapUsed;
   const routeId = classifyServerRouteId(req.url);
   let completed = false;
+  /** @type {(fromClose: boolean) => void} */
+  let recordCompletion;
+
+  function onFinish() {
+    recordCompletion(false);
+  }
+  function onClose() {
+    recordCompletion(true);
+  }
 
   const detachListeners = () => {
     if (typeof res.removeListener === 'function') {
@@ -1675,7 +1763,7 @@ function handleServerRequestStart(state, rawMsg) {
   /**
    * @param {boolean} fromClose - True when triggered by premature socket close.
    */
-  const recordCompletion = (fromClose) => {
+  recordCompletion = (fromClose) => {
     if (completed) {
       return;
     }
@@ -1708,13 +1796,6 @@ function handleServerRequestStart(state, rawMsg) {
     vec[6] = statusCode;
     traceEmit(TRACE_EVENTS.HTTP_SERVER_REQ, vec, endMonoMs);
   };
-
-  function onFinish() {
-    recordCompletion(false);
-  }
-  function onClose() {
-    recordCompletion(true);
-  }
 
   res.once('finish', onFinish);
   res.once('close', onClose);
@@ -1965,38 +2046,6 @@ function startAutoTraceProbes(opts = undefined) {
 }
 
 /**
- * Unsubscribes all `diagnostics_channel` listeners, disconnects `PerformanceObserver`, disables
- * `monitorEventLoopDelay`, and clears the `1s` runtime `ManagedTimer`.
- */
-function stopAutoTraceProbes() {
-  if (activeProbeState === null) {
-    return;
-  }
-  const state = activeProbeState;
-  activeProbeState = null;
-  state.stopped = true;
-  state.runtimeTimer.clear();
-  diagnosticsChannel.unsubscribe(CH_HTTP_SERVER_START, state.onHttpServerStart);
-  diagnosticsChannel.unsubscribe(CH_UNDICI_CREATE, state.onUndiciCreate);
-  diagnosticsChannel.unsubscribe(CH_UNDICI_HEADERS, state.onUndiciHeaders);
-  diagnosticsChannel.unsubscribe(CH_UNDICI_TRAILERS, state.onUndiciTrailers);
-  diagnosticsChannel.unsubscribe(CH_UNDICI_ERROR, state.onUndiciError);
-  if (state.gcObserver !== null) {
-    try {
-      state.gcObserver.disconnect();
-    } catch (err) {
-      // Ignore disconnect errors on shutdown.
-    }
-    state.gcObserver = null;
-  }
-  try {
-    state.loopHistogram.disable();
-  } catch (err) {
-    // Ignore histogram disable errors on shutdown.
-  }
-}
-
-/**
  * Merges `resolveRuntimeEnv(process.env)` defaults with optional `initTraceSession` overrides.
  *
  * @param {ReadonlyArray<unknown>} cameras - Active camera instances or descriptors.
@@ -2026,33 +2075,6 @@ function buildSessionRecorderOptions(cameras, opts = {}) {
 }
 
 /**
- * Initializes the process-wide flight recorder session when `traceDir` (or `BRIDGE_TRACE_DIR`) is non-empty.
- *
- * @param {ReadonlyArray<unknown>} [cameras=[]] - Active camera instances or descriptors for the `.ebtr` header.
- * @param {InitTraceSessionOptions} [opts] - Optional runtime overrides (used by tests or custom harnesses).
- * @returns {Promise<FlightRecorder|null>}
- */
-async function initTraceSession(cameras = [], opts = undefined) {
-  await closeTraceSession();
-  const recorderOpts = buildSessionRecorderOptions(cameras, opts);
-  if (recorderOpts === null) {
-    return null;
-  }
-  const recorder = new FlightRecorder(recorderOpts);
-  activeRecorder = recorder;
-  await recorder.open();
-  if ((!opts || opts.autoProbes !== false) && recorder.getSummary().active) {
-    startAutoTraceProbes(opts ? opts.probeOpts : undefined);
-    if (activeProbeState !== null && activeProbeState.baselinePromise !== null) {
-      await activeProbeState.baselinePromise;
-    }
-  } else if (opts && opts.autoProbes === false && recorder.getSummary().active) {
-    logTraceProbesState({enabled: false});
-  }
-  return recorder;
-}
-
-/**
  * Detaches automatic trace probes and flushes/closes the active process-wide flight recorder session, if any.
  *
  * @returns {Promise<void>}
@@ -2077,50 +2099,30 @@ async function closeTraceSession() {
 }
 
 /**
- * Emits a 32-byte record to the active flight recorder session (zero-overhead no-op when inactive).
+ * Initializes the process-wide flight recorder session when `traceDir` (or `BRIDGE_TRACE_DIR`) is non-empty.
  *
- * @param {number} eventId - Event identifier from `TRACE_EVENTS`.
- * @param {TraceRecordFields|Int32Array|null} [fields] - Pre-allocated `Int32Array` tuple or record fields.
- * @param {number} [monoMs] - Optional monotonic timestamp in milliseconds.
+ * @param {ReadonlyArray<unknown>} [cameras=[]] - Active camera instances or descriptors for the `.ebtr` header.
+ * @param {InitTraceSessionOptions} [opts] - Optional runtime overrides (used by tests or custom harnesses).
+ * @returns {Promise<FlightRecorder|null>}
  */
-function traceEmit(eventId, fields, monoMs) {
-  if (activeRecorder === null) {
-    return;
+async function initTraceSession(cameras = [], opts = undefined) {
+  await closeTraceSession();
+  const recorderOpts = buildSessionRecorderOptions(cameras, opts);
+  if (recorderOpts === null) {
+    return null;
   }
-  activeRecorder.emit(eventId, fields, monoMs);
-}
-
-/**
- * Interns a diagnostic string in the active flight recorder's `.strings.jsonl` sidecar (`0` when inactive/strict).
- *
- * @param {string} rawValue - Raw diagnostic string.
- * @returns {number}
- */
-function internTraceString(rawValue) {
-  return activeRecorder === null ? 0 : activeRecorder.internString(rawValue);
-}
-
-/**
- * Flushes the adaptive pre-wake ring and opens a 100% recording window on the active flight recorder.
- *
- * @param {number} [nowMs] - Monotonic trigger timestamp in milliseconds.
- * @param {number} [holdMs] - Window duration in milliseconds.
- */
-function triggerTraceWindow(nowMs, holdMs) {
-  if (activeRecorder === null) {
-    return;
+  const recorder = new FlightRecorder(recorderOpts);
+  activeRecorder = recorder;
+  await recorder.open();
+  if ((!opts || opts.autoProbes !== false) && recorder.getSummary().active) {
+    startAutoTraceProbes(opts ? opts.probeOpts : undefined);
+    if (activeProbeState !== null && activeProbeState.baselinePromise !== null) {
+      await activeProbeState.baselinePromise;
+    }
+  } else if (opts && opts.autoProbes === false && recorder.getSummary().active) {
+    logTraceProbesState({enabled: false});
   }
-  activeRecorder.triggerWindow(nowMs, holdMs);
-}
-
-/**
- * Returns a frozen status summary for `/api/trace/summary` (`{ok: true, enabled: false}` when inactive).
- *
- * @param {number} [nowMs] - Optional monotonic timestamp for evaluating `window_active`.
- * @returns {TraceSummary}
- */
-function getTraceSummary(nowMs) {
-  return activeRecorder === null ? DISABLED_TRACE_SUMMARY : activeRecorder.getSummary(nowMs);
+  return recorder;
 }
 
 module.exports = {

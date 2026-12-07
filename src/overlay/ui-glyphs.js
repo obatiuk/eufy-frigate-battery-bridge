@@ -339,6 +339,24 @@ function sdfUpwardWifiArc(px, py, r) {
   return dist - WIFI_ARC_TH;
 }
 
+/**
+ * Computes the Euclidean distance from point (px, py) to line segment (ax, ay)-(bx, by).
+ *
+ * @param {{ px: number, py: number }} pt - Sample point.
+ * @param {{ ax: number, ay: number, bx: number, by: number }} seg - Line segment endpoints.
+ * @returns {number}
+ */
+function distToSegment(pt, seg) {
+  const dx = seg.bx - seg.ax;
+  const dy = seg.by - seg.ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    return Math.hypot(pt.px - seg.ax, pt.py - seg.ay);
+  }
+  const t = Math.max(0, Math.min(1, ((pt.px - seg.ax) * dx + (pt.py - seg.ay) * dy) / lenSq));
+  return Math.hypot(pt.px - (seg.ax + t * dx), pt.py - (seg.ay + t * dy));
+}
+
 /** @type {ReadonlyArray<readonly [number, number]>} */
 const BOLT_POLYGON_PTS = Object.freeze([
   [BOLT_PT0_X, BOLT_PT0_Y],
@@ -640,24 +658,6 @@ const LUCIDE_ICON_SPRITES = Object.freeze({
 
 /** @type {Map<string, Readonly<{ width: number, height: number, mask: Uint8Array }>>} */
 const clockHandsCache = new Map();
-
-/**
- * Computes the Euclidean distance from point (px, py) to line segment (ax, ay)-(bx, by).
- *
- * @param {{ px: number, py: number }} pt - Sample point.
- * @param {{ ax: number, ay: number, bx: number, by: number }} seg - Line segment endpoints.
- * @returns {number}
- */
-function distToSegment(pt, seg) {
-  const dx = seg.bx - seg.ax;
-  const dy = seg.by - seg.ay;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) {
-    return Math.hypot(pt.px - seg.ax, pt.py - seg.ay);
-  }
-  const t = Math.max(0, Math.min(1, ((pt.px - seg.ax) * dx + (pt.py - seg.ay) * dy) / lenSq));
-  return Math.hypot(pt.px - (seg.ax + t * dx), pt.py - (seg.ay + t * dy));
-}
 
 /**
  * Returns a cached frozen 4x4-SSAA sprite for the 24x24 analog clock hour/minute hands and center pivot

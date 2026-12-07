@@ -65,6 +65,150 @@ const RTSP_PROPERTY_NOT_ENABLED_REGEX =
   /rtsp[_ ]?property[_ ]?not[_ ]?enabled|rtsp.*(?:must be enabled|not[_ ]?enabled)/i;
 
 /**
+ * Extends a camera's wake timer for either a motion event or an active live viewer and runs
+ * stream arbitration across all cameras.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {{
+ *   reason: string,
+ *   ms: number,
+ *   kind: 'motion'|'view',
+ *   initiator?: string,
+ *   evPriority?: number,
+ * }} opts - Trigger options object.
+ */
+function trigger(cam, opts) {
+  if (isShuttingDown() || (!isWsReady() && cam.usesEufyWs())) {
+    return;
+  }
+  const {reason, ms, kind, initiator = '', evPriority = DEFAULT_EVENT_PRIORITY} = opts;
+
+  const now = Date.now();
+  const isMotion = kind === WAKE_KINDS.MOTION;
+  const req = WakeRequest.fromTrigger({
+    reason,
+    durationMs: ms,
+    initiator: initiator || (isMotion ? 'eufy-event' : 'viewer'),
+    priority: evPriority,
+    createEvent: isMotion,
+  }).build();
+
+  const logOutcome = cam.applyWakeRequest(req, now, getCams());
+  if (logOutcome.shouldLog) {
+    const logFn = logOutcome.isDebug ? log.debug : log.info;
+    logFn(cam, logOutcome.message);
+  }
+  invokeArbitrate();
+}
+
+/**
+ * Triggers HomeBase station recovery when a livestream wake RPC fails with no_reply or station_not_connected.
+ *
+ * @param {string} stationSn - Station serial number.
+ * @param {string} cmdLabel - RPC command name for diagnostics.
+ * @param {string} [errorCode=''] - Error code returned by eufy-security-ws.
+ */
+function maybeRecoverStationOnWakeRpcFailure(stationSn, cmdLabel, errorCode = '') {
+  if (errorCode && UNRESPONSIVE_WAKE_RPC_REGEX.test(errorCode)) {
+    void recoverUnresponsiveStation(stationSn, cmdLabel + ' ' + errorCode, true);
+  }
+}
+
+/**
+ * Sends `device.start_rtsp_livestream` while tracking in-flight RPC timestamps on `cam`'s session.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @returns {Promise<import("../eufy/ws-transport").RpcResponse>}
+ */
+async function callStartRtspLivestream(cam) {
+  const session = cam.getSession();
+  session.markRtspStartCommandSent(Date.now());
+  try {
+    return await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
+  } finally {
+    session.markRtspStartCommandSettled(Date.now());
+  }
+}
+
+/**
+ * Starts a HomeBase RTSP pull stream for a camera and requests device.start_rtsp_livestream.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+ */
+async function startRtspStream(cam, now = Date.now()) {
+  const session = cam.getSession();
+  if (cam.isRtspDirect() && !session.isActive()) {
+    const wakeLog = cam.prepareRtspDirectStart(now);
+    if (wakeLog) {
+      pushFrameToEncoder(cam, now);
+      log.info(cam, wakeLog);
+    }
+  }
+  if (!cam.canStartRtspStream()) {
+    return;
+  }
+  session.clearRtspRetryTimer();
+  session.markRtspAttemptStart(now);
+  const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
+  if (cam.shouldFileInitialRtspEvent()) {
+    frigateEvent(cam, session.getReason(), '');
+  }
+  if (cam.isRtspDirect()) {
+    if (cam.canSpawnRtspDecoder(attempt.id)) {
+      startRtspDecoder(cam);
+    }
+    return;
+  }
+  await getStationTransition(cam);
+  if (!attempt.isCurrent()) {
+    return;
+  }
+  await prepareRtspWakeAttempt(cam, attempt);
+  if (!attempt.isCurrent()) {
+    return;
+  }
+  let r = await callStartRtspLivestream(cam);
+  if (!r.success && RTSP_PROPERTY_NOT_ENABLED_REGEX.test(formatRpcError(r)) && attempt.isCurrent()) {
+    log.warn(
+      cam,
+      'device.start_rtsp_livestream rejected (' +
+        formatRpcError(r) +
+        '), re-enabling rtspStream=true and retrying (session=' +
+        attempt.id +
+        ')'
+    );
+    cam.setRtspPropertyChecked(false);
+    await setCameraProperty(cam, 'rtspStream', true);
+    await sleep(RTSP_ENABLE_RETRY_SETTLE_MS);
+    if (!attempt.isCurrent()) {
+      return;
+    }
+    r = await callStartRtspLivestream(cam);
+  }
+  if (!r.success && r.errorCode && !ALREADY_RUNNING_ERROR_REGEX.test(r.errorCode)) {
+    maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_rtsp_livestream', r.errorCode);
+    log.debug(
+      cam,
+      'device.start_rtsp_livestream returned ' + formatRpcError(r) + ' (relying on rtspStream property wake)'
+    );
+  }
+  await ensureRtspUrlAfterWakeStart(cam, attempt);
+  if (cam.canSpawnRtspDecoder(attempt.id)) {
+    startRtspDecoder(cam);
+  } else if (!cam.getRtspUrl() && attempt.isCurrent()) {
+    const logFn = session.isFirstWakeAttempt() ? log.debug : log.warn;
+    logFn(
+      cam,
+      'HomeBase did not provide rtspStreamUrl after start_rtsp_livestream - verify HomeBase P2P connection ' +
+        'and NAS/RTSP setting (session=' +
+        attempt.id +
+        ')'
+    );
+  }
+}
+
+/**
  * Handles an /api/wake request for a backfill-mode camera while a Eufy trigger, BackfillJob, or backfill playback is
  * already active: queues a HomeBase clip lookup for the wake, unless a BackfillJob or hardware trigger is already
  * being processed (the Frigate event then comes from that job when its clip plays).
@@ -292,150 +436,6 @@ function wakeCameraExternal(cam, opts) {
     createEvent: pacedReq.createEvent,
   });
   return cam.toApiWakeResponse(API_WAKE_STATUSES.WAKING, pacedReq.durationMs, 0);
-}
-
-/**
- * Extends a camera's wake timer for either a motion event or an active live viewer and runs
- * stream arbitration across all cameras.
- *
- * @param {Camera} cam - Camera domain instance.
- * @param {{
- *   reason: string,
- *   ms: number,
- *   kind: 'motion'|'view',
- *   initiator?: string,
- *   evPriority?: number,
- * }} opts - Trigger options object.
- */
-function trigger(cam, opts) {
-  if (isShuttingDown() || (!isWsReady() && cam.usesEufyWs())) {
-    return;
-  }
-  const {reason, ms, kind, initiator = '', evPriority = DEFAULT_EVENT_PRIORITY} = opts;
-
-  const now = Date.now();
-  const isMotion = kind === WAKE_KINDS.MOTION;
-  const req = WakeRequest.fromTrigger({
-    reason,
-    durationMs: ms,
-    initiator: initiator || (isMotion ? 'eufy-event' : 'viewer'),
-    priority: evPriority,
-    createEvent: isMotion,
-  }).build();
-
-  const logOutcome = cam.applyWakeRequest(req, now, getCams());
-  if (logOutcome.shouldLog) {
-    const logFn = logOutcome.isDebug ? log.debug : log.info;
-    logFn(cam, logOutcome.message);
-  }
-  invokeArbitrate();
-}
-
-/**
- * Triggers HomeBase station recovery when a livestream wake RPC fails with no_reply or station_not_connected.
- *
- * @param {string} stationSn - Station serial number.
- * @param {string} cmdLabel - RPC command name for diagnostics.
- * @param {string} [errorCode=''] - Error code returned by eufy-security-ws.
- */
-function maybeRecoverStationOnWakeRpcFailure(stationSn, cmdLabel, errorCode = '') {
-  if (errorCode && UNRESPONSIVE_WAKE_RPC_REGEX.test(errorCode)) {
-    void recoverUnresponsiveStation(stationSn, cmdLabel + ' ' + errorCode, true);
-  }
-}
-
-/**
- * Sends `device.start_rtsp_livestream` while tracking in-flight RPC timestamps on `cam`'s session.
- *
- * @param {Camera} cam - Camera domain instance.
- * @returns {Promise<import("../eufy/ws-transport").RpcResponse>}
- */
-async function callStartRtspLivestream(cam) {
-  const session = cam.getSession();
-  session.markRtspStartCommandSent(Date.now());
-  try {
-    return await call({command: 'device.start_rtsp_livestream', serialNumber: cam.getSerial()});
-  } finally {
-    session.markRtspStartCommandSettled(Date.now());
-  }
-}
-
-/**
- * Starts a HomeBase RTSP pull stream for a camera and requests device.start_rtsp_livestream.
- *
- * @param {Camera} cam - Camera domain instance.
- * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
- */
-async function startRtspStream(cam, now = Date.now()) {
-  const session = cam.getSession();
-  if (cam.isRtspDirect() && !session.isActive()) {
-    const wakeLog = cam.prepareRtspDirectStart(now);
-    if (wakeLog) {
-      pushFrameToEncoder(cam, now);
-      log.info(cam, wakeLog);
-    }
-  }
-  if (!cam.canStartRtspStream()) {
-    return;
-  }
-  session.clearRtspRetryTimer();
-  session.markRtspAttemptStart(now);
-  const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
-  if (cam.shouldFileInitialRtspEvent()) {
-    frigateEvent(cam, session.getReason(), '');
-  }
-  if (cam.isRtspDirect()) {
-    if (cam.canSpawnRtspDecoder(attempt.id)) {
-      startRtspDecoder(cam);
-    }
-    return;
-  }
-  await getStationTransition(cam);
-  if (!attempt.isCurrent()) {
-    return;
-  }
-  await prepareRtspWakeAttempt(cam, attempt);
-  if (!attempt.isCurrent()) {
-    return;
-  }
-  let r = await callStartRtspLivestream(cam);
-  if (!r.success && RTSP_PROPERTY_NOT_ENABLED_REGEX.test(formatRpcError(r)) && attempt.isCurrent()) {
-    log.warn(
-      cam,
-      'device.start_rtsp_livestream rejected (' +
-        formatRpcError(r) +
-        '), re-enabling rtspStream=true and retrying (session=' +
-        attempt.id +
-        ')'
-    );
-    cam.setRtspPropertyChecked(false);
-    await setCameraProperty(cam, 'rtspStream', true);
-    await sleep(RTSP_ENABLE_RETRY_SETTLE_MS);
-    if (!attempt.isCurrent()) {
-      return;
-    }
-    r = await callStartRtspLivestream(cam);
-  }
-  if (!r.success && r.errorCode && !ALREADY_RUNNING_ERROR_REGEX.test(r.errorCode)) {
-    maybeRecoverStationOnWakeRpcFailure(attempt.stationSerial, 'start_rtsp_livestream', r.errorCode);
-    log.debug(
-      cam,
-      'device.start_rtsp_livestream returned ' + formatRpcError(r) + ' (relying on rtspStream property wake)'
-    );
-  }
-  await ensureRtspUrlAfterWakeStart(cam, attempt);
-  if (cam.canSpawnRtspDecoder(attempt.id)) {
-    startRtspDecoder(cam);
-  } else if (!cam.getRtspUrl() && attempt.isCurrent()) {
-    const logFn = session.isFirstWakeAttempt() ? log.debug : log.warn;
-    logFn(
-      cam,
-      'HomeBase did not provide rtspStreamUrl after start_rtsp_livestream - verify HomeBase P2P connection ' +
-        'and NAS/RTSP setting (session=' +
-        attempt.id +
-        ')'
-    );
-  }
 }
 
 /**

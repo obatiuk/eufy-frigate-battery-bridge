@@ -40,6 +40,64 @@ class HardwareTriggerLedger {
   }
 
   /**
+   * Returns true when no event is active.
+   *
+   * @returns {boolean}
+   */
+  isEmpty() {
+    return this.events.size === 0;
+  }
+
+  /**
+   * Returns true if at least one active event is within maxAgeMs or has no recorded start time.
+   *
+   * @param {number} now - Epoch timestamp in milliseconds.
+   * @param {number} [maxAgeMs=HARDWARE_TRIGGER_MAX_AGE_MS] - Maximum event age in milliseconds.
+   * @returns {boolean}
+   */
+  hasUnexpired(now, maxAgeMs = HARDWARE_TRIGGER_MAX_AGE_MS) {
+    for (const key of this.events) {
+      const startedAt = this.startedAt.get(key) || 0;
+      if (startedAt <= 0 || now - startedAt <= maxAgeMs) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if a start event repeats the active event started less than one second ago.
+   *
+   * @param {string} eventName - Eufy event name.
+   * @param {number} now - Epoch timestamp in milliseconds.
+   * @param {boolean} personMatches - True when the event carries no new person name or the same one.
+   * @returns {boolean}
+   */
+  isDuplicateStart(eventName, now, personMatches) {
+    const key = toKey(eventName);
+    return Boolean(
+      this.events.has(key) &&
+      this.lastStart === key &&
+      now - this.lastStartTime < COMPANION_EVENT_BURST_MS &&
+      personMatches
+    );
+  }
+
+  /**
+   * Returns true if a clear event repeats the event cleared less than one second ago.
+   *
+   * @param {string} eventName - Eufy event name.
+   * @param {number} now - Epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  isDuplicateClear(eventName, now) {
+    const key = toKey(eventName);
+    return Boolean(
+      !this.events.has(key) && this.lastClear === key && now - this.lastClearTime < COMPANION_EVENT_BURST_MS
+    );
+  }
+
+  /**
    * Records a started event.
    *
    * @param {string} eventName - Eufy event name.
@@ -73,15 +131,6 @@ class HardwareTriggerLedger {
   clearAll() {
     this.events.clear();
     this.startedAt.clear();
-  }
-
-  /**
-   * Returns true when no event is active.
-   *
-   * @returns {boolean}
-   */
-  isEmpty() {
-    return this.events.size === 0;
   }
 
   /**
@@ -139,55 +188,6 @@ class HardwareTriggerLedger {
         this.startedAt.delete(key);
       }
     }
-  }
-
-  /**
-   * Returns true if at least one active event is within maxAgeMs or has no recorded start time.
-   *
-   * @param {number} now - Epoch timestamp in milliseconds.
-   * @param {number} [maxAgeMs=HARDWARE_TRIGGER_MAX_AGE_MS] - Maximum event age in milliseconds.
-   * @returns {boolean}
-   */
-  hasUnexpired(now, maxAgeMs = HARDWARE_TRIGGER_MAX_AGE_MS) {
-    for (const key of this.events) {
-      const startedAt = this.startedAt.get(key) || 0;
-      if (startedAt <= 0 || now - startedAt <= maxAgeMs) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Returns true if a start event repeats the active event started less than one second ago.
-   *
-   * @param {string} eventName - Eufy event name.
-   * @param {number} now - Epoch timestamp in milliseconds.
-   * @param {boolean} personMatches - True when the event carries no new person name or the same one.
-   * @returns {boolean}
-   */
-  isDuplicateStart(eventName, now, personMatches) {
-    const key = toKey(eventName);
-    return Boolean(
-      this.events.has(key) &&
-      this.lastStart === key &&
-      now - this.lastStartTime < COMPANION_EVENT_BURST_MS &&
-      personMatches
-    );
-  }
-
-  /**
-   * Returns true if a clear event repeats the event cleared less than one second ago.
-   *
-   * @param {string} eventName - Eufy event name.
-   * @param {number} now - Epoch timestamp in milliseconds.
-   * @returns {boolean}
-   */
-  isDuplicateClear(eventName, now) {
-    const key = toKey(eventName);
-    return Boolean(
-      !this.events.has(key) && this.lastClear === key && now - this.lastClearTime < COMPANION_EVENT_BURST_MS
-    );
   }
 }
 

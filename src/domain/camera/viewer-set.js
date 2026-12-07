@@ -21,15 +21,6 @@ class ViewerSet {
   }
 
   /**
-   * Starts tracking a newly connected consumer as non-waking.
-   *
-   * @param {string|number} id - go2rtc consumer ID.
-   */
-  register(id) {
-    this.ids.set(id, false);
-  }
-
-  /**
    * Returns true if the consumer ID is already tracked.
    *
    * @param {string|number} id - go2rtc consumer ID.
@@ -37,16 +28,6 @@ class ViewerSet {
    */
   has(id) {
     return this.ids.has(id);
-  }
-
-  /**
-   * Sets whether a consumer may wake or hold the camera.
-   *
-   * @param {string|number} id - go2rtc consumer ID.
-   * @param {unknown} asked - Truthy to allow the consumer to wake or hold the camera.
-   */
-  setWaking(id, asked) {
-    this.ids.set(id, Boolean(asked));
   }
 
   /**
@@ -61,6 +42,34 @@ class ViewerSet {
       }
     }
     return false;
+  }
+
+  /**
+   * Returns true if at least one non-recorder viewer is connected.
+   *
+   * @returns {boolean}
+   */
+  hasAny() {
+    return this.total > 0;
+  }
+
+  /**
+   * Starts tracking a newly connected consumer as non-waking.
+   *
+   * @param {string|number} id - go2rtc consumer ID.
+   */
+  register(id) {
+    this.ids.set(id, false);
+  }
+
+  /**
+   * Sets whether a consumer may wake or hold the camera.
+   *
+   * @param {string|number} id - go2rtc consumer ID.
+   * @param {unknown} asked - Truthy to allow the consumer to wake or hold the camera.
+   */
+  setWaking(id, asked) {
+    this.ids.set(id, Boolean(asked));
   }
 
   /**
@@ -85,15 +94,6 @@ class ViewerSet {
    */
   count() {
     return this.total || 0;
-  }
-
-  /**
-   * Returns true if at least one non-recorder viewer is connected.
-   *
-   * @returns {boolean}
-   */
-  hasAny() {
-    return this.total > 0;
   }
 
   /**
