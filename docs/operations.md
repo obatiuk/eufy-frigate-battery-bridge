@@ -23,7 +23,7 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-20` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-75` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-76` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
@@ -273,7 +273,7 @@ make trace-replay TRACE=.tmp/replay.json PERF_TRACE_SESSION=1
 - `make lint-prune`: remove suppressions that no longer occur after a cleanup. `make lint-baseline` re-records all
   current violations (use only when deliberately accepting them).
 - `make docs-check`: size budgets (`AGENTS.md` 8 KB target / 16 KB hard limit, `docs/` 20 KB each, `INTEGRATION.md`
-  4 KB, `PERFORMANCE.md` 8 KB, `README.md` 68 KB, `.agents/**/SKILL.md` 4 KB), relative links, ASCII hyphens, 120
+  4 KB, `PERFORMANCE.md` 8 KB, `README.md` 88 KB, `.agents/**/SKILL.md` 4 KB), relative links, ASCII hyphens, 120
   columns, PII redaction (`*.md` and `deploy/`), `1:1` parity across all four 2-character `*T-NN` catalogs
   (`ACCEPTANCE.md` / `AT-NN.md` / `test/acceptance/AT-NN.test.js` + literal-assertion check, `INTEGRATION.md` /
   `test/integration/IT-NN.test.js`, `PERFORMANCE.md` / `test/performance/PT-NN.perf.js` / `run.js`, and

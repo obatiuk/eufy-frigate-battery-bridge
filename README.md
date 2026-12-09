@@ -66,8 +66,8 @@ Read straight through from top to bottom for a first-time setup, or jump directl
     (Start Simple, Add Only What You Need)](#step-2-create-configyaml-start-simple-add-only-what-you-need)
   - [Step 3: Add Your Cameras to Frigate (`config.yml`)](#step-3-add-your-cameras-to-frigate-configyml)
   - [Step 4: Start the Bridge](#step-4-start-the-bridge)
-  - [Step 5 (Optional): Privacy Masks
-    (Hiding TVs, Windows & Private Areas)](#step-5-optional-privacy-masks-hiding-tvs-windows--private-areas)
+  - [Step 5: Privacy Masks
+    (Hiding TVs, Windows & Private Areas)](#step-5-privacy-masks-hiding-tvs-windows--private-areas)
 - [Status Card Styles & Colors](#status-card-styles--colors)
 - [What the Bridge Takes Care of Automatically](#what-the-bridge-takes-care-of-automatically)
 - [Waking Cameras & Notifications with Home Assistant](#waking-cameras--notifications-with-home-assistant)
@@ -373,7 +373,7 @@ bridge will automatically mask that card in Frigate so status updates never trig
 **click into a single camera** in Frigate (viewing the multi-camera dashboard grid intentionally leaves sleeping
 cameras asleep).
 
-### Step 5 (Optional): Privacy Masks (Hiding TVs, Windows & Private Areas)
+### Step 5: Privacy Masks (Hiding TVs, Windows & Private Areas)
 
 Once your cameras are streaming smoothly in Frigate, you can stop here - privacy masks are completely optional and add
 zero CPU or memory overhead when unused.

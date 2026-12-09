@@ -20,5 +20,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["../src/**/*.js", "../scripts/**/*.js", "../scripts/**/*.d.ts", "../test/**/*.js"]
+  "include": ["../src/**/*.js", "../scripts/**/*.js", "../scripts/**/*.d.ts", "../test/**/*.js"],
+  "exclude": ["../src/services/mask-ui/app.js"]
 }

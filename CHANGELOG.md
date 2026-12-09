@@ -2,8 +2,10 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
-## dev
+## v0.0.6
 
+- Serve the privacy mask box and polygon picker from dedicated static HTML, CSS, and JavaScript files through an
+  allowlisted route map with a strict Content Security Policy prohibiting inline scripts and styles
 - Self-heal persisted custom privacy mask polygons whose bounds diverge from their saved box on startup and project
   resized cold edge-shift locks cleanly instead of shifting full configured polygon dimensions by top-left offset
 - Preserve locked custom privacy mask polygons across edge-shift deadband and pan fallbacks, honor valid edge-shift

@@ -463,6 +463,16 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
     assert.equal(postMaskUi.status, 405);
     assert.equal(postMaskUi.headers.allow, 'GET, HEAD');
 
+    const postMaskUiScript = await invoke('POST', '/ui/masks/app.js');
+    assert.equal(postMaskUiScript.status, 405);
+    assert.equal(postMaskUiScript.headers.allow, 'GET, HEAD');
+
+    const unknownMaskAsset = await invoke('GET', '/ui/masks/unknown.js');
+    assert.equal(unknownMaskAsset.status, 404);
+
+    const traversalMaskAsset = await invoke('GET', '/ui/masks/../mask-ui.js');
+    assert.equal(traversalMaskAsset.status, 404);
+
     const unknownRes = await invoke('GET', '/api/unknown');
     assert.equal(unknownRes.status, 404);
   });
@@ -628,6 +638,18 @@ describe('HTTP API Payload Builders (src/services/api-payloads.js)', () => {
     const uiHead = await invoke('HEAD', '/ui/masks');
     assert.equal(uiHead.status, 200);
     assert.equal(uiHead.body, '');
+
+    const cssGet = await invoke('GET', '/ui/masks/styles.css');
+    assert.equal(cssGet.status, 200);
+    assert.equal(cssGet.headers['content-type'], 'text/css; charset=utf-8');
+    assert.equal(cssGet.body.includes('unit-secret-token-42'), false);
+    const jsGet = await invoke('GET', '/ui/masks/app.js');
+    assert.equal(jsGet.status, 200);
+    assert.equal(jsGet.headers['content-type'], 'application/javascript; charset=utf-8');
+    assert.equal(jsGet.body.includes('unit-secret-token-42'), false);
+    const jsHead = await invoke('HEAD', '/ui/masks/app.js');
+    assert.equal(jsHead.status, 200);
+    assert.equal(jsHead.body, '');
 
     // Unauthenticated /api/* endpoints fail with 401 + WWW-Authenticate: Bearer before route/method dispatch
     for (const [method, url] of [

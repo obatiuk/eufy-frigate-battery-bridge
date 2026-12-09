@@ -90,7 +90,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │       ├── ha-notifier.js                  # Home Assistant webhook notification client
 │       ├── http-server.js                  # HTTP server (/api/wake, /api/config, /api/status, /api/masks, /ui/masks)
 │       ├── mask-detector/                  # Layer 1 static, Sobel edge-shift & lazy-forked ONNX worker locators
-│       ├── mask-ui.js                      # Zero-dep read-only HTML5 canvas box/polygon picker (/ui/masks)
+│       ├── mask-ui.js                      # Static allowlisted responder for /ui/masks* (index.html, styles.css, app.js)
+│       ├── mask-ui/                        # Zero-dep read-only HTML5 canvas box/polygon picker static assets
 │       ├── wake-request.js                 # /api/wake parsing, target selection, JSON body reading & dispatch
 │       ├── http-responses.js               # Shared JSON response helpers, HTTP status codes & error codes
 │       ├── stream-orchestrator.js          # Public facade wiring & re-exporting src/services/orchestrator/*
@@ -114,7 +115,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     │   └── services/                       # 1:1 eufy/*, frigate-*, go2rtc, mask-*, http-*, orchestrator/* tests
     ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-20.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
-    ├── regression/                         # RT-01..RT-72-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    ├── regression/                         # RT-01..RT-76-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
     └── performance/                        # PT-01..PT-36.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
@@ -190,7 +191,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
   `this.<member>.<method>(...)` pass-through wrappers.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-04`, `RT-01..RT-72`, `PT-01..PT-36`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-04`, `RT-01..RT-76`, `PT-01..PT-36`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

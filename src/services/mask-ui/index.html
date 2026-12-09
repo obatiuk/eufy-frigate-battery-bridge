@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Privacy Mask Picker</title>
+    <link rel="stylesheet" href="/ui/masks/styles.css" />
+    <script defer src="/ui/masks/app.js"></script>
+  </head>
+  <body data-api-base="/api/masks">
+    <header>
+      <h1>Privacy Mask Picker (Read-Only)</h1>
+      <div class="row">
+        <label
+          >Camera
+          <select id="cam-select"></select
+        ></label>
+        <button id="refresh-btn" type="button">Refresh</button>
+        <button id="probe-btn" class="primary" type="button">Probe Now</button>
+        <label class="chk"><input id="auto-probe-toggle" type="checkbox" /> Auto probe</label>
+        <label>
+          every
+          <select id="auto-probe-interval">
+            <option value="2000">2s</option>
+            <option value="3000" selected>3s</option>
+            <option value="5000">5s</option>
+            <option value="10000">10s</option>
+            <option value="15000">15s</option>
+            <option value="30000">30s</option>
+          </select>
+        </label>
+        <span id="status-pill" class="pill muted">Loading...</span>
+      </div>
+      <div id="msg" class="muted"></div>
+    </header>
+    <section id="auth-bar" class="hidden">
+      <form id="auth-form" class="row">
+        <strong>Authorization Required (401)</strong>
+        <input
+          id="token-input"
+          type="password"
+          placeholder="Bearer token (stored in sessionStorage)"
+          autocomplete="off"
+        />
+        <button class="primary" type="submit">Save &amp; Retry</button>
+        <button id="token-clear-btn" type="button">Clear Token</button>
+      </form>
+    </section>
+    <div class="grid">
+      <section>
+        <div class="bar">
+          <h2>Clean Snapshot Canvas</h2>
+          <div class="row">
+            <span id="cursor-coord" class="coord-chip">x=--- y=---</span>
+            <label class="chk"><input id="grid-toggle" type="checkbox" checked /> Grid</label>
+            <div class="seg" role="group" aria-label="Draw mode">
+              <button id="mode-box-btn" class="active" type="button">Box</button>
+              <button id="mode-poly-btn" type="button">Polygon</button>
+            </div>
+          </div>
+        </div>
+        <div id="stage"><canvas id="canvas" width="1280" height="720"></canvas></div>
+        <p class="muted">
+          Box: drag empty space to draw, inside to move, edges/corners to resize. Polygon: click vertices (&ge;3), click
+          1st point / double-click / Enter to close, Esc to cancel; drag vertex or interior, double-click edge to add
+          vertex, right-click or Alt+click vertex to remove.
+        </p>
+        <div class="legend" aria-label="Canvas color legend">
+          <span class="leg-item"
+            ><span class="sw sw-y"></span><span class="leg-y">Yellow</span> = live tracked mask</span
+          >
+          <span class="leg-item"
+            ><span class="sw sw-s"></span><span class="leg-s">Slate dashed</span> = configured hint</span
+          >
+          <span class="leg-item"
+            ><span class="sw sw-o"></span><span class="leg-o">Orange dashed</span> = below-threshold candidate</span
+          >
+          <span class="leg-item"><span class="sw sw-c"></span><span class="leg-c">Cyan</span> = editable draft</span>
+        </div>
+        <div class="debug-panel">
+          <h3>Frigate Stream Debug Overlay</h3>
+          <div class="row">
+            <label>
+              Debug
+              <select id="debug-mode">
+                <option value="off">off</option>
+                <option value="outline">outline</option>
+                <option value="grid">grid</option>
+                <option value="full">full</option>
+              </select>
+            </label>
+            <label>TTL (s) <input id="debug-ttl" type="number" min="0" max="86400" value="600" /></label>
+            <button id="debug-apply-btn" type="button">Apply Debug</button>
+          </div>
+          <p class="muted">
+            Painted onto the live/sleeping video stream sent to Frigate (not this canvas). Open this camera in Frigate
+            to inspect the live debug overlay.
+          </p>
+        </div>
+      </section>
+      <section class="panel-right">
+        <h2>Drawn Masks</h2>
+        <div class="row mask-actions">
+          <button id="load-cfg-btn" type="button" disabled>Load Configured</button>
+          <button id="clear-btn" type="button">Clear Drawn</button>
+          <button id="copy-btn" class="primary" type="button">Copy YAML</button>
+        </div>
+        <div id="box-list"></div>
+        <div class="yaml-dock">
+          <h2>Read-Only config.yaml Snippet</h2>
+          <pre id="yaml-code" class="yaml-code" tabindex="0"></pre>
+          <textarea id="yaml-out" class="sr-only" readonly spellcheck="false"></textarea>
+          <p class="muted">Read-only helper: paste under your camera in config.yaml and restart the bridge.</p>
+        </div>
+      </section>
+    </div>
+    <datalist id="target-options">
+      <option value="tv"></option>
+      <option value="laptop"></option>
+      <option value="cell phone"></option>
+      <option value="book"></option>
+      <option value="clock"></option>
+      <option value="region"></option>
+    </datalist>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

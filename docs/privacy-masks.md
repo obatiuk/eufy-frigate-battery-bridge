@@ -199,13 +199,13 @@ the corner status card):
 
 The built-in HTTP server (`BRIDGE_HTTP_PORT`, default `8080`) exposes a read-only visual picker and JSON API:
 
-| Method & Path                             | Auth (`BRIDGE_HTTP_TOKEN`) | Purpose & Responses                                                                                      |
-| :---------------------------------------- | :------------------------: | :------------------------------------------------------------------------------------------------------- |
-| `GET`/`HEAD /ui/masks`                    |  Open (static HTML shell)  | Zero-dep HTML5 `<canvas>` box picker (contains zero camera names, snapshots, or tokens)                  |
-| `GET`/`HEAD /api/masks`                   |  Bearer required when set  | `200` JSON status (`state`, `masks`, `candidates`, `hints`, `backends`, `frigate_sync`, `debug_overlay`) |
-| `GET`/`HEAD /api/masks/:cam/snapshot.jpg` |  Bearer required when set  | `200` clean on-demand JPEG from `lastFrame` (`503` `SNAPSHOT_UNAVAILABLE` if absent)                     |
-| `POST /api/masks/:cam/probe`              |  Bearer required when set  | `200` runs immediate probe (`422` `UNSUPPORTED_OPERATION` if masks disabled on camera)                   |
-| `POST /api/masks/:cam/debug`              |  Bearer required when set  | `200` sets `mode` (`off\|outline\|grid\|full`) and `ttl_secs` (`0..86400`, default `600`)                |
+| Method & Path                                   | Auth (`BRIDGE_HTTP_TOKEN`) | Purpose & Responses                                                                                      |
+| :---------------------------------------------- | :------------------------: | :------------------------------------------------------------------------------------------------------- |
+| `GET`/`HEAD /ui/masks` (`styles.css`, `app.js`) |  Open (static UI assets)   | Zero-dep HTML5 `<canvas>` box picker with strict CSP (contains zero camera names, snapshots, or tokens)  |
+| `GET`/`HEAD /api/masks`                         |  Bearer required when set  | `200` JSON status (`state`, `masks`, `candidates`, `hints`, `backends`, `frigate_sync`, `debug_overlay`) |
+| `GET`/`HEAD /api/masks/:cam/snapshot.jpg`       |  Bearer required when set  | `200` clean on-demand JPEG from `lastFrame` (`503` `SNAPSHOT_UNAVAILABLE` if absent)                     |
+| `POST /api/masks/:cam/probe`                    |  Bearer required when set  | `200` runs immediate probe (`422` `UNSUPPORTED_OPERATION` if masks disabled on camera)                   |
+| `POST /api/masks/:cam/debug`                    |  Bearer required when set  | `200` sets `mode` (`off\|outline\|grid\|full`) and `ttl_secs` (`0..86400`, default `600`)                |
 
 ### Using `/ui/masks`
 

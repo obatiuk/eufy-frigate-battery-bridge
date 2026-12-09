@@ -1,6 +1,6 @@
 {
   "name": "eufy-frigate-battery-bridge",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "private": true,
   "description": "Event-driven Eufy battery camera and doorbell RTSP/P2P/backfill bridge for Frigate and go2rtc",
   "license": "MIT",
@@ -33,6 +33,7 @@
     ],
     "project": [
       "src/**/*.js",
+      "!src/services/mask-ui/app.js",
       "test/**/*.js",
       "scripts/**/*.js"
     ],

@@ -15,74 +15,125 @@ require('../../helpers/test-env');
 
 const {
   MASK_UI_PATH,
-  MASK_UI_HTML,
-  MASK_UI_BODY,
-  MASK_UI_HEADERS,
-  renderMaskUiHtml,
+  MASK_UI_PATH_SLASH,
+  MASK_UI_STYLES_PATH,
+  MASK_UI_SCRIPT_PATH,
+  isMaskUiPathname,
+  getMaskUiAsset,
   writeMaskUiResponse,
 } = require('../../../src/services/mask-ui');
 
 describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
-  it('renders a zero-dependency HTML5 canvas box picker with read-only YAML, controls, and Bearer 401 flow', () => {
-    // Verify: /ui/masks serves a self-contained HTML5 canvas box picker with zero external dependencies,
-    // zero embedded camera data or secrets, read-only privacy_masks YAML generation, Probe + Debug TTL controls,
-    // and sessionStorage Bearer token handling on 401 for both JSON and snapshot image blobs.
+  it('serves static HTML, CSS, and JS files with strict CSP, read-only YAML, controls, and Bearer 401 flow', () => {
+    // Verify: /ui/masks serves static index.html, /ui/masks/styles.css, and /ui/masks/app.js from disk with zero
+    // external dependencies, zero inline scripts/styles, zero embedded camera data or secrets, strict CSP without
+    // unsafe-inline, read-only privacy_masks YAML generation, Probe + Debug TTL controls, and sessionStorage 401 flow.
     assert.equal(MASK_UI_PATH, '/ui/masks');
-    const html = renderMaskUiHtml();
-    assert.equal(html, MASK_UI_HTML);
-    assert.equal(Buffer.isBuffer(MASK_UI_BODY), true);
-    assert.equal(MASK_UI_BODY.toString('utf8'), html);
-    assert.equal(Object.isFrozen(MASK_UI_HEADERS), true);
+    assert.equal(MASK_UI_PATH_SLASH, '/ui/masks/');
+    assert.equal(MASK_UI_STYLES_PATH, '/ui/masks/styles.css');
+    assert.equal(MASK_UI_SCRIPT_PATH, '/ui/masks/app.js');
+
+    assert.equal(isMaskUiPathname('/ui/masks'), true);
+    assert.equal(isMaskUiPathname('/ui/masks/'), true);
+    assert.equal(isMaskUiPathname('/ui/masks/styles.css'), true);
+    assert.equal(isMaskUiPathname('/ui/masks/app.js'), true);
+    assert.equal(isMaskUiPathname('/ui/masks/unknown.js'), false);
+    assert.equal(isMaskUiPathname('/ui/masks/../mask-ui.js'), false);
+    assert.equal(getMaskUiAsset('/ui/masks/unknown.js'), null);
+    assert.equal(getMaskUiAsset('/ui/masks/../mask-ui.js'), null);
+
+    const htmlAsset = getMaskUiAsset(MASK_UI_PATH);
+    const slashAsset = getMaskUiAsset(MASK_UI_PATH_SLASH);
+    const cssAsset = getMaskUiAsset(MASK_UI_STYLES_PATH);
+    const scriptAsset = getMaskUiAsset(MASK_UI_SCRIPT_PATH);
+    assert.ok(htmlAsset && slashAsset && cssAsset && scriptAsset);
+    assert.equal(htmlAsset, slashAsset);
+    assert.equal(Object.isFrozen(htmlAsset), true);
+    assert.equal(Object.isFrozen(htmlAsset.headers), true);
+    assert.equal(Buffer.isBuffer(htmlAsset.body), true);
+    assert.equal(Buffer.isBuffer(cssAsset.body), true);
+    assert.equal(Buffer.isBuffer(scriptAsset.body), true);
+    assert.equal(htmlAsset.body.toString('utf8'), htmlAsset.text);
+    assert.equal(cssAsset.body.toString('utf8'), cssAsset.text);
+    assert.equal(scriptAsset.body.toString('utf8'), scriptAsset.text);
+
+    const html = htmlAsset.text;
+    const css = cssAsset.text;
+    const script = scriptAsset.text;
 
     assert.match(html, /^<!DOCTYPE html>/i);
+    assert.ok(html.includes('<link rel="stylesheet" href="/ui/masks/styles.css"'), 'HTML must link styles.css');
+    assert.ok(html.includes('<script defer src="/ui/masks/app.js"></script>'), 'HTML must load app.js');
+    assert.equal(html.includes('<style>'), false, 'HTML must not contain inline <style> blocks');
+    assert.equal(/<script(?:\s[^>]*)?>[\s\S]*?\S[\s\S]*?<\/script>/i.test(html), false, 'HTML must have no inline JS');
+    assert.equal(/\sstyle="/i.test(html), false, 'HTML must not contain inline style= attributes');
     assert.ok(html.includes('<canvas'), 'HTML must contain a <canvas> element');
-    assert.ok(html.includes('privacy_masks:'), 'HTML must generate privacy_masks YAML snippets');
-    assert.ok(html.includes('approx_box'), 'HTML must emit normalized approx_box coordinates');
-    assert.ok(html.includes('/api/masks'), 'HTML must query /api/masks');
-    assert.ok(html.includes('/snapshot.jpg'), 'HTML must fetch /api/masks/:camera/snapshot.jpg');
-    assert.ok(html.includes('/probe'), 'HTML must trigger POST /api/masks/:camera/probe');
-    assert.ok(html.includes('/debug'), 'HTML must trigger POST /api/masks/:camera/debug');
-    assert.ok(html.includes('sessionStorage'), 'HTML must store optional Bearer token in sessionStorage');
-    assert.ok(html.includes('Authorization'), 'HTML must send Authorization header for protected calls');
-    assert.ok(html.includes('Bearer '), 'HTML must format Bearer authorization header');
-    assert.ok(html.includes('401'), 'HTML must handle 401 responses by prompting for a Bearer token');
-    assert.ok(html.includes('createObjectURL'), 'HTML must render authenticated snapshot blobs via Object URL');
-    assert.ok(html.includes('ttl_secs'), 'HTML must pass ttl_secs for debug overlay toggles');
+    assert.ok(html.includes('sessionStorage'), 'HTML must note sessionStorage Bearer token storage');
+    assert.ok(html.includes('/api/masks'), 'HTML must declare /api/masks API base');
     assert.ok(html.includes('600'), 'HTML must default debug TTL input to 600 seconds');
     assert.ok(
       html.includes('outline') && html.includes('grid') && html.includes('full'),
       'HTML must expose debug modes'
     );
 
-    // Zero external network assets, zero embedded secrets or camera data
-    assert.doesNotMatch(html, /https?:\/\//i, 'HTML must not reference external http(s) assets');
-    assert.doesNotMatch(html, /BRIDGE_HTTP_TOKEN/i, 'HTML must not expose server token values');
+    assert.ok(css.includes('--bg:') && css.includes('.toast.show'), 'CSS must define theme variables and components');
+    assert.ok(script.includes('privacy_masks:'), 'Script must generate privacy_masks YAML snippets');
+    assert.ok(script.includes('approx_box'), 'Script must emit normalized approx_box coordinates');
+    assert.ok(script.includes('/api/masks'), 'Script must query /api/masks');
+    assert.ok(script.includes('/snapshot.jpg'), 'Script must fetch /api/masks/:camera/snapshot.jpg');
+    assert.ok(script.includes('/probe'), 'Script must trigger POST /api/masks/:camera/probe');
+    assert.ok(script.includes('/debug'), 'Script must trigger POST /api/masks/:camera/debug');
+    assert.ok(script.includes('sessionStorage'), 'Script must store optional Bearer token in sessionStorage');
+    assert.ok(script.includes('Authorization'), 'Script must send Authorization header for protected calls');
+    assert.ok(script.includes('Bearer '), 'Script must format Bearer authorization header');
+    assert.ok(script.includes('401'), 'Script must handle 401 responses by prompting for a Bearer token');
+    assert.ok(script.includes('createObjectURL'), 'Script must render authenticated snapshot blobs via Object URL');
+    assert.ok(script.includes('ttl_secs'), 'Script must pass ttl_secs for debug overlay toggles');
 
-    // Inline script must be syntactically valid JavaScript
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1], 'HTML must contain an inline <script> block');
-    assert.doesNotThrow(() => new Function(scriptMatch[1]), 'Inline UI script must parse cleanly');
+    // Zero external network assets, zero embedded secrets or camera data across all static files
+    for (const [label, content] of [
+      ['index.html', html],
+      ['styles.css', css],
+      ['app.js', script],
+    ]) {
+      assert.doesNotMatch(content, /https?:\/\//i, label + ' must not reference external http(s) assets');
+      assert.doesNotMatch(content, /BRIDGE_HTTP_TOKEN/i, label + ' must not expose server token values');
+    }
 
-    // Security headers and Content-Length parity
-    assert.equal(MASK_UI_HEADERS['Content-Type'], 'text/html; charset=utf-8');
-    assert.equal(MASK_UI_HEADERS['Content-Length'], String(MASK_UI_BODY.byteLength));
-    assert.equal(MASK_UI_HEADERS['Cache-Control'], 'no-store');
-    assert.equal(MASK_UI_HEADERS['X-Content-Type-Options'], 'nosniff');
-    assert.ok(
-      typeof MASK_UI_HEADERS['Content-Security-Policy'] === 'string' &&
-        MASK_UI_HEADERS['Content-Security-Policy'].includes('blob:'),
-      'CSP must permit blob: images for authenticated snapshot rendering'
-    );
+    // External UI script must be syntactically valid JavaScript
+    assert.doesNotThrow(() => new Function(script), 'Static app.js UI script must parse cleanly');
+
+    // Security headers, strict CSP (no unsafe-inline), and Content-Length parity
+    assert.equal(htmlAsset.headers['Content-Type'], 'text/html; charset=utf-8');
+    assert.equal(htmlAsset.headers['Content-Length'], String(htmlAsset.body.byteLength));
+    assert.equal(htmlAsset.headers['Cache-Control'], 'no-store');
+    assert.equal(htmlAsset.headers['X-Content-Type-Options'], 'nosniff');
+    const csp = htmlAsset.headers['Content-Security-Policy'];
+    assert.ok(typeof csp === 'string' && csp.includes("script-src 'self'"), 'CSP must lock scripts to self');
+    assert.ok(csp.includes("style-src 'self'"), 'CSP must lock styles to self');
+    assert.ok(csp.includes('blob:'), 'CSP must permit blob: images for authenticated snapshot rendering');
+    assert.equal(csp.includes('unsafe-inline'), false, 'CSP must not allow unsafe-inline');
+
+    assert.equal(cssAsset.headers['Content-Type'], 'text/css; charset=utf-8');
+    assert.equal(cssAsset.headers['Content-Length'], String(cssAsset.body.byteLength));
+    assert.equal(cssAsset.headers['Cache-Control'], 'no-store');
+    assert.equal(cssAsset.headers['X-Content-Type-Options'], 'nosniff');
+
+    assert.equal(scriptAsset.headers['Content-Type'], 'application/javascript; charset=utf-8');
+    assert.equal(scriptAsset.headers['Content-Length'], String(scriptAsset.body.byteLength));
+    assert.equal(scriptAsset.headers['Cache-Control'], 'no-store');
+    assert.equal(scriptAsset.headers['X-Content-Type-Options'], 'nosniff');
   });
 
-  it('writes GET and HEAD responses with exact headers and empty HEAD body', () => {
-    // Verify: writeMaskUiResponse writes 200 OK with fixed headers on GET (full HTML) and HEAD (empty body).
+  it('writes GET and HEAD responses for HTML, CSS, and JS assets with exact headers and empty HEAD body', () => {
+    // Verify: writeMaskUiResponse writes 200 OK with fixed headers on GET and empty body on HEAD for all static assets.
     /**
      * @param {string} method - HTTP method.
-     * @returns {{ status: number, headers: Record<string, string>, body: Buffer }}
+     * @param {string} pathname - Request pathname.
+     * @returns {{ ok: boolean, status: number, headers: Record<string, string>, body: Buffer }}
      */
-    const invoke = (method) => {
-      const req = Object.assign(new PassThrough(), {method, url: MASK_UI_PATH});
+    const invoke = (method, pathname) => {
+      const req = Object.assign(new PassThrough(), {method, url: pathname});
       /** @type {Record<string, string>} */
       const headers = {};
       let status = 0;
@@ -101,33 +152,51 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
           }
         },
       };
-      writeMaskUiResponse(
+      const ok = writeMaskUiResponse(
         /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
-        /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+        /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res)),
+        pathname
       );
-      return {status, headers, body: Buffer.concat(chunks)};
+      return {ok, status, headers, body: Buffer.concat(chunks)};
     };
 
-    const getRes = invoke('GET');
-    assert.equal(getRes.status, 200);
-    assert.equal(getRes.headers['content-type'], 'text/html; charset=utf-8');
-    assert.equal(getRes.headers['content-length'], String(MASK_UI_BODY.byteLength));
-    assert.equal(getRes.body.toString('utf8'), MASK_UI_HTML);
+    for (const [pathname, expectedType] of [
+      [MASK_UI_PATH, 'text/html; charset=utf-8'],
+      [MASK_UI_PATH_SLASH, 'text/html; charset=utf-8'],
+      [MASK_UI_STYLES_PATH, 'text/css; charset=utf-8'],
+      [MASK_UI_SCRIPT_PATH, 'application/javascript; charset=utf-8'],
+    ]) {
+      const asset = getMaskUiAsset(pathname);
+      assert.ok(asset);
+      const getRes = invoke('GET', pathname);
+      assert.equal(getRes.ok, true);
+      assert.equal(getRes.status, 200);
+      assert.equal(getRes.headers['content-type'], expectedType);
+      assert.equal(getRes.headers['content-length'], String(asset.body.byteLength));
+      assert.equal(getRes.body.toString('utf8'), asset.text);
 
-    const headRes = invoke('HEAD');
-    assert.equal(headRes.status, 200);
-    assert.equal(headRes.headers['content-type'], 'text/html; charset=utf-8');
-    assert.equal(headRes.headers['content-length'], String(MASK_UI_BODY.byteLength));
-    assert.equal(headRes.body.length, 0);
+      const headRes = invoke('HEAD', pathname);
+      assert.equal(headRes.ok, true);
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers['content-type'], expectedType);
+      assert.equal(headRes.headers['content-length'], String(asset.body.byteLength));
+      assert.equal(headRes.body.length, 0);
+    }
+
+    const unknownRes = invoke('GET', '/ui/masks/missing.js');
+    assert.equal(unknownRes.ok, false);
+    assert.equal(unknownRes.status, 0);
   });
 
   it('supports in-place moving, 8-handle resizing, hover cursors, and Load Configured in the canvas UI', async () => {
-    // Verify: The /ui/masks inline script lets users draw a box, move it in place by dragging its interior,
+    // Verify: The /ui/masks app.js script lets users draw a box, move it in place by dragging its interior,
     // resize it via corner and edge handles with appropriate hover cursors and bounds clamping, and load
     // existing configured hints/masks for editing via the Load Configured button.
-    const html = renderMaskUiHtml();
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1], 'HTML must contain an inline <script> block');
+    const htmlAsset = getMaskUiAsset(MASK_UI_PATH);
+    const scriptAsset = getMaskUiAsset(MASK_UI_SCRIPT_PATH);
+    assert.ok(htmlAsset && scriptAsset);
+    const html = htmlAsset.text;
+    const uiScript = scriptAsset.text;
     assert.ok(html.includes('id="load-cfg-btn"'), 'HTML must provide a Load Configured button');
     assert.equal(html.includes('id="debug-off-btn"'), false, 'HTML must not render redundant Debug Off button');
 
@@ -335,7 +404,7 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
     };
     const navigatorStub = {clipboard: {writeText: async () => {}}};
 
-    const runner = new Function('document', 'fetch', 'sessionStorage', 'URL', 'Image', 'navigator', scriptMatch[1]);
+    const runner = new Function('document', 'fetch', 'sessionStorage', 'URL', 'Image', 'navigator', uiScript);
     runner(documentStub, fetchStub, sessionStorageStub, urlStub, class {}, navigatorStub);
 
     // Wait for initial async loadAll() microtasks to settle
@@ -464,9 +533,11 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
     // Verify: Polygon mode places >= 3 vertices, closes via first-vertex click/dblclick/Enter, cancels via Escape,
     // drags vertices & interior in place, inserts vertex on edge dblclick, removes via Alt/right-click (> 3 pts),
     // loads configured polygon hints as polygons, and emits polygon: [[x1, y1], ...] YAML.
-    const html = renderMaskUiHtml();
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1]);
+    const htmlAsset = getMaskUiAsset(MASK_UI_PATH);
+    const scriptAsset = getMaskUiAsset(MASK_UI_SCRIPT_PATH);
+    assert.ok(htmlAsset && scriptAsset);
+    const html = htmlAsset.text;
+    const uiScript = scriptAsset.text;
     assert.ok(html.includes('id="mode-box-btn"'), 'HTML must provide Box mode toggle');
     assert.ok(html.includes('id="mode-poly-btn"'), 'HTML must provide Polygon mode toggle');
 
@@ -663,7 +734,7 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
     const urlStub = {createObjectURL: () => 'blob:mock', revokeObjectURL() {}};
     const navigatorStub = {clipboard: {writeText: async () => {}}};
 
-    const runner = new Function('document', 'fetch', 'sessionStorage', 'URL', 'Image', 'navigator', scriptMatch[1]);
+    const runner = new Function('document', 'fetch', 'sessionStorage', 'URL', 'Image', 'navigator', uiScript);
     runner(documentStub, fetchStub, sessionStorageStub, urlStub, class {}, navigatorStub);
     await new Promise((resolve) => setImmediate(resolve));
 
@@ -777,9 +848,11 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
   it('displays masks count, Frigate sync, debug TTL, PROBING state, and keeps action feedback in msg', async () => {
     // Verify: status pill renders applied mask counts, grace/cleared breakdown, debug TTL, Frigate sync state,
     // and in-flight PROBING state; msg shows Ready (without period) and preserves Probe/Debug feedback after reload.
-    const html = renderMaskUiHtml();
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1]);
+    const htmlAsset = getMaskUiAsset(MASK_UI_PATH);
+    const scriptAsset = getMaskUiAsset(MASK_UI_SCRIPT_PATH);
+    assert.ok(htmlAsset && scriptAsset);
+    const html = htmlAsset.text;
+    const uiScript = scriptAsset.text;
 
     /**
      * @param {string} tag
@@ -912,7 +985,7 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
       return {ok: false, status: 503};
     };
 
-    const runner = new Function('document', 'fetch', 'sessionStorage', 'URL', 'Image', 'navigator', scriptMatch[1]);
+    const runner = new Function('document', 'fetch', 'sessionStorage', 'URL', 'Image', 'navigator', uiScript);
     runner(
       documentStub,
       fetchStub,
@@ -963,11 +1036,15 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
     // defaults to checked and draws/hides 0.1..0.9 grid, Frigate debug controls live below canvas preview (not in
     // header), right YAML dock is stationary below scrollable mask list, canvas selection scrolls card into view,
     // and Box/Polygon share unified bold title + full coordinates display.
-    const html = renderMaskUiHtml();
-    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(scriptMatch && scriptMatch[1]);
+    const htmlAsset = getMaskUiAsset(MASK_UI_PATH);
+    const cssAsset = getMaskUiAsset(MASK_UI_STYLES_PATH);
+    const scriptAsset = getMaskUiAsset(MASK_UI_SCRIPT_PATH);
+    assert.ok(htmlAsset && cssAsset && scriptAsset);
+    const html = htmlAsset.text;
+    const css = cssAsset.text;
+    const uiScript = scriptAsset.text;
 
-    // Layout & static HTML checks
+    // Layout & static HTML / CSS checks
     const headerMatch = /<header>([\s\S]*?)<\/header>/.exec(html);
     assert.ok(headerMatch && headerMatch[1]);
     assert.equal(headerMatch[1].includes('id="debug-mode"'), false, 'Debug controls must move out of top header');
@@ -977,15 +1054,18 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
     assert.ok(headerMatch[1].includes('id="auto-probe-toggle"'), 'Header must include Auto probe checkbox');
     assert.ok(headerMatch[1].includes('id="auto-probe-interval"'), 'Header must include Auto probe interval select');
     assert.ok(html.includes('class="yaml-dock"'), 'YAML snippet must sit in stationary bottom dock');
-    assert.ok(html.includes('align-items:stretch'), 'Grid must stretch right panel to match preview height');
-    assert.ok(html.includes('contain:size'), 'Desktop right panel must match preview height without expanding row');
+    assert.ok(css.includes('align-items: stretch'), 'Grid must stretch right panel to match preview height');
+    assert.ok(css.includes('contain: size'), 'Desktop right panel must match preview height without expanding row');
     assert.ok(html.includes('id="yaml-code"'), 'YAML syntax-highlighted code box must exist');
     assert.ok(html.includes('id="toast"'), 'Floating toast pop-up element must exist');
     assert.ok(
-      html.includes('.toast{position:fixed;top:24px;left:50%'),
+      css.includes('.toast {') && css.includes('position: fixed;') && css.includes('top: 24px;'),
       'Toast must appear cleanly below header border'
     );
-    assert.ok(html.includes('background:var(--accent);color:#0f172a'), 'Toast must use high-contrast accent yellow');
+    assert.ok(
+      css.includes('background: var(--accent);') && css.includes('color: #0f172a;'),
+      'Toast must use high-contrast accent yellow'
+    );
     assert.ok(html.includes('class="sw sw-o"'), 'Legend must include orange dashed swatch for sub-threshold candidate');
 
     /** @type {string[]} */
@@ -1230,7 +1310,7 @@ describe('Mask Box Picker UI (src/services/mask-ui.js)', () => {
       'clearInterval',
       'setTimeout',
       'clearTimeout',
-      scriptMatch[1]
+      uiScript
     );
     runner(
       documentStub,

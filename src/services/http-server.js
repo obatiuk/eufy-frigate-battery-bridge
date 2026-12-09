@@ -41,7 +41,7 @@ const {
   sendJsonClose,
   sendJsonHead,
 } = require('./http-responses');
-const {MASK_UI_PATH, MASK_UI_PATH_SLASH, writeMaskUiResponse} = require('./mask-ui');
+const {isMaskUiPathname, writeMaskUiResponse} = require('./mask-ui');
 const {
   normalizeLookupKey,
   resolveTargetSelection,
@@ -224,16 +224,6 @@ function isWakePathname(pathname) {
  */
 function isApiPathname(pathname) {
   return pathname === API_PATH_EXACT ? true : pathname.startsWith(API_PATH_PREFIX);
-}
-
-/**
- * Returns true if pathname matches the open `/ui/masks` picker shell.
- *
- * @param {string} pathname - Normalized URL pathname.
- * @returns {boolean}
- */
-function isMaskUiPathname(pathname) {
-  return pathname === MASK_UI_PATH ? true : pathname === MASK_UI_PATH_SLASH;
 }
 
 /**
@@ -932,8 +922,12 @@ const HTTP_ROUTE_SPECS = Object.freeze([
     methods: READONLY_METHODS,
     allowHeader: ALLOWED_READONLY_METHODS_HEADER,
     methodHint: 'GET or HEAD /ui/masks',
-    handle: (/** @type {http.IncomingMessage} */ req, /** @type {http.ServerResponse} */ res) => {
-      writeMaskUiResponse(req, res);
+    handle: (
+      /** @type {http.IncomingMessage} */ req,
+      /** @type {http.ServerResponse} */ res,
+      /** @type {HttpRouteContext} */ ctx
+    ) => {
+      writeMaskUiResponse(req, res, ctx.urlObj.pathname);
     },
   }),
 ]);
