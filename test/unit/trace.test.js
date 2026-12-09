@@ -2447,4 +2447,176 @@ describe('Offline trace-tool CLI and Zero-PII extractor (scripts/trace-tool.js)'
       );
     }
   );
+
+  it('classifies /api/masks and /ui/masks as HTTP_TRACE_ROUTES.MASKS and gates H2 on backfill mode', async () => {
+    // Verify: /api/masks* and /ui/masks* classify as HTTP_TRACE_ROUTES.MASKS -> probe kind 'http_masks',
+    // and H2 backfill overdue 17ms flush attribution is gated strictly on bucket.mode === 'backfill'.
+    assert.equal(typeof HTTP_TRACE_ROUTES.MASKS, 'number');
+    assert.notEqual(HTTP_TRACE_ROUTES.MASKS, HTTP_TRACE_ROUTES.OTHER);
+
+    // 1. Live HTTP server probe classifies /api/masks, /api/masks/:cam/snapshot.jpg, /ui/masks as MASKS
+    const routeDir = makeTmpTraceDir('ebtr-mask-routes-');
+    let fakePerfNow = 1000;
+    await initTraceSession([], {
+      traceDir: routeDir,
+      mode: 'full',
+      maxMb: 4,
+      redact: 'default',
+      probeOpts: {
+        nowPerf: () => fakePerfNow,
+      },
+    });
+    const maskUrls = [
+      '/api/masks',
+      '/api/masks/nursery_cam/snapshot.jpg?t=123',
+      '/api/masks/nursery_cam/probe',
+      '/ui/masks',
+      '/ui/masks/',
+    ];
+    for (const url of maskUrls) {
+      const reqObj = {url, headers: {'user-agent': 'MaskUI/1.0'}};
+      const resObj = Object.assign(new EventEmitter(), {statusCode: 200});
+      diagnosticsChannel.channel('http.server.request.start').publish({request: reqObj, response: resObj});
+      fakePerfNow += 12;
+      resObj.emit('finish');
+      fakePerfNow += 5;
+    }
+    await closeTraceSession();
+
+    const parsedRoutes = parseEbtrFile(path.join(routeDir, 'trace-0.ebtr'));
+    const httpRecs = parsedRoutes.records.filter((r) => r.eventId === TRACE_EVENTS.HTTP_SERVER_REQ);
+    assert.equal(httpRecs.length, maskUrls.length);
+    for (const rec of httpRecs) {
+      assert.equal(rec.v0, HTTP_TRACE_ROUTES.MASKS, 'expected MASKS route code, got ' + String(rec.v0));
+    }
+
+    // 2. trace-tool maps MASKS probes to 'http_masks' and gates H2 on bucket.mode === 'backfill'
+    const h2Dir = makeTmpTraceDir('ebtr-h2-mode-gate-');
+    const rec = createFlightRecorder({
+      traceDir: h2Dir,
+      mode: 'full',
+      maxMb: 4,
+      redact: 'default',
+      cameras: [
+        {name: 'live_rtsp_cam', mode: 'rtsp'},
+        {name: 'bf_doorbell', mode: 'backfill'},
+      ],
+    });
+    await rec.open();
+
+    // Session 1 (mode='rtsp'): 3 consecutive <18.5ms writes (wake/clean-snapshot bursts) + MASKS HTTP probe -> NO H2
+    rec.emit(
+      TRACE_EVENTS.FSM_TRANSITION,
+      {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_IDLE, v2: SESSION_WAKING_RTSP},
+      1000
+    );
+    rec.emit(
+      TRACE_EVENTS.HTTP_SERVER_REQ,
+      {camId: 255, flags: TRACE_FLAGS.OK, corrId: 0, v0: HTTP_TRACE_ROUTES.MASKS, v1: 62000, v2: 1, v3: 200},
+      1010
+    );
+    for (let i = 0; i < 4; i++) {
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {
+          camId: 0,
+          flags: TRACE_FLAGS.OK,
+          corrId: 1,
+          v0: 100 + i,
+          v1: 15000,
+          v2: packSceneLuma(SCENE_TAGS.RAW_LIVE),
+        },
+        1020 + i * 15
+      );
+    }
+    rec.emit(
+      TRACE_EVENTS.FSM_TRANSITION,
+      {camId: 0, flags: TRACE_FLAGS.OK, corrId: 1, v0: FSM_KINDS.SESSION, v1: SESSION_STREAMING_LIVE, v2: SESSION_IDLE},
+      1200
+    );
+
+    // Session 2 (mode='backfill'): 3 consecutive <18.5ms writes -> MUST still emit H2
+    rec.emit(
+      TRACE_EVENTS.FSM_TRANSITION,
+      {
+        camId: 1,
+        flags: TRACE_FLAGS.OK,
+        corrId: 2,
+        v0: FSM_KINDS.SESSION,
+        v1: SESSION_IDLE,
+        v2: SESSION_HANDSHAKING_BF,
+      },
+      2000
+    );
+    rec.emit(
+      TRACE_EVENTS.FSM_TRANSITION,
+      {
+        camId: 1,
+        flags: TRACE_FLAGS.OK,
+        corrId: 2,
+        v0: FSM_KINDS.SESSION,
+        v1: SESSION_HANDSHAKING_BF,
+        v2: SESSION_PLAYING_BF,
+      },
+      2010
+    );
+    for (let i = 0; i < 4; i++) {
+      rec.emit(
+        TRACE_EVENTS.ENC_STDIN_WRITE,
+        {
+          camId: 1,
+          flags: TRACE_FLAGS.OK,
+          corrId: 2,
+          v0: 200 + i,
+          v1: 17000,
+          v2: packSceneLuma(SCENE_TAGS.RAW_LIVE),
+        },
+        2020 + i * 17
+      );
+    }
+    rec.emit(
+      TRACE_EVENTS.FSM_TRANSITION,
+      {camId: 1, flags: TRACE_FLAGS.OK, corrId: 2, v0: FSM_KINDS.SESSION, v1: SESSION_PLAYING_BF, v2: SESSION_IDLE},
+      2200
+    );
+    await rec.close();
+
+    const inspectOut = createCaptureStream();
+    const inspectErr = createCaptureStream();
+    assert.equal(
+      traceTool.runCli(['inspect', h2Dir, '--json'], {stdout: inspectOut.stream, stderr: inspectErr.stream}),
+      0
+    );
+    const report = JSON.parse(inspectOut.getText());
+    const rtspSession = report.sessions.find((/** @type {{cameraId: number}} */ s) => s.cameraId === 0);
+    const bfSession = report.sessions.find((/** @type {{cameraId: number}} */ s) => s.cameraId === 1);
+    assert.ok(rtspSession && bfSession);
+    assert.equal(rtspSession.mode, 'rtsp');
+    assert.equal(
+      rtspSession.hypotheses.some((/** @type {{id: string}} */ h) => h.id === 'H2'),
+      false,
+      'RTSP session with <18.5ms write intervals must not emit backfill-only H2 hypothesis'
+    );
+    assert.equal(bfSession.mode, 'backfill');
+    assert.equal(
+      bfSession.hypotheses.some((/** @type {{id: string}} */ h) => h.id === 'H2'),
+      true,
+      'Backfill session with >=2 <18.5ms writes must still emit H2 hypothesis'
+    );
+
+    const extractOut = createCaptureStream();
+    const extractErr = createCaptureStream();
+    assert.equal(
+      traceTool.runCli(['extract', h2Dir, '--out', '-'], {stdout: extractOut.stream, stderr: extractErr.stream}),
+      0
+    );
+    const bundle = JSON.parse(extractOut.getText());
+    const rtspExtracted = bundle.sessions.find((/** @type {{camera: string}} */ s) => s.camera === 'cam_0');
+    assert.ok(rtspExtracted);
+    assert.equal(
+      rtspExtracted.probes.some((/** @type {{kind: string}} */ p) => p.kind === 'http_masks'),
+      true,
+      'Extracted probes must classify HTTP_TRACE_ROUTES.MASKS as http_masks'
+    );
+  });
 });

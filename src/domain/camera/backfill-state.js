@@ -749,7 +749,7 @@ class BackfillState {
     if (!job || !candidate) {
       return false;
     }
-    if (this.queued && this.queued.isRecordingNewerOrAt(candidate.clipMs)) {
+    if (!job.isUrgentTest() && this.queued && this.queued.shouldClaimCandidateFrom(candidate.clipMs, job)) {
       return false;
     }
     if (job.isUrgentTest() && this.clip) {

@@ -4,6 +4,17 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Self-heal persisted custom privacy mask polygons whose bounds diverge from their saved box on startup and project
+  resized cold edge-shift locks cleanly instead of shifting full configured polygon dimensions by top-left offset
+- Preserve locked custom privacy mask polygons across edge-shift deadband and pan fallbacks, honor valid edge-shift
+  registrations below semantic ONNX confidence thresholds, anchor cold-start edge-shift probes on cache-restored locked
+  boxes, keep sibling edge-shift masks anchored across hybrid daylight rebases, skip ONNX worker pre-warming during
+  monochrome infrared motion when infrared mode skips ONNX, and guard ONNX worker fork errors, warm prewarm idle-unload
+  timers, and per-child shutdown timers
+- Prevent follow-up backfill clip queries from stealing a newer queued event's pre-roll clip while preserving multi-clip
+  split continuity for clips recorded during the earlier event's activity span
+- Tag privacy mask HTTP API and box-picker UI requests distinctly in flight-recorder traces and restrict overdue
+  backfill flush attribution in the offline trace analyzer to backfill playback sessions
 - Add dynamic privacy masks with validated global and per-camera tracking configuration, arbitrary N-point polygons and
   normalized bounding boxes, zero-ML static and Sobel edge-shift detectors, an isolated lazy-forked Layer 1 ONNX worker
   with pruned WASM SIMD runtime, SHA-256-verified NanoDet-Plus model, optional custom model path override, and idle

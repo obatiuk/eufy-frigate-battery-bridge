@@ -266,8 +266,6 @@ class OnnxMaskLocator {
     this._initTimer = new ManagedTimer();
     /** @type {ManagedTimer} */
     this._inferTimer = new ManagedTimer();
-    /** @type {ManagedTimer} */
-    this._shutdownTimer = new ManagedTimer();
   }
 
   /**
@@ -307,6 +305,9 @@ class OnnxMaskLocator {
     }
     this._idleTimer.clear();
     if (this._child && (this._ready || this._initPromise)) {
+      if (this._ready) {
+        this._scheduleIdleUnloadIfQuiet();
+      }
       return;
     }
     void this._ensureWorkerReady()
@@ -391,10 +392,15 @@ class OnnxMaskLocator {
       return this._initPromise;
     }
 
-    const child = this._forkFn(this._workerPath, [], {
-      serialization: FORK_SERIALIZATION_ADVANCED,
-      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-    });
+    let child;
+    try {
+      child = this._forkFn(this._workerPath, [], {
+        serialization: FORK_SERIALIZATION_ADVANCED,
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+      });
+    } catch (err) {
+      return Promise.reject(err);
+    }
     this._child = child;
     this._ready = false;
     this._stderrTail = '';
@@ -716,7 +722,6 @@ class OnnxMaskLocator {
   _clearDeadlineTimers() {
     this._initTimer.clear();
     this._inferTimer.clear();
-    this._shutdownTimer.clear();
   }
 
   /**
@@ -790,12 +795,13 @@ class OnnxMaskLocator {
 
     return new Promise((resolve) => {
       let settled = false;
+      const shutdownTimer = new ManagedTimer();
       const finish = () => {
         if (settled) {
           return;
         }
         settled = true;
-        this._shutdownTimer.clear();
+        shutdownTimer.clear();
         resolve();
       };
       const forceStop = () => {
@@ -808,7 +814,7 @@ class OnnxMaskLocator {
       };
 
       child.once('exit', finish);
-      refDeadlineHandle(this._shutdownTimer.after(this._shutdownGraceMs, forceStop));
+      refDeadlineHandle(shutdownTimer.after(this._shutdownGraceMs, forceStop));
 
       if (child.connected === false) {
         forceStop();

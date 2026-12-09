@@ -80,3 +80,7 @@ title the test `RT-NN: ...` (`make test-regression` runs them).
 - **RT-70** [RTSP Property Toggle Settle & `RTSPPropertyNotEnabledError` Recovery](regression/RT-70-rtsp-toggle-settle-and-not-enabled-recovery.md) - `station-recovery.js`, `eufy-client.js`, `wake.js` - AT-05, AT-08, AT-12
 - **RT-71** [Frost Privacy Cover `0.5 ms` Hot-Path Budget & Debug Label Memoization](regression/RT-71-frost-cover-hot-path-budget.md) - `privacy-painter.js` - AT-20
 - **RT-72** [ONNX Worker IPC Backpressure False-Failure & Undrained Stderr Pipe](regression/RT-72-onnx-worker-ipc-backpressure.md) - `onnx-locator.js` - AT-20
+- **RT-73** [Scene-Shift Registration Threshold Parity & ONNX Worker Prewarm/Unload Safety](regression/RT-73-scene-shift-confidence-and-onnx-prewarm-safety.md) - `privacy-mask.js`, `onnx-locator.js` - AT-20
+- **RT-74** [Hybrid Polygon Snap, Cold-Start Shift Anchors, Sibling Rebase & IR Prewarm](regression/RT-74-hybrid-polygon-snap-shift-anchors-and-ir-prewarm.md) - `privacy-mask.js`, `locators.js` - AT-20
+- **RT-75** [Backfill Follow-Up Query Pre-Roll Clip Theft Guard](regression/RT-75-backfill-followup-preroll-clip-theft.md) - `backfill-job.js`, `backfill-state.js` - AT-01, AT-02, AT-15, AT-16
+- **RT-76** [Persisted Polygon Bounds Self-Heal & Cold Scene-Shift Resize](regression/RT-76-persisted-polygon-bounds-self-heal-and-cold-shift-resize.md) - `privacy-mask.js` - AT-20

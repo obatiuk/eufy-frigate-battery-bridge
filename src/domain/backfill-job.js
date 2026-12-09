@@ -13,6 +13,7 @@ const {DEFAULT_EVENT_PRIORITY} = require('../config');
 const {log} = require('../logger');
 const DEFAULT_BACKFILL_MAX_AGE_MS = 300000;
 const BACKFILL_MATCH_LOOKBACK_MS = 45000;
+const BACKFILL_PREROLL_GUARD_MS = 10000;
 const BACKFILL_MATCH_LOOKAHEAD_MS = 180000;
 const BACKFILL_MAX_QUERY_ATTEMPTS = 10;
 const BACKFILL_POST_CLEAR_SETTLE_MS = 4000;
@@ -434,6 +435,30 @@ class BackfillJob {
   }
 
   /**
+   * Returns true when `clipMs` should be yielded to this newer queued job rather than claimed by `priorJob`,
+   * protecting this job's recording and pre-roll clips while preserving `AT-16` split clips during `priorJob`'s span.
+   *
+   * @param {number} clipMs - Candidate clip start timestamp in milliseconds.
+   * @param {BackfillJob} priorJob - Earlier pending or active job attempting to match the candidate.
+   * @returns {boolean}
+   */
+  shouldClaimCandidateFrom(clipMs, priorJob) {
+    if (clipMs <= 0) {
+      return false;
+    }
+    if (this.isRecordingNewerOrAt(clipMs) || clipMs >= this.at) {
+      return true;
+    }
+    const priorEnd = priorJob.getActivityEndAt();
+    if (clipMs <= priorEnd || clipMs < this.at - BACKFILL_MATCH_LOOKBACK_MS) {
+      return false;
+    }
+    const distToQueued = this.at - clipMs;
+    const distToPrior = clipMs - priorEnd;
+    return distToQueued <= distToPrior || distToQueued <= BACKFILL_PREROLL_GUARD_MS;
+  }
+
+  /**
    * Returns true once this job has matched a clip, started querying, or completed its post-clear settle window.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -475,7 +500,7 @@ class BackfillJob {
    * @returns {boolean}
    */
   matchesCandidate(candidate, downloadedPaths) {
-    const endRef = Math.max(this.at, this.lastActivityAt || this.at, this.clearedAt || 0);
+    const endRef = this.getActivityEndAt();
     return candidate && !downloadedPaths.has(candidate.storagePath)
       ? this.isUrgentTest() ||
           (candidate.clipMs > 0 &&
@@ -706,6 +731,15 @@ class BackfillJob {
    */
   getClearedAt() {
     return this.clearedAt;
+  }
+
+  /**
+   * Returns the latest known activity timestamp (initial trigger, companion trigger, or clear) of this job.
+   *
+   * @returns {number}
+   */
+  getActivityEndAt() {
+    return Math.max(this.at, this.lastActivityAt || this.at, this.clearedAt || 0);
   }
 
   /**

@@ -1674,4 +1674,406 @@ describe('PrivacyMask Cache Persistence & Config Fingerprint Invalidation', () =
     assert.equal(tracker.getActiveMasks()[0].detector, 'onnx');
     assert.deepEqual(tracker.getActiveMasks()[0].box, [0.72, 0.15, 0.2, 0.2]);
   });
+
+  it('preserves locked custom polygon geometry across hybrid scene_shift deadband and pan fallbacks', async () => {
+    // Verify: hybrid custom polygon locked by ONNX at tighter dimensions does not snap back to approx_box on
+    // scene_shift deadband hits or translations, and projects cleanly if box dimensions change.
+    const colorFrame = createTexturedYuvFrame({seed: 12});
+    colorFrame.fill(105, TEST_W * TEST_H, Math.floor(TEST_W * TEST_H * 1.25));
+    colorFrame.fill(152, Math.floor(TEST_W * TEST_H * 1.25));
+
+    const configuredPoly = [
+      [0.08, 0.09],
+      [0.224, 0.1],
+      [0.224, 0.29],
+      [0.08, 0.28],
+    ];
+    const camCfg = buildMaskCameraConfig({
+      privacy_masks: [
+        {
+          id: 'living_tv',
+          target: 'tv',
+          detector: 'hybrid',
+          polygon: configuredPoly,
+          cover: 'frost',
+          frigate_mask: 'both',
+          padding: 0.04,
+          frigate_bottom_pad: 0.05,
+        },
+      ],
+    });
+
+    /** @type {ReadonlyArray<import('../../../src/domain/privacy-mask').MaskDetection>} */
+    let onnxDets = [
+      Object.freeze({
+        target: 'tv',
+        box: /** @type {const} */ ([0.0909, 0.0949, 0.1281, 0.1939]),
+        score: 0.82,
+        detector: 'onnx',
+      }),
+    ];
+    /** @type {ReadonlyArray<import('../../../src/domain/privacy-mask').MaskDetection>} */
+    let shiftDets = [
+      Object.freeze({
+        id: 'living_tv',
+        target: 'tv',
+        box: /** @type {const} */ ([0.0909, 0.0949, 0.1281, 0.1939]),
+        score: 0.95,
+        detector: 'scene_shift',
+      }),
+    ];
+
+    const tracker = new PrivacyMaskTracker(camCfg, {
+      cacheDir: '',
+      width: TEST_W,
+      height: TEST_H,
+      locators: {
+        onnx: {
+          name: 'onnx',
+          async locate() {
+            return Object.freeze({detector: 'onnx', ok: true, durationMs: 2, detections: onnxDets});
+          },
+        },
+        scene_shift: {
+          name: 'scene_shift',
+          async locate() {
+            return Object.freeze({detector: 'scene_shift', ok: true, durationMs: 1, detections: shiftDets});
+          },
+        },
+      },
+    });
+
+    // 1. ONNX locks tighter 0.1281 x 0.1939 box (narrower than configured 0.144 width)
+    await tracker.runProbe(colorFrame, 1000);
+    const locked = tracker.getActiveMasks()[0];
+    assert.equal(locked.detector, 'onnx');
+    assert.deepEqual(locked.box, [0.0909, 0.0949, 0.1281, 0.1939]);
+
+    // 2. ONNX misses -> scene_shift falls back inside deadband (edgeDelta < 0.015, IoU >= 0.92):
+    // must keep exact previous polygon, coverBox, coverPolygon, frigateBox, and frigatePolygon
+    onnxDets = [];
+    shiftDets = [
+      Object.freeze({
+        id: 'living_tv',
+        target: 'tv',
+        box: /** @type {const} */ ([0.092, 0.0955, 0.1281, 0.1939]),
+        score: 0.92,
+        detector: 'scene_shift',
+      }),
+    ];
+    const deadbandRes = await tracker.runProbe(colorFrame, 2000);
+    assert.equal(deadbandRes.boxesChanged, false);
+    const afterDeadband = tracker.getActiveMasks()[0];
+    assert.equal(afterDeadband.detector, 'scene_shift');
+    assert.deepEqual(afterDeadband.box, locked.box);
+    assert.deepEqual(afterDeadband.polygon, locked.polygon);
+    assert.deepEqual(afterDeadband.coverBox, locked.coverBox);
+    assert.deepEqual(afterDeadband.coverPolygon, locked.coverPolygon);
+    assert.deepEqual(afterDeadband.frigateBox, locked.frigateBox);
+    assert.deepEqual(afterDeadband.frigatePolygon, locked.frigatePolygon);
+
+    // 3. Camera pans (+0.12, +0.04) under scene_shift fallback -> keeps locked polygon width (not approx width)
+    shiftDets = [
+      Object.freeze({
+        id: 'living_tv',
+        target: 'tv',
+        box: /** @type {const} */ ([0.2109, 0.1349, 0.1281, 0.1939]),
+        score: 0.89,
+        detector: 'scene_shift',
+      }),
+    ];
+    const panRes = await tracker.runProbe(colorFrame, 3000);
+    assert.equal(panRes.boxesChanged, true);
+    const afterPan = tracker.getActiveMasks()[0];
+    assert.equal(afterPan.detector, 'scene_shift');
+    const polyXs = afterPan.polygon.map((pt) => pt[0]);
+    const polyWidth = Math.max(...polyXs) - Math.min(...polyXs);
+    assert.ok(Math.abs(polyWidth - 0.1281) < 1e-4, 'expected translated polygon width ~0.1281, got ' + polyWidth);
+    assert.ok(Math.abs(afterPan.polygon[0][0] - (locked.polygon[0][0] + 0.12)) < 1e-4);
+    assert.ok(Math.abs(afterPan.polygon[0][1] - (locked.polygon[0][1] + 0.04)) < 1e-4);
+
+    // 4. Edge-clipped shift changes width from 0.1281 to 0.08 -> projects polygon cleanly to new box dimensions
+    shiftDets = [
+      Object.freeze({
+        id: 'living_tv',
+        target: 'tv',
+        box: /** @type {const} */ ([0, 0.1349, 0.08, 0.1939]),
+        score: 0.86,
+        detector: 'scene_shift',
+      }),
+    ];
+    await tracker.runProbe(colorFrame, 4000);
+    const afterClip = tracker.getActiveMasks()[0];
+    const clipXs = afterClip.polygon.map((pt) => pt[0]);
+    const clipWidth = Math.max(...clipXs) - Math.min(...clipXs);
+    assert.ok(Math.abs(clipWidth - 0.08) < 1e-4, 'expected projected polygon width ~0.08, got ' + clipWidth);
+  });
+
+  it('keeps sibling scene_shift anchors across hybrid rebase and omits provisional lockedBoxes', async () => {
+    // Verify: PrivacyMaskTracker omits PROVISIONAL masks from lockedBoxes and passes all shift-capable masks into
+    // scene_shift init/rebase after applying all groups so sibling scene_shift masks stay locked after pan+rebase.
+    const colorBase = createTexturedYuvFrame({shiftX: 0, shiftY: 0, seed: 5});
+    colorBase.fill(105, TEST_W * TEST_H, Math.floor(TEST_W * TEST_H * 1.25));
+    colorBase.fill(152, Math.floor(TEST_W * TEST_H * 1.25));
+
+    const colorPanned = createTexturedYuvFrame({shiftX: 24, shiftY: 12, seed: 5});
+    colorPanned.fill(105, TEST_W * TEST_H, Math.floor(TEST_W * TEST_H * 1.25));
+    colorPanned.fill(152, Math.floor(TEST_W * TEST_H * 1.25));
+
+    const camCfg = buildMaskCameraConfig({
+      privacy_masks: [
+        {
+          id: 'living_tv',
+          target: 'tv',
+          detector: 'hybrid',
+          approx_box: [0.1, 0.1, 0.15, 0.2],
+          min_confidence: 0.4,
+        },
+        {
+          id: 'wall_sign',
+          target: 'region',
+          detector: 'scene_shift',
+          approx_box: [0.6, 0.2, 0.14, 0.18],
+        },
+      ],
+    });
+
+    const locators = createDefaultMaskLocators();
+    /** @type {ReadonlyArray<import('../../../src/domain/privacy-mask').MaskDetection>} */
+    let onnxDets = [
+      Object.freeze({target: 'tv', box: /** @type {const} */ ([0.11, 0.11, 0.13, 0.19]), score: 0.8, detector: 'onnx'}),
+    ];
+    /** @type {number[]} */
+    const observedLockedCounts = [];
+    locators.register('onnx', {
+      name: 'onnx',
+      async locate(req) {
+        observedLockedCounts.push(req.lockedBoxes.size);
+        return Object.freeze({detector: 'onnx', ok: true, durationMs: 2, detections: onnxDets});
+      },
+    });
+
+    const tracker = new PrivacyMaskTracker(camCfg, {
+      locators,
+      cacheDir: '',
+      width: TEST_W,
+      height: TEST_H,
+    });
+
+    // Probe 1 (cold start): both masks start PROVISIONAL -> lockedBoxes map must be empty on initial dispatch
+    await tracker.runProbe(colorBase, 1000);
+    assert.equal(observedLockedCounts[0], 0, 'PROVISIONAL masks must not be passed in lockedBoxes');
+    const signInitial = tracker.getActiveMasks().find((m) => m.id === 'wall_sign');
+    assert.ok(signInitial);
+    assert.deepEqual(signInitial.box, [0.6, 0.2, 0.14, 0.18]);
+
+    // Probe 2 (daylight pan +24px, +12px => +0.125, +0.111): ONNX confirms TV at panned box and rebases scene_shift
+    onnxDets = [
+      Object.freeze({
+        target: 'tv',
+        box: /** @type {const} */ ([0.235, 0.221, 0.13, 0.19]),
+        score: 0.85,
+        detector: 'onnx',
+      }),
+    ];
+    await tracker.runProbe(colorPanned, 2000);
+    const signAfterPan = tracker.getActiveMasks().find((m) => m.id === 'wall_sign');
+    assert.ok(signAfterPan);
+    assert.ok(
+      signAfterPan.box[0] > 0.68,
+      'expected wall_sign to track pan right (>0.68), got ' + String(signAfterPan.box[0])
+    );
+
+    // Probe 3 (steady post-pan): sibling wall_sign must stay at panned anchor, NOT snap back to 0.60 approx_box
+    await tracker.runProbe(colorPanned, 3000);
+    const signAfterRebase = tracker.getActiveMasks().find((m) => m.id === 'wall_sign');
+    assert.ok(signAfterRebase);
+    assert.ok(
+      Math.abs(signAfterRebase.box[0] - signAfterPan.box[0]) < 0.02,
+      'expected wall_sign to remain anchored at ' +
+        String(signAfterPan.box[0]) +
+        ' after hybrid rebase, got ' +
+        String(signAfterRebase.box[0])
+    );
+  });
+
+  it('skips ONNX prewarm on monochrome IR frames when ir_mode is hold or scene_shift', () => {
+    // Verify: evaluateFrame skips onnx.prewarm() on monochrome IR frames for ir_mode='hold' and 'scene_shift'
+    // on both scene_change and scene_drift, while prewarming on color frames and under ir_mode='boost'.
+    /** @param {number} shiftX */
+    const makeColorFrame = (shiftX) => {
+      const f = createTexturedYuvFrame({shiftX, shiftY: 0, seed: 3});
+      f.fill(105, TEST_W * TEST_H, Math.floor(TEST_W * TEST_H * 1.25));
+      f.fill(152, Math.floor(TEST_W * TEST_H * 1.25));
+      return f;
+    };
+
+    for (const irMode of ['hold', 'scene_shift']) {
+      let prewarmCalls = 0;
+      const cfg = buildMaskCameraConfig({
+        mask_tracking: {ir_mode: irMode, settle_secs: 1, probe_interval_secs: 5},
+        privacy_masks: [{id: 'living_tv', target: 'tv', detector: 'hybrid', approx_box: [0.5, 0.15, 0.3, 0.3]}],
+      });
+      const tracker = new PrivacyMaskTracker(cfg, {
+        cacheDir: '',
+        width: TEST_W,
+        height: TEST_H,
+        locators: {
+          onnx: {
+            name: 'onnx',
+            prewarm() {
+              prewarmCalls += 1;
+            },
+            async locate() {
+              return Object.freeze({detector: 'onnx', ok: true, durationMs: 1, detections: Object.freeze([])});
+            },
+          },
+        },
+      });
+
+      // Monochrome IR pan -> enters MOVING but must NOT prewarm ONNX
+      tracker.evaluateFrame(createTexturedYuvFrame({shiftX: 0, shiftY: 0, seed: 3}), 1000);
+      const irPan = tracker.evaluateFrame(createTexturedYuvFrame({shiftX: 36, shiftY: 0, seed: 3}), 2000);
+      assert.equal(irPan.state, MASK_TRACKER_STATES.MOVING);
+      assert.equal(prewarmCalls, 0, 'ir_mode=' + irMode + ' must skip ONNX prewarm on monochrome IR scene_change');
+
+      // Settle back to STABLE via a fresh tracker and verify color pan DOES prewarm ONNX
+      const colorTracker = new PrivacyMaskTracker(cfg, {
+        cacheDir: '',
+        width: TEST_W,
+        height: TEST_H,
+        locators: {
+          onnx: {
+            name: 'onnx',
+            prewarm() {
+              prewarmCalls += 1;
+            },
+            async locate() {
+              return Object.freeze({detector: 'onnx', ok: true, durationMs: 1, detections: Object.freeze([])});
+            },
+          },
+        },
+      });
+      colorTracker.evaluateFrame(makeColorFrame(0), 1000);
+      colorTracker.evaluateFrame(makeColorFrame(36), 2000);
+      assert.equal(prewarmCalls, 1, 'ir_mode=' + irMode + ' must still prewarm ONNX on color frames');
+    }
+  });
+
+  it('repairs persisted polygons with mismatched bounds and projects resized cold scene_shift locks', async () => {
+    // Verify: loadPersistedBoxes() discards stale persisted polygons whose bounds diverge from entry.box,
+    // re-projects from configured polygon, re-persists the healed cache, and cold scene_shift locks with
+    // different dimensions project cleanly instead of top-left translating full configured polygon dimensions.
+    const cacheDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'mask-poly-repair-'));
+    try {
+      const configuredPoly = /** @type {const} */ ([
+        [0.081, 0.123],
+        [0.214, 0.077],
+        [0.225, 0.225],
+        [0.09, 0.284],
+      ]);
+      const cfg = buildMaskCameraConfig({
+        name: 'repair_cam',
+        privacy_masks: [
+          {
+            id: 'mask_tv',
+            target: 'tv',
+            detector: 'hybrid',
+            polygon: configuredPoly,
+            cover: 'frost',
+            padding: 0.04,
+          },
+        ],
+      });
+      const fp = computeMaskConfigFingerprint(cfg.getPrivacyMasks());
+      const tightBox = /** @type {const} */ ([0.0909, 0.0949, 0.1281, 0.1939]);
+      // Simulate pre-RT-74 bug: full 0.144x0.207 polygon shifted by top-left delta (+0.0099, +0.0179)
+      const corruptPoly = configuredPoly.map(([x, y]) => [x + 0.0099, y + 0.0179]);
+      const cacheFile = path.join(cacheDir, 'repair_cam_privacy_masks.json');
+      fs.writeFileSync(
+        cacheFile,
+        JSON.stringify({
+          version: 1,
+          fingerprint: fp,
+          updatedAt: 1000,
+          masks: {
+            mask_tv: [
+              {
+                box: tightBox,
+                polygon: corruptPoly,
+                score: 0.95,
+                detector: 'scene_shift',
+                updatedAt: 1000,
+              },
+            ],
+          },
+        }),
+        'utf8'
+      );
+
+      const tracker = new PrivacyMaskTracker(cfg, {cacheDir, width: TEST_W, height: TEST_H});
+      const restored = await tracker.loadPersistedBoxes();
+      assert.equal(restored, true);
+      await tracker.waitForPendingSaves();
+
+      const healed = tracker.getActiveMasks()[0];
+      const healedXs = healed.polygon.map((p) => p[0]);
+      const healedYs = healed.polygon.map((p) => p[1]);
+      assert.ok(Math.abs(Math.min(...healedXs) - tightBox[0]) < 1e-4);
+      assert.ok(Math.abs(Math.max(...healedXs) - (tightBox[0] + tightBox[2])) < 1e-4);
+      assert.ok(Math.abs(Math.min(...healedYs) - tightBox[1]) < 1e-4);
+      assert.ok(Math.abs(Math.max(...healedYs) - (tightBox[1] + tightBox[3])) < 1e-4);
+
+      const savedOnDisk = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const diskPoly = savedOnDisk.masks.mask_tv[0].polygon;
+      const diskMaxX = Math.max(...diskPoly.map((/** @type {[number, number]} */ p) => p[0]));
+      assert.ok(
+        Math.abs(diskMaxX - (tightBox[0] + tightBox[2])) < 1e-4,
+        'expected repaired cache on disk to match tightBox maxX, got ' + String(diskMaxX)
+      );
+
+      // Cold scene_shift lock (no prevInstance) returning resized box must project instead of translating full size
+      const resizedBox = /** @type {const} */ ([0.091, 0.095, 0.12, 0.18]);
+      const coldTracker = new PrivacyMaskTracker(cfg, {
+        cacheDir: '',
+        width: TEST_W,
+        height: TEST_H,
+        locators: {
+          scene_shift: {
+            name: 'scene_shift',
+            async locate() {
+              return Object.freeze({
+                detector: 'scene_shift',
+                ok: true,
+                durationMs: 1,
+                detections: Object.freeze([
+                  Object.freeze({
+                    id: 'mask_tv',
+                    target: 'tv',
+                    box: resizedBox,
+                    score: 0.95,
+                    detector: 'scene_shift',
+                  }),
+                ]),
+              });
+            },
+          },
+          onnx: {
+            name: 'onnx',
+            async locate() {
+              return Object.freeze({detector: 'onnx', ok: true, durationMs: 1, detections: Object.freeze([])});
+            },
+          },
+        },
+      });
+      await coldTracker.runProbe(createTexturedYuvFrame({seed: 11}), 2000);
+      const coldMask = coldTracker.getActiveMasks()[0];
+      const coldXs = coldMask.polygon.map((p) => p[0]);
+      const coldYs = coldMask.polygon.map((p) => p[1]);
+      assert.ok(Math.abs(Math.max(...coldXs) - Math.min(...coldXs) - resizedBox[2]) < 1e-4);
+      assert.ok(Math.abs(Math.max(...coldYs) - Math.min(...coldYs) - resizedBox[3]) < 1e-4);
+    } finally {
+      fs.rmSync(cacheDir, {recursive: true, force: true});
+    }
+  });
 });

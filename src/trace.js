@@ -93,6 +93,7 @@ const ROUTE_STATUS = 2;
 const ROUTE_CONFIG = 3;
 const ROUTE_WAKE = 4;
 const ROUTE_TRACE_SUMMARY = 5;
+const ROUTE_MASKS = 6;
 
 const CLIENT_TARGET_OTHER = 0;
 const CLIENT_TARGET_GO2RTC = 1;
@@ -155,6 +156,10 @@ const PATH_API_CONFIG = '/api/config';
 const PATH_API_WAKE = '/api/wake';
 const PATH_API_WAKE_PREFIX = '/api/wake/';
 const PATH_API_TRACE_SUMMARY = '/api/trace/summary';
+const PATH_API_MASKS = '/api/masks';
+const PATH_API_MASKS_PREFIX = '/api/masks/';
+const PATH_UI_MASKS = '/ui/masks';
+const PATH_UI_MASKS_PREFIX = '/ui/masks/';
 const PATH_GO2RTC_STREAMS = '/api/streams';
 const PATH_FRIGATE_EVENTS = '/api/events';
 const PATH_FRIGATE_CONFIG = '/api/config';
@@ -217,6 +222,7 @@ const HTTP_TRACE_ROUTES = Object.freeze({
   CONFIG: ROUTE_CONFIG,
   WAKE: ROUTE_WAKE,
   TRACE_SUMMARY: ROUTE_TRACE_SUMMARY,
+  MASKS: ROUTE_MASKS,
 });
 
 /**
@@ -1313,6 +1319,14 @@ function classifyServerRouteId(rawUrl) {
   }
   if (pathname === PATH_API_TRACE_SUMMARY) {
     return HTTP_TRACE_ROUTES.TRACE_SUMMARY;
+  }
+  if (
+    pathname === PATH_API_MASKS ||
+    pathname.startsWith(PATH_API_MASKS_PREFIX) ||
+    pathname === PATH_UI_MASKS ||
+    pathname.startsWith(PATH_UI_MASKS_PREFIX)
+  ) {
+    return HTTP_TRACE_ROUTES.MASKS;
   }
   return HTTP_TRACE_ROUTES.OTHER;
 }

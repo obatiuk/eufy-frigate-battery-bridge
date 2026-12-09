@@ -749,4 +749,51 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       clipMs: Date.parse('2026-11-05T21:15:00Z'),
     });
   });
+
+  it('claims newer queued event pre-roll clips while preserving prior job split clips', () => {
+    // Verify: shouldClaimCandidateFrom yields pre-roll clips belonging to a newer queued job (recording or settled)
+    // while keeping clips inside the prior job's own activity span (AT-16 split-clip continuity).
+    const t0 = 1_700_000_000_000;
+    const prior = new BackfillJob({
+      name: 'doorbell',
+      at: t0,
+      lastActivityAt: t0 + 19_000,
+      clearedAt: t0 + 19_000,
+      recordingActive: false,
+    });
+    const queuedRecording = new BackfillJob({
+      name: 'doorbell',
+      at: t0 + 57_000,
+      recordingActive: true,
+    });
+    const queuedSettled = new BackfillJob({
+      name: 'doorbell',
+      at: t0 + 57_000,
+      clearedAt: t0 + 65_000,
+      recordingActive: false,
+    });
+
+    // Event #2 pre-roll clip (4s before Event #2 trigger, 34s after Event #1 cleared) -> claimed by queued job
+    assert.equal(queuedRecording.shouldClaimCandidateFrom(t0 + 53_000, prior), true);
+    assert.equal(queuedSettled.shouldClaimCandidateFrom(t0 + 53_000, prior), true);
+    assert.equal(queuedSettled.shouldClaimCandidateFrom(t0 + 58_000, prior), true);
+
+    // Clip inside Event #1's own activity span (even if within 45s lookback of Event #2) -> stays with prior job
+    assert.equal(queuedRecording.shouldClaimCandidateFrom(t0 + 15_000, prior), false);
+    assert.equal(queuedRecording.shouldClaimCandidateFrom(t0 + 19_000, prior), false);
+
+    // Timestamp-less clip -> never claimed
+    assert.equal(queuedRecording.shouldClaimCandidateFrom(0, prior), false);
+
+    // Tight back-to-back events (prior clears at +10s, queued starts at +16s, queued clip has 4s pre-roll at +12s)
+    const tightPrior = new BackfillJob({name: 'doorbell', at: t0, clearedAt: t0 + 10_000, recordingActive: false});
+    const tightQueued = new BackfillJob({name: 'doorbell', at: t0 + 16_000, recordingActive: true});
+    assert.equal(tightQueued.shouldClaimCandidateFrom(t0 + 12_000, tightPrior), true);
+    assert.equal(tightQueued.shouldClaimCandidateFrom(t0 + 9_000, tightPrior), false);
+
+    // Prior clip with +2s clock skew while queued event is 30s later -> stays with prior job
+    const briefPrior = new BackfillJob({name: 'doorbell', at: t0, clearedAt: t0 + 1_000, recordingActive: false});
+    const laterQueued = new BackfillJob({name: 'doorbell', at: t0 + 30_000, recordingActive: true});
+    assert.equal(laterQueued.shouldClaimCandidateFrom(t0 + 2_000, briefPrior), false);
+  });
 });

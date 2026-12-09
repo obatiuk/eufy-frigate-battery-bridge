@@ -476,4 +476,72 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     assert.equal(bfRev.getPlaybackFps(), 15);
     assert.equal(bfRev.resolveNextFrameAt(22_905), 22_967);
   });
+
+  it('yields queued event pre-roll clips during follow-up queries while matching own split clips', () => {
+    // Verify: tryMatchCandidate rejects a newer queued event's pre-roll clip during an earlier job's follow-up query,
+    // still accepts split clips recorded during the earlier job's activity window (AT-16), and lets the promoted
+    // queued job match its own pre-roll clip cleanly.
+    const bf = makeBackfill({alwaysBackfill: true});
+    const t0 = 1_700_000_000_000;
+
+    // Event #1: triggers at t0, extended activity until t0+19s -> triggers follow-up query after Clip 1 completes
+    bf.queueEvent(t0, {
+      eventName: 'motion detected',
+      personName: '',
+      reason: 'motion detected',
+      evPriority: 10,
+      recordingActive: true,
+      activeEvents: ['motion detected'],
+      isLiveWithVideo: false,
+      runtimeExtended: false,
+    });
+    bf.markTriggersCleared(t0 + 19_000, 'motion detected', []);
+    assert.equal(
+      bf.tryMatchCandidate({devSn: 'SN1', storagePath: '/event1_clip1.zxvideo', cipherId: 1, clipMs: t0 - 2_000}),
+      true
+    );
+    assert.ok(bf.clip);
+    bf.prepareDownload(bf.clip, t0 + 25_000);
+    bf.finalizeDownloadEnd(t0 + 40_000, true, false);
+    assert.ok(bf.pending && bf.pending.hasFollowUpQueried());
+
+    // Event #2 arrives at t0+57s while Event #1 is running its follow-up query
+    bf.queueEvent(t0 + 57_000, {
+      eventName: 'person detected',
+      personName: 'Alice',
+      reason: 'person detected (Alice)',
+      evPriority: 200,
+      recordingActive: true,
+      activeEvents: ['person detected'],
+      isLiveWithVideo: false,
+      runtimeExtended: false,
+    });
+    assert.ok(bf.queued && bf.queued.getTriggerAt() === t0 + 57_000);
+
+    // Event #2's clip started at t0+53s (4s pre-roll): Event #1 follow-up query MUST NOT steal it
+    const event2PreRollClip = {
+      devSn: 'SN1',
+      storagePath: '/event2_preroll.zxvideo',
+      cipherId: 2,
+      clipMs: t0 + 53_000,
+    };
+    assert.equal(bf.tryMatchCandidate(event2PreRollClip), false);
+    assert.equal(bf.hasDownloadedPath('/event2_preroll.zxvideo'), false);
+
+    // Genuine AT-16 split clip from Event #1's own activity span (t0+16s <= clearedAt t0+19s) MUST still match Event #1
+    const event1SplitClip = {
+      devSn: 'SN1',
+      storagePath: '/event1_split2.zxvideo',
+      cipherId: 3,
+      clipMs: t0 + 16_000,
+    };
+    assert.equal(bf.tryMatchCandidate(event1SplitClip), true);
+    assert.equal(bf.clip?.storagePath, '/event1_split2.zxvideo');
+
+    // Once Event #1 finishes/drops and Event #2 promotes to pending, Event #2 matches its pre-roll clip cleanly
+    bf.dropUnfulfilledPending(t0 + 70_000, false);
+    assert.equal(bf.pending?.getTriggerAt(), t0 + 57_000);
+    assert.equal(bf.tryMatchCandidate(event2PreRollClip), true);
+    assert.equal(bf.clip?.storagePath, '/event2_preroll.zxvideo');
+  });
 });

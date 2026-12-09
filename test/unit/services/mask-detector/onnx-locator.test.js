@@ -424,6 +424,46 @@ describe('Parent-Side OnnxMaskLocator (Lazy Fork, Queue, Pre-Warm & Idle Unload)
     await locator.shutdown();
   });
 
+  it('keeps idle-unload timer armed when prewarm() is called on an already-ready worker', async (t) => {
+    // Verify: Calling prewarm() on a warm quiet worker refreshes idleUnloadMs instead of cancelling unload permanently.
+    /** @type {FakeWorkerChild[]} */
+    const children = [];
+    const locator = new OnnxMaskLocator({
+      idleUnloadMs: 40,
+      forkFn: () => {
+        const child = new FakeWorkerChild((msg, c) => {
+          if (msg.type === 'init') {
+            queueMicrotask(() => c.emit('message', {type: 'ready', id: msg.id, loadMs: 5, modelPath: msg.modelPath}));
+          } else if (msg.type === 'shutdown') {
+            queueMicrotask(() => {
+              c.emit('message', {type: 'shutdown_ack', id: msg.id});
+              c.simulateExit(0);
+            });
+          }
+        });
+        children.push(child);
+        return /** @type {never} */ (child);
+      },
+    });
+    t.after(async () => {
+      await locator.shutdown();
+    });
+
+    locator.prewarm();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(children.length, 1);
+    assert.equal(locator.isWorkerReady(), true);
+
+    // Second prewarm while already ready with no subsequent locate() must still unload after idleUnloadMs
+    locator.prewarm();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(locator.isWorkerRunning(), false);
+    assert.equal(
+      children[0].sentMessages.some((m) => m.type === 'shutdown'),
+      true
+    );
+  });
+
   it('recovers fail-safely from mid-inference worker crashes and timeouts without rejecting', async () => {
     // Verify: Crash or timeout resolves ok:false without taking down parent and spawns a fresh worker next call.
     let spawnIdx = 0;

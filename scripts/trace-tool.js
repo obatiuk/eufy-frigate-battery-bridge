@@ -115,6 +115,7 @@ const ROUTE_PROBE_KINDS = Object.freeze({
   [HTTP_TRACE_ROUTES.CONFIG]: 'http_config',
   [HTTP_TRACE_ROUTES.WAKE]: 'http_wake',
   [HTTP_TRACE_ROUTES.TRACE_SUMMARY]: 'http_trace_summary',
+  [HTTP_TRACE_ROUTES.MASKS]: 'http_masks',
 });
 
 /** @type {Readonly<Record<number, string>>} */
@@ -1105,7 +1106,7 @@ function analyzeSessionBucket(bucket, clockAnchors = []) {
     });
   }
 
-  if (fastForward17msWrites >= MIN_FAST_FORWARD_RUN || (bucket.mode === 'backfill' && fastForwardRuns > 0)) {
+  if (bucket.mode === 'backfill' && (fastForward17msWrites >= MIN_FAST_FORWARD_RUN || fastForwardRuns > 0)) {
     hypotheses.push({
       id: 'H2',
       summary:

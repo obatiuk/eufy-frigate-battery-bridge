@@ -246,6 +246,7 @@ const MIN_POLYGON_POINTS = 3;
 const POINT_COORDINATE_COUNT = 2;
 const MIN_POLYGON_AREA = 1e-6;
 const MIN_BOX_EXTENT = 1e-4;
+const PERSISTED_POLYGON_BOUNDS_EPS = 1e-3;
 const BOX_DEADBAND_EDGE_DELTA = 0.015;
 const BOX_DEADBAND_IOU = 0.92;
 const BOX_SNAP_EDGE_DELTA = 0.1;
@@ -441,20 +442,11 @@ function computePolygonBounds(polygon) {
   let maxX = 0;
   let maxY = 0;
   for (let i = 0; i < polygon.length; i++) {
-    const px = polygon[i][0];
-    const py = polygon[i][1];
-    if (px < minX) {
-      minX = px;
-    }
-    if (py < minY) {
-      minY = py;
-    }
-    if (px > maxX) {
-      maxX = px;
-    }
-    if (py > maxY) {
-      maxY = py;
-    }
+    const [px, py] = polygon[i];
+    minX = Math.min(minX, px);
+    minY = Math.min(minY, py);
+    maxX = Math.max(maxX, px);
+    maxY = Math.max(maxY, py);
   }
   return Object.freeze([minX, minY, Math.max(MIN_BOX_EXTENT, maxX - minX), Math.max(MIN_BOX_EXTENT, maxY - minY)]);
 }
@@ -488,15 +480,8 @@ function translatePolygon(polygon, dx, dy) {
  * @returns {NormalizedPolygon}
  */
 function projectPolygonToBox(sourcePolygon, targetBox) {
-  const srcBounds = computePolygonBounds(sourcePolygon);
-  const bx = srcBounds[0];
-  const by = srcBounds[1];
-  const bw = srcBounds[2];
-  const bh = srcBounds[3];
-  const nx = targetBox[0];
-  const ny = targetBox[1];
-  const nw = targetBox[2];
-  const nh = targetBox[3];
+  const [bx, by, bw, bh] = computePolygonBounds(sourcePolygon);
+  const [nx, ny, nw, nh] = targetBox;
   /** @type {Array<readonly [number, number]>} */
   const out = [];
   for (let i = 0; i < sourcePolygon.length; i++) {
@@ -749,10 +734,19 @@ function pickCandidateForMask(rec, candidates, opts = {width: W, height: H}) {
  * @returns {boolean}
  */
 function matchesMaskCriteria(det, maskConfig, opts = {}) {
-  const isAnchorDet = det && (det.detector === MASK_DETECTORS.STATIC || det.detector === MASK_DETECTORS.SCENE_SHIFT);
-  const effMin = !isAnchorDet && typeof opts.minConfidence === 'number' ? opts.minConfidence : maskConfig.minConfidence;
-  if (!det || typeof det.score !== 'number' || det.score < effMin) {
+  if (!det || typeof det.score !== 'number' || !Number.isFinite(det.score)) {
     return false;
+  }
+  const isAnchorDet = det.detector === MASK_DETECTORS.STATIC || det.detector === MASK_DETECTORS.SCENE_SHIFT;
+  if (isAnchorDet) {
+    if (det.score <= 0) {
+      return false;
+    }
+  } else {
+    const effMin = typeof opts.minConfidence === 'number' ? opts.minConfidence : maskConfig.minConfidence;
+    if (det.score < effMin) {
+      return false;
+    }
   }
   const normalized = normalizeBox(det.box);
   if (!normalized) {
@@ -779,6 +773,21 @@ function matchesMaskCriteria(det, maskConfig, opts = {}) {
   return maskConfig.searchScope === MASK_SEARCH_SCOPES.HINT_REGION && maskConfig.approxBox
     ? isInsideHintRegion(normalized, maskConfig.approxBox)
     : true;
+}
+
+/**
+ * Returns true when a configured mask participates in `scene_shift` background registration.
+ *
+ * @param {PrivacyMaskConfig} mask - Privacy mask configuration entry.
+ * @param {boolean} irUsesShift - Whether camera `ir_mode` routes `onnx` masks to `scene_shift`.
+ * @returns {boolean}
+ */
+function isShiftCapableMask(mask, irUsesShift) {
+  return (
+    mask.detector === MASK_DETECTORS.SCENE_SHIFT ||
+    mask.detector === MASK_DETECTORS.HYBRID ||
+    (irUsesShift && mask.detector === MASK_DETECTORS.ONNX)
+  );
 }
 
 /**
@@ -961,11 +970,19 @@ function buildConfiguredHints(masks) {
  *
  * @param {PrivacyMaskConfig} maskConfig - Configured mask entry.
  * @param {NormalizedBox} box - Raw or smoothed normalized bounding box.
- * @param {{ detector: string, persistedPolygon?: NormalizedPolygon|null }} meta - Detector & optional persisted shape.
+ * @param {{
+ *   detector: string,
+ *   persistedPolygon?: NormalizedPolygon|null,
+ *   prevInstance?: TrackedBoxInstance|null,
+ * }} meta - Detector, optional persisted shape, and optional prior locked instance.
  * @returns {NormalizedPolygon}
  */
 function resolveTrackedPolygon(maskConfig, box, meta) {
-  if (meta.persistedPolygon) {
+  if (
+    meta.persistedPolygon &&
+    (!maskConfig.polygon ||
+      computeMaxEdgeDelta(computePolygonBounds(meta.persistedPolygon), box) < PERSISTED_POLYGON_BOUNDS_EPS)
+  ) {
     return meta.persistedPolygon;
   }
   if (!maskConfig.polygon) {
@@ -975,8 +992,12 @@ function resolveTrackedPolygon(maskConfig, box, meta) {
     return maskConfig.polygon;
   }
   if (meta.detector === MASK_DETECTORS.SCENE_SHIFT) {
-    const baseBox = maskConfig.approxBox || computePolygonBounds(maskConfig.polygon);
-    return translatePolygon(maskConfig.polygon, box[0] - baseBox[0], box[1] - baseBox[1]);
+    const refPoly = meta.prevInstance ? meta.prevInstance.polygon : maskConfig.polygon;
+    const refBox = meta.prevInstance ? meta.prevInstance.box : computePolygonBounds(maskConfig.polygon);
+    const sameSize = Math.abs(box[2] - refBox[2]) < MIN_BOX_EXTENT && Math.abs(box[3] - refBox[3]) < MIN_BOX_EXTENT;
+    return sameSize
+      ? translatePolygon(refPoly, box[0] - refBox[0], box[1] - refBox[1])
+      : projectPolygonToBox(refPoly, box);
   }
   return projectPolygonToBox(maskConfig.polygon, box);
 }
@@ -992,6 +1013,7 @@ function resolveTrackedPolygon(maskConfig, box, meta) {
  *   detector: string,
  *   updatedAt: number,
  *   persistedPolygon?: NormalizedPolygon|null,
+ *   prevInstance?: TrackedBoxInstance|null,
  * }} meta - Detection metadata.
  * @returns {TrackedBoxInstance}
  */
@@ -1130,12 +1152,13 @@ class SceneChangeGate {
   evaluate(yuvFrame, excludeBoxes = EMPTY_BOXES) {
     const minBytes = this._width * this._height;
     if (!yuvFrame || yuvFrame.length < minBytes) {
-      this._evalResult.initialized = this._hasBaseline;
-      this._evalResult.moved = false;
-      this._evalResult.changedFraction = 0;
-      this._evalResult.changedCells = 0;
-      this._evalResult.evaluatedCells = 0;
-      return this._evalResult;
+      return Object.assign(this._evalResult, {
+        initialized: this._hasBaseline,
+        moved: false,
+        changedFraction: 0,
+        changedCells: 0,
+        evaluatedCells: 0,
+      });
     }
 
     this._sampleLumaGrid(yuvFrame);
@@ -1143,12 +1166,13 @@ class SceneChangeGate {
       this._prevLuma.set(this._currLuma);
       this._changedTiles.fill(0);
       this._hasBaseline = true;
-      this._evalResult.initialized = true;
-      this._evalResult.moved = false;
-      this._evalResult.changedFraction = 0;
-      this._evalResult.changedCells = 0;
-      this._evalResult.evaluatedCells = SCENE_GRID_CELLS;
-      return this._evalResult;
+      return Object.assign(this._evalResult, {
+        initialized: true,
+        moved: false,
+        changedFraction: 0,
+        changedCells: 0,
+        evaluatedCells: SCENE_GRID_CELLS,
+      });
     }
 
     this._markExcludedCells(excludeBoxes);
@@ -1605,7 +1629,7 @@ class PrivacyMaskTracker {
       }
       if (this._state !== MASK_TRACKER_STATES.MOVING) {
         this.transitionTo(MASK_TRACKER_STATES.MOVING, 'scene_change', now);
-        this._prewarmLocators();
+        this._prewarmLocators(yuvFrame);
       }
       this._settlingSince = 0;
     } else if (this._state === MASK_TRACKER_STATES.MOVING) {
@@ -1618,7 +1642,7 @@ class PrivacyMaskTracker {
     } else if (this._state === MASK_TRACKER_STATES.STABLE && this.hasDynamicMasks()) {
       if (!this._hasRecordsInGrace() && this._gate.hasConfirmedPoseChange(this._activeBoxScratch)) {
         this.transitionTo(MASK_TRACKER_STATES.MOVING, 'scene_drift', now);
-        this._prewarmLocators();
+        this._prewarmLocators(yuvFrame);
         this._settlingSince = 0;
       } else if (this._lastProbeAt === 0 || now - this._lastProbeAt >= this._tracking.probeIntervalMs) {
         shouldProbe = true;
@@ -1653,80 +1677,21 @@ class PrivacyMaskTracker {
     const poseChanged = this._gate.hasConfirmedPoseChange(this._activeBoxScratch);
     const isIr =
       this._tracking.irMode !== MASK_IR_MODES.OFF && isMonochromeIrFrame(yuvFrame, this._width, this._height);
-    const dims = {width: this._width, height: this._height};
-    const groups = this._groupRecordsByDetector();
-    const lockedMap = this._buildLockedBoxesMap();
-
-    /** @type {Array<{
-     *   records: MaskRuntimeRecord[],
-     *   result: MaskLocateResult|null,
-     *   holdOnly: boolean,
-     *   rebaseShiftBackend: MaskLocatorBackend|null,
-     * }>} */
-    const settledGroups = [];
-    for (const [detectorName, records] of groups) {
-      const req = Object.freeze({
-        cameraName: this._cameraName,
-        frame: yuvFrame,
-        width: this._width,
-        height: this._height,
-        masks: Object.freeze(records.map((r) => r.config)),
-        lockedBoxes: lockedMap,
-        now,
-      });
-      const dispatched = await dispatchDetectorGroup(detectorName, records, {
-        isIr,
-        tracking: this._tracking,
-        dims,
-        req,
-        resolveLocator: (name) => this._resolveLocator(name),
-        invokeLocator: (backend, r) => this._invokeLocatorSafely(backend, r),
-        filterFn: (det, cfg) => matchesMaskCriteria(det, cfg, dims),
-        warnMissing: (name) => log.warn(this._camConfig, 'no mask locator registered for detector "' + name + '"'),
-      });
-      settledGroups.push({records, ...dispatched});
-    }
-
+    const settledGroups = await this._dispatchProbeGroups(yuvFrame, now, isIr);
     if (epoch !== this._probeEpoch) {
       return Object.freeze({applied: false, boxesChanged: false, stale: true});
     }
 
-    let boxesChanged = false;
-    let anyLocked = false;
-    let anyCleared = false;
-    let anyApplied = false;
-    let firstError = '';
-    /** @type {Record<string, number>} */
-    const mergedTopScores = {};
-    let hasTopScores = false;
-    /** @type {CandidatePrivacyMask[]} */
-    const nextCandidates = [];
-    for (const group of settledGroups) {
-      if (group.holdOnly) {
-        anyApplied = true;
-        continue;
-      }
-      if (!group.result || !group.result.ok) {
-        firstError = firstError || extractLocatorError(group.result);
-        continue;
-      }
-      anyApplied = true;
-      if (mergeTopScores(mergedTopScores, group.result.topScores)) {
-        hasTopScores = true;
-      }
-      const outcome = this._applyGroupDetections(group.records, group.result.detections, {poseChanged, now, isIr});
-      boxesChanged = boxesChanged || outcome.boxesChanged;
-      anyLocked = anyLocked || outcome.anyLocked;
-      anyCleared = anyCleared || outcome.anyCleared;
-      this._rebaseHybridShiftReference(group, yuvFrame, now);
-      this._collectGroupCandidates(group.records, group.result.candidates, {out: nextCandidates, isIr});
+    const applied = this._applySettledProbeGroups(settledGroups, {poseChanged, now, isIr});
+    if (applied.rebaseShiftBackend) {
+      this._rebaseHybridShiftReference(applied.rebaseShiftBackend, yuvFrame, now);
     }
-
-    if (anyApplied) {
+    if (applied.anyApplied) {
       this._rebuildActiveMasksCache();
-      this._candidatesCache = nextCandidates.length > 0 ? Object.freeze(nextCandidates) : EMPTY_CANDIDATE_MASKS;
+      this._candidatesCache =
+        applied.nextCandidates.length > 0 ? Object.freeze(applied.nextCandidates) : EMPTY_CANDIDATE_MASKS;
     }
-    if (anyLocked || anyCleared || !this._gate.hasLockReference() || !this._hasRecordsInGrace()) {
+    if (applied.anyLocked || applied.anyCleared || !this._gate.hasLockReference() || !this._hasRecordsInGrace()) {
       this._gate.captureLockReference();
     }
     this._lastProbeAt = now;
@@ -1734,15 +1699,15 @@ class PrivacyMaskTracker {
     this.transitionTo(MASK_TRACKER_STATES.STABLE, 'probe_done', now);
     this._steadyProbeSilent = false;
 
-    if (boxesChanged && this._cacheDir) {
+    if (applied.boxesChanged && this._cacheDir) {
       void this.savePersistedBoxes(now);
     }
     return Object.freeze({
       applied: true,
-      boxesChanged,
+      boxesChanged: applied.boxesChanged,
       stale: false,
-      ...(firstError ? {error: firstError} : {}),
-      ...(hasTopScores ? {topScores: Object.freeze(mergedTopScores)} : {}),
+      ...(applied.firstError ? {error: applied.firstError} : {}),
+      ...(applied.hasTopScores ? {topScores: Object.freeze(applied.mergedTopScores)} : {}),
     });
   }
 
@@ -1780,19 +1745,24 @@ class PrivacyMaskTracker {
       return false;
     }
     let restoredCount = 0;
+    let repairedPolygons = 0;
     for (const rec of this._records) {
       const savedEntries = parsed.get(rec.config.id);
       if (!savedEntries || savedEntries.length === 0) {
         continue;
       }
-      rec.instances = savedEntries.map((entry) =>
-        buildTrackedInstance(rec.config, entry.box, {
+      rec.instances = savedEntries.map((entry) => {
+        const inst = buildTrackedInstance(rec.config, entry.box, {
           score: entry.score,
           detector: entry.detector || rec.config.detector,
           updatedAt: entry.updatedAt,
           persistedPolygon: entry.polygon,
-        })
-      );
+        });
+        if (entry.polygon && inst.polygon !== entry.polygon) {
+          repairedPolygons += 1;
+        }
+        return inst;
+      });
       rec.status = MASK_BOX_STATUSES.LOCKED;
       rec.missCount = 0;
       restoredCount += 1;
@@ -1802,13 +1772,12 @@ class PrivacyMaskTracker {
       this._rebuildActiveMasksCache();
       log.debug(
         this._camConfig,
-        'restored ' +
-          String(restoredCount) +
-          '/' +
-          String(this._records.length) +
-          ' persisted privacy mask(s) from ' +
-          fileName
+        `restored ${restoredCount}/${this._records.length} persisted privacy mask(s) from ${fileName}`
       );
+      if (repairedPolygons > 0) {
+        log.debug(this._camConfig, `repaired ${repairedPolygons} persisted privacy mask polygon(s)`);
+        void this.savePersistedBoxes();
+      }
     }
     return restoredCount > 0;
   }
@@ -1892,39 +1861,159 @@ class PrivacyMaskTracker {
    * @returns {MaskRuntimeRecord}
    */
   _createInitialRecord(mask) {
-    if (mask.detector === MASK_DETECTORS.STATIC && mask.approxBox) {
-      return {
-        config: mask,
-        status: MASK_BOX_STATUSES.LOCKED,
-        missCount: 0,
-        instances: [buildTrackedInstance(mask, mask.approxBox, {score: 1, detector: mask.detector, updatedAt: 0})],
-      };
+    if (!mask.approxBox) {
+      return {config: mask, status: MASK_BOX_STATUSES.UNINITIALIZED, missCount: 0, instances: []};
     }
-    if (mask.approxBox) {
-      return {
-        config: mask,
-        status: MASK_BOX_STATUSES.PROVISIONAL,
-        missCount: 0,
-        instances: [buildTrackedInstance(mask, mask.approxBox, {score: 0, detector: mask.detector, updatedAt: 0})],
-      };
-    }
+    const isStatic = mask.detector === MASK_DETECTORS.STATIC;
     return {
       config: mask,
-      status: MASK_BOX_STATUSES.UNINITIALIZED,
+      status: isStatic ? MASK_BOX_STATUSES.LOCKED : MASK_BOX_STATUSES.PROVISIONAL,
       missCount: 0,
-      instances: [],
+      instances: [
+        buildTrackedInstance(mask, mask.approxBox, {score: isStatic ? 1 : 0, detector: mask.detector, updatedAt: 0}),
+      ],
     };
   }
 
   /**
-   * Rebases the `scene_shift` Sobel-edge reference after a confirmed daylight `hybrid` ONNX lock.
+   * Dispatches all detector groups for one probe pass, memoizing `scene_shift` across sibling groups.
    *
-   * @param {{ records: MaskRuntimeRecord[], rebaseShiftBackend: MaskLocatorBackend|null }} group - Settled group.
+   * @param {Uint8Array} yuvFrame - Clean raw YUV420p frame buffer.
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} isIr - Whether `yuvFrame` is monochrome IR.
+   * @returns {Promise<Array<{
+   *   records: MaskRuntimeRecord[],
+   *   result: MaskLocateResult|null,
+   *   holdOnly: boolean,
+   *   rebaseShiftBackend: MaskLocatorBackend|null,
+   * }>>}
+   */
+  async _dispatchProbeGroups(yuvFrame, now, isIr) {
+    const dims = {width: this._width, height: this._height};
+    const lockedMap = this._buildLockedBoxesMap();
+    const shiftMasks = this._collectSceneShiftMasks();
+    /** @type {MaskLocateResult|null|undefined} */
+    let cachedShiftResult;
+    const settled = [];
+    for (const [detectorName, records] of this._groupRecordsByDetector()) {
+      const req = Object.freeze({
+        cameraName: this._cameraName,
+        frame: yuvFrame,
+        width: this._width,
+        height: this._height,
+        masks: Object.freeze(records.map((r) => r.config)),
+        lockedBoxes: lockedMap,
+        now,
+      });
+      const dispatched = await dispatchDetectorGroup(detectorName, records, {
+        isIr,
+        tracking: this._tracking,
+        dims,
+        req,
+        resolveLocator: (name) => this._resolveLocator(name),
+        invokeLocator: async (backend, r) => {
+          if (backend.name !== MASK_DETECTORS.SCENE_SHIFT || shiftMasks.length === 0) {
+            return this._invokeLocatorSafely(backend, r);
+          }
+          if (cachedShiftResult === undefined) {
+            const effReq = shiftMasks.length > r.masks.length ? Object.freeze({...r, masks: shiftMasks}) : r;
+            cachedShiftResult = await this._invokeLocatorSafely(backend, effReq);
+          }
+          return cachedShiftResult;
+        },
+        filterFn: (det, cfg) => matchesMaskCriteria(det, cfg, dims),
+        warnMissing: (name) => log.warn(this._camConfig, 'no mask locator registered for detector "' + name + '"'),
+      });
+      settled.push({records, ...dispatched});
+    }
+    return settled;
+  }
+
+  /**
+   * Applies detections and collects candidates across all settled detector groups for one probe pass.
+   *
+   * @param {Array<{
+   *   records: MaskRuntimeRecord[],
+   *   result: MaskLocateResult|null,
+   *   holdOnly: boolean,
+   *   rebaseShiftBackend: MaskLocatorBackend|null,
+   * }>} settledGroups - Dispatched group results.
+   * @param {{ poseChanged: boolean, now: number, isIr: boolean }} ctx - Probe context.
+   * @returns {{
+   *   boxesChanged: boolean,
+   *   anyLocked: boolean,
+   *   anyCleared: boolean,
+   *   anyApplied: boolean,
+   *   firstError: string,
+   *   rebaseShiftBackend: MaskLocatorBackend|null,
+   *   mergedTopScores: Record<string, number>,
+   *   hasTopScores: boolean,
+   *   nextCandidates: CandidatePrivacyMask[],
+   * }}
+   */
+  _applySettledProbeGroups(settledGroups, ctx) {
+    /** @type {{
+     *   boxesChanged: boolean,
+     *   anyLocked: boolean,
+     *   anyCleared: boolean,
+     *   anyApplied: boolean,
+     *   firstError: string,
+     *   rebaseShiftBackend: MaskLocatorBackend|null,
+     *   mergedTopScores: Record<string, number>,
+     *   hasTopScores: boolean,
+     *   nextCandidates: CandidatePrivacyMask[],
+     * }} */
+    const out = {
+      boxesChanged: false,
+      anyLocked: false,
+      anyCleared: false,
+      anyApplied: false,
+      firstError: '',
+      rebaseShiftBackend: null,
+      mergedTopScores: {},
+      hasTopScores: false,
+      nextCandidates: [],
+    };
+    for (const group of settledGroups) {
+      if (group.holdOnly) {
+        out.anyApplied = true;
+        continue;
+      }
+      if (!group.result || !group.result.ok) {
+        out.firstError = out.firstError || extractLocatorError(group.result);
+        continue;
+      }
+      out.anyApplied = true;
+      out.hasTopScores = mergeTopScores(out.mergedTopScores, group.result.topScores) || out.hasTopScores;
+      const outcome = this._applyGroupDetections(group.records, group.result.detections, ctx);
+      out.boxesChanged = out.boxesChanged || outcome.boxesChanged;
+      out.anyLocked = out.anyLocked || outcome.anyLocked;
+      out.anyCleared = out.anyCleared || outcome.anyCleared;
+      out.rebaseShiftBackend = out.rebaseShiftBackend || group.rebaseShiftBackend;
+      this._collectGroupCandidates(group.records, group.result.candidates, {out: out.nextCandidates, isIr: ctx.isIr});
+    }
+    return out;
+  }
+
+  /**
+   * Collects all configured masks on this camera that participate in `scene_shift` background registration.
+   *
+   * @returns {ReadonlyArray<PrivacyMaskConfig>}
+   */
+  _collectSceneShiftMasks() {
+    const irShift = this._tracking.irMode === MASK_IR_MODES.SCENE_SHIFT;
+    return Object.freeze(this._masks.filter((mask) => isShiftCapableMask(mask, irShift)));
+  }
+
+  /**
+   * Rebases the `scene_shift` Sobel-edge reference after a confirmed daylight `hybrid` ONNX lock,
+   * preserving all shift-capable sibling masks and their latest locked anchors.
+   *
+   * @param {MaskLocatorBackend|null} backend - Scene-shift locator backend.
    * @param {Uint8Array} yuvFrame - Clean raw YUV420p frame buffer.
    * @param {number} now - Current epoch timestamp in milliseconds.
    */
-  _rebaseHybridShiftReference(group, yuvFrame, now) {
-    const backend = group.rebaseShiftBackend;
+  _rebaseHybridShiftReference(backend, yuvFrame, now) {
     if (!backend || typeof backend.rebaseReference !== 'function') {
       return;
     }
@@ -1935,7 +2024,7 @@ class PrivacyMaskTracker {
         frame: yuvFrame,
         width: this._width,
         height: this._height,
-        masks: Object.freeze(group.records.map((r) => r.config)),
+        masks: this._collectSceneShiftMasks(),
         lockedBoxes: this._buildLockedBoxesMap(),
         now,
       })
@@ -2047,9 +2136,16 @@ class PrivacyMaskTracker {
   }
 
   /**
-   * Pre-warms every distinct dynamic locator backend registered for this camera when `MOVING` starts.
+   * Pre-warms every distinct dynamic locator backend registered for this camera when `MOVING` starts,
+   * skipping `onnx` on monochrome IR frames when `ir_mode` is `"hold"` or `"scene_shift"`.
+   *
+   * @param {Uint8Array} [yuvFrame] - Clean raw YUV420p frame that triggered `MOVING`.
    */
-  _prewarmLocators() {
+  _prewarmLocators(yuvFrame) {
+    const skipOnnxForIr =
+      Boolean(yuvFrame) &&
+      (this._tracking.irMode === MASK_IR_MODES.HOLD || this._tracking.irMode === MASK_IR_MODES.SCENE_SHIFT) &&
+      isMonochromeIrFrame(/** @type {Uint8Array} */ (yuvFrame), this._width, this._height);
     /** @type {Set<string>} */
     const seen = new Set();
     for (const mask of this._masks) {
@@ -2057,6 +2153,9 @@ class PrivacyMaskTracker {
         continue;
       }
       const targetName = mask.detector === MASK_DETECTORS.HYBRID ? MASK_DETECTORS.ONNX : mask.detector;
+      if (skipOnnxForIr && targetName === MASK_DETECTORS.ONNX) {
+        continue;
+      }
       if (seen.has(targetName)) {
         continue;
       }
@@ -2088,7 +2187,8 @@ class PrivacyMaskTracker {
   }
 
   /**
-   * Snapshots currently tracked raw boxes per mask ID to pass to locator backends.
+   * Snapshots currently locked (or grace-held) raw boxes per mask ID to pass to locator backends,
+   * excluding `PROVISIONAL` / `UNINITIALIZED` entries so cold starts honor `approx_box` cleanly.
    *
    * @returns {ReadonlyMap<string, ReadonlyArray<NormalizedBox>>}
    */
@@ -2096,6 +2196,12 @@ class PrivacyMaskTracker {
     /** @type {Map<string, ReadonlyArray<NormalizedBox>>} */
     const map = new Map();
     for (const rec of this._records) {
+      if (
+        (rec.status !== MASK_BOX_STATUSES.LOCKED && rec.status !== MASK_BOX_STATUSES.GRACE) ||
+        rec.instances.length === 0
+      ) {
+        continue;
+      }
       map.set(rec.config.id, Object.freeze(rec.instances.map((inst) => inst.box)));
     }
     return map;
@@ -2198,6 +2304,7 @@ class PrivacyMaskTracker {
    */
   _updateRecordInstances(rec, matches, ctx) {
     const wasLocked = rec.status === MASK_BOX_STATUSES.LOCKED;
+    const hadLockedShape = wasLocked || rec.status === MASK_BOX_STATUSES.GRACE;
     let changed = !wasLocked || rec.instances.length !== matches.length;
     /** @type {TrackedBoxInstance[]} */
     const nextInstances = [];
@@ -2210,7 +2317,13 @@ class PrivacyMaskTracker {
         const edgeDelta = computeMaxEdgeDelta(prevInst.box, det.box);
         const iou = computeBoxIoU(prevInst.box, det.box);
         if (edgeDelta < BOX_DEADBAND_EDGE_DELTA && iou >= BOX_DEADBAND_IOU) {
-          nextBox = prevInst.box;
+          nextInstances.push({
+            ...prevInst,
+            score: det.score,
+            detector: det.detector || rec.config.detector,
+            updatedAt: ctx.now,
+          });
+          continue;
         } else if (ctx.poseChanged || edgeDelta >= BOX_SNAP_EDGE_DELTA) {
           nextBox = det.box;
           changed = true;
@@ -2226,6 +2339,7 @@ class PrivacyMaskTracker {
           score: det.score,
           detector: det.detector || rec.config.detector,
           updatedAt: ctx.now,
+          prevInstance: prevInst && hadLockedShape ? prevInst : null,
         })
       );
     }
@@ -2330,22 +2444,13 @@ class PrivacyMaskTracker {
       if (rec.status !== MASK_BOX_STATUSES.LOCKED || rec.instances.length === 0) {
         continue;
       }
-      masks[rec.config.id] = rec.instances.map((inst) =>
-        rec.config.polygon
-          ? {
-              box: inst.box,
-              polygon: inst.polygon,
-              score: inst.score,
-              detector: inst.detector,
-              updatedAt: inst.updatedAt,
-            }
-          : {
-              box: inst.box,
-              score: inst.score,
-              detector: inst.detector,
-              updatedAt: inst.updatedAt,
-            }
-      );
+      masks[rec.config.id] = rec.instances.map((inst) => ({
+        box: inst.box,
+        ...(rec.config.polygon ? {polygon: inst.polygon} : {}),
+        score: inst.score,
+        detector: inst.detector,
+        updatedAt: inst.updatedAt,
+      }));
     }
     return JSON.stringify(
       {

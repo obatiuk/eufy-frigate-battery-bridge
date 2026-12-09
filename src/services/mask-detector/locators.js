@@ -424,7 +424,7 @@ class SceneShiftMaskLocator {
 
     const existingRef = this._references.get(req.cameraName);
     if (!existingRef) {
-      const anchors = buildAnchorBoxesMap(req.masks, req.lockedBoxes, false);
+      const anchors = buildAnchorBoxesMap(req.masks, req.lockedBoxes, true);
       if (anchors.size === 0) {
         return Object.freeze({
           detector: this.name,
@@ -472,7 +472,18 @@ class SceneShiftMaskLocator {
     if (!req.frame || req.frame.length < minBytes) {
       return;
     }
+    const existingRef = this._references.get(cameraName);
     const anchors = buildAnchorBoxesMap(req.masks, req.lockedBoxes, true);
+    if (existingRef) {
+      for (const [maskId, prevAnchor] of existingRef.anchors) {
+        if (anchors.has(maskId)) {
+          continue;
+        }
+        const locked = req.lockedBoxes && req.lockedBoxes.get(maskId);
+        const lockedFirst = locked && locked.length > 0 ? locked[0] : null;
+        anchors.set(maskId, lockedFirst || prevAnchor);
+      }
+    }
     if (anchors.size === 0) {
       return;
     }

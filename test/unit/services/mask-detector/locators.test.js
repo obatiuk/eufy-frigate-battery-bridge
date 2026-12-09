@@ -334,4 +334,100 @@ describe('Zero-ML Mask Locators (static & scene_shift) & Registry', () => {
     assert.equal(registry.has('onnx'), true);
     assert.equal(registry.get('onnx'), custom);
   });
+
+  it('SceneShiftMaskLocator prefers restored lockedBoxes over approx_box on cold start', async () => {
+    // Verify: On cold start (!existingRef), SceneShiftMaskLocator anchors on req.lockedBoxes when present
+    // instead of reverting to mask.approxBox, while falling back to approxBox for unlocked masks.
+    const camCfg = resolveCameraConfig({
+      name: 'cold_restore_cam',
+      rtsp_url: 'rtsp://192.0.2.29:554/live0',
+      privacy_masks: [
+        {id: 'restored_tv', target: 'tv', detector: 'hybrid', approx_box: [0.08, 0.08, 0.144, 0.2]},
+        {id: 'fresh_sign', target: 'region', detector: 'scene_shift', approx_box: [0.6, 0.2, 0.15, 0.15]},
+      ],
+    });
+    const locator = new SceneShiftMaskLocator();
+    const frame = createRoomSceneYuv({shiftX: 0, shiftY: 0});
+    const restoredBox = Object.freeze(
+      /** @type {[number, number, number, number]} */ ([0.0909, 0.0949, 0.1281, 0.1939])
+    );
+    const lockedBoxes = new Map([['restored_tv', Object.freeze([restoredBox])]]);
+
+    const res = await locator.locate({
+      cameraName: camCfg.getName(),
+      frame,
+      width: FRAME_W,
+      height: FRAME_H,
+      masks: camCfg.privacyMasks,
+      lockedBoxes,
+      now: 1000,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.detections.length, 2);
+    const tvDet = res.detections.find((d) => d.id === 'restored_tv');
+    const signDet = res.detections.find((d) => d.id === 'fresh_sign');
+    assert.ok(tvDet);
+    assert.ok(signDet);
+    assert.deepEqual(tvDet.box, [0.0909, 0.0949, 0.1281, 0.1939]);
+    assert.deepEqual(signDet.box, [0.6, 0.2, 0.15, 0.15]);
+  });
+
+  it('SceneShiftMaskLocator rebaseReference preserves sibling mask anchors when called with a subset', async () => {
+    // Verify: rebaseReference() for one group (e.g. hybrid) preserves existing sibling mask anchors (preferring
+    // latest lockedBoxes when provided) instead of dropping them from _references.
+    const camCfg = resolveCameraConfig({
+      name: 'sibling_rebase_cam',
+      rtsp_url: 'rtsp://192.0.2.30:554/live0',
+      privacy_masks: [
+        {id: 'living_tv', target: 'tv', detector: 'hybrid', approx_box: [0.1, 0.1, 0.15, 0.2]},
+        {id: 'wall_sign', target: 'region', detector: 'scene_shift', approx_box: [0.6, 0.2, 0.14, 0.18]},
+      ],
+    });
+    const locator = new SceneShiftMaskLocator();
+    const frame0 = createRoomSceneYuv({shiftX: 0, shiftY: 0});
+    await locator.locate({
+      cameraName: camCfg.getName(),
+      frame: frame0,
+      width: FRAME_W,
+      height: FRAME_H,
+      masks: camCfg.privacyMasks,
+      lockedBoxes: new Map(),
+      now: 1000,
+    });
+
+    // Rebase with only [living_tv] in req.masks while wall_sign has moved to [0.72, 0.25, 0.14, 0.18]
+    const pannedFrame = createRoomSceneYuv({shiftX: 46, shiftY: 11});
+    const tvLocked = Object.freeze(/** @type {[number, number, number, number]} */ ([0.22, 0.15, 0.14, 0.19]));
+    const signLocked = Object.freeze(/** @type {[number, number, number, number]} */ ([0.72, 0.25, 0.14, 0.18]));
+    locator.rebaseReference(camCfg.getName(), {
+      cameraName: camCfg.getName(),
+      frame: pannedFrame,
+      width: FRAME_W,
+      height: FRAME_H,
+      masks: [camCfg.privacyMasks[0]],
+      lockedBoxes: new Map([
+        ['living_tv', Object.freeze([tvLocked])],
+        ['wall_sign', Object.freeze([signLocked])],
+      ]),
+      now: 2000,
+    });
+
+    // Subsequent locate for wall_sign on the same panned frame must return [0.72, 0.25, ...], not approx_box 0.60
+    const nextRes = await locator.locate({
+      cameraName: camCfg.getName(),
+      frame: pannedFrame,
+      width: FRAME_W,
+      height: FRAME_H,
+      masks: [camCfg.privacyMasks[1]],
+      lockedBoxes: new Map([['wall_sign', Object.freeze([signLocked])]]),
+      now: 3000,
+    });
+    assert.equal(nextRes.ok, true);
+    assert.equal(nextRes.detections.length, 1);
+    assert.equal(nextRes.detections[0].id, 'wall_sign');
+    assert.ok(
+      Math.abs(nextRes.detections[0].box[0] - 0.72) <= 0.015,
+      'expected preserved sibling anchor ~0.72, got ' + String(nextRes.detections[0].box[0])
+    );
+  });
 });
