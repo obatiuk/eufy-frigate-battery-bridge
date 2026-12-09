@@ -20,7 +20,9 @@ const {
   ACTIVE_LOG_LEVEL_NAME,
   CACHE_DIR,
   AUDIO,
+  MASK_DETECTORS,
   PROCESS_SIGNALS,
+  resolveCameraConfig,
 } = require('./config');
 const {log, formatErrorMessage} = require('./logger');
 const {Camera} = require('./domain/camera');
@@ -55,6 +57,9 @@ const {
   startHousekeepingLoop,
   stopHousekeepingLoop,
 } = require('./services/stream-orchestrator');
+const {probeCameraPrivacyMasks} = require('./services/orchestrator/housekeeping');
+const {createDefaultMaskLocators} = require('./services/mask-detector/locators');
+const {OnnxMaskLocator} = require('./services/mask-detector/onnx-locator');
 const {startHttpServer, stopHttpServer} = require('./services/http-server');
 const {verifyUpstreamServiceVersions, stopUpstreamVersionChecks} = require('./services/service-versions');
 const {initTraceSession, closeTraceSession} = require('./trace');
@@ -65,9 +70,102 @@ const SHUTDOWN_MAX_DRAIN_MS = 5000;
 const VIEWER_POLL_INTERVAL_MS = 750;
 
 let bridgeShuttingDown = false;
+/** @type {{ shutdown: () => Promise<void> }|null} */
+let sharedOnnxMaskLocator = null;
 const viewerPollTimer = new ManagedTimer();
 const sigUsr1BackfillTimer = new ManagedTimer();
 const isShuttingDown = () => bridgeShuttingDown;
+
+/**
+ * Returns true when a resolved camera configuration enables privacy masks.
+ *
+ * @param {import('./config/camera-config').CameraConfig} camCfg - Resolved camera configuration.
+ * @returns {boolean}
+ */
+function hasEnabledPrivacyMasks(camCfg) {
+  return camCfg.getCapabilities().supportsPrivacyMasks;
+}
+
+/**
+ * Returns true when a resolved camera configuration uses the built-in Layer 1 `onnx` privacy-mask detector.
+ *
+ * @param {import('./config/camera-config').CameraConfig} camCfg - Resolved camera configuration.
+ * @returns {boolean}
+ */
+function usesOnnxPrivacyMask(camCfg) {
+  return hasEnabledPrivacyMasks(camCfg)
+    ? camCfg
+        .getPrivacyMasks()
+        .some((mask) => mask.detector === MASK_DETECTORS.ONNX || mask.detector === MASK_DETECTORS.HYBRID)
+    : false;
+}
+
+/**
+ * Builds the shared privacy-mask locator registry (`static`, `scene_shift`, and a single lazy shared `onnx` locator
+ * only when at least one camera uses `onnx`), returning `null` when no camera enables privacy masks.
+ *
+ * @param {ReadonlyArray<import('./config/camera-config').CameraConfig>} resolvedCameras - Resolved camera configs.
+ * @param {{
+ *   createOnnxLocator?: (opts: { idleUnloadMs: number }) => (
+ *     import('./domain/privacy-mask').MaskLocatorBackend & { shutdown: () => Promise<void> }
+ *   ),
+ * }} [opts={}] - Optional ONNX locator factory for isolated tests.
+ * @returns {{
+ *   locators: import('./services/mask-detector/locators').MaskLocatorRegistry|null,
+ *   onnxLocator: ({ shutdown: () => Promise<void> })|null,
+ * }}
+ */
+function createSharedMaskLocators(resolvedCameras, opts = {}) {
+  if (!resolvedCameras.some(hasEnabledPrivacyMasks)) {
+    return {locators: null, onnxLocator: null};
+  }
+  const locators = createDefaultMaskLocators();
+  const onnxCams = resolvedCameras.filter(usesOnnxPrivacyMask);
+  if (onnxCams.length === 0) {
+    return {locators, onnxLocator: null};
+  }
+  const idleUnloadMs = Math.max(...onnxCams.map((camCfg) => camCfg.getMaskTracking().workerIdleUnloadMs));
+  const onnxLocator =
+    typeof opts.createOnnxLocator === 'function'
+      ? opts.createOnnxLocator({idleUnloadMs})
+      : new OnnxMaskLocator({idleUnloadMs});
+  locators.register(onnxLocator.name, onnxLocator);
+  return {locators, onnxLocator};
+}
+
+/**
+ * Awaits any in-flight atomic privacy-mask persistence writes across all cameras.
+ *
+ * @param {Camera[]} cams - Active camera collection.
+ * @returns {Promise<void>}
+ */
+async function waitForPendingPrivacyMaskSaves(cams) {
+  /** @type {Array<Promise<void>>} */
+  const pending = [];
+  for (const cam of cams) {
+    const tracker = cam.getPrivacyMasks();
+    if (tracker) {
+      pending.push(tracker.waitForPendingSaves());
+    }
+  }
+  if (pending.length > 0) {
+    await Promise.allSettled(pending);
+  }
+}
+
+/**
+ * Stops and clears the shared Layer 1 ONNX mask worker if it was instantiated at startup.
+ *
+ * @returns {Promise<void>}
+ */
+async function stopSharedOnnxMaskLocator() {
+  const locator = sharedOnnxMaskLocator;
+  sharedOnnxMaskLocator = null;
+  if (!locator) {
+    return;
+  }
+  await locator.shutdown();
+}
 
 /**
  * Records the live bridge PID after startup configuration validation succeeds (used by HEALTHCHECK
@@ -94,19 +192,65 @@ function clearBridgeReady() {
 
 /**
  * Instantiates all configured Camera domain objects into `cams` after decoding their cached snapshots in parallel
- * off the event loop, so the already-bound HTTP listener keeps answering health probes meanwhile.
+ * off the event loop, wiring the shared privacy-mask locator registry and restoring persisted mask boxes before
+ * rendering initial sleeping cards so the already-bound HTTP listener keeps answering health probes meanwhile.
  *
  * @param {Camera[]} cams - Active camera collection populated in place during bootstrap.
+ * @param {{
+ *   cameras?: ReadonlyArray<import('./config/camera-config').CameraConfig|Record<string, unknown>>,
+ *   loadCachedFrame?: (
+ *     camConfig: import('./config/camera-config').CameraConfig
+ *   ) => Promise<import('./overlay/snapshot-cache').LoadedSnapshotResult>,
+ *   renderCameraCards?: (cam: Camera) => void,
+ *   createOnnxLocator?: (opts: { idleUnloadMs: number }) => (
+ *     import('./domain/privacy-mask').MaskLocatorBackend & { shutdown: () => Promise<void> }
+ *   ),
+ * }} [opts={}] - Optional overrides for isolated startup tests.
  * @returns {Promise<{
  *   bySerial: Map<string, Camera>,
  *   snapshots: ReadonlyArray<import('./overlay/snapshot-cache').LoadedSnapshotResult>,
  * }>}
  */
-async function initCameras(cams) {
-  const snapshots = await Promise.all(cfg.cameras.map((rawCam) => loadCachedFrame(rawCam)));
-  cfg.cameras.forEach((rawCam, index) => {
-    cams.push(new Camera(rawCam, snapshots[index], renderCameraCards));
+async function initCameras(cams, opts = {}) {
+  const rawCameras = Array.isArray(opts.cameras) ? opts.cameras : cfg.cameras;
+  const resolvedCameras = rawCameras.map((rawCam) => resolveCameraConfig(rawCam));
+  const loadSnapshotFn = typeof opts.loadCachedFrame === 'function' ? opts.loadCachedFrame : loadCachedFrame;
+  const renderCardsFn = typeof opts.renderCameraCards === 'function' ? opts.renderCameraCards : renderCameraCards;
+  const {locators, onnxLocator} = createSharedMaskLocators(resolvedCameras, opts);
+  sharedOnnxMaskLocator = onnxLocator;
+
+  const snapshots = await Promise.all(resolvedCameras.map((camCfg) => loadSnapshotFn(camCfg)));
+  /** @type {Camera[]} */
+  const deferredCardCams = [];
+  resolvedCameras.forEach((camCfg, index) => {
+    const snapshot = snapshots[index];
+    const hasPrivacy = hasEnabledPrivacyMasks(camCfg);
+    const camSnapshot = hasPrivacy
+      ? {
+          ...snapshot,
+          maskLocators: locators,
+          deferInitialCardRender: true,
+        }
+      : snapshot;
+    const cam = new Camera(camCfg, camSnapshot, renderCardsFn);
+    cams.push(cam);
+    if (hasPrivacy) {
+      deferredCardCams.push(cam);
+    }
   });
+
+  if (deferredCardCams.length > 0) {
+    await Promise.all(
+      deferredCardCams.map((cam) => {
+        const tracker = cam.getPrivacyMasks();
+        return tracker ? tracker.loadPersistedBoxes() : Promise.resolve(false);
+      })
+    );
+    for (const cam of deferredCardCams) {
+      renderCardsFn(cam);
+    }
+  }
+
   const bySerial = new Map(cams.filter((cam) => cam.usesEufyWs()).map((cam) => [cam.getSerial(), cam]));
   return {bySerial, snapshots};
 }
@@ -180,10 +324,11 @@ function handleSigUsr1BackfillTest(cams) {
 }
 
 /**
- * Resets module-level shutdown latch state between isolated unit/regression tests.
+ * Resets module-level shutdown latch and shared ONNX locator state between isolated unit/regression tests.
  */
 function resetBridgeShutdownForTests() {
   bridgeShuttingDown = false;
+  sharedOnnxMaskLocator = null;
 }
 
 /**
@@ -234,9 +379,12 @@ function shutdownBridge(cams, exitCode = 0) {
       void Promise.allSettled([
         waitForStationTransitions(),
         waitForPendingSnapshotSaves(),
+        waitForPendingPrivacyMaskSaves(cams),
+        stopSharedOnnxMaskLocator(),
         closeTraceSession(),
       ]).finally(finishExit);
     } else {
+      void stopSharedOnnxMaskLocator();
       void closeTraceSession();
     }
   });
@@ -346,6 +494,25 @@ function logStartupSnapshots(cams, snapshots, now = Date.now()) {
 }
 
 /**
+ * Logs each camera's loaded privacy-mask configuration and initial restore state at INFO level on startup.
+ *
+ * @param {Camera[]} cams - Active camera collection.
+ */
+function logStartupPrivacyMasks(cams) {
+  for (const cam of cams) {
+    const tracker = cam.getPrivacyMasks();
+    if (!tracker) {
+      continue;
+    }
+    const {summary, details} = tracker.formatStartupLogs();
+    log.info(cam, summary);
+    for (const line of details) {
+      log.info(cam, line);
+    }
+  }
+}
+
+/**
  * Runs the initial Frigate motion/object mask sync on startup without waiting for Eufy WebSocket readiness.
  *
  * @param {Camera[]} cams - Active camera collection.
@@ -369,6 +536,7 @@ function syncStartupFrigateMasks(cams) {
 async function startServices(cams, snapshots = []) {
   logStartupBanner(cams);
   logStartupSnapshots(cams, snapshots);
+  logStartupPrivacyMasks(cams);
   try {
     await initTraceSession(cams);
   } catch (err) {
@@ -395,6 +563,28 @@ async function startServices(cams, snapshots = []) {
 }
 
 /**
+ * Builds the HTTP server hook callbacks bound to `cams` and the bridge shutdown latch.
+ *
+ * @param {Camera[]} cams - Active camera collection.
+ * @returns {import('./services/http-server').HttpServerHooks}
+ */
+function buildHttpServerHooks(cams) {
+  return {
+    wakeCameraExternal,
+    isShuttingDown,
+    probeCameraMasks: (cam, opts) =>
+      probeCameraPrivacyMasks(cam, {
+        now: opts && typeof opts.now === 'number' ? opts.now : Date.now(),
+        cams,
+        isShuttingDown,
+      }),
+    rerenderSleepingCards: (cam) => {
+      renderCameraCards(cam);
+    },
+  };
+}
+
+/**
  * Application bootstrap entrypoint. Binds the HTTP listener immediately after configuration
  * validation so container /healthz probes succeed without waiting on snapshot decodes or external services.
  *
@@ -404,10 +594,7 @@ async function main() {
   /** @type {Camera[]} */
   const cams = [];
   registerSignalHandlers(cams);
-  startHttpServer(cams, {
-    wakeCameraExternal,
-    isShuttingDown: () => bridgeShuttingDown,
-  });
+  startHttpServer(cams, buildHttpServerHooks(cams));
   markBridgeReady();
   const {bySerial, snapshots} = await initCameras(cams);
   wireServices(cams, bySerial);
@@ -422,8 +609,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  initCameras,
+  buildHttpServerHooks,
   handleSigUsr2SyntheticEventTest,
   logStartupSnapshots,
+  logStartupPrivacyMasks,
   syncStartupFrigateMasks,
   shutdownBridge,
   handleUncaughtException,

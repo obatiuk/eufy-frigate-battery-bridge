@@ -283,7 +283,11 @@ describe('computeBackoffMs (src/domain/timers.js)', () => {
       if (rel === 'src/domain/timers.js') {
         continue;
       }
-      const code = stripJsComments(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'));
+      let code = stripJsComments(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'));
+      if (rel === 'src/services/mask-ui.js') {
+        // Strip embedded browser <script> string payload; still scan all Node.js server code in mask-ui.js.
+        code = code.replace(/'<script>'[\s\S]*?'<\/script>'/, "''");
+      }
       if (/\.unref\s*\(/.test(code)) {
         rawTimerOffenders.push(rel + ' (.unref)');
       }

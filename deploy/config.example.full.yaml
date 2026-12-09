@@ -51,6 +51,17 @@ telemetry:
   temperature: false
   last_seen: false
 
+# Dynamic privacy mask tracking defaults (auto-enabled per camera when privacy_masks is non-empty)
+mask_tracking:
+  probe_interval_secs: 5
+  settle_secs: 2
+  miss_threshold: 3
+  worker_idle_unload_secs: 300
+  debug_overlay: off
+  debug_color: yellow
+  ir_mode: boost
+  ir_confidence_boost: 0.15
+
 # Event triggers, priorities, and HomeBase 3 face forwarding
 forward_face_names: true
 ring_label: person
@@ -154,3 +165,38 @@ cameras:
     title: Baby Monitor Camera
     mode: rtsp
     rtsp_url: rtsp://${RTSP_USER}:${RTSP_PASSWORD}@192.0.2.20:554/live0
+    mask_tracking:
+      enabled: true
+      detector: onnx
+      probe_interval_secs: 5
+      settle_secs: 2
+      miss_threshold: 3
+      worker_idle_unload_secs: 300
+      debug_overlay: off
+      debug_color: yellow
+      ir_mode: boost
+      ir_confidence_boost: 0.15
+    privacy_masks:
+      - id: living_tv
+        target: tv
+        detector: onnx
+        approx_box: [0.55, 0.15, 0.35, 0.35]
+        search_scope: full_frame
+        min_confidence: 0.4
+        max_instances: 1
+        cover: frost
+        frigate_mask: motion
+        padding: 0.04
+        frigate_bottom_pad: 0
+        max_aspect_ratio_drift: 1.8
+        max_area_ratio_drift: 2.8
+      - id: angled_window
+        target: region
+        detector: static
+        polygon:
+          - [0.02, 0.08]
+          - [0.26, 0.05]
+          - [0.24, 0.36]
+          - [0.02, 0.38]
+        cover: black
+        frigate_mask: none

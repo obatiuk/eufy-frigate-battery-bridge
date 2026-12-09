@@ -48,8 +48,12 @@ const CAMERA_RUNTIME_STATUSES = Object.freeze({
   ASLEEP: 'asleep',
 });
 
-/** @type {readonly string[]} */
+/** @type {readonly never[]} */
 const EMPTY_FROZEN_ARRAY = Object.freeze([]);
+/** @type {WeakMap<object, Readonly<Record<string, unknown>>>} */
+const cameraMaskTrackingSummaryCache = new WeakMap();
+/** @type {WeakMap<object, readonly Readonly<Record<string, unknown>>[]>} */
+const cameraPrivacyMasksSummaryCache = new WeakMap();
 
 /**
  * @typedef {{
@@ -76,6 +80,8 @@ const EMPTY_FROZEN_ARRAY = Object.freeze([]);
  *   card: import('../status-card').StatusCard,
  *   telemetry: import('../telemetry').Telemetry,
  *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
+ *   maskTracking?: import('../../config/camera-config').MaskTrackingConfig,
+ *   privacyMasks?: ReadonlyArray<import('../../config/camera-config').PrivacyMaskConfig>,
  * }} CameraConfigSummaryContext
  */
 /**
@@ -205,7 +211,77 @@ function resolveRuntimeStatusFromContext(ctx, usesEufyWs) {
 }
 
 /**
- * Builds an immutable 37-key sanitized summary of one camera's effective configuration for GET /api/config,
+ * Formats and memoizes one frozen `MaskTrackingConfig` into its snake_case `/api/config` summary object.
+ *
+ * @param {import('../../config/camera-config').MaskTrackingConfig} mt - Resolved per-camera mask tracking config.
+ * @returns {Readonly<Record<string, unknown>>}
+ */
+function formatCameraMaskTrackingSummary(mt) {
+  const cached = cameraMaskTrackingSummaryCache.get(mt);
+  if (cached) {
+    return cached;
+  }
+  const summary = Object.freeze({
+    enabled: Boolean(mt.enabled),
+    detector: mt.detector ?? null,
+    probe_interval_secs: mt.probeIntervalMs / MS_PER_SECOND,
+    settle_secs: mt.settleMs / MS_PER_SECOND,
+    miss_threshold: mt.missThreshold,
+    worker_idle_unload_secs: Math.round(mt.workerIdleUnloadMs / MS_PER_SECOND),
+    debug_overlay: mt.debugOverlay,
+    debug_color: mt.debugColor,
+    ir_mode: mt.irMode,
+    ir_confidence_boost: mt.irConfidenceBoost,
+  });
+  cameraMaskTrackingSummaryCache.set(mt, summary);
+  return summary;
+}
+
+/**
+ * Formats one frozen `PrivacyMaskConfig` entry into its snake_case `/api/config` summary object.
+ *
+ * @param {import('../../config/camera-config').PrivacyMaskConfig} mask - Resolved privacy mask entry.
+ * @returns {Readonly<Record<string, unknown>>}
+ */
+function formatPrivacyMaskSummary(mask) {
+  return Object.freeze({
+    id: mask.id,
+    target: mask.target,
+    detector: mask.detector,
+    approx_box: mask.approxBox ?? null,
+    search_scope: mask.searchScope,
+    min_confidence: mask.minConfidence,
+    max_instances: mask.maxInstances,
+    cover: mask.cover,
+    frigate_mask: mask.frigateMask,
+    padding: mask.padding,
+    frigate_bottom_pad: mask.frigateBottomPad,
+    max_aspect_ratio_drift: mask.maxAspectRatioDrift,
+    max_area_ratio_drift: mask.maxAreaRatioDrift,
+  });
+}
+
+/**
+ * Formats and memoizes a camera's resolved `privacyMasks` list for `/api/config` (reusing `EMPTY_FROZEN_ARRAY`).
+ *
+ * @param {ReadonlyArray<import('../../config/camera-config').PrivacyMaskConfig>|undefined} masks - Resolved masks.
+ * @returns {readonly Readonly<Record<string, unknown>>[]}
+ */
+function formatCameraPrivacyMasksSummary(masks) {
+  if (!Array.isArray(masks) || masks.length === 0) {
+    return EMPTY_FROZEN_ARRAY;
+  }
+  const cached = cameraPrivacyMasksSummaryCache.get(masks);
+  if (cached) {
+    return cached;
+  }
+  const formatted = Object.freeze(masks.map(formatPrivacyMaskSummary));
+  cameraPrivacyMasksSummaryCache.set(masks, formatted);
+  return formatted;
+}
+
+/**
+ * Builds an immutable 39-key sanitized summary of one camera's effective configuration for GET /api/config,
  * nulling inapplicable capability slices on direct-RTSP and backfill-only cameras without duplicating the schema.
  *
  * @param {CameraConfigSummaryContext} ctx - Camera identity, mode/timer settings, and composed card/telemetry models.
@@ -216,6 +292,9 @@ function buildCameraConfigSummary(ctx) {
   const {usesEufyWs, backfillOnlyOnEvent, supportsBackfill, supportsTelemetry} = caps;
   const cardCfg = ctx.card.toConfigSummary();
   const canProbeSnapshot = usesEufyWs && ctx.card.getSleepScreen() === SLEEP_SCREENS.SNAPSHOT;
+  const privacyMasks = formatCameraPrivacyMasksSummary(ctx.privacyMasks);
+  const maskTracking =
+    privacyMasks.length > 0 && ctx.maskTracking ? formatCameraMaskTrackingSummary(ctx.maskTracking) : null;
   /** @type {Record<string, unknown>} */
   const draft = {
     name: ctx.name,
@@ -255,6 +334,8 @@ function buildCameraConfigSummary(ctx) {
     preserve_aspect_ratio: Boolean(ctx.preserveAspect),
     offline_grace_secs: Math.round(ctx.timers.offlineGraceMs / MS_PER_SECOND),
     telemetry: supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,
+    mask_tracking: maskTracking,
+    privacy_masks: privacyMasks,
   };
   if (usesEufyWs) {
     const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
@@ -326,6 +407,8 @@ function createCameraConfigSummaryMemo(resolvedCfg, models) {
     card: models.card,
     telemetry: models.telemetry,
     radioGuard: models.radioGuard,
+    maskTracking: resolvedCfg.getMaskTracking(),
+    privacyMasks: resolvedCfg.getPrivacyMasks(),
   };
   /** @type {Readonly<Record<string, unknown>>|null} */
   let cached = null;

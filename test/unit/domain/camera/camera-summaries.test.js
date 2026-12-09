@@ -127,8 +127,8 @@ describe('camera-summaries pure projections', () => {
     assert.match(err.error, /Direct rtsp_url/);
   });
 
-  it('governs 36-key /api/config camera summaries via buildCameraConfigSummary with identical key order', () => {
-    // Verify: buildCameraConfigSummary preserves exact 36-key schema order across Eufy live, backfill-only, and
+  it('governs 39-key /api/config camera summaries via buildCameraConfigSummary with identical key order', () => {
+    // Verify: buildCameraConfigSummary preserves exact 39-key schema order across Eufy live, backfill-only, and
     // direct-RTSP cameras while nulling inapplicable capability slices.
     const expectedKeys = [
       'name',
@@ -168,6 +168,8 @@ describe('camera-summaries pure projections', () => {
       'preserve_aspect_ratio',
       'offline_grace_secs',
       'telemetry',
+      'mask_tracking',
+      'privacy_masks',
     ];
 
     const makeSummaryCtx = (/** @type {Record<string, unknown>} */ raw) => {
@@ -239,7 +241,142 @@ describe('camera-summaries pure projections', () => {
     assert.equal(directBuilt.power_mode, null);
     assert.equal(directBuilt.startup_snapshot, null);
     assert.equal(directBuilt.telemetry, null);
+    assert.equal(directBuilt.mask_tracking, null);
+    assert.deepEqual(directBuilt.privacy_masks, []);
+    assert.equal(Object.isFrozen(directBuilt.privacy_masks), true);
     assert.equal(directBuilt.rtsp_url, 'rtsp://***@127.0.0.1:8554/stream');
+  });
+
+  it('exposes resolved snake_case mask_tracking and privacy_masks in Camera.toConfigSummary()', () => {
+    // Verify: Camera.toConfigSummary() exposes resolved snake_case mask_tracking and privacy_masks for cameras with
+    // configured masks (both active and disabled) and returns mask_tracking: null with frozen [] when unconfigured.
+    const {Camera} = require('../../../../src/domain/camera');
+    const plainCam = new Camera({serial: 'SN0000000570', name: 'plain_cam'});
+    const plainSummary = plainCam.toConfigSummary();
+    assert.equal(plainSummary.mask_tracking, null);
+    assert.deepEqual(plainSummary.privacy_masks, []);
+    assert.equal(Object.isFrozen(plainSummary.privacy_masks), true);
+
+    const maskedDirectCfg = resolveCameraConfig(
+      {
+        name: 'nursery_masked',
+        rtsp_url: 'rtsp://user:pass@127.0.0.1:8554/nursery',
+        mask_tracking: {
+          settle_secs: 2.5,
+          debug_overlay: 'outline',
+          debug_color: 'cyan',
+        },
+        privacy_masks: [
+          {
+            id: 'living_tv',
+            target: 'tv',
+            approx_box: [0.55, 0.15, 0.35, 0.35],
+            frigate_mask: 'motion',
+            padding: 0.05,
+            frigate_bottom_pad: 0.04,
+          },
+          {
+            id: 'desk_laptop',
+            target: 'laptop',
+          },
+        ],
+      },
+      {mask_tracking: {probe_interval_secs: 8}}
+    );
+    const maskedDirectCam = new Camera(maskedDirectCfg);
+    const maskedSummary = maskedDirectCam.toConfigSummary();
+    assert.equal(Object.isFrozen(maskedSummary.mask_tracking), true);
+    assert.equal(Object.isFrozen(maskedSummary.privacy_masks), true);
+    assert.deepEqual(maskedSummary.mask_tracking, {
+      enabled: true,
+      detector: null,
+      probe_interval_secs: 8,
+      settle_secs: 2.5,
+      miss_threshold: 3,
+      worker_idle_unload_secs: 300,
+      debug_overlay: 'outline',
+      debug_color: 'cyan',
+      ir_mode: 'boost',
+      ir_confidence_boost: 0.15,
+    });
+    assert.deepEqual(maskedSummary.privacy_masks, [
+      {
+        id: 'living_tv',
+        target: 'tv',
+        detector: 'onnx',
+        approx_box: [0.55, 0.15, 0.35, 0.35],
+        search_scope: 'full_frame',
+        min_confidence: 0.4,
+        max_instances: 1,
+        cover: 'frost',
+        frigate_mask: 'motion',
+        padding: 0.05,
+        frigate_bottom_pad: 0.04,
+        max_aspect_ratio_drift: 1.8,
+        max_area_ratio_drift: 2.8,
+      },
+      {
+        id: 'desk_laptop',
+        target: 'laptop',
+        detector: 'onnx',
+        approx_box: null,
+        search_scope: 'full_frame',
+        min_confidence: 0.4,
+        max_instances: 1,
+        cover: 'frost',
+        frigate_mask: 'none',
+        padding: 0.04,
+        frigate_bottom_pad: 0,
+        max_aspect_ratio_drift: 1.8,
+        max_area_ratio_drift: 2.8,
+      },
+    ]);
+
+    const disabledMaskCam = new Camera(
+      resolveCameraConfig({
+        serial: 'SN0000000571',
+        name: 'disabled_mask_cam',
+        mask_tracking: {enabled: false, detector: 'scene_shift'},
+        privacy_masks: [
+          {
+            id: 'neighbor_window',
+            target: 'region',
+            approx_box: [0.02, 0.08, 0.24, 0.3],
+            cover: 'black',
+          },
+        ],
+      })
+    );
+    const disabledSummary = disabledMaskCam.toConfigSummary();
+    assert.deepEqual(disabledSummary.mask_tracking, {
+      enabled: false,
+      detector: 'scene_shift',
+      probe_interval_secs: 5,
+      settle_secs: 2,
+      miss_threshold: 3,
+      worker_idle_unload_secs: 300,
+      debug_overlay: 'off',
+      debug_color: 'yellow',
+      ir_mode: 'boost',
+      ir_confidence_boost: 0.15,
+    });
+    assert.deepEqual(disabledSummary.privacy_masks, [
+      {
+        id: 'neighbor_window',
+        target: 'region',
+        detector: 'scene_shift',
+        approx_box: [0.02, 0.08, 0.24, 0.3],
+        search_scope: 'full_frame',
+        min_confidence: 0.4,
+        max_instances: 1,
+        cover: 'black',
+        frigate_mask: 'none',
+        padding: 0.04,
+        frigate_bottom_pad: 0,
+        max_aspect_ratio_drift: 1.8,
+        max_area_ratio_drift: 2.8,
+      },
+    ]);
   });
 
   it('builds 26-key /api/status camera summaries via CameraStatusBuilder for Eufy and direct-RTSP cameras', () => {
@@ -498,7 +635,7 @@ describe('camera-summaries pure projections', () => {
     const freezeSpy = t.mock.method(Object, 'freeze');
     const builtCfg = buildCameraConfigSummary(cfgCtx);
     assert.equal(Object.isFrozen(builtCfg), true);
-    assert.equal(Object.keys(builtCfg).length, 37);
+    assert.equal(Object.keys(builtCfg).length, 39);
     const expectedFreezeTargets = freezeSpy.mock.calls.filter(
       (call) => call.arguments[0] === builtCfg || call.arguments[0] === builtCfg.telemetry
     ).length;

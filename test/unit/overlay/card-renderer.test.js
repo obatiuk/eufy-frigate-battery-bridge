@@ -963,4 +963,282 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       'Returning to sleep on unchanged lastFrame must reuse the cached sleeping HUD surface'
     );
   });
+
+  it('paints privacy covers and debug overlays beneath StatusCard across live frames and sleeping cards', () => {
+    // Verify: deterministic paint order (privacy covers -> debug overlay -> StatusCard) across black/frost/pixelate
+    // covers, clean lastFrame/rawFrame immutability, live temporal frost damping vs undamped sleeping cards, and
+    // skipping covers/debug on solid black/slate sleep screens.
+    const makePatternFrame = (/** @type {number} */ baseY) => {
+      const buf = Buffer.alloc(FRAME);
+      for (let y = 0; y < 720; y++) {
+        const row = y * 1280;
+        for (let x = 0; x < 1280; x++) {
+          const checker = ((x >> 3) + (y >> 3)) & 1 ? 30 : -30;
+          buf[row + x] = Math.max(16, Math.min(235, baseY + checker));
+        }
+      }
+      buf.fill(0x90, 1280 * 720, 1280 * 720 + 640 * 360);
+      buf.fill(0x70, 1280 * 720 + 640 * 360);
+      return buf;
+    };
+
+    const rawSnap = makePatternFrame(190);
+    const rawSnapCopy = Buffer.from(rawSnap);
+
+    // 1. Deterministic paint order on live frames for black, frost, and pixelate covers + debug overlay.
+    for (const cover of ['black', 'frost', 'pixelate']) {
+      const cam = new Camera(
+        {
+          name: 'order_' + cover,
+          rtsp_url: 'rtsp://192.0.2.70:554/live0',
+          card_theme: 'minimal',
+          card_position: 'bottom-left',
+          card_show_on_live: true,
+          mask_tracking: {debug_overlay: 'grid'},
+          privacy_masks: [{id: 'corner_zone', target: 'region', approx_box: [0.0, 0.85, 0.35, 0.15], cover}],
+        },
+        {frame: rawSnap, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      cam.getSession().setActive(true);
+      cam.getSession().setMode('rtsp');
+
+      const out = Buffer.from(renderLiveFrameWithCard(cam, rawSnap, 20_000));
+      assert.equal(rawSnap.equals(rawSnapCopy), true, 'rawFrame must never be mutated in place for cover ' + cover);
+      const liveLastFrame = cam.getFrames().getLastFrame();
+      assert.ok(liveLastFrame);
+      assert.equal(
+        Buffer.from(liveLastFrame).equals(rawSnapCopy),
+        true,
+        'FramePipeline.lastFrame must stay clean and unmasked for cover ' + cover
+      );
+
+      // Inside the privacy cover (away from minimal 26x12 pill at x=24..50, y=684..696): pixels must be covered.
+      const coveredSampleIdx = 690 * 1280 + 200;
+      if (cover === 'black') {
+        assert.equal(out[coveredSampleIdx], 16, 'Black cover must fill BT.709 TV black luma (Y=16)');
+        const cIdx = (690 >> 1) * 640 + (200 >> 1);
+        assert.equal(out[1280 * 720 + cIdx], 128, 'Black cover must fill neutral U=128');
+        assert.equal(out[1280 * 720 + 640 * 360 + cIdx], 128, 'Black cover must fill neutral V=128');
+      } else {
+        assert.notEqual(
+          out[coveredSampleIdx],
+          rawSnap[coveredSampleIdx],
+          cover + ' cover must transform pixels inside covered rectangle'
+        );
+      }
+
+      // StatusCard live red stadium pill center (x=37, y=690) must be painted ON TOP of the cover and debug overlay.
+      const pillBounds = cam.getCard().getBounds();
+      assert.ok(pillBounds);
+      const pillCx = pillBounds.boxX + 13;
+      const pillCy = pillBounds.boxY + 6;
+      const pillCIdx = (pillCy >> 1) * 640 + (pillCx >> 1);
+      assert.ok(
+        out[1280 * 720 + 640 * 360 + pillCIdx] > 165,
+        'StatusCard live red pill must stay unobstructed on top of ' + cover + ' cover and debug overlay'
+      );
+
+      // Debug overlay state pill at top-center (y=6..20, x=640) must also paint on live frame.
+      assert.notEqual(
+        out[12 * 1280 + 640],
+        rawSnap[12 * 1280 + 640],
+        'Debug overlay state pill must paint when debug_overlay is active'
+      );
+    }
+
+    // 2. Sleeping, waking, and busy snapshot cards paint covers + debug beneath StatusCard and keep lastFrame clean.
+    const sleepSnapCam = new Camera(
+      {
+        serial: 'T8161T0000000201',
+        card_theme: 'minimal',
+        card_position: 'bottom-left',
+        sleep_screen: 'snapshot',
+        mask_tracking: {debug_overlay: 'outline'},
+        privacy_masks: [{id: 'corner_tv', target: 'region', approx_box: [0.0, 0.85, 0.35, 0.15], cover: 'black'}],
+      },
+      {frame: rawSnap, lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const asleepBuf = sleepSnapCam.getAsleepCardBuffer();
+    const wakingBuf = sleepSnapCam.getCard().getWakingBuffer();
+    const busyBuf = sleepSnapCam.getCard().getBusyBuffer();
+    /** @type {Array<[string, Uint8Array]>} */
+    const sleepCards = [
+      ['asleep', asleepBuf],
+      ['waking', wakingBuf],
+      ['busy', busyBuf],
+    ];
+    for (const [label, buf] of sleepCards) {
+      assert.equal(buf[690 * 1280 + 200], 16, label + ' snapshot card must paint black privacy cover');
+      // Minimal StatusCard pill center (x=37, y=690) must be bright (> 100) on top of the Y=16 black cover.
+      assert.ok(buf[690 * 1280 + 37] > 100, label + ' snapshot StatusCard must render on top of privacy cover');
+    }
+    const sleepLastFrame = sleepSnapCam.getFrames().getLastFrame();
+    assert.ok(sleepLastFrame);
+    assert.equal(
+      Buffer.from(sleepLastFrame).equals(rawSnapCopy),
+      true,
+      'Sleeping card renders must keep FramePipeline.lastFrame completely clean'
+    );
+
+    // 3. Solid black and slate sleep screens must SKIP privacy covers and debug overlays completely.
+    for (const sleepScreen of ['black', 'slate']) {
+      const solidCam = new Camera(
+        {
+          serial: sleepScreen === 'black' ? 'T8161T0000000202' : 'T8161T0000000203',
+          card_theme: 'none',
+          sleep_screen: sleepScreen,
+          mask_tracking: {debug_overlay: 'full'},
+          privacy_masks: [{id: 'center_tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'frost'}],
+        },
+        {frame: rawSnap, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      const expectedY = sleepScreen === 'black' ? 0x10 : 0x22;
+      const solidBuf = solidCam.getAsleepCardBuffer();
+      assert.equal(solidBuf[360 * 1280 + 640], expectedY, sleepScreen + ' sleep screen must skip privacy covers');
+      assert.equal(solidBuf[12 * 1280 + 640], expectedY, sleepScreen + ' sleep screen must skip debug state pill');
+      assert.equal(solidBuf[72 * 1280 + 640], expectedY, sleepScreen + ' sleep screen must skip debug grid lines');
+    }
+
+    // 4. Live frost uses per-camera FrostTemporalCache damping while sleeping cards snap undamped.
+    const darkFrame = Buffer.alloc(FRAME, 0x20);
+    darkFrame.fill(0x80, 1280 * 720);
+    const brightFrame = Buffer.alloc(FRAME, 0xd0);
+    brightFrame.fill(0x80, 1280 * 720);
+
+    const frostCam = new Camera(
+      {
+        name: 'frost_damping_cam',
+        rtsp_url: 'rtsp://192.0.2.71:554/live0',
+        card_theme: 'none',
+        sleep_screen: 'snapshot',
+        privacy_masks: [{id: 'tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'frost'}],
+      },
+      {frame: darkFrame, lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const centerIdx = 360 * 1280 + 640;
+    const liveFrostDark = Buffer.from(renderLiveFrameWithCard(frostCam, darkFrame, 30_000))[centerIdx];
+    const liveFrostBrightStep1 = Buffer.from(renderLiveFrameWithCard(frostCam, brightFrame, 30_066))[centerIdx];
+
+    frostCam.recordDecodedFrame(brightFrame, brightFrame, {now: 31_000, lastSeenHm: '12:01'});
+    renderCameraCards(frostCam);
+    const sleepingFrostBright = frostCam.getAsleepCardBuffer()[centerIdx];
+
+    assert.ok(
+      sleepingFrostBright > liveFrostBrightStep1 + 15,
+      'Sleeping snapshot frost must snap undamped (' +
+        sleepingFrostBright +
+        ') while live frost stays temporally damped (' +
+        liveFrostBrightStep1 +
+        ' from ' +
+        liveFrostDark +
+        ')'
+    );
+
+    // 5. Dynamic HUD sleeping ticks paint undamped covers on snapshot screens and skip on solid black sleep screens.
+    const hudSnapCam = new Camera(
+      {
+        serial: 'T8161T0000000204',
+        card_theme: 'hud',
+        card_position: 'bottom-left',
+        sleep_screen: 'snapshot',
+        privacy_masks: [{id: 'top_tv', target: 'region', approx_box: [0.25, 0.1, 0.5, 0.3], cover: 'black'}],
+      },
+      {frame: rawSnap, lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const hudSleepTick = Buffer.from(renderLiveFrameWithCard(hudSnapCam, hudSnapCam.getAsleepCardBuffer(), 40_000));
+    assert.equal(hudSleepTick[180 * 1280 + 640], 16, 'Dynamic HUD sleeping snapshot tick must keep privacy cover');
+
+    const hudSolidCam = new Camera(
+      {
+        serial: 'T8161T0000000205',
+        card_theme: 'hud',
+        card_position: 'bottom-left',
+        sleep_screen: 'black',
+        mask_tracking: {debug_overlay: 'outline'},
+        privacy_masks: [{id: 'top_tv', target: 'region', approx_box: [0.25, 0.1, 0.5, 0.3], cover: 'frost'}],
+      },
+      {frame: rawSnap, lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const hudSolidTick = Buffer.from(renderLiveFrameWithCard(hudSolidCam, hudSolidCam.getAsleepCardBuffer(), 40_000));
+    assert.equal(hudSolidTick[180 * 1280 + 640], 0x10, 'Dynamic HUD solid black sleep screen must skip covers');
+    assert.equal(hudSolidTick[12 * 1280 + 640], 0x10, 'Dynamic HUD solid black sleep screen must skip debug pill');
+  });
+
+  it(
+    'preserves zero-copy live fast path when inactive and paints live covers without StatusCard ' +
+      'when card_show_on_live is false',
+    () => {
+      // Verify: renderLiveFrameWithCard returns rawFrame zero-copy when no privacy covers/debug are active and
+      // card_show_on_live is false, and copies into liveOverlayBufs to paint covers + debug without StatusCard
+      // when privacy overlays are active and card_show_on_live is false.
+      const rawFrame = Buffer.alloc(FRAME, 0xc0);
+      rawFrame.fill(0x80, 1280 * 720);
+      const rawCopy = Buffer.from(rawFrame);
+
+      // A. Disabled privacy masks + card_show_on_live: false -> strict zero-copy fast path.
+      const disabledCam = new Camera(
+        {serial: 'T8161T0000000210', card_theme: 'minimal', card_position: 'bottom-left', card_show_on_live: false},
+        {frame: rawFrame, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      assert.equal(renderLiveFrameWithCard(disabledCam, rawFrame, 50_000), rawFrame);
+
+      // B. Privacy masks enabled with cover: 'none' and debug_overlay: 'off' + card_show_on_live: false -> zero-copy!
+      const inactiveMaskCam = new Camera(
+        {
+          name: 'inactive_mask_cam',
+          rtsp_url: 'rtsp://192.0.2.72:554/live0',
+          card_theme: 'minimal',
+          card_position: 'bottom-left',
+          card_show_on_live: false,
+          mask_tracking: {debug_overlay: 'off'},
+          privacy_masks: [{id: 'tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'none'}],
+        },
+        {frame: rawFrame, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      assert.equal(renderLiveFrameWithCard(inactiveMaskCam, rawFrame, 50_000), rawFrame);
+
+      // Enabling a timed debug overlay activates scratch-buffer painting without StatusCard, then reverts to zero-copy.
+      const tracker = inactiveMaskCam.getPrivacyMasks();
+      assert.ok(tracker);
+      tracker.setDebugOverlayOverride('outline', 5000, 50_000);
+      const debugOnlyOut = renderLiveFrameWithCard(inactiveMaskCam, rawFrame, 51_000);
+      assert.notEqual(debugOnlyOut, rawFrame, 'Active debug overlay must copy rawFrame into liveOverlayBufs');
+      assert.equal(rawFrame.equals(rawCopy), true, 'rawFrame must stay untouched when painting debug-only overlay');
+      // StatusCard pill location (x=37, y=690) must stay untouched raw luma (0xc0) because card_show_on_live is false.
+      assert.equal(debugOnlyOut[690 * 1280 + 37], 0xc0, 'StatusCard must not draw when card_show_on_live is false');
+      // After TTL expiry, zero-copy fast path is restored.
+      assert.equal(renderLiveFrameWithCard(inactiveMaskCam, rawFrame, 55_000), rawFrame);
+
+      // C. Active cover + card_show_on_live: false -> alternates 2-slot liveOverlayBufs and omits StatusCard.
+      const coverOnlyCam = new Camera(
+        {
+          name: 'cover_only_live_cam',
+          rtsp_url: 'rtsp://192.0.2.73:554/live0',
+          card_theme: 'minimal',
+          card_position: 'bottom-left',
+          card_show_on_live: false,
+          privacy_masks: [{id: 'tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'black'}],
+        },
+        {frame: rawFrame, lastSeen: '12:00'},
+        renderCameraCards
+      );
+      const out1 = renderLiveFrameWithCard(coverOnlyCam, rawFrame, 60_000);
+      const out2 = renderLiveFrameWithCard(coverOnlyCam, rawFrame, 60_066);
+      const out3 = renderLiveFrameWithCard(coverOnlyCam, rawFrame, 60_133);
+      assert.notEqual(out1, rawFrame);
+      assert.notEqual(out1, out2, 'Cover-only live renders must alternate 2-slot liveOverlayBufs ring');
+      assert.equal(out3, out1, 'Third cover-only live render must reuse slot 0');
+      assert.equal(out1[360 * 1280 + 640], 16, 'Cover-only live render must paint privacy cover');
+      assert.equal(out1[690 * 1280 + 37], 0xc0, 'Cover-only live render must not draw StatusCard');
+      assert.equal(rawFrame.equals(rawCopy), true, 'rawFrame must remain clean');
+    }
+  );
 });

@@ -15,6 +15,7 @@ const {FRAME} = require('../../../src/config');
 const {initLogger} = require('../../../src/logger');
 const {BackfillJob} = require('../../../src/domain/backfill-job');
 const {Camera, SESSION_STATES, WakeRequest} = require('../../../src/domain/camera');
+const {PrivacyMaskTracker} = require('../../../src/domain/privacy-mask');
 const {WakeAdapters} = require('../../../src/domain/camera/wake-scheduler');
 const {renderCameraCards} = require('../../../src/overlay/card-renderer');
 
@@ -1916,5 +1917,54 @@ describe('Camera cross-sub-model coordination', () => {
     tel.markLinkUnstable(410_500);
     assert.equal(cam.checkDirectRtspVideoStability(416_000), false);
     assert.equal(tel.isTrackingLinkInstability(), true);
+  });
+
+  it('attaches PrivacyMaskTracker lazily only when privacy masks are enabled and queries active overlays', () => {
+    // Verify: Camera leaves privacyMasks null when disabled (0 RAM/CPU), instantiates PrivacyMaskTracker when
+    // enabled, and exposes hasPrivacyMasks(), getPrivacyMasks(), and hasActivePrivacyOverlay(now).
+    const disabledDefaultCam = new Camera({
+      serial: 'T8161T0000000101',
+      mode: 'rtsp',
+    });
+    const explicitlyDisabledCam = new Camera({
+      name: 'disabled_mask_cam',
+      rtsp_url: 'rtsp://192.0.2.60:554/live0',
+      mask_tracking: {enabled: false},
+      privacy_masks: [{id: 'living_tv', target: 'region', approx_box: [0.2, 0.2, 0.3, 0.3], cover: 'black'}],
+    });
+    const coveredCam = new Camera({
+      name: 'covered_mask_cam',
+      rtsp_url: 'rtsp://192.0.2.61:554/live0',
+      privacy_masks: [{id: 'living_tv', target: 'region', approx_box: [0.2, 0.2, 0.3, 0.3], cover: 'frost'}],
+    });
+    const coverNoneCam = new Camera({
+      name: 'cover_none_cam',
+      rtsp_url: 'rtsp://192.0.2.62:554/live0',
+      mask_tracking: {debug_overlay: 'off'},
+      privacy_masks: [{id: 'living_tv', target: 'region', approx_box: [0.2, 0.2, 0.3, 0.3], cover: 'none'}],
+    });
+
+    assert.equal(disabledDefaultCam.hasPrivacyMasks(), false);
+    assert.equal(disabledDefaultCam.getPrivacyMasks(), null);
+    assert.equal(disabledDefaultCam.hasActivePrivacyOverlay(10_000), false);
+
+    assert.equal(explicitlyDisabledCam.hasPrivacyMasks(), false);
+    assert.equal(explicitlyDisabledCam.getPrivacyMasks(), null);
+    assert.equal(explicitlyDisabledCam.hasActivePrivacyOverlay(10_000), false);
+
+    assert.equal(coveredCam.hasPrivacyMasks(), true);
+    const coveredTracker = coveredCam.getPrivacyMasks();
+    assert.ok(coveredTracker instanceof PrivacyMaskTracker);
+    assert.equal(coveredCam.hasActivePrivacyOverlay(10_000), true);
+
+    assert.equal(coverNoneCam.hasPrivacyMasks(), true);
+    const noneTracker = coverNoneCam.getPrivacyMasks();
+    assert.ok(noneTracker instanceof PrivacyMaskTracker);
+    assert.equal(coverNoneCam.hasActivePrivacyOverlay(10_000), false);
+
+    // Runtime debug overlay override enables active overlay until its TTL expires.
+    noneTracker.setDebugOverlayOverride('outline', 5000, 10_000);
+    assert.equal(coverNoneCam.hasActivePrivacyOverlay(12_000), true);
+    assert.equal(coverNoneCam.hasActivePrivacyOverlay(15_000), false);
   });
 });

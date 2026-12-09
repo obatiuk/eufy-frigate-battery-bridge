@@ -16,14 +16,22 @@ const {installDefaultFetchStub} = require('../../helpers/service-mocks');
 const {log} = require('../../../src/logger');
 const {Camera} = require('../../../src/domain/camera');
 const {
+  PRIVACY_MASK_SYNC_COOLDOWN_MS,
+  PRIVACY_MASK_EDGE_DELTA_THRESHOLD,
+  PRIVACY_MASK_IOU_THRESHOLD,
   resetFrigateMaskSyncState,
   buildFrigateMaskPayload,
   buildFrigateMaskDeletePayload,
+  formatBoxToFrigatePolygon,
+  parseFrigatePolygonToBox,
+  exceedsFrigateMaskDeadband,
   isFrigateMaskIntact,
   parseFrigateCameraMasks,
   syncFrigateMotionMasks,
   syncSingleFrigateMaskSection,
 } = require('../../../src/services/frigate-masks');
+const {PrivacyMaskTracker} = require('../../../src/domain/privacy-mask');
+const {resolveCameraConfig} = require('../../../src/config');
 const {parseFrigateEventsResponse} = require('../../../src/services/frigate-client');
 const {parseGo2rtcStreamTable} = require('../../../src/services/go2rtc-viewers');
 const {isWsReady, stopWsClient} = require('../../../src/services/eufy/ws-transport');
@@ -426,6 +434,952 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
 
       await syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown: false});
       assert.equal(putCalls.length, 4, 'Follow-up non-forced mask sync must not re-PUT synced masks');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('Verify polygon conversion and deadband thresholds (>= 2.5% edge delta or IoU < 0.92)', () => {
+    // Verify: formatBoxToFrigatePolygon, parseFrigatePolygonToBox, and exceedsFrigateMaskDeadband enforce
+    // normalized 3-decimal Frigate polygon format and the 2.5% edge-delta / 0.92 IoU deadband thresholds.
+    assert.equal(PRIVACY_MASK_SYNC_COOLDOWN_MS, 15000);
+    assert.equal(PRIVACY_MASK_EDGE_DELTA_THRESHOLD, 0.025);
+    assert.equal(PRIVACY_MASK_IOU_THRESHOLD, 0.92);
+
+    const poly = formatBoxToFrigatePolygon([0.5, 0.2, 0.3, 0.3]);
+    assert.equal(poly, '0.500,0.200,0.500,0.500,0.800,0.500,0.800,0.200');
+    assert.deepEqual(parseFrigatePolygonToBox(poly), [0.5, 0.2, 0.3, 0.3]);
+    assert.deepEqual(parseFrigatePolygonToBox([poly]), [0.5, 0.2, 0.3, 0.3]);
+    assert.equal(parseFrigatePolygonToBox('invalid'), null);
+    assert.equal(parseFrigatePolygonToBox('0.1,0.1,0.1,0.1'), null);
+    assert.equal(parseFrigatePolygonToBox(null), null);
+
+    // Absent synced box always exceeds deadband (triggers initial creation)
+    assert.equal(exceedsFrigateMaskDeadband(null, [0.5, 0.2, 0.3, 0.3]), true);
+
+    // Small jitter: 1% edge delta and IoU ~0.935 (>= 0.92) -> within deadband
+    assert.equal(exceedsFrigateMaskDeadband([0.5, 0.2, 0.3, 0.3], [0.51, 0.2, 0.3, 0.3]), false);
+
+    // Large box shifted by exact 2.5% edge delta (IoU ~0.939 >= 0.92) -> exceeds deadband via edge delta
+    assert.equal(exceedsFrigateMaskDeadband([0.1, 0.1, 0.8, 0.8], [0.125, 0.1, 0.8, 0.8]), true);
+
+    // Small box shifted by 1% edge delta (< 2.5%) but IoU = 0.667 (< 0.92) -> exceeds deadband via IoU
+    assert.equal(exceedsFrigateMaskDeadband([0.5, 0.5, 0.05, 0.05], [0.51, 0.5, 0.05, 0.05]), true);
+  });
+
+  it(
+    'Verify syncing privacy masks per frigate_mask mode (motion/objects/both/none) ' +
+      'independent of card_frigate_mask',
+    async () => {
+      // Verify: active eufy_bridge_mask_<id> entries sync to motion.mask and/or objects.mask according to each
+      // mask's frigateMask ('motion', 'objects', 'both', 'none'), applying frigateBottomPad to objects.mask,
+      // even when card_frigate_mask is false.
+      const cam = new Camera({
+        name: 'nursery_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.20:554/live0',
+        card_theme: 'glance',
+        card_frigate_mask: false,
+        privacy_masks: [
+          {
+            id: 'tv_motion',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.5, 0.1, 0.3, 0.2],
+            frigate_mask: 'motion',
+          },
+          {
+            id: 'tv_objects',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.1, 0.2, 0.2, 0.2],
+            frigate_mask: 'objects',
+            frigate_bottom_pad: 0.05,
+          },
+          {
+            id: 'tv_both',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.4, 0.5, 0.2, 0.2],
+            frigate_mask: 'both',
+            frigate_bottom_pad: 0.05,
+          },
+          {
+            id: 'tv_none',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.05, 0.05, 0.1, 0.1],
+            frigate_mask: 'none',
+          },
+        ],
+      });
+
+      /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+      const frigateCameras = {
+        nursery_cam: {
+          motion: {mask: {user_crib: {enabled: true, coordinates: '0.01,0.01,0.01,0.1,0.1,0.1,0.1,0.01'}}},
+          objects: {mask: {user_bed: {enabled: true, coordinates: '0.02,0.02,0.02,0.1,0.1,0.1,0.1,0.02'}}},
+        },
+      };
+      /**
+       * @type {Array<{
+       *   update_topic: string,
+       *   config_data: {cameras: Record<string, Record<string, {mask: Record<string, unknown>}>>},
+       * }>}
+       */
+      const putCalls = [];
+      const origFetch = global.fetch;
+
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url, opts = {}) => {
+          if (String(url).endsWith('/api/config')) {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                async json() {
+                  return {cameras: frigateCameras};
+                },
+              })
+            );
+          }
+          if (String(url).includes('/api/config/set')) {
+            const payload = JSON.parse(String(opts.body || ''));
+            putCalls.push(payload);
+            for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+              for (const sec of ['motion', 'objects']) {
+                const maskPatch = sections[sec] && sections[sec].mask;
+                if (!maskPatch) continue;
+                const target =
+                  sec === 'motion' ? frigateCameras[camName].motion.mask : frigateCameras[camName].objects.mask;
+                for (const [key, val] of Object.entries(maskPatch)) {
+                  if (val === '') {
+                    delete target[key];
+                  } else {
+                    target[key] = val;
+                  }
+                }
+              }
+            }
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                async text() {
+                  return '';
+                },
+              })
+            );
+          }
+          throw new Error('Unexpected URL: ' + url);
+        }
+      );
+
+      try {
+        await syncFrigateMotionMasks([cam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 100000,
+        });
+
+        assert.equal(putCalls.length, 2);
+        const motionMask = frigateCameras.nursery_cam.motion.mask;
+        const objectsMask = frigateCameras.nursery_cam.objects.mask;
+
+        // Motion has tv_motion + tv_both (coverBox without frigate_bottom_pad) + preserved user_crib
+        assert.deepEqual(Object.keys(motionMask).sort(), [
+          'eufy_bridge_mask_tv_both',
+          'eufy_bridge_mask_tv_motion',
+          'user_crib',
+        ]);
+        assert.equal(
+          /** @type {{coordinates: string}} */ (motionMask.eufy_bridge_mask_tv_motion).coordinates,
+          '0.500,0.100,0.500,0.300,0.800,0.300,0.800,0.100'
+        );
+        assert.equal(
+          /** @type {{coordinates: string}} */ (motionMask.eufy_bridge_mask_tv_both).coordinates,
+          '0.400,0.500,0.400,0.700,0.600,0.700,0.600,0.500'
+        );
+
+        // Objects has tv_objects + tv_both (with frigate_bottom_pad: +0.05 * 0.2 = +0.01 bottom) + preserved user_bed
+        assert.deepEqual(Object.keys(objectsMask).sort(), [
+          'eufy_bridge_mask_tv_both',
+          'eufy_bridge_mask_tv_objects',
+          'user_bed',
+        ]);
+        assert.equal(
+          /** @type {{coordinates: string}} */ (objectsMask.eufy_bridge_mask_tv_objects).coordinates,
+          '0.100,0.200,0.100,0.410,0.300,0.410,0.300,0.200'
+        );
+        assert.equal(
+          /** @type {{coordinates: string}} */ (objectsMask.eufy_bridge_mask_tv_both).coordinates,
+          '0.400,0.500,0.400,0.710,0.600,0.710,0.600,0.500'
+        );
+
+        // Neither section receives tv_none or eufy_bridge_card
+        assert.equal(motionMask.eufy_bridge_mask_tv_none, undefined);
+        assert.equal(objectsMask.eufy_bridge_mask_tv_none, undefined);
+        assert.equal(motionMask.eufy_bridge_card, undefined);
+        assert.equal(objectsMask.eufy_bridge_card, undefined);
+
+        // Follow-up sync after cooldown with identical masks issues zero PUTs
+        await syncFrigateMotionMasks([cam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 120000,
+        });
+        assert.equal(putCalls.length, 2);
+      } finally {
+        global.fetch = origFetch;
+      }
+    }
+  );
+
+  it('Verify multi-instance _2/_3 Frigate mask keys and automatic cleanup when instances shrink', async () => {
+    // Verify: multi-instance detections sync eufy_bridge_mask_<id>, _2, _3 keys and delete orphaned
+    // _2/_3 entries once the instance count drops while keeping user masks intact.
+    /** @type {Array<{target: string, box: readonly [number, number, number, number], score: number}>} */
+    let nextDetections = [
+      {target: 'tv', box: [0.1, 0.1, 0.2, 0.2], score: 0.95},
+      {target: 'tv', box: [0.4, 0.1, 0.2, 0.2], score: 0.9},
+      {target: 'tv', box: [0.7, 0.1, 0.2, 0.2], score: 0.85},
+    ];
+    const camCfg = resolveCameraConfig({
+      name: 'playroom_cam',
+      mode: 'rtsp',
+      rtsp_url: 'rtsp://192.0.2.21:554/live0',
+      card_frigate_mask: false,
+      privacy_masks: [
+        {
+          id: 'screen',
+          target: 'tv',
+          detector: 'onnx',
+          max_instances: 0,
+          padding: 0,
+          frigate_mask: 'both',
+        },
+      ],
+    });
+    const cam = new Camera(camCfg);
+    const tracker = new PrivacyMaskTracker(camCfg, {
+      locators: {
+        onnx: {
+          name: 'onnx',
+          locate: async () =>
+            Object.freeze({detector: 'onnx', detections: Object.freeze(nextDetections), durationMs: 5, ok: true}),
+        },
+      },
+      cacheDir: '',
+    });
+    cam.privacyMasks = tracker;
+
+    const dummyFrame = new Uint8Array(1280 * 720 * 1.5);
+    await tracker.runProbe(dummyFrame, 10000);
+    assert.equal(tracker.getActiveMasks().length, 3);
+
+    /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+    const frigateCameras = {
+      playroom_cam: {
+        motion: {mask: {user_window: {enabled: true, coordinates: '0,0,0,0.1,0.1,0.1,0.1,0'}}},
+        objects: {mask: {}},
+      },
+    };
+    /**
+     * @type {Array<{
+     *   update_topic: string,
+     *   config_data: {cameras: Record<string, Record<string, {mask: Record<string, unknown>}>>},
+     * }>}
+     */
+    const putCalls = [];
+    const origFetch = global.fetch;
+
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url, opts = {}) => {
+        if (String(url).endsWith('/api/config')) {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return {cameras: frigateCameras};
+              },
+            })
+          );
+        }
+        if (String(url).includes('/api/config/set')) {
+          const payload = JSON.parse(String(opts.body || ''));
+          putCalls.push(payload);
+          for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+            for (const sec of ['motion', 'objects']) {
+              const maskPatch = sections[sec] && sections[sec].mask;
+              if (!maskPatch) continue;
+              const target =
+                sec === 'motion' ? frigateCameras[camName].motion.mask : frigateCameras[camName].objects.mask;
+              for (const [key, val] of Object.entries(maskPatch)) {
+                if (val === '') {
+                  delete target[key];
+                } else {
+                  target[key] = val;
+                }
+              }
+            }
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async text() {
+                return '';
+              },
+            })
+          );
+        }
+        throw new Error('Unexpected URL: ' + url);
+      }
+    );
+
+    try {
+      await syncFrigateMotionMasks([cam], {
+        forceResync: false,
+        shuttingDown: false,
+        frigateUrl: 'http://frigate.local:5000',
+        now: 10000,
+      });
+
+      assert.deepEqual(Object.keys(frigateCameras.playroom_cam.motion.mask).sort(), [
+        'eufy_bridge_mask_screen',
+        'eufy_bridge_mask_screen_2',
+        'eufy_bridge_mask_screen_3',
+        'user_window',
+      ]);
+      assert.deepEqual(Object.keys(frigateCameras.playroom_cam.objects.mask).sort(), [
+        'eufy_bridge_mask_screen',
+        'eufy_bridge_mask_screen_2',
+        'eufy_bridge_mask_screen_3',
+      ]);
+
+      // Shrink to 1 active instance and sync after >= 15s cooldown -> deletes _2 and _3
+      nextDetections = [{target: 'tv', box: [0.1, 0.1, 0.2, 0.2], score: 0.95}];
+      await tracker.runProbe(dummyFrame, 30000);
+      assert.equal(tracker.getActiveMasks().length, 1);
+
+      await syncFrigateMotionMasks([cam], {
+        forceResync: false,
+        shuttingDown: false,
+        frigateUrl: 'http://frigate.local:5000',
+        now: 30000,
+      });
+
+      assert.deepEqual(Object.keys(frigateCameras.playroom_cam.motion.mask).sort(), [
+        'eufy_bridge_mask_screen',
+        'user_window',
+      ]);
+      assert.deepEqual(Object.keys(frigateCameras.playroom_cam.objects.mask).sort(), ['eufy_bridge_mask_screen']);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it(
+    'Verify deadband and >= 15s per-camera cooldown gating before pushing updated ' + 'eufy_bridge_mask_* polygons',
+    async () => {
+      // Verify: small jitter within deadband does not PUT; large shifts wait for >= 15s per-camera cooldown without
+      // blocking sibling cameras; IoU < 0.92 triggers update even with < 2.5% edge delta; forceResync skips cooldown.
+      /** @type {readonly [number, number, number, number]} */
+      let camABox = [0.2, 0.2, 0.4, 0.4];
+      /** @type {readonly [number, number, number, number]} */
+      let camBBox = [0.5, 0.5, 0.05, 0.05];
+
+      const camACfg = resolveCameraConfig({
+        name: 'cam_a',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.30:554/live0',
+        card_frigate_mask: false,
+        privacy_masks: [{id: 'tv', target: 'tv', detector: 'onnx', padding: 0, frigate_mask: 'motion'}],
+      });
+      const camBCfg = resolveCameraConfig({
+        name: 'cam_b',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.31:554/live0',
+        card_frigate_mask: false,
+        privacy_masks: [{id: 'lamp', target: 'tv', detector: 'onnx', padding: 0, frigate_mask: 'motion'}],
+      });
+      const camA = new Camera(camACfg);
+      const camB = new Camera(camBCfg);
+      const trackerA = new PrivacyMaskTracker(camACfg, {
+        locators: {
+          onnx: {
+            name: 'onnx',
+            locate: async () =>
+              Object.freeze({
+                detector: 'onnx',
+                detections: Object.freeze([{target: 'tv', box: camABox, score: 0.95}]),
+                durationMs: 5,
+                ok: true,
+              }),
+          },
+        },
+        cacheDir: '',
+      });
+      const trackerB = new PrivacyMaskTracker(camBCfg, {
+        locators: {
+          onnx: {
+            name: 'onnx',
+            locate: async () =>
+              Object.freeze({
+                detector: 'onnx',
+                detections: Object.freeze([{target: 'tv', box: camBBox, score: 0.95}]),
+                durationMs: 5,
+                ok: true,
+              }),
+          },
+        },
+        cacheDir: '',
+      });
+      camA.privacyMasks = trackerA;
+      camB.privacyMasks = trackerB;
+
+      const dummyFrame = new Uint8Array(1280 * 720 * 1.5);
+      await trackerA.runProbe(dummyFrame, 10000);
+      await trackerB.runProbe(dummyFrame, 10000);
+
+      /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+      const frigateCameras = {
+        cam_a: {motion: {mask: {}}, objects: {mask: {}}},
+        cam_b: {motion: {mask: {}}, objects: {mask: {}}},
+      };
+      /**
+       * @type {Array<{
+       *   update_topic: string,
+       *   config_data: {cameras: Record<string, Record<string, {mask: Record<string, unknown>}>>},
+       * }>}
+       */
+      const putCalls = [];
+      const origFetch = global.fetch;
+
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url, opts = {}) => {
+          if (String(url).endsWith('/api/config')) {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                async json() {
+                  return {cameras: frigateCameras};
+                },
+              })
+            );
+          }
+          if (String(url).includes('/api/config/set')) {
+            const payload = JSON.parse(String(opts.body || ''));
+            putCalls.push(payload);
+            for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+              if (sections.motion && sections.motion.mask) {
+                Object.assign(frigateCameras[camName].motion.mask, sections.motion.mask);
+              }
+            }
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                async text() {
+                  return '';
+                },
+              })
+            );
+          }
+          throw new Error('Unexpected URL: ' + url);
+        }
+      );
+
+      try {
+        // 1. Initial sync for camA only at t=10000
+        await syncFrigateMotionMasks([camA], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 10000,
+        });
+        assert.equal(putCalls.length, 1);
+
+        // 2. Large pan on camA at t=20000 (10s < 15s cooldown): camA is throttled, camB still pushes independently!
+        camABox = [0.35, 0.2, 0.4, 0.4];
+        await trackerA.runProbe(dummyFrame, 20000);
+        await syncFrigateMotionMasks([camA, camB], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 20000,
+        });
+        assert.equal(putCalls.length, 2);
+        assert.equal(putCalls[1].update_topic, 'config/cameras/cam_b/motion');
+        assert.equal(
+          /** @type {{coordinates: string}} */ (frigateCameras.cam_a.motion.mask.eufy_bridge_mask_tv).coordinates,
+          '0.200,0.200,0.200,0.600,0.600,0.600,0.600,0.200'
+        );
+
+        // 3. At t=25000 (15s since camA's last push): camA cooldown expires and pushes updated polygon
+        await syncFrigateMotionMasks([camA], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 25000,
+        });
+        assert.equal(putCalls.length, 3);
+        assert.equal(putCalls[2].update_topic, 'config/cameras/cam_a/motion');
+        assert.equal(
+          /** @type {{coordinates: string}} */ (frigateCameras.cam_a.motion.mask.eufy_bridge_mask_tv).coordinates,
+          '0.350,0.200,0.350,0.600,0.750,0.600,0.750,0.200'
+        );
+
+        // 4. Small jitter on camA (< 2.5% edge delta and IoU >= 0.92) at t=50000 (well past cooldown): 0 PUTs
+        camABox = [0.37, 0.2, 0.4, 0.4]; // 0.02 shift -> EMA 0.4*0.02 = 0.008 (< 0.025), IoU ~0.96
+        await trackerA.runProbe(dummyFrame, 50000);
+        await syncFrigateMotionMasks([camA], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 50000,
+        });
+        assert.equal(putCalls.length, 3);
+
+        // 5. Small box shift on camB (< 2.5% edge delta, IoU < 0.92) at t=50000 (30s after camB push): pushes!
+        camBBox = [0.518, 0.5, 0.05, 0.05]; // EMA shifts by ~0.0072 -> IoU = (0.0428)/(0.0572) = 0.748 < 0.92
+        await trackerB.runProbe(dummyFrame, 50000);
+        await syncFrigateMotionMasks([camB], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 50000,
+        });
+        assert.equal(putCalls.length, 4);
+        assert.equal(putCalls[3].update_topic, 'config/cameras/cam_b/motion');
+
+        // 6. forceResync bypasses cooldown immediately (e.g., Frigate restart recovery)
+        camABox = [0.5, 0.2, 0.4, 0.4];
+        await trackerA.runProbe(dummyFrame, 52000);
+        await syncFrigateMotionMasks([camA], {
+          forceResync: true,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 52000,
+        });
+        assert.equal(putCalls.length, 5);
+        assert.equal(putCalls[4].update_topic, 'config/cameras/cam_a/motion');
+      } finally {
+        global.fetch = origFetch;
+      }
+    }
+  );
+
+  it(
+    'Verify orphan cleanup independent of card_frigate_mask while preserving user masks ' + 'and AT-17 card parity',
+    async () => {
+      // Verify: orphaned eufy_bridge_mask_* keys are removed when privacy_masks are removed, set to
+      // frigate_mask='none', or cleared, even when card_frigate_mask is false; user masks and eufy_bridge_card stay
+      // untouched; and AT-17 card mask sync/deletion runs independently of privacy mask cooldowns.
+      const removedMasksCam = new Camera({
+        name: 'removed_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.40:554/live0',
+        card_theme: 'glance',
+        card_frigate_mask: false,
+      });
+      const disabledMaskCam = new Camera({
+        name: 'disabled_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.41:554/live0',
+        card_theme: 'glance',
+        card_frigate_mask: false,
+        privacy_masks: [
+          {
+            id: 'tv',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.5, 0.2, 0.3, 0.3],
+            frigate_mask: 'none',
+          },
+        ],
+      });
+      const cardNoneWithPrivacyCam = new Camera({
+        name: 'card_none_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.42:554/live0',
+        card_theme: 'none',
+        card_frigate_mask: true,
+        privacy_masks: [
+          {
+            id: 'tv',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.5, 0.2, 0.3, 0.3],
+            frigate_mask: 'motion',
+          },
+        ],
+      });
+
+      /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+      const frigateCameras = {
+        removed_cam: {
+          motion: {
+            mask: {
+              eufy_bridge_mask_old_tv: {enabled: true, coordinates: '0.5,0.2,0.5,0.5,0.8,0.5,0.8,0.2'},
+              eufy_bridge_card: {enabled: true, coordinates: '0.01,0.9,0.01,0.99,0.2,0.99,0.2,0.9'},
+              user_trees: {enabled: true, coordinates: '0.1,0.1,0.1,0.2,0.2,0.2,0.2,0.1'},
+            },
+          },
+          objects: {
+            mask: {
+              eufy_bridge_mask_old_tv_2: {enabled: false, coordinates: '0.5,0.2,0.5,0.5,0.8,0.5,0.8,0.2'},
+              user_street: {enabled: true, coordinates: '0.2,0.2,0.2,0.4,0.4,0.4,0.4,0.2'},
+            },
+          },
+        },
+        disabled_cam: {
+          motion: {
+            mask: {
+              eufy_bridge_mask_tv: {enabled: true, coordinates: '0.5,0.2,0.5,0.5,0.8,0.5,0.8,0.2'},
+              user_porch: {enabled: true, coordinates: '0.1,0.1,0.1,0.2,0.2,0.2,0.2,0.1'},
+            },
+          },
+          objects: {
+            mask: {
+              eufy_bridge_mask_tv: {enabled: true, coordinates: '0.5,0.2,0.5,0.5,0.8,0.5,0.8,0.2'},
+            },
+          },
+        },
+        card_none_cam: {
+          motion: {
+            mask: {
+              eufy_bridge_card: {enabled: true, coordinates: '0.01,0.9,0.01,0.99,0.2,0.99,0.2,0.9'},
+              eufy_bridge_mask_stale: {enabled: true, coordinates: '0.1,0.1,0.1,0.2,0.2,0.2,0.2,0.1'},
+              user_crib: {enabled: true, coordinates: '0.2,0.2,0.2,0.3,0.3,0.3,0.3,0.2'},
+            },
+          },
+          objects: {
+            mask: {
+              eufy_bridge_card: {enabled: false, coordinates: '0.01,0.9,0.01,0.99,0.2,0.99,0.2,0.9'},
+              eufy_bridge_mask_tv: {enabled: true, coordinates: '0.5,0.2,0.5,0.5,0.8,0.5,0.8,0.2'},
+              user_floor: {enabled: true, coordinates: '0.3,0.3,0.3,0.4,0.4,0.4,0.4,0.3'},
+            },
+          },
+        },
+      };
+      const origFetch = global.fetch;
+
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url, opts = {}) => {
+          if (String(url).endsWith('/api/config')) {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                async json() {
+                  return {cameras: frigateCameras};
+                },
+              })
+            );
+          }
+          if (String(url).includes('/api/config/set')) {
+            const payload = JSON.parse(String(opts.body || ''));
+            for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+              for (const sec of ['motion', 'objects']) {
+                const maskPatch = sections[sec] && sections[sec].mask;
+                if (!maskPatch) continue;
+                const target =
+                  sec === 'motion' ? frigateCameras[camName].motion.mask : frigateCameras[camName].objects.mask;
+                for (const [key, val] of Object.entries(maskPatch)) {
+                  if (val === '') {
+                    delete target[key];
+                  } else {
+                    target[key] = val;
+                  }
+                }
+              }
+            }
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                async text() {
+                  return '';
+                },
+              })
+            );
+          }
+          throw new Error('Unexpected URL: ' + url);
+        }
+      );
+
+      try {
+        await syncFrigateMotionMasks([removedMasksCam, disabledMaskCam, cardNoneWithPrivacyCam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+          now: 10000,
+        });
+
+        // removed_cam: orphans removed; eufy_bridge_card (card_frigate_mask=false) and user masks untouched
+        assert.deepEqual(Object.keys(frigateCameras.removed_cam.motion.mask).sort(), [
+          'eufy_bridge_card',
+          'user_trees',
+        ]);
+        assert.deepEqual(Object.keys(frigateCameras.removed_cam.objects.mask).sort(), ['user_street']);
+
+        // disabled_cam: frigate_mask='none' cleans both motion & objects orphans while keeping user_porch
+        assert.deepEqual(Object.keys(frigateCameras.disabled_cam.motion.mask).sort(), ['user_porch']);
+        assert.deepEqual(Object.keys(frigateCameras.disabled_cam.objects.mask).sort(), []);
+
+        // card_none_cam: card_theme='none' deletes eufy_bridge_card (AT-17), applies active eufy_bridge_mask_tv
+        // to motion only, removes orphaned eufy_bridge_mask_stale (motion) & eufy_bridge_mask_tv (objects),
+        // and keeps user_crib + user_floor untouched
+        assert.deepEqual(Object.keys(frigateCameras.card_none_cam.motion.mask).sort(), [
+          'eufy_bridge_mask_tv',
+          'user_crib',
+        ]);
+        assert.deepEqual(Object.keys(frigateCameras.card_none_cam.objects.mask).sort(), ['user_floor']);
+      } finally {
+        global.fetch = origFetch;
+      }
+    }
+  );
+
+  it('Verify cleared dynamic masks remove Frigate orphans and AT-17 card sync ignores privacy cooldown', async () => {
+    // Verify: a tracked privacy mask cleared after miss_threshold removes its Frigate key while preserving
+    // user masks, and eufy_bridge_card sync (AT-17) is never blocked by privacy-mask cooldown.
+    let detectTv = true;
+    const camCfg = resolveCameraConfig({
+      name: 'living_room',
+      mode: 'rtsp',
+      rtsp_url: 'rtsp://192.0.2.50:554/live0',
+      card_theme: 'glance',
+      card_position: 'bottom-left',
+      card_frigate_mask: true,
+      mask_tracking: {miss_threshold: 1},
+      privacy_masks: [
+        {
+          id: 'tv',
+          target: 'tv',
+          detector: 'onnx',
+          padding: 0,
+          frigate_mask: 'motion',
+        },
+      ],
+    });
+    const cam = new Camera(camCfg);
+    const tracker = new PrivacyMaskTracker(camCfg, {
+      locators: {
+        onnx: {
+          name: 'onnx',
+          locate: async () =>
+            Object.freeze({
+              detector: 'onnx',
+              detections: Object.freeze(
+                detectTv ? [{target: 'tv', box: /** @type {const} */ ([0.5, 0.2, 0.3, 0.3]), score: 0.9}] : []
+              ),
+              durationMs: 5,
+              ok: true,
+            }),
+        },
+      },
+      cacheDir: '',
+      width: 96,
+      height: 54,
+    });
+    cam.privacyMasks = tracker;
+
+    // Build two distinct textured luma frames so SceneChangeGate confirms a real camera pose change
+    const buildFrame = (/** @type {number} */ shift) => {
+      const buf = new Uint8Array((96 * 54 * 3) / 2);
+      buf.fill(128, 96 * 54);
+      for (let y = 0; y < 54; y++) {
+        for (let x = 0; x < 96; x++) {
+          buf[y * 96 + x] = (Math.floor((x + shift) / 12) + Math.floor(y / 9)) & 1 ? 200 : 40;
+        }
+      }
+      return buf;
+    };
+    const frameA = buildFrame(0);
+    const frameB = buildFrame(12);
+    tracker.evaluateFrame(frameA, 10000);
+    await tracker.runProbe(frameA, 10000);
+    assert.equal(tracker.getActiveMasks().length, 1);
+
+    /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+    const frigateCameras = {
+      living_room: {
+        motion: {mask: {user_zone: {enabled: true, coordinates: '0.01,0.01,0.01,0.1,0.1,0.1,0.1,0.01'}}},
+        objects: {mask: {}},
+      },
+    };
+    const origFetch = global.fetch;
+
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url, opts = {}) => {
+        if (String(url).endsWith('/api/config')) {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return {cameras: frigateCameras};
+              },
+            })
+          );
+        }
+        if (String(url).includes('/api/config/set')) {
+          const payload = JSON.parse(String(opts.body || ''));
+          for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+            for (const sec of ['motion', 'objects']) {
+              const maskPatch = sections[sec] && sections[sec].mask;
+              if (!maskPatch) continue;
+              const target =
+                sec === 'motion' ? frigateCameras[camName].motion.mask : frigateCameras[camName].objects.mask;
+              for (const [key, val] of Object.entries(maskPatch)) {
+                if (val === '') {
+                  delete target[key];
+                } else {
+                  target[key] = val;
+                }
+              }
+            }
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async text() {
+                return '';
+              },
+            })
+          );
+        }
+        throw new Error('Unexpected URL: ' + url);
+      }
+    );
+
+    try {
+      // Initial sync applies both eufy_bridge_card and eufy_bridge_mask_tv
+      await syncFrigateMotionMasks([cam], {
+        forceResync: false,
+        shuttingDown: false,
+        frigateUrl: 'http://frigate.local:5000',
+        now: 10000,
+      });
+      assert.deepEqual(Object.keys(frigateCameras.living_room.motion.mask).sort(), [
+        'eufy_bridge_card',
+        'eufy_bridge_mask_tv',
+        'user_zone',
+      ]);
+      assert.deepEqual(Object.keys(frigateCameras.living_room.objects.mask).sort(), ['eufy_bridge_card']);
+
+      // Simulate Frigate losing eufy_bridge_card while privacy mask is within 15s cooldown (t=15000)
+      delete frigateCameras.living_room.motion.mask.eufy_bridge_card;
+      await syncFrigateMotionMasks([cam], {
+        forceResync: false,
+        shuttingDown: false,
+        frigateUrl: 'http://frigate.local:5000',
+        now: 15000,
+      });
+      assert.ok(
+        frigateCameras.living_room.motion.mask.eufy_bridge_card,
+        'AT-17 eufy_bridge_card must re-apply immediately even during privacy-mask cooldown'
+      );
+
+      // Now pan camera and clear the TV mask after miss_threshold=1
+      detectTv = false;
+      tracker.evaluateFrame(frameB, 26000);
+      await tracker.runProbe(frameB, 26000);
+      assert.equal(tracker.getActiveMasks().length, 0);
+
+      await syncFrigateMotionMasks([cam], {
+        forceResync: false,
+        shuttingDown: false,
+        frigateUrl: 'http://frigate.local:5000',
+        now: 26000,
+      });
+      assert.deepEqual(Object.keys(frigateCameras.living_room.motion.mask).sort(), ['eufy_bridge_card', 'user_zone']);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  it('syncs native arbitrary N-point polygons to Frigate motion.mask and objects.mask with bottom pad', async () => {
+    // Verify: N-point polygon masks push exact comma-separated normalized vertex coordinates to Frigate
+    // motion.mask (coverPolygon) and objects.mask (frigatePolygon with downward frigate_bottom_pad).
+    const cam = new Camera({
+      name: 'poly_cam',
+      mode: 'rtsp',
+      rtsp_url: 'rtsp://192.0.2.55:554/live0',
+      card_frigate_mask: false,
+      privacy_masks: [
+        {
+          id: 'pentagon_tv',
+          target: 'region',
+          detector: 'static',
+          polygon: [
+            [0.2, 0.2],
+            [0.4, 0.1],
+            [0.6, 0.2],
+            [0.55, 0.5],
+            [0.25, 0.5],
+          ],
+          cover: 'frost',
+          frigate_mask: 'both',
+          frigate_bottom_pad: 0.1,
+        },
+      ],
+    });
+    /** @type {Record<string, {motion: {mask: Record<string, unknown>}, objects: {mask: Record<string, unknown>}}>} */
+    const frigateCameras = {poly_cam: {motion: {mask: {}}, objects: {mask: {}}}};
+    const origFetch = global.fetch;
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url, opts = {}) => {
+        if (String(url).endsWith('/api/config')) {
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              async json() {
+                return {cameras: frigateCameras};
+              },
+            })
+          );
+        }
+        const payload = JSON.parse(String(opts.body || ''));
+        for (const [camName, sections] of Object.entries(payload.config_data.cameras)) {
+          if (sections.motion && sections.motion.mask) {
+            Object.assign(frigateCameras[camName].motion.mask, sections.motion.mask);
+          }
+          if (sections.objects && sections.objects.mask) {
+            Object.assign(frigateCameras[camName].objects.mask, sections.objects.mask);
+          }
+        }
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: true,
+            async text() {
+              return '';
+            },
+          })
+        );
+      }
+    );
+    try {
+      await syncFrigateMotionMasks([cam], {
+        forceResync: false,
+        shuttingDown: false,
+        frigateUrl: 'http://frigate.local:5000',
+        now: 10000,
+      });
+      const motionEntry = /** @type {{ coordinates: string }} */ (
+        /** @type {Record<string, unknown>} */ (frigateCameras.poly_cam.motion.mask).eufy_bridge_mask_pentagon_tv
+      );
+      const objectsEntry = /** @type {{ coordinates: string }} */ (
+        /** @type {Record<string, unknown>} */ (frigateCameras.poly_cam.objects.mask).eufy_bridge_mask_pentagon_tv
+      );
+      assert.equal(motionEntry.coordinates, '0.200,0.200,0.400,0.100,0.600,0.200,0.550,0.500,0.250,0.500');
+      assert.equal(objectsEntry.coordinates, '0.200,0.200,0.400,0.100,0.600,0.200,0.550,0.540,0.250,0.540');
+
+      const {getCameraPrivacyMaskSyncSummary} = require('../../../src/services/frigate-masks');
+      const syncSummary = getCameraPrivacyMaskSyncSummary('poly_cam');
+      assert.deepEqual(syncSummary, {
+        connected: true,
+        motionCount: 1,
+        objectsCount: 1,
+        lastPushAt: 10000,
+      });
     } finally {
       global.fetch = origFetch;
     }

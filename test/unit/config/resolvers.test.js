@@ -46,6 +46,11 @@ const {
   BRIDGE_COMMIT,
   resolveBuildInfo,
 } = require('../../../src/config');
+const {
+  resolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig,
+} = require('../../../src/config/resolvers');
 const {log} = require('../../../src/logger');
 const {Camera} = require('../../../src/domain/camera');
 
@@ -1197,5 +1202,376 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       }),
       []
     );
+  });
+});
+
+describe('Privacy-Mask & Mask-Tracking Config Resolvers (src/config/resolvers.js)', () => {
+  it('resolves frozen root and per-camera mask_tracking defaults, auto-enable rules, overrides, and clamping', () => {
+    // Verify: root and per-camera mask_tracking resolvers return frozen values with auto-enable when privacy_masks
+    // is non-empty unless disabled, inherit root defaults cleanly, and clamp numeric timers and thresholds.
+    const rootDefaults = resolveRootMaskTrackingConfig({});
+    assert.equal(Object.isFrozen(rootDefaults), true);
+    assert.deepEqual(rootDefaults, {
+      enabled: null,
+      detector: null,
+      probeIntervalMs: 5000,
+      settleMs: 2000,
+      missThreshold: 3,
+      workerIdleUnloadMs: 300000,
+      debugOverlay: 'off',
+      debugColor: 'yellow',
+      irMode: 'boost',
+      irConfidenceBoost: 0.15,
+    });
+
+    const rootCustom = resolveRootMaskTrackingConfig({
+      mask_tracking: {
+        enabled: false,
+        detector: 'scene_shift',
+        probe_interval_secs: 10,
+        settle_secs: 2.5,
+        miss_threshold: 5,
+        worker_idle_unload_secs: 0,
+        debug_overlay: 'outline',
+        debug_color: 'magenta',
+        ir_mode: 'scene_shift',
+        ir_confidence_boost: 0.2,
+      },
+    });
+    assert.equal(Object.isFrozen(rootCustom), true);
+    assert.deepEqual(rootCustom, {
+      enabled: false,
+      detector: 'scene_shift',
+      probeIntervalMs: 10000,
+      settleMs: 2500,
+      missThreshold: 5,
+      workerIdleUnloadMs: 0,
+      debugOverlay: 'outline',
+      debugColor: 'magenta',
+      irMode: 'scene_shift',
+      irConfidenceBoost: 0.2,
+    });
+    assert.equal(resolveRootMaskTrackingConfig({mask_tracking: rootCustom}), rootCustom);
+
+    const rootClampedLow = resolveRootMaskTrackingConfig({
+      mask_tracking: {
+        probe_interval_secs: 0.1,
+        settle_secs: 0.1,
+        miss_threshold: 0,
+        worker_idle_unload_secs: -10,
+      },
+    });
+    assert.equal(rootClampedLow.probeIntervalMs, 1000);
+    assert.equal(rootClampedLow.settleMs, 500);
+    assert.equal(rootClampedLow.missThreshold, 1);
+    assert.equal(rootClampedLow.workerIdleUnloadMs, 0);
+
+    const rootClampedHigh = resolveRootMaskTrackingConfig({
+      mask_tracking: {
+        probe_interval_secs: 9999,
+        settle_secs: 120,
+        miss_threshold: 99,
+        worker_idle_unload_secs: 100000,
+      },
+    });
+    assert.equal(rootClampedHigh.probeIntervalMs, 3600000);
+    assert.equal(rootClampedHigh.settleMs, 60000);
+    assert.equal(rootClampedHigh.missThreshold, 20);
+    assert.equal(rootClampedHigh.workerIdleUnloadMs, 86400000);
+
+    // Per-camera auto-enable and explicit enable/disable precedence
+    const noMasksCam = resolveMaskTrackingConfig({serial: 'SN0000000601'}, {mask_tracking: {enabled: true}});
+    assert.equal(Object.isFrozen(noMasksCam), true);
+    assert.equal(noMasksCam.enabled, false);
+
+    const emptyMasksCam = resolveMaskTrackingConfig({serial: 'SN0000000602', privacy_masks: []}, {});
+    assert.equal(emptyMasksCam.enabled, false);
+
+    const autoEnabledCam = resolveMaskTrackingConfig(
+      {
+        name: 'nursery_cam',
+        rtsp_url: 'rtsp://192.0.2.20:554/live0',
+        privacy_masks: [{id: 'living_tv', target: 'tv'}],
+      },
+      {mask_tracking: {settle_secs: 3, debug_color: 'cyan'}}
+    );
+    assert.equal(Object.isFrozen(autoEnabledCam), true);
+    assert.deepEqual(autoEnabledCam, {
+      enabled: true,
+      detector: null,
+      probeIntervalMs: 5000,
+      settleMs: 3000,
+      missThreshold: 3,
+      workerIdleUnloadMs: 300000,
+      debugOverlay: 'off',
+      debugColor: 'cyan',
+      irMode: 'boost',
+      irConfidenceBoost: 0.15,
+    });
+
+    const camDisabledWithMasks = resolveMaskTrackingConfig(
+      {
+        serial: 'SN0000000603',
+        mask_tracking: {enabled: false, debug_overlay: 'grid'},
+        privacy_masks: [{id: 'living_tv', target: 'tv'}],
+      },
+      {}
+    );
+    assert.equal(camDisabledWithMasks.enabled, false);
+    assert.equal(camDisabledWithMasks.debugOverlay, 'grid');
+
+    const rootDisabledCam = resolveMaskTrackingConfig(
+      {
+        serial: 'SN0000000604',
+        privacy_masks: [{id: 'living_tv', target: 'tv'}],
+      },
+      {mask_tracking: rootCustom}
+    );
+    assert.equal(rootDisabledCam.enabled, false);
+    assert.equal(rootDisabledCam.detector, 'scene_shift');
+    assert.equal(rootDisabledCam.probeIntervalMs, 10000);
+    assert.equal(rootDisabledCam.settleMs, 2500);
+    assert.equal(rootDisabledCam.missThreshold, 5);
+    assert.equal(rootDisabledCam.workerIdleUnloadMs, 0);
+    assert.equal(rootDisabledCam.debugOverlay, 'outline');
+    assert.equal(rootDisabledCam.debugColor, 'magenta');
+
+    const camOverrideRootDisable = resolveMaskTrackingConfig(
+      {
+        serial: 'SN0000000605',
+        mask_tracking: {enabled: true, detector: 'onnx', settle_secs: 1.5, debug_overlay: 'full'},
+        privacy_masks: [{id: 'living_tv', target: 'tv'}],
+      },
+      {mask_tracking: rootCustom}
+    );
+    assert.equal(camOverrideRootDisable.enabled, true);
+    assert.equal(camOverrideRootDisable.detector, 'onnx');
+    assert.equal(camOverrideRootDisable.settleMs, 1500);
+    assert.equal(camOverrideRootDisable.debugOverlay, 'full');
+    assert.equal(camOverrideRootDisable.probeIntervalMs, 10000);
+
+    const explicitOptInNoMasks = resolveMaskTrackingConfig(
+      {serial: 'SN0000000606', mask_tracking: {enabled: true, debug_overlay: 'grid'}},
+      {}
+    );
+    assert.equal(explicitOptInNoMasks.enabled, true);
+    assert.equal(explicitOptInNoMasks.debugOverlay, 'grid');
+
+    assert.equal(resolveMaskTrackingConfig({maskTracking: autoEnabledCam}, {}), autoEnabledCam);
+  });
+
+  it('resolves frozen per-camera privacy_masks[] with inferred detectors, defaults, overrides, and approx_box', () => {
+    // Verify: resolvePrivacyMasksConfig infers detector by target, applies default cover/confidence/frigate_mask/
+    // search_scope/max_instances/padding/frigate_bottom_pad, freezes approx_box copies, and respects detector cascade.
+    const emptyMasks = resolvePrivacyMasksConfig({serial: 'SN0000000610'}, {});
+    assert.equal(Object.isFrozen(emptyMasks), true);
+    assert.deepEqual(emptyMasks, []);
+
+    const inputBox = [0.55, 0.15, 0.35, 0.35];
+    const resolvedDefaults = resolvePrivacyMasksConfig(
+      {
+        name: 'nursery_cam',
+        privacy_masks: [
+          {id: ' living_tv ', target: ' TV '},
+          {id: 'public_sidewalk', target: 'region', approx_box: inputBox},
+        ],
+      },
+      {}
+    );
+    inputBox[0] = 0.01;
+
+    assert.equal(Object.isFrozen(resolvedDefaults), true);
+    assert.equal(resolvedDefaults.length, 2);
+    assert.equal(Object.isFrozen(resolvedDefaults[0]), true);
+    assert.deepEqual(resolvedDefaults[0], {
+      id: 'living_tv',
+      target: 'tv',
+      detector: 'onnx',
+      approxBox: null,
+      polygon: null,
+      searchScope: 'full_frame',
+      minConfidence: 0.4,
+      maxInstances: 1,
+      cover: 'frost',
+      frigateMask: 'none',
+      padding: 0.04,
+      frigateBottomPad: 0,
+      maxAspectRatioDrift: 1.8,
+      maxAreaRatioDrift: 2.8,
+    });
+    assert.equal(Object.isFrozen(resolvedDefaults[1]), true);
+    assert.equal(Object.isFrozen(resolvedDefaults[1].approxBox), true);
+    assert.deepEqual(resolvedDefaults[1], {
+      id: 'public_sidewalk',
+      target: 'region',
+      detector: 'static',
+      approxBox: [0.55, 0.15, 0.35, 0.35],
+      polygon: null,
+      searchScope: 'full_frame',
+      minConfidence: 0.4,
+      maxInstances: 1,
+      cover: 'frost',
+      frigateMask: 'none',
+      padding: 0.04,
+      frigateBottomPad: 0,
+      maxAspectRatioDrift: 1.8,
+      maxAreaRatioDrift: 2.8,
+    });
+
+    // Detector cascade (per-mask > per-camera mask_tracking > root mask_tracking > target-inferred) and overrides
+    const resolvedRootTracking = resolveRootMaskTrackingConfig({mask_tracking: {detector: 'scene_shift'}});
+    const cascaded = resolvePrivacyMasksConfig(
+      {
+        serial: 'SN0000000611',
+        mask_tracking: {detector: 'static'},
+        privacy_masks: [
+          {
+            id: 'tv_override',
+            target: 'tv',
+            detector: 'onnx',
+            approx_box: [0.1, 0.2, 0.3, 0.4],
+            search_scope: 'hint_region',
+            min_confidence: 0.45,
+            max_instances: 0,
+            cover: 'pixelate',
+            frigate_mask: 'both',
+            padding: 0,
+            frigate_bottom_pad: 0.05,
+          },
+          {
+            id: 'window_cam_default',
+            target: 'region',
+            approx_box: [0.02, 0.08, 0.24, 0.3],
+            cover: 'black',
+            frigate_mask: 'objects',
+          },
+        ],
+      },
+      {mask_tracking: resolvedRootTracking}
+    );
+    assert.deepEqual(cascaded[0], {
+      id: 'tv_override',
+      target: 'tv',
+      detector: 'onnx',
+      approxBox: [0.1, 0.2, 0.3, 0.4],
+      polygon: null,
+      searchScope: 'hint_region',
+      minConfidence: 0.45,
+      maxInstances: 0,
+      cover: 'pixelate',
+      frigateMask: 'both',
+      padding: 0,
+      frigateBottomPad: 0.05,
+      maxAspectRatioDrift: 1.8,
+      maxAreaRatioDrift: 2.8,
+    });
+    assert.equal(cascaded[1].detector, 'static');
+    assert.equal(cascaded[1].cover, 'black');
+    assert.equal(cascaded[1].frigateMask, 'objects');
+
+    const rootInherited = resolvePrivacyMasksConfig(
+      {
+        serial: 'SN0000000612',
+        privacy_masks: [{id: 'neighbor_window', target: 'region', approx_box: [0, 0, 0.5, 0.5]}],
+      },
+      {mask_tracking: resolvedRootTracking}
+    );
+    assert.equal(rootInherited[0].detector, 'scene_shift');
+
+    // Defensive non-contradiction and numeric clamping when resolver is invoked directly
+    const clampedDirect = resolvePrivacyMasksConfig(
+      {
+        serial: 'SN0000000613',
+        mask_tracking: {detector: 'onnx'},
+        privacy_masks: [
+          {
+            id: 'clamped_region',
+            target: 'region',
+            approx_box: [0.1, 0.1, 0.2, 0.2],
+            min_confidence: 2,
+            max_instances: 99,
+            padding: 1,
+            frigate_bottom_pad: -0.5,
+          },
+          {
+            id: 'hint_without_box',
+            target: 'tv',
+            search_scope: 'hint_region',
+            min_confidence: 0.01,
+            max_instances: -3,
+            cover: 'none',
+            frigate_mask: 'motion',
+          },
+        ],
+      },
+      {}
+    );
+    assert.equal(clampedDirect[0].detector, 'static');
+    assert.equal(clampedDirect[0].minConfidence, 1);
+    assert.equal(clampedDirect[0].maxInstances, 20);
+    assert.equal(clampedDirect[0].padding, 0.5);
+    assert.equal(clampedDirect[0].frigateBottomPad, 0);
+    assert.equal(clampedDirect[1].searchScope, 'full_frame');
+    assert.equal(clampedDirect[1].minConfidence, 0.05);
+    assert.equal(clampedDirect[1].maxInstances, 0);
+    assert.equal(clampedDirect[1].cover, 'none');
+    assert.equal(clampedDirect[1].frigateMask, 'motion');
+
+    assert.equal(resolvePrivacyMasksConfig({privacyMasks: resolvedDefaults}, {}), resolvedDefaults);
+  });
+
+  it('resolves frozen arbitrary N-point polygon and derives enclosing approxBox when approx_box is omitted', () => {
+    // Verify: polygon is frozen per vertex, derives enclosing approxBox when omitted, preserves explicit approx_box,
+    // and enables hint_region scope when polygon provides the bounding hint.
+    const inputPoly = [
+      [0.1, 0.2],
+      [0.5, 0.1],
+      [0.6, 0.5],
+      [0.2, 0.6],
+    ];
+    const resolved = resolvePrivacyMasksConfig(
+      {
+        serial: 'SN0000000620',
+        privacy_masks: [
+          {
+            id: 'poly_only',
+            target: 'tv',
+            search_scope: 'hint_region',
+            polygon: inputPoly,
+          },
+          {
+            id: 'poly_and_box',
+            target: 'region',
+            approx_box: [0.05, 0.05, 0.7, 0.7],
+            polygon: [
+              [0.1, 0.1],
+              [0.4, 0.1],
+              [0.4, 0.4],
+            ],
+          },
+        ],
+      },
+      {}
+    );
+
+    assert.equal(resolved.length, 2);
+    assert.equal(Object.isFrozen(resolved[0].polygon), true);
+    assert.equal(Object.isFrozen(resolved[0].polygon?.[0]), true);
+    inputPoly[0][0] = 0.99;
+    assert.deepEqual(resolved[0].polygon, [
+      [0.1, 0.2],
+      [0.5, 0.1],
+      [0.6, 0.5],
+      [0.2, 0.6],
+    ]);
+    assert.ok(resolved[0].approxBox);
+    assert.ok(Math.abs(resolved[0].approxBox[0] - 0.1) < 1e-6);
+    assert.ok(Math.abs(resolved[0].approxBox[1] - 0.1) < 1e-6);
+    assert.ok(Math.abs(resolved[0].approxBox[2] - 0.5) < 1e-6);
+    assert.ok(Math.abs(resolved[0].approxBox[3] - 0.5) < 1e-6);
+    assert.equal(resolved[0].searchScope, 'hint_region');
+
+    assert.deepEqual(resolved[1].approxBox, [0.05, 0.05, 0.7, 0.7]);
+    assert.equal(resolved[1].polygon?.length, 3);
   });
 });

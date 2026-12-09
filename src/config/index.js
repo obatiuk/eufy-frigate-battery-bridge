@@ -23,6 +23,13 @@ const {
   POWER_WORKING_MODES,
   POWER_MODES,
   STREAMING_QUALITIES,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
   OPTIMAL_BATTERY_MAX_CLIP_SECS,
   SURVEILLANCE_HOLD_SECS,
   MIN_RECORDING_CLIP_SECS,
@@ -71,6 +78,9 @@ const {
   resolveCameraMode,
   resolveTelemetryConfig,
   resolveCardConfig,
+  resolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig,
   resolveCameraTimers,
   resolveHardwareRecordingConfig,
 } = require('./resolvers');
@@ -115,6 +125,7 @@ const PREEMPT_EVENT_STREAMS = cfg.view_has_priority;
 const BACKFILL_DELAY_MS = cfg.backfillDelayMs;
 const GLOBAL_AUTO_FRIGATE_MASK = cfg.card_frigate_mask;
 const GLOBAL_CARD_SHOW_ON_LIVE = cfg.card_show_on_live;
+const MASK_MODEL_PATH = cfg.mask_model_path;
 const INSTANT_EVENT_SNAPSHOT = cfg.instant_event_snapshot;
 const LOW_BAT_THRESHOLD = cfg.low_battery_threshold;
 const CRITICAL_BAT_THRESHOLD = cfg.critical_battery_threshold;
@@ -162,6 +173,13 @@ module.exports = {
   POWER_WORKING_MODES,
   POWER_MODES,
   STREAMING_QUALITIES,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
   OPTIMAL_BATTERY_MAX_CLIP_SECS,
   SURVEILLANCE_HOLD_SECS,
   MIN_RECORDING_CLIP_SECS,
@@ -180,6 +198,7 @@ module.exports = {
   BACKFILL_DELAY_MS,
   GLOBAL_AUTO_FRIGATE_MASK,
   GLOBAL_CARD_SHOW_ON_LIVE,
+  MASK_MODEL_PATH,
   INSTANT_EVENT_SNAPSHOT,
   LOW_BAT_THRESHOLD,
   CRITICAL_BAT_THRESHOLD,
@@ -228,6 +247,9 @@ module.exports = {
   resolveCameraMode,
   resolveTelemetryConfig,
   resolveCardConfig,
+  resolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig,
   resolveCameraTimers,
   resolveHardwareRecordingConfig,
 };

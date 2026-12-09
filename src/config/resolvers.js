@@ -68,6 +68,57 @@ const {
   MIN_RETRIGGER_INTERVAL_SECS,
   MAX_RETRIGGER_INTERVAL_SECS,
   DEFAULT_RETRIGGER_INTERVAL_SECS,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
+  MASK_REGION_TARGET,
+  MASK_BOX_COORDINATE_COUNT,
+  MASK_MIN_POLYGON_POINTS,
+  MASK_POINT_COORDINATE_COUNT,
+  MASK_MIN_POLYGON_AREA,
+  DEFAULT_MASK_COVER,
+  DEFAULT_MASK_FRIGATE_MODE,
+  DEFAULT_MASK_SEARCH_SCOPE,
+  DEFAULT_MASK_DEBUG_OVERLAY,
+  DEFAULT_MASK_DEBUG_COLOR,
+  DEFAULT_MASK_IR_MODE,
+  MIN_MASK_IR_CONFIDENCE_BOOST,
+  MAX_MASK_IR_CONFIDENCE_BOOST,
+  DEFAULT_MASK_IR_CONFIDENCE_BOOST,
+  MIN_MASK_PROBE_INTERVAL_SECS,
+  MAX_MASK_PROBE_INTERVAL_SECS,
+  DEFAULT_MASK_PROBE_INTERVAL_SECS,
+  MIN_MASK_SETTLE_SECS,
+  MAX_MASK_SETTLE_SECS,
+  DEFAULT_MASK_SETTLE_SECS,
+  MIN_MASK_MISS_THRESHOLD,
+  MAX_MASK_MISS_THRESHOLD,
+  DEFAULT_MASK_MISS_THRESHOLD,
+  MIN_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MAX_MASK_WORKER_IDLE_UNLOAD_SECS,
+  DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MIN_MASK_CONFIDENCE,
+  MAX_MASK_CONFIDENCE,
+  DEFAULT_MASK_MIN_CONFIDENCE,
+  MIN_MASK_MAX_INSTANCES,
+  MAX_MASK_MAX_INSTANCES,
+  DEFAULT_MASK_MAX_INSTANCES,
+  MIN_MASK_PADDING,
+  MAX_MASK_PADDING,
+  DEFAULT_MASK_PADDING,
+  MIN_MASK_FRIGATE_BOTTOM_PAD,
+  MAX_MASK_FRIGATE_BOTTOM_PAD,
+  DEFAULT_MASK_FRIGATE_BOTTOM_PAD,
+  MIN_MASK_ASPECT_RATIO_DRIFT,
+  MAX_MASK_ASPECT_RATIO_DRIFT,
+  DEFAULT_MASK_MAX_ASPECT_RATIO_DRIFT,
+  MIN_MASK_AREA_RATIO_DRIFT,
+  MAX_MASK_AREA_RATIO_DRIFT,
+  DEFAULT_MASK_MAX_AREA_RATIO_DRIFT,
   clampNum,
 } = require('./constants');
 const {hasDirectRtspUrl, CameraConfig} = require('./camera-config');
@@ -78,6 +129,22 @@ const ASCII_WORD_CHAR_REGEX = /[a-z0-9]/;
 const SUPPORTED_POWER_MODES = new Set(Object.values(POWER_MODES));
 /** @type {Set<string>} */
 const SUPPORTED_STREAMING_QUALITIES = new Set(Object.values(STREAMING_QUALITIES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_DETECTORS = new Set(Object.values(MASK_DETECTORS));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_IR_MODES = new Set(Object.values(MASK_IR_MODES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_COVERS = new Set(Object.values(MASK_COVERS));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_FRIGATE_MODES = new Set(Object.values(MASK_FRIGATE_MODES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_SEARCH_SCOPES = new Set(Object.values(MASK_SEARCH_SCOPES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_DEBUG_OVERLAYS = new Set(Object.values(MASK_DEBUG_OVERLAYS));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_DEBUG_COLORS = new Set(Object.values(MASK_DEBUG_COLORS));
+/** @type {ReadonlyArray<import('./camera-config').PrivacyMaskConfig>} */
+const EMPTY_PRIVACY_MASKS = Object.freeze([]);
 
 /** @type {Record<string, unknown>} */
 let activeRawCfg = {};
@@ -490,6 +557,401 @@ function resolveCardConfig(camConfig = {}, baseCfg = activeRawCfg) {
   const sleepScreen = normalizeSleepScreen(rawScreen, scope);
 
   return Object.freeze({theme, position, sleepScreen});
+}
+
+/**
+ * Returns true when value is a non-null, non-array plain mapping object.
+ *
+ * @param {unknown} value - Candidate mapping value.
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainMapping(value) {
+  return value !== null && typeof value === 'object' ? !Array.isArray(value) : false;
+}
+
+/**
+ * Returns true when value is a finite JavaScript number.
+ *
+ * @param {unknown} value - Candidate numeric value.
+ * @returns {value is number}
+ */
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Returns true when value is an already-resolved, frozen mask-tracking configuration object.
+ *
+ * @param {unknown} value - Candidate mask_tracking object.
+ * @returns {value is import('./camera-config').RootMaskTrackingConfig}
+ */
+function isResolvedMaskTrackingObject(value) {
+  return isPlainMapping(value) && Object.isFrozen(value) ? typeof value.probeIntervalMs === 'number' : false;
+}
+
+/**
+ * Normalizes a string enum value against an allowed Set, falling back when omitted or unrecognized.
+ *
+ * @template {string} T
+ * @param {unknown} rawVal - Candidate enum value.
+ * @param {Set<string>} allowed - Set of canonical enum strings.
+ * @param {T} fallback - Canonical fallback value.
+ * @returns {T}
+ */
+function normalizeMaskEnum(rawVal, allowed, fallback) {
+  if (typeof rawVal !== 'string') {
+    return fallback;
+  }
+  const token = rawVal.trim().toLowerCase();
+  return allowed.has(token) ? /** @type {T} */ (token) : fallback;
+}
+
+/**
+ * Normalizes an optional Layer 1 mask detector string, falling back when omitted or unrecognized.
+ *
+ * @param {unknown} rawVal - Candidate detector string.
+ * @param {'static'|'scene_shift'|'onnx'|'hybrid'|null} fallback - Fallback detector or null.
+ * @returns {'static'|'scene_shift'|'onnx'|'hybrid'|null}
+ */
+function normalizeMaskDetector(rawVal, fallback) {
+  if (typeof rawVal !== 'string') {
+    return fallback;
+  }
+  const token = rawVal.trim().toLowerCase();
+  return SUPPORTED_MASK_DETECTORS.has(token) ? /** @type {'static'|'scene_shift'|'onnx'|'hybrid'} */ (token) : fallback;
+}
+
+/**
+ * Normalizes and freezes an optional [x, y, w, h] box inside [0, 1] without mutating the input array.
+ *
+ * @param {unknown} rawBox - Candidate approx_box value.
+ * @returns {readonly [number, number, number, number]|null}
+ */
+function normalizeApproxBox(rawBox) {
+  if (!Array.isArray(rawBox) || rawBox.length !== MASK_BOX_COORDINATE_COUNT || !rawBox.every(isFiniteNumber)) {
+    return null;
+  }
+  const [rawX, rawY, rawW, rawH] = rawBox;
+  const x = Math.min(1, Math.max(0, rawX));
+  const y = Math.min(1, Math.max(0, rawY));
+  const w = Math.min(1 - x, Math.max(0, rawW));
+  const h = Math.min(1 - y, Math.max(0, rawH));
+  if (w <= 0 || h <= 0) {
+    return null;
+  }
+  return Object.freeze([x, y, w, h]);
+}
+
+/**
+ * Computes the unsigned shoelace area of a closed normalized polygon.
+ *
+ * @param {ReadonlyArray<readonly [number, number]>} points - Normalized polygon vertices.
+ * @returns {number}
+ */
+function computeNormalizedPolygonArea(points) {
+  let doubleArea = 0;
+  for (let i = 0; i < points.length; i++) {
+    const curr = points[i];
+    const next = points[(i + 1) % points.length];
+    doubleArea += curr[0] * next[1] - next[0] * curr[1];
+  }
+  return Math.abs(doubleArea) / 2;
+}
+
+/**
+ * Normalizes and deeply freezes an optional `polygon` array of `>= 3` normalized `[x, y]` vertices,
+ * returning `null` when absent or degenerate.
+ *
+ * @param {unknown} rawPoly - Candidate polygon array.
+ * @returns {import('./camera-config').NormalizedPolygon|null}
+ */
+function normalizePolygon(rawPoly) {
+  if (!Array.isArray(rawPoly) || rawPoly.length < MASK_MIN_POLYGON_POINTS) {
+    return null;
+  }
+  /** @type {Array<readonly [number, number]>} */
+  const points = [];
+  for (const rawPt of rawPoly) {
+    if (!Array.isArray(rawPt) || rawPt.length !== MASK_POINT_COORDINATE_COUNT) {
+      return null;
+    }
+    const rx = rawPt[0];
+    const ry = rawPt[1];
+    if (typeof rx !== 'number' || !Number.isFinite(rx) || typeof ry !== 'number' || !Number.isFinite(ry)) {
+      return null;
+    }
+    const x = Math.min(1, Math.max(0, rx));
+    const y = Math.min(1, Math.max(0, ry));
+    points.push(Object.freeze([x, y]));
+  }
+  if (computeNormalizedPolygonArea(points) <= MASK_MIN_POLYGON_AREA) {
+    return null;
+  }
+  return Object.freeze(points);
+}
+
+/**
+ * Derives the frozen enclosing `[x, y, w, h]` bounding box of a normalized polygon.
+ *
+ * @param {import('./camera-config').NormalizedPolygon} polygon - Valid normalized polygon.
+ * @returns {readonly [number, number, number, number]|null}
+ */
+function computePolygonBoundingBox(polygon) {
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (const pt of polygon) {
+    if (pt[0] < minX) {
+      minX = pt[0];
+    }
+    if (pt[1] < minY) {
+      minY = pt[1];
+    }
+    if (pt[0] > maxX) {
+      maxX = pt[0];
+    }
+    if (pt[1] > maxY) {
+      maxY = pt[1];
+    }
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  return w > 0 && h > 0 ? Object.freeze([minX, minY, w, h]) : null;
+}
+
+/** @type {Omit<import('./camera-config').RootMaskTrackingConfig, 'enabled'>} */
+const DEFAULT_MASK_TRACKING_BASE = Object.freeze({
+  detector: /** @type {'static'|'scene_shift'|'onnx'|'hybrid'|null} */ (null),
+  probeIntervalMs: DEFAULT_MASK_PROBE_INTERVAL_SECS * MS_PER_SECOND,
+  settleMs: DEFAULT_MASK_SETTLE_SECS * MS_PER_SECOND,
+  missThreshold: DEFAULT_MASK_MISS_THRESHOLD,
+  workerIdleUnloadMs: DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS * MS_PER_SECOND,
+  debugOverlay: /** @type {'off'|'outline'|'grid'|'full'} */ (DEFAULT_MASK_DEBUG_OVERLAY),
+  debugColor: /** @type {'yellow'|'magenta'|'cyan'} */ (DEFAULT_MASK_DEBUG_COLOR),
+  irMode: /** @type {'off'|'boost'|'scene_shift'|'hold'} */ (DEFAULT_MASK_IR_MODE),
+  irConfidenceBoost: DEFAULT_MASK_IR_CONFIDENCE_BOOST,
+});
+
+/**
+ * Resolves shared `mask_tracking` fields from `raw` falling back to `base`.
+ *
+ * @param {Record<string, unknown>} raw - Raw mask_tracking mapping.
+ * @param {typeof DEFAULT_MASK_TRACKING_BASE} base - Inherited base values.
+ * @returns {typeof DEFAULT_MASK_TRACKING_BASE}
+ */
+function resolveMaskTrackingFields(raw, base) {
+  return {
+    detector: normalizeMaskDetector(raw.detector, base.detector),
+    probeIntervalMs:
+      raw.probe_interval_secs !== undefined
+        ? Math.round(
+            clampNum(
+              raw.probe_interval_secs,
+              MIN_MASK_PROBE_INTERVAL_SECS,
+              MAX_MASK_PROBE_INTERVAL_SECS,
+              base.probeIntervalMs / MS_PER_SECOND
+            ) * MS_PER_SECOND
+          )
+        : base.probeIntervalMs,
+    settleMs:
+      raw.settle_secs !== undefined
+        ? Math.round(
+            clampNum(raw.settle_secs, MIN_MASK_SETTLE_SECS, MAX_MASK_SETTLE_SECS, base.settleMs / MS_PER_SECOND) *
+              MS_PER_SECOND
+          )
+        : base.settleMs,
+    missThreshold:
+      raw.miss_threshold !== undefined
+        ? Math.round(clampNum(raw.miss_threshold, MIN_MASK_MISS_THRESHOLD, MAX_MASK_MISS_THRESHOLD, base.missThreshold))
+        : base.missThreshold,
+    workerIdleUnloadMs:
+      raw.worker_idle_unload_secs !== undefined
+        ? Math.round(
+            clampNum(
+              raw.worker_idle_unload_secs,
+              MIN_MASK_WORKER_IDLE_UNLOAD_SECS,
+              MAX_MASK_WORKER_IDLE_UNLOAD_SECS,
+              base.workerIdleUnloadMs / MS_PER_SECOND
+            )
+          ) * MS_PER_SECOND
+        : base.workerIdleUnloadMs,
+    debugOverlay: normalizeMaskEnum(raw.debug_overlay, SUPPORTED_MASK_DEBUG_OVERLAYS, base.debugOverlay),
+    debugColor: normalizeMaskEnum(raw.debug_color, SUPPORTED_MASK_DEBUG_COLORS, base.debugColor),
+    irMode: normalizeMaskEnum(raw.ir_mode, SUPPORTED_MASK_IR_MODES, base.irMode),
+    irConfidenceBoost:
+      raw.ir_confidence_boost !== undefined
+        ? clampNum(
+            raw.ir_confidence_boost,
+            MIN_MASK_IR_CONFIDENCE_BOOST,
+            MAX_MASK_IR_CONFIDENCE_BOOST,
+            base.irConfidenceBoost
+          )
+        : base.irConfidenceBoost,
+  };
+}
+
+/**
+ * Resolves frozen top-level `mask_tracking` defaults (`enabled: null` means auto-enable per camera
+ * whenever `privacy_masks` is non-empty; `detector: null` means infer per mask from `target`).
+ *
+ * @param {Record<string, unknown>} [rawCfg=activeRawCfg] - Raw or built root configuration object.
+ * @returns {import('./camera-config').RootMaskTrackingConfig}
+ */
+function resolveRootMaskTrackingConfig(rawCfg = activeRawCfg) {
+  const rec = isPlainMapping(rawCfg) ? rawCfg : {};
+  if (isResolvedMaskTrackingObject(rec.mask_tracking)) {
+    return rec.mask_tracking;
+  }
+  const raw = isPlainMapping(rec.mask_tracking) ? rec.mask_tracking : {};
+  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
+  return Object.freeze({enabled, ...resolveMaskTrackingFields(raw, DEFAULT_MASK_TRACKING_BASE)});
+}
+
+/**
+ * Resolves the frozen per-camera `mask_tracking` configuration by merging root defaults with per-camera
+ * overrides and auto-enabling whenever `privacy_masks` is non-empty unless disabled via `enabled: false`.
+ *
+ * @param {CameraConfig|Record<string, unknown>} [camConfig={}] - Camera configuration entry.
+ * @param {Record<string, unknown>} [baseCfg=activeRawCfg] - Global raw or built configuration object.
+ * @returns {import('./camera-config').MaskTrackingConfig}
+ */
+function resolveMaskTrackingConfig(camConfig = {}, baseCfg = activeRawCfg) {
+  const rec = isPlainMapping(camConfig) ? camConfig : {};
+  if (isResolvedMaskTrackingObject(rec.maskTracking)) {
+    return /** @type {import('./camera-config').MaskTrackingConfig} */ (rec.maskTracking);
+  }
+  const root = resolveRootMaskTrackingConfig(baseCfg);
+  const camRaw = isPlainMapping(rec.mask_tracking) ? rec.mask_tracking : {};
+  const hasMasks =
+    (Array.isArray(rec.privacy_masks) && rec.privacy_masks.length > 0) ||
+    (Array.isArray(rec.privacyMasks) && rec.privacyMasks.length > 0);
+  const enabled = typeof camRaw.enabled === 'boolean' ? camRaw.enabled : hasMasks && root.enabled !== false;
+  return Object.freeze({enabled, ...resolveMaskTrackingFields(camRaw, root)});
+}
+
+/**
+ * Resolves and freezes a single `privacy_masks[]` entry with target-inferred detector, defaults,
+ * clamped numeric parameters, and frozen normalized `approxBox`.
+ *
+ * @param {Record<string, unknown>} rawMask - Raw privacy mask mapping.
+ * @param {'static'|'scene_shift'|'onnx'|'hybrid'|null} defaultDetector - Inherited detector default or null.
+ * @returns {import('./camera-config').PrivacyMaskConfig}
+ */
+function resolveSinglePrivacyMask(rawMask, defaultDetector) {
+  const id = String(rawMask.id || '').trim();
+  const target = String(rawMask.target || '')
+    .trim()
+    .toLowerCase();
+  const isRegionTarget = target === MASK_REGION_TARGET;
+  const inferredDetector = /** @type {'static'|'scene_shift'|'onnx'|'hybrid'} */ (
+    isRegionTarget ? MASK_DETECTORS.STATIC : MASK_DETECTORS.ONNX
+  );
+  const explicitDetector = normalizeMaskDetector(rawMask.detector, null);
+  const candidateDetector = explicitDetector || defaultDetector || inferredDetector;
+  const detector =
+    isRegionTarget && (candidateDetector === MASK_DETECTORS.ONNX || candidateDetector === MASK_DETECTORS.HYBRID)
+      ? /** @type {'static'} */ (MASK_DETECTORS.STATIC)
+      : candidateDetector;
+  const polygon = normalizePolygon(rawMask.polygon);
+  const explicitApproxBox = normalizeApproxBox(rawMask.approx_box);
+  const approxBox = explicitApproxBox || (polygon ? computePolygonBoundingBox(polygon) : null);
+  const rawScope = normalizeMaskEnum(
+    rawMask.search_scope,
+    SUPPORTED_MASK_SEARCH_SCOPES,
+    /** @type {'full_frame'|'hint_region'} */ (DEFAULT_MASK_SEARCH_SCOPE)
+  );
+  const searchScope =
+    rawScope === MASK_SEARCH_SCOPES.HINT_REGION && approxBox === null
+      ? /** @type {'full_frame'} */ (DEFAULT_MASK_SEARCH_SCOPE)
+      : rawScope;
+  const minConfidence = clampNum(
+    rawMask.min_confidence,
+    MIN_MASK_CONFIDENCE,
+    MAX_MASK_CONFIDENCE,
+    DEFAULT_MASK_MIN_CONFIDENCE
+  );
+  const maxInstances = Math.round(
+    clampNum(rawMask.max_instances, MIN_MASK_MAX_INSTANCES, MAX_MASK_MAX_INSTANCES, DEFAULT_MASK_MAX_INSTANCES)
+  );
+  const cover = normalizeMaskEnum(
+    rawMask.cover,
+    SUPPORTED_MASK_COVERS,
+    /** @type {'none'|'black'|'frost'|'pixelate'} */ (DEFAULT_MASK_COVER)
+  );
+  const frigateMask = normalizeMaskEnum(
+    rawMask.frigate_mask,
+    SUPPORTED_MASK_FRIGATE_MODES,
+    /** @type {'none'|'motion'|'objects'|'both'} */ (DEFAULT_MASK_FRIGATE_MODE)
+  );
+  const padding = clampNum(rawMask.padding, MIN_MASK_PADDING, MAX_MASK_PADDING, DEFAULT_MASK_PADDING);
+  const frigateBottomPad = clampNum(
+    rawMask.frigate_bottom_pad,
+    MIN_MASK_FRIGATE_BOTTOM_PAD,
+    MAX_MASK_FRIGATE_BOTTOM_PAD,
+    DEFAULT_MASK_FRIGATE_BOTTOM_PAD
+  );
+  const maxAspectRatioDrift = clampNum(
+    rawMask.max_aspect_ratio_drift,
+    MIN_MASK_ASPECT_RATIO_DRIFT,
+    MAX_MASK_ASPECT_RATIO_DRIFT,
+    DEFAULT_MASK_MAX_ASPECT_RATIO_DRIFT
+  );
+  const maxAreaRatioDrift = clampNum(
+    rawMask.max_area_ratio_drift,
+    MIN_MASK_AREA_RATIO_DRIFT,
+    MAX_MASK_AREA_RATIO_DRIFT,
+    DEFAULT_MASK_MAX_AREA_RATIO_DRIFT
+  );
+  return Object.freeze({
+    id,
+    target,
+    detector,
+    approxBox,
+    polygon,
+    searchScope,
+    minConfidence,
+    maxInstances,
+    cover,
+    frigateMask,
+    padding,
+    frigateBottomPad,
+    maxAspectRatioDrift,
+    maxAreaRatioDrift,
+  });
+}
+
+/**
+ * Resolves and freezes a camera's `privacy_masks[]` entries, inferring per-mask detectors from
+ * `mask.detector -> camera mask_tracking.detector -> root mask_tracking.detector -> target`.
+ *
+ * @param {CameraConfig|Record<string, unknown>} [camConfig={}] - Camera configuration entry.
+ * @param {Record<string, unknown>} [baseCfg=activeRawCfg] - Global raw or built configuration object.
+ * @returns {ReadonlyArray<import('./camera-config').PrivacyMaskConfig>}
+ */
+function resolvePrivacyMasksConfig(camConfig = {}, baseCfg = activeRawCfg) {
+  const rec = isPlainMapping(camConfig) ? camConfig : {};
+  if (Array.isArray(rec.privacyMasks) && Object.isFrozen(rec.privacyMasks)) {
+    return /** @type {ReadonlyArray<import('./camera-config').PrivacyMaskConfig>} */ (rec.privacyMasks);
+  }
+  if (!Array.isArray(rec.privacy_masks) || rec.privacy_masks.length === 0) {
+    return EMPTY_PRIVACY_MASKS;
+  }
+  const root = resolveRootMaskTrackingConfig(baseCfg);
+  const camTracking = isResolvedMaskTrackingObject(rec.maskTracking)
+    ? rec.maskTracking
+    : isPlainMapping(rec.mask_tracking)
+      ? rec.mask_tracking
+      : null;
+  const defaultDetector = normalizeMaskDetector(camTracking ? camTracking.detector : undefined, root.detector);
+  /** @type {import('./camera-config').PrivacyMaskConfig[]} */
+  const resolved = [];
+  for (const entry of rec.privacy_masks) {
+    if (isPlainMapping(entry)) {
+      resolved.push(resolveSinglePrivacyMask(entry, defaultDetector));
+    }
+  }
+  return resolved.length > 0 ? Object.freeze(resolved) : EMPTY_PRIVACY_MASKS;
 }
 
 /**
@@ -1501,6 +1963,9 @@ module.exports = {
   resolveFrameRates,
   resolveTelemetryConfig,
   resolveCardConfig,
+  resolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig,
   resolveCameraTriggers,
   resolveExplicitTriggerMetadata,
   resolveCameraMode,

@@ -21,13 +21,13 @@ Read when: you need a build, test, performance benchmark, publish, health check,
 - **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-04` real `ffmpeg` pipe and
   loopback `127.0.0.1:0` `HTTP` / startup boundary suite in `test/integration/IT-NN.test.js`; see
   [`docs/INTEGRATION.md`](INTEGRATION.md))
-- **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-19` acceptance suite in
+- **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-20` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-70` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-72` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
-  `PT-01..PT-34` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
+  `PT-01..PT-36` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
   [`docs/PERFORMANCE.md`](PERFORMANCE.md))
 - **Inspect, Extract, or Replay Flight Recorder Traces:** `make trace-inspect TRACE=<path-or-dir>`,
   `make trace-extract TRACE=<path-or-dir> [OUT=.tmp/replay.json]`, and
@@ -63,6 +63,9 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   `podman exec eufy-frigate-battery-bridge wget -qO- http://127.0.0.1:8080/api/trace/summary`
   (`GET`/`HEAD /api/trace/summary`; returns `{ok: true, enabled: false}` when `BRIDGE_TRACE_DIR` is unset, or segment,
   written/dropped record, rotation, `window_active`, `anomalies`, and latched `active_error` counters when enabled)
+- **Inspect or Probe Dynamic Privacy Masks:** `http://127.0.0.1:8080/ui/masks` (read-only browser box/polygon picker)
+  and `GET /api/masks`, `POST /api/masks/:camera/probe`, `POST /api/masks/:camera/debug` (see
+  [`docs/privacy-masks.md`](privacy-masks.md))
 - **Trigger External Camera Pre-Wake:**
   `curl -s -X POST http://127.0.0.1:8080/api/wake/all -H "Content-Type: application/json" -d '{"reason":"test","duration":30}'`
   (add `-H "Authorization: Bearer <token>"` on `/api/*` when `BRIDGE_HTTP_TOKEN` is set; also accepts `GET` query

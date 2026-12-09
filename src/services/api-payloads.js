@@ -9,18 +9,44 @@
  */
 'use strict';
 
-const {cfg, BRIDGE_VERSION, BRIDGE_COMMIT, ACTIVE_LOG_LEVEL_NAME, CAMERA_MODES, POWER_MODES} = require('../config');
+const {
+  cfg,
+  BRIDGE_VERSION,
+  BRIDGE_COMMIT,
+  ACTIVE_LOG_LEVEL_NAME,
+  CAMERA_MODES,
+  POWER_MODES,
+  resolveRootMaskTrackingConfig,
+} = require('../config');
 const {CAMERA_RUNTIME_STATUSES} = require('../domain/camera');
 const {stations} = require('../domain/station');
 const {isWsReady, isInitialTelemetryLoaded} = require('./eufy-client');
 const {isFrigateConnected, isGo2rtcConnected} = require('./frigate-client');
+const {getCameraPrivacyMaskSyncSummary} = require('./frigate-masks');
+const {MASK_FRIGATE_MODES} = require('../config');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 
 const MS_PER_SECOND = 1000;
+const TENTHS_ROUNDING_FACTOR = 10;
 const startedAtMs = Date.now();
 /** @type {readonly never[]} */
 const EMPTY_FROZEN_ARRAY = Object.freeze([]);
+const DEFAULT_ROOT_MASK_TRACKING = resolveRootMaskTrackingConfig({});
+const DEFAULT_ROOT_MASK_TRACKING_SUMMARY = Object.freeze({
+  enabled: DEFAULT_ROOT_MASK_TRACKING.enabled,
+  detector: DEFAULT_ROOT_MASK_TRACKING.detector,
+  probe_interval_secs: DEFAULT_ROOT_MASK_TRACKING.probeIntervalMs / MS_PER_SECOND,
+  settle_secs: DEFAULT_ROOT_MASK_TRACKING.settleMs / MS_PER_SECOND,
+  miss_threshold: DEFAULT_ROOT_MASK_TRACKING.missThreshold,
+  worker_idle_unload_secs: Math.round(DEFAULT_ROOT_MASK_TRACKING.workerIdleUnloadMs / MS_PER_SECOND),
+  debug_overlay: DEFAULT_ROOT_MASK_TRACKING.debugOverlay,
+  debug_color: DEFAULT_ROOT_MASK_TRACKING.debugColor,
+  ir_mode: DEFAULT_ROOT_MASK_TRACKING.irMode,
+  ir_confidence_boost: DEFAULT_ROOT_MASK_TRACKING.irConfidenceBoost,
+});
+/** @type {WeakMap<object, typeof DEFAULT_ROOT_MASK_TRACKING_SUMMARY>} */
+const rootMaskTrackingSummaryCache = new WeakMap();
 
 const DEFAULT_STATUS_SERVICES = Object.freeze({
   ws_connected: null,
@@ -122,6 +148,63 @@ function freezeArrayOrEmpty(items) {
 }
 
 /**
+ * Returns true when a resolved root mask-tracking config matches all default values.
+ *
+ * @param {import('../config/camera-config').RootMaskTrackingConfig} mt - Resolved root mask tracking config.
+ * @returns {boolean}
+ */
+function isDefaultRootMaskTracking(mt) {
+  return (
+    mt.enabled === DEFAULT_ROOT_MASK_TRACKING.enabled &&
+    mt.detector === DEFAULT_ROOT_MASK_TRACKING.detector &&
+    mt.probeIntervalMs === DEFAULT_ROOT_MASK_TRACKING.probeIntervalMs &&
+    mt.settleMs === DEFAULT_ROOT_MASK_TRACKING.settleMs &&
+    mt.missThreshold === DEFAULT_ROOT_MASK_TRACKING.missThreshold &&
+    mt.workerIdleUnloadMs === DEFAULT_ROOT_MASK_TRACKING.workerIdleUnloadMs &&
+    mt.debugOverlay === DEFAULT_ROOT_MASK_TRACKING.debugOverlay &&
+    mt.debugColor === DEFAULT_ROOT_MASK_TRACKING.debugColor &&
+    mt.irMode === DEFAULT_ROOT_MASK_TRACKING.irMode &&
+    mt.irConfidenceBoost === DEFAULT_ROOT_MASK_TRACKING.irConfidenceBoost
+  );
+}
+
+/**
+ * Formats and memoizes root `mask_tracking` defaults into a frozen snake_case `/api/config` summary object,
+ * reusing `DEFAULT_ROOT_MASK_TRACKING_SUMMARY` when values match defaults so steady polls avoid extra freezes.
+ *
+ * @param {unknown} rawTracking - Resolved `bridgeConfig.mask_tracking` object.
+ * @returns {typeof DEFAULT_ROOT_MASK_TRACKING_SUMMARY}
+ */
+function formatRootMaskTrackingSummary(rawTracking) {
+  if (!rawTracking || typeof rawTracking !== 'object') {
+    return DEFAULT_ROOT_MASK_TRACKING_SUMMARY;
+  }
+  const cached = rootMaskTrackingSummaryCache.get(rawTracking);
+  if (cached) {
+    return cached;
+  }
+  const mt = /** @type {import('../config/camera-config').RootMaskTrackingConfig} */ (rawTracking);
+  if (isDefaultRootMaskTracking(mt)) {
+    rootMaskTrackingSummaryCache.set(rawTracking, DEFAULT_ROOT_MASK_TRACKING_SUMMARY);
+    return DEFAULT_ROOT_MASK_TRACKING_SUMMARY;
+  }
+  const summary = Object.freeze({
+    enabled: mt.enabled ?? null,
+    detector: mt.detector ?? null,
+    probe_interval_secs: mt.probeIntervalMs / MS_PER_SECOND,
+    settle_secs: mt.settleMs / MS_PER_SECOND,
+    miss_threshold: mt.missThreshold,
+    worker_idle_unload_secs: Math.round(mt.workerIdleUnloadMs / MS_PER_SECOND),
+    debug_overlay: mt.debugOverlay,
+    debug_color: mt.debugColor,
+    ir_mode: mt.irMode,
+    ir_confidence_boost: mt.irConfidenceBoost,
+  });
+  rootMaskTrackingSummaryCache.set(rawTracking, summary);
+  return summary;
+}
+
+/**
  * @template [TCam=Readonly<Record<string, unknown>>]
  * @typedef {Readonly<{
  *   version: string|null,
@@ -150,13 +233,15 @@ function freezeArrayOrEmpty(items) {
  *   forward_face_names: boolean|null,
  *   card_frigate_mask: boolean,
  *   card_show_on_live: boolean|null,
+ *   mask_tracking: typeof DEFAULT_ROOT_MASK_TRACKING_SUMMARY,
+ *   mask_model_path: string|null,
  *   ha_webhook_configured: boolean,
  *   cameras: readonly TCam[],
  * }> & Readonly<Record<string, unknown>>} ConfigPayload
  */
 
 /**
- * Purely assembles and freezes the 28-key GET/HEAD /api/config JSON payload from any frozen
+ * Purely assembles and freezes the 30-key GET/HEAD /api/config JSON payload from any frozen
  * BridgeConfigBuilder configuration without reading module-level singletons.
  *
  * @template [TCam=Readonly<Record<string, unknown>>]
@@ -176,6 +261,10 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
   const hasEufyCameras = opts.hasEufyCameras !== undefined ? Boolean(opts.hasEufyCameras) : true;
   const hasCustomEufyCamera = Boolean(opts.hasCustomEufyCamera);
   const hasLiveCardTarget = opts.hasLiveCardTarget !== undefined ? Boolean(opts.hasLiveCardTarget) : true;
+  const maskModelPath =
+    typeof bridgeConfig.mask_model_path === 'string' && bridgeConfig.mask_model_path
+      ? bridgeConfig.mask_model_path
+      : null;
   /** @type {Record<string, unknown>} */
   const draft = {
     version: opts.version ?? null,
@@ -204,6 +293,8 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
     forward_face_names: null,
     card_frigate_mask: Boolean(bridgeConfig.card_frigate_mask),
     card_show_on_live: hasLiveCardTarget ? Boolean(bridgeConfig.card_show_on_live) : null,
+    mask_tracking: formatRootMaskTrackingSummary(bridgeConfig.mask_tracking),
+    mask_model_path: maskModelPath,
     ha_webhook_configured: Boolean(bridgeConfig.ha_webhook_url),
     cameras: freezeArrayOrEmpty(opts.cameraSummaries),
   };
@@ -459,9 +550,287 @@ function buildStatusPayload(cams, opts = {}) {
   });
 }
 
+/**
+ * Collects unique non-empty detector backend names for a camera from active masks and configured masks.
+ *
+ * @param {ReadonlyArray<import('../domain/privacy-mask').ActivePrivacyMask>} activeMasks - Active tracked masks.
+ * @param {ReadonlyArray<Readonly<Record<string, unknown>>>} configuredMasks - Camera config privacy_masks summaries.
+ * @returns {readonly string[]}
+ */
+function collectMaskBackends(activeMasks, configuredMasks) {
+  /** @type {string[]} */
+  const backends = [];
+  for (let i = 0; i < configuredMasks.length; i++) {
+    const det = configuredMasks[i].detector;
+    if (typeof det === 'string' && det && !backends.includes(det)) {
+      backends.push(det);
+    }
+  }
+  for (let i = 0; i < activeMasks.length; i++) {
+    const det = activeMasks[i].detector;
+    if (det && !backends.includes(det)) {
+      backends.push(det);
+    }
+  }
+  return backends.length > 0 ? Object.freeze(backends) : EMPTY_FROZEN_ARRAY;
+}
+
+/**
+ * Formats one active tracked mask instance into a frozen snake_case `/api/masks` entry.
+ *
+ * @param {import('../domain/privacy-mask').ActivePrivacyMask} mask - Active tracked privacy mask.
+ * @returns {Readonly<{
+ *   id: string,
+ *   instance_index: number,
+ *   frigate_key: string,
+ *   target: string,
+ *   backend: string,
+ *   detector: string,
+ *   cover: 'none'|'black'|'frost'|'pixelate',
+ *   frigate_mask: 'none'|'motion'|'objects'|'both',
+ *   status: string,
+ *   box: import('../domain/privacy-mask').NormalizedBox,
+ *   cover_box: import('../domain/privacy-mask').NormalizedBox,
+ *   frigate_box: import('../domain/privacy-mask').NormalizedBox,
+ *   polygon: import('../config/camera-config').NormalizedPolygon,
+ *   cover_polygon: import('../config/camera-config').NormalizedPolygon,
+ *   frigate_polygon: import('../config/camera-config').NormalizedPolygon,
+ *   score: number,
+ *   miss_count: number,
+ *   updated_at: number,
+ * }>}
+ */
+function formatActiveMaskSummary(mask) {
+  return Object.freeze({
+    id: mask.id,
+    instance_index: mask.instanceIndex,
+    frigate_key: mask.frigateKey,
+    target: mask.target,
+    backend: mask.detector,
+    detector: mask.detector,
+    cover: mask.cover,
+    frigate_mask: mask.frigateMask,
+    status: mask.status,
+    box: mask.box,
+    cover_box: mask.coverBox,
+    frigate_box: mask.frigateBox,
+    polygon: mask.polygon,
+    cover_polygon: mask.coverPolygon,
+    frigate_polygon: mask.frigatePolygon,
+    score: mask.score,
+    miss_count: mask.missCount,
+    updated_at: mask.updatedAt,
+  });
+}
+
+/**
+ * Formats one sub-threshold candidate preview detection for `GET /api/masks`.
+ *
+ * @param {import('../domain/privacy-mask').CandidatePrivacyMask} cand - Sub-threshold candidate record.
+ * @returns {Readonly<{
+ *   id: string,
+ *   target: string,
+ *   backend: string,
+ *   box: import('../domain/privacy-mask').NormalizedBox,
+ *   polygon: import('../config/camera-config').NormalizedPolygon,
+ *   score: number,
+ *   min_confidence: number,
+ * }>}
+ */
+function formatCandidateMaskSummary(cand) {
+  return Object.freeze({
+    id: cand.id,
+    target: cand.target,
+    backend: cand.detector,
+    box: cand.box,
+    polygon: cand.polygon,
+    score: cand.score,
+    min_confidence: cand.minConfidence,
+  });
+}
+
+/**
+ * Builds the frozen per-camera privacy mask status summary returned inside `GET /api/masks` and
+ * `POST /api/masks/:camera/probe`.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+ * @returns {Readonly<{
+ *   name: string,
+ *   title: string,
+ *   enabled: boolean,
+ *   has_snapshot: boolean,
+ *   state: string|null,
+ *   state_changed_at: number|null,
+ *   settling_remaining_secs: number|null,
+ *   has_dynamic_masks: boolean,
+ *   has_active_covers: boolean,
+ *   backend: string|null,
+ *   backends: readonly string[],
+ *   debug_overlay: 'off'|'outline'|'grid'|'full'|null,
+ *   debug_ttl_remaining_secs: number|null,
+ *   debug_color: 'yellow'|'magenta'|'cyan'|null,
+ *   frigate_sync: Readonly<{
+ *     connected: boolean,
+ *     configured_count: number,
+ *     motion_count: number,
+ *     objects_count: number,
+ *     synced: boolean,
+ *     last_push_at: number|null,
+ *   }>,
+ *   hints: readonly Readonly<{
+ *     id: string,
+ *     approx_box: import('../domain/privacy-mask').NormalizedBox,
+ *     polygon?: import('../config/camera-config').NormalizedPolygon,
+ *   }>[],
+ *   mask_states: readonly Readonly<{ id: string, status: string, miss_count: number, instance_count: number }>[],
+ *   masks: readonly ReturnType<typeof formatActiveMaskSummary>[],
+ *   candidates: readonly ReturnType<typeof formatCandidateMaskSummary>[],
+ * }>}
+ */
+function buildCameraMasksSummary(cam, now = Date.now()) {
+  const tracker = cam.getPrivacyMasks();
+  const hasSnapshot = cam.getFrames().hasValidSnapshotFrame();
+  const syncState = getCameraPrivacyMaskSyncSummary(cam.getName());
+  if (!tracker) {
+    return Object.freeze({
+      name: cam.getName(),
+      title: cam.getDisplayTitle(),
+      enabled: false,
+      has_snapshot: hasSnapshot,
+      state: null,
+      state_changed_at: null,
+      settling_remaining_secs: null,
+      has_dynamic_masks: false,
+      has_active_covers: false,
+      backend: null,
+      backends: EMPTY_FROZEN_ARRAY,
+      debug_overlay: null,
+      debug_ttl_remaining_secs: null,
+      debug_color: null,
+      frigate_sync: Object.freeze({
+        connected: syncState.connected,
+        configured_count: 0,
+        motion_count: 0,
+        objects_count: 0,
+        synced: false,
+        last_push_at: null,
+      }),
+      hints: EMPTY_FROZEN_ARRAY,
+      mask_states: EMPTY_FROZEN_ARRAY,
+      masks: EMPTY_FROZEN_ARRAY,
+      candidates: EMPTY_FROZEN_ARRAY,
+    });
+  }
+  const activeMasks = tracker.getActiveMasks();
+  const cfgSummary = cam.toConfigSummary();
+  const configuredMasks = Array.isArray(cfgSummary.privacy_masks)
+    ? /** @type {ReadonlyArray<Readonly<Record<string, unknown>>>} */ (cfgSummary.privacy_masks)
+    : EMPTY_FROZEN_ARRAY;
+  const frigateConfiguredCount = configuredMasks.filter(
+    (m) => typeof m.frigate_mask === 'string' && m.frigate_mask !== MASK_FRIGATE_MODES.NONE
+  ).length;
+  const backends = collectMaskBackends(activeMasks, configuredMasks);
+  const rawHints = tracker.getConfiguredHints();
+  const hints =
+    rawHints.length > 0
+      ? Object.freeze(
+          rawHints.map((h) =>
+            h.polygon
+              ? Object.freeze({id: h.id, approx_box: h.approxBox, polygon: h.polygon})
+              : Object.freeze({id: h.id, approx_box: h.approxBox})
+          )
+        )
+      : EMPTY_FROZEN_ARRAY;
+  const rawStates = tracker.getMaskStates();
+  const maskStates =
+    rawStates.length > 0
+      ? Object.freeze(
+          rawStates.map((s) =>
+            Object.freeze({
+              id: s.id,
+              status: s.status,
+              miss_count: s.missCount,
+              instance_count: s.instanceCount,
+            })
+          )
+        )
+      : EMPTY_FROZEN_ARRAY;
+  const formattedMasks =
+    activeMasks.length > 0 ? Object.freeze(activeMasks.map(formatActiveMaskSummary)) : EMPTY_FROZEN_ARRAY;
+  const rawCandidates = tracker.getCandidateMasks();
+  const formattedCandidates =
+    rawCandidates.length > 0 ? Object.freeze(rawCandidates.map(formatCandidateMaskSummary)) : EMPTY_FROZEN_ARRAY;
+  const settlingSecs =
+    Math.round((tracker.getSettlingRemainingMs(now) / MS_PER_SECOND) * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
+  const debugRemainingMs = tracker.getDebugOverlayRemainingMs(now);
+  const debugTtlRemainingSecs = debugRemainingMs > 0 ? Math.ceil(debugRemainingMs / MS_PER_SECOND) : null;
+  const frigateSync = Object.freeze({
+    connected: syncState.connected,
+    configured_count: frigateConfiguredCount,
+    motion_count: syncState.motionCount,
+    objects_count: syncState.objectsCount,
+    synced:
+      frigateConfiguredCount > 0 && syncState.connected && (syncState.motionCount > 0 || syncState.objectsCount > 0),
+    last_push_at: syncState.lastPushAt,
+  });
+
+  return Object.freeze({
+    name: cam.getName(),
+    title: cam.getDisplayTitle(),
+    enabled: true,
+    has_snapshot: hasSnapshot,
+    state: tracker.getState(),
+    state_changed_at: tracker.getStateChangedAt(),
+    settling_remaining_secs: settlingSecs,
+    has_dynamic_masks: tracker.hasDynamicMasks(),
+    has_active_covers: tracker.hasActiveCovers(),
+    backend: backends.length > 0 ? backends[0] : null,
+    backends,
+    debug_overlay: tracker.getEffectiveDebugOverlay(now),
+    debug_ttl_remaining_secs: debugTtlRemainingSecs,
+    debug_color: tracker.getDebugColor(),
+    frigate_sync: frigateSync,
+    hints,
+    mask_states: maskStates,
+    masks: formattedMasks,
+    candidates: formattedCandidates,
+  });
+}
+
+/**
+ * Builds the frozen JSON payload returned by GET/HEAD /api/masks across all configured cameras.
+ *
+ * @param {Camera[]} cams - Configured Camera instances.
+ * @param {{
+ *   bridgeConfig?: Readonly<Record<string, unknown>>,
+ *   now?: number,
+ * }} [opts={}] - Optional clock and synthetic bridge configuration overrides.
+ * @returns {Readonly<{
+ *   ok: true,
+ *   width: number,
+ *   height: number,
+ *   cameras: readonly ReturnType<typeof buildCameraMasksSummary>[],
+ * }>}
+ */
+function buildMasksPayload(cams, opts = {}) {
+  const bridgeConfig = opts.bridgeConfig || cfg;
+  const now = opts.now !== undefined ? opts.now : Date.now();
+  const cameraSummaries =
+    cams.length > 0 ? Object.freeze(cams.map((cam) => buildCameraMasksSummary(cam, now))) : EMPTY_FROZEN_ARRAY;
+  return Object.freeze({
+    ok: true,
+    width: Number(bridgeConfig.width) || 0,
+    height: Number(bridgeConfig.height) || 0,
+    cameras: cameraSummaries,
+  });
+}
+
 module.exports = {
   assembleConfigPayload,
   assembleStatusPayload,
   buildConfigPayload,
   buildStatusPayload,
+  buildCameraMasksSummary,
+  buildMasksPayload,
 };

@@ -35,8 +35,17 @@ const {
   MIN_SNAP_CAPTURE_DELAY_SECS,
   MAX_SNAP_CAPTURE_DELAY_SECS,
   DEFAULT_SNAP_CAPTURE_DELAY_SECS,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
 } = require('../../../src/config/constants');
 const {CameraConfig} = require('../../../src/config/camera-config');
+const {validateConfig} = require('../../../src/config/validation');
+const {resolveRootMaskTrackingConfig, resolvePrivacyMasksConfig} = require('../../../src/config/resolvers');
 const {BridgeConfigBuilder, resolveCameraConfig} = require('../../../src/config/builder');
 const {log} = require('../../../src/logger');
 
@@ -285,8 +294,92 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
       for (const key of Object.keys(schema.properties)) {
         assert.ok(key in full, 'deploy/config.example.full.yaml missing top-level schema key: ' + key);
       }
+      assert.doesNotThrow(() => validateConfig(full));
       const frontDoorbell = full.cameras.find((c) => c.name === 'front_doorbell');
       assert.ok(frontDoorbell && frontDoorbell.frigate_event_secs === 20);
+
+      // Verify nested maskTracking and privacyMask schema defaults, bounds, enums, and full-example coverage
+      assert.ok(schema.properties.mask_tracking, 'schema missing top-level mask_tracking');
+      assert.ok(schema.definitions.camera.properties.mask_tracking, 'schema missing camera mask_tracking');
+      assert.ok(schema.definitions.camera.properties.privacy_masks, 'schema missing camera privacy_masks');
+      const maskTrackingDef = schema.definitions.maskTracking;
+      const privacyMaskDef = schema.definitions.privacyMask;
+      assert.ok(maskTrackingDef, 'schema missing definitions.maskTracking');
+      assert.ok(privacyMaskDef, 'schema missing definitions.privacyMask');
+
+      const rootMaskDefaults = resolveRootMaskTrackingConfig({});
+      assert.equal(maskTrackingDef.properties.probe_interval_secs.default, rootMaskDefaults.probeIntervalMs / MS);
+      assert.equal(maskTrackingDef.properties.settle_secs.default, rootMaskDefaults.settleMs / MS);
+      assert.equal(maskTrackingDef.properties.miss_threshold.default, rootMaskDefaults.missThreshold);
+      assert.equal(
+        maskTrackingDef.properties.worker_idle_unload_secs.default,
+        rootMaskDefaults.workerIdleUnloadMs / MS
+      );
+      assert.equal(maskTrackingDef.properties.debug_overlay.default, rootMaskDefaults.debugOverlay);
+      assert.equal(maskTrackingDef.properties.debug_color.default, rootMaskDefaults.debugColor);
+      assert.equal(maskTrackingDef.properties.ir_mode.default, rootMaskDefaults.irMode);
+      assert.equal(maskTrackingDef.properties.ir_confidence_boost.default, rootMaskDefaults.irConfidenceBoost);
+
+      assert.deepEqual(maskTrackingDef.properties.detector.enum, Object.values(MASK_DETECTORS));
+      assert.deepEqual(maskTrackingDef.properties.debug_overlay.enum, Object.values(MASK_DEBUG_OVERLAYS));
+      assert.deepEqual(maskTrackingDef.properties.debug_color.enum, Object.values(MASK_DEBUG_COLORS));
+      assert.deepEqual(maskTrackingDef.properties.ir_mode.enum, Object.values(MASK_IR_MODES));
+
+      assertBoundParity('mask_tracking', maskTrackingDef.properties, {
+        probe_interval_secs: (v) =>
+          resolveRootMaskTrackingConfig({mask_tracking: {probe_interval_secs: v}}).probeIntervalMs / MS,
+        settle_secs: (v) => resolveRootMaskTrackingConfig({mask_tracking: {settle_secs: v}}).settleMs / MS,
+        miss_threshold: (v) => resolveRootMaskTrackingConfig({mask_tracking: {miss_threshold: v}}).missThreshold,
+        worker_idle_unload_secs: (v) =>
+          resolveRootMaskTrackingConfig({mask_tracking: {worker_idle_unload_secs: v}}).workerIdleUnloadMs / MS,
+        ir_confidence_boost: (v) =>
+          resolveRootMaskTrackingConfig({mask_tracking: {ir_confidence_boost: v}}).irConfidenceBoost,
+      });
+
+      const defaultPrivacyMask = resolvePrivacyMasksConfig({
+        privacy_masks: [{id: 'living_tv', target: 'tv'}],
+      })[0];
+      assert.equal(privacyMaskDef.properties.search_scope.default, defaultPrivacyMask.searchScope);
+      assert.equal(privacyMaskDef.properties.min_confidence.default, defaultPrivacyMask.minConfidence);
+      assert.equal(privacyMaskDef.properties.max_instances.default, defaultPrivacyMask.maxInstances);
+      assert.equal(privacyMaskDef.properties.cover.default, defaultPrivacyMask.cover);
+      assert.equal(privacyMaskDef.properties.frigate_mask.default, defaultPrivacyMask.frigateMask);
+      assert.equal(privacyMaskDef.properties.padding.default, defaultPrivacyMask.padding);
+      assert.equal(privacyMaskDef.properties.frigate_bottom_pad.default, defaultPrivacyMask.frigateBottomPad);
+      assert.equal(privacyMaskDef.properties.max_aspect_ratio_drift.default, defaultPrivacyMask.maxAspectRatioDrift);
+      assert.equal(privacyMaskDef.properties.max_area_ratio_drift.default, defaultPrivacyMask.maxAreaRatioDrift);
+
+      assert.deepEqual(privacyMaskDef.properties.detector.enum, Object.values(MASK_DETECTORS));
+      assert.deepEqual(privacyMaskDef.properties.search_scope.enum, Object.values(MASK_SEARCH_SCOPES));
+      assert.deepEqual(privacyMaskDef.properties.cover.enum, Object.values(MASK_COVERS));
+      assert.deepEqual(privacyMaskDef.properties.frigate_mask.enum, Object.values(MASK_FRIGATE_MODES));
+
+      assertBoundParity('privacy_masks', privacyMaskDef.properties, {
+        min_confidence: (v) =>
+          resolvePrivacyMasksConfig({privacy_masks: [{id: 'tv', target: 'tv', min_confidence: v}]})[0].minConfidence,
+        max_instances: (v) =>
+          resolvePrivacyMasksConfig({privacy_masks: [{id: 'tv', target: 'tv', max_instances: v}]})[0].maxInstances,
+        padding: (v) => resolvePrivacyMasksConfig({privacy_masks: [{id: 'tv', target: 'tv', padding: v}]})[0].padding,
+        frigate_bottom_pad: (v) =>
+          resolvePrivacyMasksConfig({privacy_masks: [{id: 'tv', target: 'tv', frigate_bottom_pad: v}]})[0]
+            .frigateBottomPad,
+        max_aspect_ratio_drift: (v) =>
+          resolvePrivacyMasksConfig({privacy_masks: [{id: 'tv', target: 'tv', max_aspect_ratio_drift: v}]})[0]
+            .maxAspectRatioDrift,
+        max_area_ratio_drift: (v) =>
+          resolvePrivacyMasksConfig({privacy_masks: [{id: 'tv', target: 'tv', max_area_ratio_drift: v}]})[0]
+            .maxAreaRatioDrift,
+      });
+
+      const maskedCam = full.cameras.find((c) => Array.isArray(c.privacy_masks) && c.privacy_masks.length > 0);
+      assert.ok(maskedCam, 'deploy/config.example.full.yaml must include a camera with privacy_masks');
+      assert.ok(maskedCam.mask_tracking, 'deploy/config.example.full.yaml must illustrate camera mask_tracking');
+      assert.ok(privacyMaskDef.properties.polygon, 'schema missing privacyMask.properties.polygon');
+      const exampleMasks = /** @type {Array<Record<string, unknown>>} */ (maskedCam.privacy_masks);
+      assert.ok(
+        exampleMasks.some((m) => Array.isArray(m.polygon) && m.polygon.length >= 3),
+        'deploy/config.example.full.yaml must illustrate a polygon privacy mask'
+      );
     }
   );
 
@@ -508,5 +601,175 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
 
     const camOverrideFalse = resolveCameraConfig({serial: 'SN0000000443', card_frigate_mask: false});
     assert.equal(camOverrideFalse.autoFrigateMask, false);
+  });
+
+  it('wires root mask_tracking, BRIDGE_MASK_MODEL_PATH, and per-camera privacy_masks in BridgeConfigBuilder', () => {
+    // Verify: BridgeConfigBuilder resolves frozen root mask_tracking, BRIDGE_MASK_MODEL_PATH, and per-camera
+    // maskTracking / privacyMasks with inheritance, auto-enable, immutability, and zero direct-RTSP warnings.
+    const defaultBuilt = new BridgeConfigBuilder({
+      cameras: [{serial: 'SN0000000450', name: 'plain_cam'}],
+    }).build();
+    assert.equal(defaultBuilt.mask_model_path, '');
+    assert.equal(Object.isFrozen(defaultBuilt.mask_tracking), true);
+    assert.deepEqual(defaultBuilt.mask_tracking, {
+      enabled: null,
+      detector: null,
+      probeIntervalMs: 5000,
+      settleMs: 2000,
+      missThreshold: 3,
+      workerIdleUnloadMs: 300000,
+      debugOverlay: 'off',
+      debugColor: 'yellow',
+      irMode: 'boost',
+      irConfidenceBoost: 0.15,
+    });
+    assert.equal(defaultBuilt.cameras[0].getMaskTracking().enabled, false);
+    assert.deepEqual(defaultBuilt.cameras[0].getPrivacyMasks(), []);
+    assert.equal(defaultBuilt.cameras[0].hasPrivacyMasks(), false);
+
+    /** @type {string[]} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    /** @type {ReturnType<BridgeConfigBuilder['build']>} */
+    let built;
+    const rawApproxBox = [0.55, 0.15, 0.35, 0.35];
+    try {
+      built = new BridgeConfigBuilder(
+        {
+          mask_tracking: {
+            probe_interval_secs: 8,
+            settle_secs: 3,
+            debug_color: 'cyan',
+          },
+          cameras: [
+            {
+              name: 'nursery_cam',
+              rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+              privacy_masks: [
+                {
+                  id: 'living_tv',
+                  target: 'tv',
+                  approx_box: rawApproxBox,
+                  frigate_mask: 'motion',
+                },
+              ],
+            },
+            {
+              serial: 'SN0000000451',
+              name: 'patio_cam',
+              mode: 'rtsp',
+              mask_tracking: {
+                detector: 'scene_shift',
+                debug_overlay: 'outline',
+              },
+              privacy_masks: [
+                {
+                  id: 'neighbor_window',
+                  target: 'region',
+                  approx_box: [0.02, 0.08, 0.24, 0.3],
+                  cover: 'black',
+                  frigate_mask: 'both',
+                },
+              ],
+            },
+            {
+              serial: 'SN0000000452',
+              name: 'driveway_cam',
+              mode: 'backfill',
+              mask_tracking: {enabled: false},
+              privacy_masks: [
+                {
+                  id: 'public_sidewalk',
+                  target: 'region',
+                  approx_box: [0, 0, 1, 0.22],
+                },
+              ],
+            },
+            {
+              serial: 'SN0000000453',
+              name: 'porch_cam',
+            },
+          ],
+        },
+        {BRIDGE_MASK_MODEL_PATH: '  /config/models/custom-coco.onnx  '}
+      ).build();
+    } finally {
+      log.warn = origWarn;
+    }
+
+    rawApproxBox[0] = 0.01;
+    assert.equal(
+      warns.some((w) => w.includes('mask_tracking') || w.includes('privacy_masks')),
+      false
+    );
+    assert.equal(built.mask_model_path, '/config/models/custom-coco.onnx');
+    assert.equal(Object.isFrozen(built.mask_tracking), true);
+    assert.equal(built.mask_tracking.probeIntervalMs, 8000);
+    assert.equal(built.mask_tracking.settleMs, 3000);
+    assert.equal(built.mask_tracking.debugColor, 'cyan');
+
+    const [nursery, patio, driveway, porch] = built.cameras;
+    assert.equal(nursery.hasPrivacyMasks(), true);
+    assert.equal(nursery.getCapabilities().supportsPrivacyMasks, true);
+    assert.deepEqual(nursery.getMaskTracking(), {
+      enabled: true,
+      detector: null,
+      probeIntervalMs: 8000,
+      settleMs: 3000,
+      missThreshold: 3,
+      workerIdleUnloadMs: 300000,
+      debugOverlay: 'off',
+      debugColor: 'cyan',
+      irMode: 'boost',
+      irConfidenceBoost: 0.15,
+    });
+    assert.deepEqual(nursery.getPrivacyMasks(), [
+      {
+        id: 'living_tv',
+        target: 'tv',
+        detector: 'onnx',
+        approxBox: [0.55, 0.15, 0.35, 0.35],
+        polygon: null,
+        searchScope: 'full_frame',
+        minConfidence: 0.4,
+        maxInstances: 1,
+        cover: 'frost',
+        frigateMask: 'motion',
+        padding: 0.04,
+        frigateBottomPad: 0,
+        maxAspectRatioDrift: 1.8,
+        maxAreaRatioDrift: 2.8,
+      },
+    ]);
+
+    assert.equal(patio.hasPrivacyMasks(), true);
+    assert.equal(patio.getMaskTracking().detector, 'scene_shift');
+    assert.equal(patio.getMaskTracking().debugOverlay, 'outline');
+    assert.equal(patio.getMaskTracking().settleMs, 3000);
+    assert.equal(patio.getPrivacyMasks()[0].detector, 'scene_shift');
+    assert.equal(patio.getPrivacyMasks()[0].cover, 'black');
+    assert.equal(patio.getPrivacyMasks()[0].frigateMask, 'both');
+
+    assert.equal(driveway.hasPrivacyMasks(), false);
+    assert.equal(driveway.getMaskTracking().enabled, false);
+    assert.equal(driveway.getPrivacyMasks()[0].detector, 'static');
+    assert.equal(driveway.getPrivacyMasks()[0].cover, 'frost');
+
+    assert.equal(porch.hasPrivacyMasks(), false);
+    assert.equal(porch.getMaskTracking().enabled, false);
+    assert.deepEqual(porch.getPrivacyMasks(), []);
+
+    const directResolved = resolveCameraConfig(
+      {
+        serial: 'SN0000000454',
+        privacy_masks: [{id: 'tv', target: 'tv'}],
+      },
+      {mask_tracking: {settle_secs: 4}}
+    );
+    assert.equal(directResolved.getMaskTracking().enabled, true);
+    assert.equal(directResolved.getMaskTracking().settleMs, 4000);
+    assert.equal(directResolved.getPrivacyMasks()[0].detector, 'onnx');
+    assert.equal(resolveCameraConfig(directResolved), directResolved);
   });
 });

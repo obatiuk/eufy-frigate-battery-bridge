@@ -4,6 +4,23 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Add dynamic privacy masks with validated global and per-camera tracking configuration, arbitrary N-point polygons and
+  normalized bounding boxes, zero-ML static and Sobel edge-shift detectors, an isolated lazy-forked Layer 1 ONNX worker
+  with pruned WASM SIMD runtime, SHA-256-verified NanoDet-Plus model, optional custom model path override, and idle
+  memory unloading, plus a hybrid edge-shift and ONNX detector with daylight anchor rebasing, monochrome infrared
+  night-vision guards, and reference aspect-ratio and area drift filtering
+- Add zero-allocation in-stream black, temporally damped frosted, and pixelated privacy covers and calibration debug
+  overlays painted beneath status cards on live frames and sleeping snapshot cards while keeping cached snapshots clean
+  and preserving the zero-copy live fast path when inactive
+- Add mask-excluded scene-change gating with hold-on-pan and dark-infrared retention, multi-instance matching with
+  deadband and smoothing, fingerprint-keyed atomic mask cache persistence restored before initial sleeping cards,
+  startup mask summary logs, and dynamic Frigate motion and object mask synchronization with deadband, per-camera
+  cooldown, and orphan cleanup
+- Add HTTP mask status, clean snapshot, immediate probe, and auto-expiring debug overlay endpoints alongside a
+  read-only browser box and polygon picker supporting drag, resize, vertex editing, loading configured masks,
+  sub-threshold candidate previews, Frigate sync status, and auto-probe polling
+- Add end-to-end privacy mask acceptance coverage, hot-path cover and scene-change benchmarks, and the Layer 1 privacy
+  masks setup and calibration guide
 - **BREAKING:** Rename the status card Frigate mask option from `auto_frigate_mask` to `card_frigate_mask` in
   `config.yaml` and `/api/config` responses, rejecting the removed `auto_frigate_mask` key at startup
 - Pause the persistent `RTSP` encoder after a configurable grace period (5 minutes by default) when a direct `RTSP`

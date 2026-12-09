@@ -8,17 +8,17 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 
 ```text
 .
-├── Makefile                                # Hermetic .venv Node.js toolchain, tsc, knip, eslint, prettier, node:test & Podman build
+├── Makefile                                # Hermetic .venv Node.js toolchain, checks, tests & Podman build
 ├── package.json                            # Project metadata, dependencies, knip & prettier config
-├── README.md                               # User-friendly setup guide, mode selector & configuration reference
-├── AGENTS.md                               # Always-loaded rules, doc map and routing rules (under 8 KB)
+├── README.md                               # User setup guide, mode selector & configuration reference
+├── AGENTS.md                               # Always-loaded rules, doc map & routing rules (< 8 KB)
 ├── CHANGELOG.md                            # Finished work, newest first
-├── .github/workflows/release.yml           # GitHub Actions CI checks, :dev image on main/master, :v* + :latest on tags
-├── .agents/skills/                         # Project skill bridge-change-workflow (procedures)
-├── docs/                                   # Topic docs, ACCEPTANCE/INTEGRATION/PERFORMANCE/REGRESSION catalogs & subfiles
-├── scripts/                                # check-docs.js, check-commit-msg.js, trace-tool.js, test-reporter.js & lint/ts
+├── .github/workflows/release.yml           # CI checks, :dev on main/master, :v* + :latest on tags
+├── .agents/skills/                         # Project skill bridge-change-workflow
+├── docs/                                   # Topic docs & ACCEPTANCE/INTEGRATION/PERFORMANCE/REGRESSION catalogs
+├── scripts/                                # check-docs, check-commit-msg, trace-tool, test-reporter & lint/ts
 ├── deploy/
-│   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 test/build -> alpine:3.23 runtime (/app/)
+│   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 build -> alpine:3.23 runtime
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
 │   ├── config.example.minimal.yaml         # Minimal configuration example
 │   ├── config.example.full.yaml            # Full configuration example with all options
@@ -60,12 +60,15 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │   ├── timers.js                       # ManagedTimer (.unref() lifecycle) & computeBackoffMs backoff helper
 │   │   ├── telemetry.js                    # Telemetry model (sensor state, Eufy property parsing, low-battery rules)
 │   │   ├── telemetry-visuals.js            # Pure resolvers: charging state, Wi-Fi tiers & 6-color status/battery/temp
+│   │   ├── privacy-mask.js                 # PrivacyMaskTracker FSM, scene-change gate, matching & cache persistence
+│   │   ├── privacy-mask-guards.js          # Monochrome IR detection, shape drift filters & hybrid arbitration
 │   │   └── backfill-job.js                 # BackfillJob model (.zxvideo record parser & time-window matcher)
 │   ├── overlay/
 │   │   ├── yuv-canvas.js                   # Low-level YUV420p drawing, crystal/HUD surfaces & box blur
 │   │   ├── ui-glyphs.js                    # Embedded Lucide contour icon sprites, clock hands & minimal primitives
 │   │   ├── card-glyphs.js                  # Shared glyph slot painters (status, battery, Wi-Fi, thermometer, clock)
 │   │   ├── card-renderer.js                # Card orchestration: asleep/waking/busy frames & live overlays
+│   │   ├── privacy-painter.js              # Zero-alloc black/frost/pixelate covers & calibration debug overlays
 │   │   ├── themes/                         # One layout-bound renderer per theme + layout-keyed registry (index.js)
 │   │   └── snapshot-cache.js               # Persistent JPEG <-> YUV420p snapshot cache (/config/cache)
 │   ├── media/
@@ -85,7 +88,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │       ├── service-versions.js             # Soft startup API version validation for Frigate, go2rtc & eufy-security-ws
 │       ├── api-payloads.js                 # buildConfigPayload & buildStatusPayload for /api/config & /api/status
 │       ├── ha-notifier.js                  # Home Assistant webhook notification client
-│       ├── http-server.js                  # Built-in HTTP server (/api/wake, /api/config, /api/status, /api/trace/summary)
+│       ├── http-server.js                  # HTTP server (/api/wake, /api/config, /api/status, /api/masks, /ui/masks)
+│       ├── mask-detector/                  # Layer 1 static, Sobel edge-shift & lazy-forked ONNX worker locators
+│       ├── mask-ui.js                      # Zero-dep read-only HTML5 canvas box/polygon picker (/ui/masks)
 │       ├── wake-request.js                 # /api/wake parsing, target selection, JSON body reading & dispatch
 │       ├── http-responses.js               # Shared JSON response helpers, HTTP status codes & error codes
 │       ├── stream-orchestrator.js          # Public facade wiring & re-exporting src/services/orchestrator/*
@@ -97,23 +102,20 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │           ├── event-router.js             # Frozen Eufy device event dispatch table, stream adoption & RTSP re-wake
 │           └── housekeeping.js             # 500ms tick: early sleep, Frigate hold extension, probes & watchdogs
 └── test/
-    ├── helpers/                            # Shared cross-suite helpers: async, media-mocks, service-mocks & test-env
-    ├── unit/                               # Unprefixed 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
+    ├── helpers/                            # Shared helpers: async, media-mocks, service-mocks & test-env
+    ├── unit/                               # 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
     │   ├── helpers/                        # Unit-only fixtures & card-frames golden digest helpers
-    │   ├── logger.test.js                  # Structured Alloy/Loki logger & timestamp tests (mirrors src/logger.js)
-    │   ├── trace.test.js                   # Binary .ebtr recorder, adaptive ring, rotation & auto-probe tests
-    │   ├── config/                         # 1:1 tests: index, constants, camera-config, env, validation, resolvers, builder
-    │   ├── domain/                         # 1:1 tests: camera, status-card, station, timers, telemetry*, backfill-job
-    │   │   └── camera/                     # 1:1 tests: summaries, HUD, frame/audio, guards, filing, session, backfill
-    │   ├── overlay/                        # 1:1 yuv-canvas, card-renderer & snapshot-cache + card-golden & themes/renderers
-    │   ├── media/                          # 1:1 tests: ffmpeg-args, encoder & decoder
-    │   └── services/                       # 1:1 tests: eufy-client, frigate-*, go2rtc-viewers, ha-notifier, http-*, wake
-    │       ├── eufy/                       # 1:1 tests: ws-transport, telemetry-sync & station-recovery
-    │       └── orchestrator/               # 1:1 tests: context, wake, arbitration, backfill-queue, event-router, housekeeping
+    │   ├── logger.test.js                  # Logger & timestamp tests
+    │   ├── trace.test.js                   # .ebtr recorder, ring, rotation & probe tests
+    │   ├── config/                         # 1:1 config tests (index, constants, env, validation, resolvers, builder)
+    │   ├── domain/                         # 1:1 domain tests (camera*, status-card, privacy-mask*, station, timers)
+    │   ├── overlay/                        # 1:1 yuv-canvas, card-renderer, privacy-painter, snapshot-cache & themes
+    │   ├── media/                          # 1:1 ffmpeg-args, encoder & decoder tests
+    │   └── services/                       # 1:1 eufy/*, frigate-*, go2rtc, mask-*, http-*, orchestrator/* tests
     ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
-    ├── acceptance/                         # AT-01..AT-19.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
-    ├── regression/                         # RT-01..RT-70-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
-    └── performance/                        # PT-01..PT-34.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
+    ├── acceptance/                         # AT-01..AT-20.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
+    ├── regression/                         # RT-01..RT-72-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    └── performance/                        # PT-01..PT-36.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
 ### Modular Dependency Flow
@@ -188,7 +190,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
   `this.<member>.<method>(...)` pass-through wrappers.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-19`, `IT-01..IT-04`, `RT-01..RT-70`, `PT-01..PT-34`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-04`, `RT-01..RT-72`, `PT-01..PT-36`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

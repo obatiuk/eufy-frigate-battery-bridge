@@ -22,10 +22,10 @@ const {
 } = require('../../../src/services/api-payloads');
 
 describe('API payload helpers (src/services/api-payloads.js)', () => {
-  it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 28-key order', () => {
+  it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 30-key order', () => {
     // Verify: assembleConfigPayload reads injected bridgeConfig without global singletons, preserves exact key order,
-    // demotes top-level power_mode="custom" when no custom Eufy camera exists, and nulls all 14 Eufy keys on
-    // direct-RTSP-only bridges.
+    // exposes root mask_tracking and mask_model_path without leaking secrets, demotes top-level power_mode="custom"
+    // when no custom Eufy camera exists, and nulls all 14 Eufy keys on direct-RTSP-only bridges.
     const expectedTopKeys = [
       'version',
       'commit',
@@ -53,6 +53,8 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
       'forward_face_names',
       'card_frigate_mask',
       'card_show_on_live',
+      'mask_tracking',
+      'mask_model_path',
       'ha_webhook_configured',
       'cameras',
     ];
@@ -80,10 +82,21 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
         forward_face_names: false,
         card_frigate_mask: false,
         card_show_on_live: false,
+        mask_tracking: {
+          detector: 'onnx',
+          probe_interval_secs: 6.5,
+          settle_secs: 2.5,
+          miss_threshold: 4,
+          worker_idle_unload_secs: 180,
+          debug_overlay: 'grid',
+          debug_color: 'magenta',
+        },
         cameras: [{serial: 'SN0000000601', mode: 'rtsp'}],
       },
       {
         BRIDGE_HWACCEL: 'nvenc',
+        BRIDGE_HTTP_TOKEN: 'super-secret-token',
+        BRIDGE_MASK_MODEL_PATH: '/config/models/custom-coco.onnx',
         HA_WEBHOOK_URL: 'http://192.0.2.10:8123/api/webhook/hook',
       }
     ).build();
@@ -126,6 +139,21 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
     assert.equal(eufyPayload.forward_face_names, false);
     assert.equal(eufyPayload.card_frigate_mask, false);
     assert.equal(eufyPayload.card_show_on_live, false);
+    assert.equal(Object.isFrozen(eufyPayload.mask_tracking), true);
+    assert.deepEqual(eufyPayload.mask_tracking, {
+      enabled: null,
+      detector: 'onnx',
+      probe_interval_secs: 6.5,
+      settle_secs: 2.5,
+      miss_threshold: 4,
+      worker_idle_unload_secs: 180,
+      debug_overlay: 'grid',
+      debug_color: 'magenta',
+      ir_mode: 'boost',
+      ir_confidence_boost: 0.15,
+    });
+    assert.equal(eufyPayload.mask_model_path, '/config/models/custom-coco.onnx');
+    assert.equal(JSON.stringify(eufyPayload).includes('super-secret-token'), false);
     assert.equal(eufyPayload.ha_webhook_configured, true);
 
     const customKeptPayload = assembleConfigPayload(syntheticCfg, {
@@ -366,6 +394,19 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
     assert.equal(defaultedCfg.commit, null);
     assert.equal(defaultedCfg.log_level, null);
     assert.equal(defaultedCfg.width, 1280);
+    assert.deepEqual(defaultedCfg.mask_tracking, {
+      enabled: null,
+      detector: null,
+      probe_interval_secs: 5,
+      settle_secs: 2,
+      miss_threshold: 3,
+      worker_idle_unload_secs: 300,
+      debug_overlay: 'off',
+      debug_color: 'yellow',
+      ir_mode: 'boost',
+      ir_confidence_boost: 0.15,
+    });
+    assert.equal(defaultedCfg.mask_model_path, null);
     assert.deepEqual(defaultedCfg.cameras, []);
 
     const initialStatus = assembleStatusPayload({
@@ -446,7 +487,8 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
     assert.equal(freezeSpy.mock.callCount(), 1, 'assembleConfigPayload freezes only the final root payload');
     assert.equal(Object.isFrozen(cfgPayload), true);
     assert.equal(Object.isFrozen(cfgPayload.cameras), true);
-    assert.equal(Object.keys(cfgPayload).length, 28);
+    assert.equal(Object.isFrozen(cfgPayload.mask_tracking), true);
+    assert.equal(Object.keys(cfgPayload).length, 30);
 
     freezeSpy.mock.resetCalls();
     const emptyStatusA = assembleStatusPayload({
@@ -462,5 +504,107 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
     assert.equal(emptyStatusA.summary, emptyStatusB.summary);
     assert.equal(emptyStatusA.cameras, emptyStatusB.cameras);
     assert.equal(emptyStatusA.stations, emptyStatusB.stations);
+  });
+
+  it('exposes polygon on hints and polygon/cover_polygon/frigate_polygon on active masks in /api/masks', async () => {
+    // Verify: GET /api/masks includes polygon on polygon-configured hints (omitting on rect-only hints)
+    // and exposes polygon, cover_polygon, and frigate_polygon on active mask summaries.
+    const {Camera} = require('../../../src/domain/camera');
+    const {buildMasksPayload} = require('../../../src/services/api-payloads');
+    const poly = [
+      [0.1, 0.1],
+      [0.4, 0.15],
+      [0.35, 0.45],
+      [0.1, 0.4],
+    ];
+    const cam = new Camera({
+      name: 'poly_api_cam',
+      mode: 'rtsp',
+      rtsp_url: 'rtsp://192.0.2.44:554/live0',
+      privacy_masks: [
+        {id: 'angled_zone', target: 'region', detector: 'static', polygon: poly, cover: 'black', frigate_mask: 'both'},
+        {id: 'rect_zone', target: 'region', detector: 'static', approx_box: [0.6, 0.6, 0.2, 0.2], cover: 'frost'},
+      ],
+    });
+    const payload = buildMasksPayload([cam], {now: 1000});
+    assert.equal(payload.cameras.length, 1);
+    const camSummary = payload.cameras[0];
+    const polyHint = camSummary.hints.find((h) => h.id === 'angled_zone');
+    const rectHint = camSummary.hints.find((h) => h.id === 'rect_zone');
+    assert.deepEqual(polyHint?.polygon, poly);
+    assert.equal('polygon' in (rectHint || {}), false);
+
+    const activePoly = camSummary.masks.find((m) => m.id === 'angled_zone');
+    const activeRect = camSummary.masks.find((m) => m.id === 'rect_zone');
+    assert.deepEqual(activePoly?.polygon, poly);
+    assert.deepEqual(activePoly?.cover_polygon, poly);
+    assert.deepEqual(activePoly?.frigate_polygon, poly);
+    assert.equal(activeRect?.polygon.length, 4);
+    assert.equal(activeRect?.cover_polygon.length, 4);
+    assert.equal(activeRect?.frigate_polygon.length, 4);
+
+    // Verify debug_ttl_remaining_secs and frigate_sync status summary
+    const {resetFrigateMaskSyncState} = require('../../../src/services/frigate-masks');
+    resetFrigateMaskSyncState();
+    const tracker = cam.getPrivacyMasks();
+    assert.ok(tracker);
+    tracker.setDebugOverlayOverride('outline', 120000, 1000);
+    const withDebug = buildMasksPayload([cam], {now: 31000}).cameras[0];
+    assert.equal(withDebug.debug_overlay, 'outline');
+    assert.equal(withDebug.debug_ttl_remaining_secs, 90);
+    assert.deepEqual(withDebug.frigate_sync, {
+      connected: true,
+      configured_count: 1,
+      motion_count: 0,
+      objects_count: 0,
+      synced: false,
+      last_push_at: null,
+    });
+    assert.deepEqual(withDebug.candidates, []);
+
+    // Verify sub-threshold candidates surface in GET /api/masks when tracker has unmatched candidates
+    /** @type {import('../../../src/domain/privacy-mask').MaskLocatorBackend} */
+    const candOnnxLocator = {
+      name: 'onnx',
+      async locate() {
+        return Object.freeze({
+          detector: 'onnx',
+          ok: true,
+          durationMs: 2,
+          detections: Object.freeze([]),
+          candidates: Object.freeze([
+            Object.freeze({
+              target: 'tv',
+              box: /** @type {const} */ ([0.3, 0.2, 0.2, 0.2]),
+              score: 0.27,
+              detector: 'onnx',
+            }),
+          ]),
+        });
+      },
+    };
+    const candCam = new Camera(
+      {
+        name: 'cand_api_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://192.0.2.45:554/live0',
+        privacy_masks: [{id: 'living_tv', target: 'tv', detector: 'onnx', min_confidence: 0.4}],
+      },
+      {
+        frame: null,
+        lastSeen: '',
+        maskLocators: {get: (name) => (name === 'onnx' ? candOnnxLocator : undefined)},
+      }
+    );
+    const candTracker = candCam.getPrivacyMasks();
+    assert.ok(candTracker);
+    const frame = Buffer.alloc(1280 * 720 * 1.5, 0x40);
+    await candTracker.runProbe(frame, 2000);
+    const candSummary = buildMasksPayload([candCam], {now: 2000}).cameras[0];
+    assert.equal(candSummary.masks.length, 0);
+    assert.equal(candSummary.candidates.length, 1);
+    assert.equal(candSummary.candidates[0].id, 'living_tv');
+    assert.equal(candSummary.candidates[0].score, 0.27);
+    assert.equal(candSummary.candidates[0].min_confidence, 0.4);
   });
 });

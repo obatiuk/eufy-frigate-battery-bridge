@@ -25,6 +25,42 @@ const {
   INTEGER_CONFIG_KEYS,
   FLOAT_CONFIG_KEYS,
   ALLOWED_TELEMETRY_KEYS,
+  ALLOWED_MASK_TRACKING_KEYS,
+  ALLOWED_PRIVACY_MASK_KEYS,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
+  MASK_REGION_TARGET,
+  MASK_BOX_COORDINATE_COUNT,
+  MASK_MIN_POLYGON_POINTS,
+  MASK_POINT_COORDINATE_COUNT,
+  MASK_MIN_POLYGON_AREA,
+  MIN_MASK_PROBE_INTERVAL_SECS,
+  MAX_MASK_PROBE_INTERVAL_SECS,
+  MIN_MASK_SETTLE_SECS,
+  MAX_MASK_SETTLE_SECS,
+  MIN_MASK_MISS_THRESHOLD,
+  MAX_MASK_MISS_THRESHOLD,
+  MIN_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MAX_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MIN_MASK_CONFIDENCE,
+  MAX_MASK_CONFIDENCE,
+  MIN_MASK_MAX_INSTANCES,
+  MAX_MASK_MAX_INSTANCES,
+  MIN_MASK_PADDING,
+  MAX_MASK_PADDING,
+  MIN_MASK_FRIGATE_BOTTOM_PAD,
+  MAX_MASK_FRIGATE_BOTTOM_PAD,
+  MIN_MASK_IR_CONFIDENCE_BOOST,
+  MAX_MASK_IR_CONFIDENCE_BOOST,
+  MIN_MASK_ASPECT_RATIO_DRIFT,
+  MAX_MASK_ASPECT_RATIO_DRIFT,
+  MIN_MASK_AREA_RATIO_DRIFT,
+  MAX_MASK_AREA_RATIO_DRIFT,
 } = require('./constants');
 const {stripRtspUrlFragment, hasDirectRtspUrl, CameraConfig} = require('./camera-config');
 const {
@@ -38,12 +74,27 @@ const {
 
 const RTSP_URL_PROTOCOL_REGEX = /^rtsps?:\/\/.+/i;
 const SAFE_IDENTITY_TOKEN_REGEX = /^[A-Za-z0-9._-]+$/;
+const SAFE_MASK_ID_REGEX = /^[A-Za-z0-9_-]+$/;
 const FULL_ENV_PLACEHOLDER_REGEX = /^\$\{[^}]+\}$/;
 const INLINE_ENV_PLACEHOLDER_REGEX = /\$\{[^}]+\}/g;
 /** @type {Set<string>} */
 const SUPPORTED_POWER_MODES = new Set(Object.values(POWER_MODES));
 /** @type {Set<string>} */
 const SUPPORTED_STREAMING_QUALITIES = new Set(Object.values(STREAMING_QUALITIES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_DETECTORS = new Set(Object.values(MASK_DETECTORS));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_IR_MODES = new Set(Object.values(MASK_IR_MODES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_COVERS = new Set(Object.values(MASK_COVERS));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_FRIGATE_MODES = new Set(Object.values(MASK_FRIGATE_MODES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_SEARCH_SCOPES = new Set(Object.values(MASK_SEARCH_SCOPES));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_DEBUG_OVERLAYS = new Set(Object.values(MASK_DEBUG_OVERLAYS));
+/** @type {Set<string>} */
+const SUPPORTED_MASK_DEBUG_COLORS = new Set(Object.values(MASK_DEBUG_COLORS));
 
 /**
  * Returns true when value is a non-null, non-array YAML mapping object.
@@ -220,11 +271,444 @@ function isNonEmptyString(item) {
 /**
  * Returns true when value is a finite JavaScript number.
  *
- * @param {unknown} value - Candidate priority value.
- * @returns {boolean}
+ * @param {unknown} value - Candidate numeric value.
+ * @returns {value is number}
  */
 function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Returns true when value is a finite number within [min, max].
+ *
+ * @param {unknown} value - Candidate numeric value.
+ * @param {number} min - Inclusive lower bound.
+ * @param {number} max - Inclusive upper bound.
+ * @returns {boolean}
+ */
+function isNumberInRange(value, min, max) {
+  return isFiniteNumber(value) ? value >= min && value <= max : false;
+}
+
+/**
+ * Returns true when value is an integer within [min, max].
+ *
+ * @param {unknown} value - Candidate integer value.
+ * @param {number} min - Inclusive lower bound.
+ * @param {number} max - Inclusive upper bound.
+ * @returns {boolean}
+ */
+function isIntegerInRange(value, min, max) {
+  return typeof value === 'number' && Number.isInteger(value) ? value >= min && value <= max : false;
+}
+
+/**
+ * Returns true when value is a normalized [x, y, w, h] box inside [0, 1] with positive width and height.
+ *
+ * @param {unknown} value - Candidate approx_box value.
+ * @returns {boolean}
+ */
+function isValidNormalizedBox(value) {
+  if (!Array.isArray(value) || value.length !== MASK_BOX_COORDINATE_COUNT || !value.every(isFiniteNumber)) {
+    return false;
+  }
+  const [x, y, w, h] = value;
+  return x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1 && y + h <= 1;
+}
+
+/**
+ * Returns true when `point` is a normalized `[x, y]` coordinate pair inside `[0, 1]`.
+ *
+ * @param {unknown} point - Candidate polygon vertex.
+ * @returns {point is readonly [number, number]}
+ */
+function isValidNormalizedPoint(point) {
+  if (!Array.isArray(point) || point.length !== MASK_POINT_COORDINATE_COUNT) {
+    return false;
+  }
+  return isNumberInRange(point[0], 0, 1) && isNumberInRange(point[1], 0, 1);
+}
+
+/**
+ * Computes the unsigned shoelace area of a closed polygon.
+ *
+ * @param {ReadonlyArray<readonly [number, number]>} points - Polygon vertices `[x, y]`.
+ * @returns {number}
+ */
+function computePolygonArea(points) {
+  let doubleArea = 0;
+  for (let i = 0; i < points.length; i++) {
+    const curr = points[i];
+    const next = points[(i + 1) % points.length];
+    doubleArea += curr[0] * next[1] - next[0] * curr[1];
+  }
+  return Math.abs(doubleArea) / 2;
+}
+
+/**
+ * Returns true when `value` is a non-degenerate polygon of `>= 3` normalized `[x, y]` pairs inside `[0, 1]`.
+ *
+ * @param {unknown} value - Candidate `polygon` value.
+ * @returns {boolean}
+ */
+function isValidNormalizedPolygon(value) {
+  if (!Array.isArray(value) || value.length < MASK_MIN_POLYGON_POINTS || !value.every(isValidNormalizedPoint)) {
+    return false;
+  }
+  return computePolygonArea(value) > MASK_MIN_POLYGON_AREA;
+}
+
+/**
+ * Validates one known `mask_tracking` property value against its schema type and bounds.
+ *
+ * @param {string} key - Known mask_tracking property name.
+ * @param {unknown} val - Property value.
+ * @param {{ prefix: string, errors: string[] }} ctx - Scope prefix and error collector.
+ */
+function validateMaskTrackingField(key, val, ctx) {
+  const {prefix, errors} = ctx;
+  switch (key) {
+    case 'enabled':
+      if (typeof val !== 'boolean') {
+        errors.push(prefix + '"mask_tracking.enabled" must be a boolean');
+      }
+      break;
+    case 'detector':
+      if (typeof val !== 'string' || !SUPPORTED_MASK_DETECTORS.has(val)) {
+        errors.push(prefix + '"mask_tracking.detector" must be one of "static", "scene_shift", "onnx", or "hybrid"');
+      }
+      break;
+    case 'probe_interval_secs':
+      if (!isNumberInRange(val, MIN_MASK_PROBE_INTERVAL_SECS, MAX_MASK_PROBE_INTERVAL_SECS)) {
+        errors.push(
+          prefix +
+            '"mask_tracking.probe_interval_secs" must be a finite number between ' +
+            MIN_MASK_PROBE_INTERVAL_SECS +
+            ' and ' +
+            MAX_MASK_PROBE_INTERVAL_SECS
+        );
+      }
+      break;
+    case 'settle_secs':
+      if (!isNumberInRange(val, MIN_MASK_SETTLE_SECS, MAX_MASK_SETTLE_SECS)) {
+        errors.push(
+          prefix +
+            '"mask_tracking.settle_secs" must be a finite number between ' +
+            MIN_MASK_SETTLE_SECS +
+            ' and ' +
+            MAX_MASK_SETTLE_SECS
+        );
+      }
+      break;
+    case 'miss_threshold':
+      if (!isIntegerInRange(val, MIN_MASK_MISS_THRESHOLD, MAX_MASK_MISS_THRESHOLD)) {
+        errors.push(
+          prefix +
+            '"mask_tracking.miss_threshold" must be an integer between ' +
+            MIN_MASK_MISS_THRESHOLD +
+            ' and ' +
+            MAX_MASK_MISS_THRESHOLD
+        );
+      }
+      break;
+    case 'worker_idle_unload_secs':
+      if (!isIntegerInRange(val, MIN_MASK_WORKER_IDLE_UNLOAD_SECS, MAX_MASK_WORKER_IDLE_UNLOAD_SECS)) {
+        errors.push(
+          prefix +
+            '"mask_tracking.worker_idle_unload_secs" must be an integer between ' +
+            MIN_MASK_WORKER_IDLE_UNLOAD_SECS +
+            ' and ' +
+            MAX_MASK_WORKER_IDLE_UNLOAD_SECS
+        );
+      }
+      break;
+    case 'debug_overlay':
+      if (typeof val !== 'string' || !SUPPORTED_MASK_DEBUG_OVERLAYS.has(val)) {
+        errors.push(prefix + '"mask_tracking.debug_overlay" must be one of "off", "outline", "grid", or "full"');
+      }
+      break;
+    case 'debug_color':
+      if (typeof val !== 'string' || !SUPPORTED_MASK_DEBUG_COLORS.has(val)) {
+        errors.push(prefix + '"mask_tracking.debug_color" must be one of "yellow", "magenta", or "cyan"');
+      }
+      break;
+    case 'ir_mode':
+      if (typeof val !== 'string' || !SUPPORTED_MASK_IR_MODES.has(val)) {
+        errors.push(prefix + '"mask_tracking.ir_mode" must be one of "off", "boost", "scene_shift", or "hold"');
+      }
+      break;
+    case 'ir_confidence_boost':
+      if (!isNumberInRange(val, MIN_MASK_IR_CONFIDENCE_BOOST, MAX_MASK_IR_CONFIDENCE_BOOST)) {
+        errors.push(
+          prefix +
+            '"mask_tracking.ir_confidence_boost" must be a finite number between ' +
+            MIN_MASK_IR_CONFIDENCE_BOOST +
+            ' and ' +
+            MAX_MASK_IR_CONFIDENCE_BOOST
+        );
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * Validates optional top-level or per-camera `mask_tracking` mapping keys, enums, and numeric bounds.
+ *
+ * @param {unknown} rawTracking - Candidate mask_tracking value.
+ * @param {string} prefix - Scope prefix ('' or 'cameras[i] ').
+ * @param {string[]} errors - Mutable validation error collector.
+ */
+function validateMaskTrackingOption(rawTracking, prefix, errors) {
+  if (rawTracking === undefined) {
+    return;
+  }
+  if (!isConfigRootMapping(rawTracking)) {
+    errors.push(prefix + '"mask_tracking" must be a mapping');
+    return;
+  }
+  const ctx = {prefix, errors};
+  for (const [k, v] of Object.entries(rawTracking)) {
+    if (!ALLOWED_MASK_TRACKING_KEYS.has(k)) {
+      errors.push('unknown mask_tracking key "' + prefix + 'mask_tracking.' + k + '"');
+    } else if (v !== undefined) {
+      validateMaskTrackingField(k, v, ctx);
+    }
+  }
+}
+
+/**
+ * Extracts a validated Layer 1 detector name from a raw mask_tracking mapping, or '' when absent or invalid.
+ *
+ * @param {unknown} rawTracking - Candidate mask_tracking mapping.
+ * @returns {string}
+ */
+function readValidMaskDetector(rawTracking) {
+  if (!isConfigRootMapping(rawTracking) || typeof rawTracking.detector !== 'string') {
+    return '';
+  }
+  return SUPPORTED_MASK_DETECTORS.has(rawTracking.detector) ? rawTracking.detector : '';
+}
+
+/**
+ * Validates enum options on one `privacy_masks[]` entry and returns any valid explicit `detector`.
+ *
+ * @param {Record<string, unknown>} mask - Privacy mask mapping.
+ * @param {string} maskPrefix - Indexed path prefix (`cameras[i].privacy_masks[j]`).
+ * @param {string[]} errors - Mutable validation error collector.
+ * @returns {string}
+ */
+function validatePrivacyMaskEnums(mask, maskPrefix, errors) {
+  let explicitDetector = '';
+  if (mask.detector !== undefined) {
+    if (typeof mask.detector !== 'string' || !SUPPORTED_MASK_DETECTORS.has(mask.detector)) {
+      errors.push(maskPrefix + ' "detector" must be one of "static", "scene_shift", "onnx", or "hybrid"');
+    } else {
+      explicitDetector = mask.detector;
+    }
+  }
+  if (mask.search_scope !== undefined) {
+    if (typeof mask.search_scope !== 'string' || !SUPPORTED_MASK_SEARCH_SCOPES.has(mask.search_scope)) {
+      errors.push(maskPrefix + ' "search_scope" must be one of "full_frame" or "hint_region"');
+    }
+  }
+  if (mask.cover !== undefined) {
+    if (typeof mask.cover !== 'string' || !SUPPORTED_MASK_COVERS.has(mask.cover)) {
+      errors.push(maskPrefix + ' "cover" must be one of "none", "black", "frost", or "pixelate"');
+    }
+  }
+  if (mask.frigate_mask !== undefined) {
+    if (typeof mask.frigate_mask !== 'string' || !SUPPORTED_MASK_FRIGATE_MODES.has(mask.frigate_mask)) {
+      errors.push(maskPrefix + ' "frigate_mask" must be one of "none", "motion", "objects", or "both"');
+    }
+  }
+  return explicitDetector;
+}
+
+/**
+ * Validates numeric threshold, instance count, and padding options on one `privacy_masks[]` entry.
+ *
+ * @param {Record<string, unknown>} mask - Privacy mask mapping.
+ * @param {string} maskPrefix - Indexed path prefix (`cameras[i].privacy_masks[j]`).
+ * @param {string[]} errors - Mutable validation error collector.
+ */
+function validatePrivacyMaskNumerics(mask, maskPrefix, errors) {
+  if (
+    mask.min_confidence !== undefined &&
+    !isNumberInRange(mask.min_confidence, MIN_MASK_CONFIDENCE, MAX_MASK_CONFIDENCE)
+  ) {
+    errors.push(
+      maskPrefix +
+        ' "min_confidence" must be a finite number between ' +
+        MIN_MASK_CONFIDENCE +
+        ' and ' +
+        MAX_MASK_CONFIDENCE
+    );
+  }
+  if (
+    mask.max_instances !== undefined &&
+    !isIntegerInRange(mask.max_instances, MIN_MASK_MAX_INSTANCES, MAX_MASK_MAX_INSTANCES)
+  ) {
+    errors.push(
+      maskPrefix +
+        ' "max_instances" must be an integer between ' +
+        MIN_MASK_MAX_INSTANCES +
+        ' and ' +
+        MAX_MASK_MAX_INSTANCES
+    );
+  }
+  if (mask.padding !== undefined && !isNumberInRange(mask.padding, MIN_MASK_PADDING, MAX_MASK_PADDING)) {
+    errors.push(
+      maskPrefix + ' "padding" must be a finite number between ' + MIN_MASK_PADDING + ' and ' + MAX_MASK_PADDING
+    );
+  }
+  if (
+    mask.frigate_bottom_pad !== undefined &&
+    !isNumberInRange(mask.frigate_bottom_pad, MIN_MASK_FRIGATE_BOTTOM_PAD, MAX_MASK_FRIGATE_BOTTOM_PAD)
+  ) {
+    errors.push(
+      maskPrefix +
+        ' "frigate_bottom_pad" must be a finite number between ' +
+        MIN_MASK_FRIGATE_BOTTOM_PAD +
+        ' and ' +
+        MAX_MASK_FRIGATE_BOTTOM_PAD
+    );
+  }
+  if (
+    mask.max_aspect_ratio_drift !== undefined &&
+    !isNumberInRange(mask.max_aspect_ratio_drift, MIN_MASK_ASPECT_RATIO_DRIFT, MAX_MASK_ASPECT_RATIO_DRIFT)
+  ) {
+    errors.push(
+      maskPrefix +
+        ' "max_aspect_ratio_drift" must be a finite number between ' +
+        MIN_MASK_ASPECT_RATIO_DRIFT +
+        ' and ' +
+        MAX_MASK_ASPECT_RATIO_DRIFT
+    );
+  }
+  if (
+    mask.max_area_ratio_drift !== undefined &&
+    !isNumberInRange(mask.max_area_ratio_drift, MIN_MASK_AREA_RATIO_DRIFT, MAX_MASK_AREA_RATIO_DRIFT)
+  ) {
+    errors.push(
+      maskPrefix +
+        ' "max_area_ratio_drift" must be a finite number between ' +
+        MIN_MASK_AREA_RATIO_DRIFT +
+        ' and ' +
+        MAX_MASK_AREA_RATIO_DRIFT
+    );
+  }
+}
+
+/**
+ * Validates `approx_box` bounds and cross-field `region`, `detector`, and `search_scope` constraints.
+ *
+ * @param {Record<string, unknown>} mask - Privacy mask mapping.
+ * @param {{ maskPrefix: string, isRegionTarget: boolean, effectiveDetector: string, errors: string[] }} ctx - Context.
+ */
+function validatePrivacyMaskConstraints(mask, ctx) {
+  const {maskPrefix, isRegionTarget, effectiveDetector, errors} = ctx;
+  const hasApproxBox = mask.approx_box !== undefined;
+  const hasPolygon = mask.polygon !== undefined;
+  if (hasApproxBox && !isValidNormalizedBox(mask.approx_box)) {
+    errors.push(
+      maskPrefix + ' "approx_box" must be a normalized [x, y, w, h] array inside [0, 1] with w > 0 and h > 0'
+    );
+  }
+  if (hasPolygon && !isValidNormalizedPolygon(mask.polygon)) {
+    errors.push(
+      maskPrefix + ' "polygon" must be an array of at least 3 normalized [x, y] pairs inside [0, 1] with non-zero area'
+    );
+  }
+  if (isRegionTarget && (effectiveDetector === MASK_DETECTORS.ONNX || effectiveDetector === MASK_DETECTORS.HYBRID)) {
+    errors.push(
+      maskPrefix + ' target "region" cannot use detector "' + effectiveDetector + '" (use "static" or "scene_shift")'
+    );
+  }
+  if (!hasApproxBox && !hasPolygon) {
+    if (isRegionTarget) {
+      errors.push(maskPrefix + ' "approx_box" or "polygon" is required when target is "region"');
+    } else if (effectiveDetector === MASK_DETECTORS.STATIC || effectiveDetector === MASK_DETECTORS.SCENE_SHIFT) {
+      errors.push(maskPrefix + ' "approx_box" or "polygon" is required for detector "' + effectiveDetector + '"');
+    } else if (mask.search_scope === MASK_SEARCH_SCOPES.HINT_REGION) {
+      errors.push(maskPrefix + ' "approx_box" or "polygon" is required when search_scope is "hint_region"');
+    }
+  }
+}
+
+/**
+ * Validates a single entry in a camera's `privacy_masks[]` list.
+ *
+ * @param {unknown} mask - Candidate privacy mask entry.
+ * @param {{ maskPrefix: string, defaultDetector: string, seenIds: Set<string>, errors: string[] }} ctx - Context.
+ */
+function validateSinglePrivacyMask(mask, ctx) {
+  const {maskPrefix, defaultDetector, seenIds, errors} = ctx;
+  if (!isConfigRootMapping(mask)) {
+    errors.push(maskPrefix + ' must be a mapping');
+    return;
+  }
+  for (const k of Object.keys(mask)) {
+    if (!ALLOWED_PRIVACY_MASK_KEYS.has(k)) {
+      errors.push('unknown privacy_masks key "' + maskPrefix + '.' + k + '"');
+    }
+  }
+  const rawId = typeof mask.id === 'string' ? mask.id.trim() : '';
+  if (!rawId) {
+    errors.push(maskPrefix + ' "id" must be a non-empty string');
+  } else if (!SAFE_MASK_ID_REGEX.test(rawId)) {
+    errors.push(maskPrefix + ' "id" contains unsafe characters: "' + rawId + '"');
+  } else {
+    const lowerId = rawId.toLowerCase();
+    if (seenIds.has(lowerId)) {
+      errors.push('duplicate privacy_masks id "' + rawId + '" at ' + maskPrefix);
+    }
+    seenIds.add(lowerId);
+  }
+  const rawTarget = typeof mask.target === 'string' ? mask.target.trim() : '';
+  if (!rawTarget) {
+    errors.push(maskPrefix + ' "target" must be a non-empty string');
+  }
+  const isRegionTarget = rawTarget.toLowerCase() === MASK_REGION_TARGET;
+  const explicitDetector = validatePrivacyMaskEnums(mask, maskPrefix, errors);
+  validatePrivacyMaskNumerics(mask, maskPrefix, errors);
+  const inferredDetector = isRegionTarget ? MASK_DETECTORS.STATIC : MASK_DETECTORS.ONNX;
+  const effectiveDetector = explicitDetector || defaultDetector || inferredDetector;
+  validatePrivacyMaskConstraints(mask, {maskPrefix, isRegionTarget, effectiveDetector, errors});
+}
+
+/**
+ * Validates per-camera `privacy_masks[]` lists and cross-field constraints in a single pass.
+ *
+ * @param {Record<string, unknown>} rawCfg - Candidate root configuration mapping.
+ * @param {string[]} errors - Mutable validation error collector.
+ */
+function validateCameraPrivacyMasks(rawCfg, errors) {
+  if (!Array.isArray(rawCfg.cameras)) {
+    return;
+  }
+  const rootDetector = readValidMaskDetector(rawCfg.mask_tracking);
+  rawCfg.cameras.forEach((cam, idx) => {
+    if (!isCameraConfigEntry(cam) || cam.privacy_masks === undefined) {
+      return;
+    }
+    if (!Array.isArray(cam.privacy_masks)) {
+      errors.push('cameras[' + idx + '] "privacy_masks" must be an array');
+      return;
+    }
+    const defaultDetector = readValidMaskDetector(cam.mask_tracking) || rootDetector;
+    /** @type {Set<string>} */
+    const seenIds = new Set();
+    cam.privacy_masks.forEach((mask, maskIdx) => {
+      validateSinglePrivacyMask(mask, {
+        maskPrefix: 'cameras[' + idx + '].privacy_masks[' + maskIdx + ']',
+        defaultDetector,
+        seenIds,
+        errors,
+      });
+    });
+  });
 }
 
 /**
@@ -297,6 +781,7 @@ function validateCommonOptionTypes(node, prefix, errors) {
     }
   }
   validateTelemetryOption(node.telemetry, prefix, errors);
+  validateMaskTrackingOption(node.mask_tracking, prefix, errors);
 }
 
 /**
@@ -387,6 +872,7 @@ function validateConfig(rawCfg) {
   }
   validateCameraIdentities(rawCfg.cameras, errors);
   validateCameraRtspUrls(rawCfg.cameras, errors);
+  validateCameraPrivacyMasks(rawCfg, errors);
 
   for (const k of unknownTopKeys) {
     errors.push('unknown key "' + k + '"');

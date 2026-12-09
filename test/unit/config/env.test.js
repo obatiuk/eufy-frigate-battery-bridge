@@ -254,4 +254,23 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
       );
     }
   });
+
+  it('resolves optional BRIDGE_MASK_MODEL_PATH, trims whitespace, and rejects ASCII control characters', () => {
+    // Verify: resolveRuntimeEnv parses optional BRIDGE_MASK_MODEL_PATH and rejects control characters.
+    assert.equal(resolveRuntimeEnv({}).maskModelPath, '');
+    assert.equal(resolveRuntimeEnv({BRIDGE_MASK_MODEL_PATH: '   '}).maskModelPath, '');
+    assert.equal(
+      resolveRuntimeEnv({BRIDGE_MASK_MODEL_PATH: '  /config/models/custom-coco.onnx  '}).maskModelPath,
+      '/config/models/custom-coco.onnx'
+    );
+
+    for (const invalidPath of [
+      '/config/models/bad\nmodel.onnx',
+      '/config/models/bad\rmodel.onnx',
+      '/config/models/bad\x00model.onnx',
+      '/config/models/bad\tmodel.onnx',
+    ]) {
+      assert.throws(() => resolveRuntimeEnv({BRIDGE_MASK_MODEL_PATH: invalidPath}), /BRIDGE_MASK_MODEL_PATH/);
+    }
+  });
 });

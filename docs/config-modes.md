@@ -19,13 +19,14 @@ variable is unset or empty or any unescaped placeholder is malformed or unclosed
 one pass via `validateConfig()`. External service
 endpoints (`EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and container runtime settings (`BRIDGE_LOG_LEVEL`,
 `BRIDGE_HTTP_PORT`, `BRIDGE_HTTP_TOKEN`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`, `BRIDGE_HWACCEL_DEVICE`,
-`BRIDGE_VERSION`, `BRIDGE_COMMIT`) are resolved exclusively from environment variables via `resolveServiceEndpoints()`
-and `resolveRuntimeEnv()`. Each camera in `cameras[]` runs through `resolveCameraConfig(rawCam, bridgeDefaults)`,
-which normalizes its identity via `CameraConfig.normalizeIdentity()` (`name` defaults to `serial` when omitted),
-resolves its operating mode via `resolveCameraMode(camConfig)` alongside ordered timer, trigger, card, telemetry, and
-hardware recording stages, emits deduplicated ignored-option warnings, and stamps an immutable `CameraCapabilities`
-trait object (`usesEufyWs`, `supportsApiWake`, `supportsBackfill`, `backfillOnlyOnEvent`, `supportsRtspPull`,
-`supportsPowerSync`, `supportsTelemetry`) via `resolveCameraCapabilities()` onto the frozen `CameraConfig`:
+`BRIDGE_MASK_MODEL_PATH`, `BRIDGE_VERSION`, `BRIDGE_COMMIT`) are resolved exclusively from environment variables via
+`resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Each camera in `cameras[]` runs through
+`resolveCameraConfig(rawCam, bridgeDefaults)`, which normalizes its identity via `CameraConfig.normalizeIdentity()`
+(`name` defaults to `serial` when omitted), resolves its operating mode via `resolveCameraMode(camConfig)` alongside
+ordered timer, trigger, card, telemetry, hardware recording, and privacy-mask stages, emits deduplicated ignored-option
+warnings, and stamps an immutable `CameraCapabilities` trait object (`usesEufyWs`, `supportsApiWake`,
+`supportsBackfill`, `backfillOnlyOnEvent`, `supportsRtspPull`, `supportsPowerSync`, `supportsTelemetry`,
+`supportsPrivacyMasks`) via `resolveCameraCapabilities()` onto the frozen `CameraConfig`:
 
 - `"auto"` (default): Uses HomeBase native `RTSP` (`rtspStreamUrl`) when supported by the camera (unless `use_rtsp:
 false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or uses live `P2P` otherwise, with
@@ -155,3 +156,27 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
   (`300s` default globally and per-camera, `0` disables) pauses a camera's persistent `RTSP` encoder so Frigate marks it
   offline after sustained direct `rtsp_url` unreachability/flapping or `HomeBase` station disconnects (keeping encoders
   running during `eufy-security-ws` outages).
+
+## Dynamic Privacy Masks & Tracking (`mask_tracking`, `privacy_masks`)
+
+- **Top-level and per-camera `mask_tracking`:** Top-level `mask_tracking` sets shared tracking defaults merged into each
+  camera's `mask_tracking` override (`probe_interval_secs: 5` clamped `1..3600`, `settle_secs: 2` clamped `0.5..60`,
+  `miss_threshold: 3` clamped `1..20`, `worker_idle_unload_secs: 300` clamped `0..86400`, `debug_overlay: "off"` in
+  `"off" | "outline" | "grid" | "full"`, `debug_color: "yellow"` in `"yellow" | "magenta" | "cyan"`, `ir_mode: "boost"`
+  in `"off" | "boost" | "scene_shift" | "hold"`, `ir_confidence_boost: 0.15` clamped `0..0.5`, and optional Layer 1
+  `detector` in `"static" | "scene_shift" | "onnx" | "hybrid"`). Omitting `enabled` auto-enables tracking on any camera
+  with a non-empty `privacy_masks` list (set `enabled: false` to disable while keeping mask definitions).
+- **Per-camera `privacy_masks[]`:** Each entry requires a unique safe `id` (`[A-Za-z0-9_-]+`) and non-empty `target`
+  (semantic label such as `"tv"` or anchored `"region"`), infers `detector` from `mask.detector ->
+camera.mask_tracking.detector -> root.mask_tracking.detector -> target` (`"static"` for `"region"`, `"onnx"`
+  otherwise), and defaults `search_scope: "full_frame"`, `min_confidence: 0.4` (`0.05..1`), `max_instances: 1`
+  (`0..20`), `cover: "frost"` (`"none" | "black" | "frost" | "pixelate"`), `frigate_mask: "none"`
+  (`"none" | "motion" | "objects" | "both"`), `padding: 0.04` (`0..0.5`), `frigate_bottom_pad: 0` (`0..0.5`),
+  `max_aspect_ratio_drift: 1.8` (`0..10`, `0` disables), and `max_area_ratio_drift: 2.8` (`0..20`, `0` disables).
+  `validateConfig()` rejects `target: "region"` combined with `detector: "onnx"` or `"hybrid"`, and requires normalized
+  `approx_box: [x, y, w, h]` or `polygon` (`>= 3` normalized `[x, y]` pairs with non-zero area inside `[0, 1]`) whenever
+  `target: "region"`, `detector` is `"static"` or `"scene_shift"`, or `search_scope: "hint_region"`.
+- **Custom ONNX model override & `/api/config`:** `BRIDGE_MASK_MODEL_PATH` overrides the Layer 1 ONNX model path via
+  environment variable (rejecting control characters). `GET /api/config` exposes root `mask_tracking` and
+  `mask_model_path` (`null` when unset), plus per-camera `mask_tracking` (`null` when `privacy_masks` is empty) and
+  `privacy_masks` (`[]` when unconfigured) across both Eufy WS and direct `rtsp_url` cameras.

@@ -15,14 +15,42 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
-const {clampNum} = require('../../../src/config/constants');
+const {
+  clampNum,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
+} = require('../../../src/config/constants');
 const {CameraConfig, resolveCameraCapabilities} = require('../../../src/config/camera-config');
 const {resolveBuildInfo, resolveServiceEndpoints, expandConfigEnvVars} = require('../../../src/config/env');
 const {validateConfig} = require('../../../src/config/validation');
+const {
+  resolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig,
+} = require('../../../src/config/resolvers');
 const {BridgeConfigBuilder, resolveCameraConfig} = require('../../../src/config/builder');
 const configIndex = require('../../../src/config/index');
 const configRoot = require('../../../src/config');
-const {CACHE_DIR, resolveConfigFilePath} = require('../../../src/config');
+const {
+  CACHE_DIR,
+  MASK_MODEL_PATH,
+  MASK_DETECTORS: ROOT_MASK_DETECTORS,
+  MASK_IR_MODES: ROOT_MASK_IR_MODES,
+  MASK_COVERS: ROOT_MASK_COVERS,
+  MASK_FRIGATE_MODES: ROOT_MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES: ROOT_MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS: ROOT_MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS: ROOT_MASK_DEBUG_COLORS,
+  resolveConfigFilePath,
+  resolveRootMaskTrackingConfig: rootResolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig: rootResolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig: rootResolvePrivacyMasksConfig,
+} = require('../../../src/config');
 
 describe('Configuration Entry Point & Workspace Isolation (src/config/index.js)', () => {
   it('compiles all JavaScript modules in src/ without syntax errors', () => {
@@ -121,5 +149,16 @@ describe('Configuration Entry Point & Workspace Isolation (src/config/index.js)'
     assert.equal(configRoot.resolveCameraConfig, resolveCameraConfig);
     assert.equal(configRoot.resolveServiceEndpoints, resolveServiceEndpoints);
     assert.equal(configRoot.clampNum, clampNum);
+    assert.equal(ROOT_MASK_DETECTORS, MASK_DETECTORS);
+    assert.equal(ROOT_MASK_IR_MODES, MASK_IR_MODES);
+    assert.equal(ROOT_MASK_COVERS, MASK_COVERS);
+    assert.equal(ROOT_MASK_FRIGATE_MODES, MASK_FRIGATE_MODES);
+    assert.equal(ROOT_MASK_SEARCH_SCOPES, MASK_SEARCH_SCOPES);
+    assert.equal(ROOT_MASK_DEBUG_OVERLAYS, MASK_DEBUG_OVERLAYS);
+    assert.equal(ROOT_MASK_DEBUG_COLORS, MASK_DEBUG_COLORS);
+    assert.equal(rootResolveRootMaskTrackingConfig, resolveRootMaskTrackingConfig);
+    assert.equal(rootResolveMaskTrackingConfig, resolveMaskTrackingConfig);
+    assert.equal(rootResolvePrivacyMasksConfig, resolvePrivacyMasksConfig);
+    assert.equal(MASK_MODEL_PATH, configRoot.cfg.mask_model_path);
   });
 });

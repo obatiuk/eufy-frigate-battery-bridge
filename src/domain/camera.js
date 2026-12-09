@@ -31,6 +31,7 @@ const {
 const {log, maskSecrets, formatLocalHm} = require('../logger');
 const {Telemetry} = require('./telemetry');
 const {StatusCard} = require('./status-card');
+const {PrivacyMaskTracker} = require('./privacy-mask');
 const {ViewerSet} = require('./camera/viewer-set');
 const {AudioQueue} = require('./camera/audio-queue');
 const {SessionLifecycle} = require('./camera/session-lifecycle');
@@ -156,11 +157,16 @@ function resolveInitialCoordinatorFlags(resolvedCfg, boot) {
 }
 
 /**
- * Constructs the 14 encapsulated domain sub-models owned by a single Camera aggregate.
+ * Constructs the 15 encapsulated domain sub-models owned by a single Camera aggregate.
  *
  * @param {Camera} cam - Owning Camera aggregate scope.
  * @param {import('../config/camera-config').ResolvedCameraConfig} resolvedCfg - Normalized frozen CameraConfig.
- * @param {{ frame: Uint8Array|null, lastSeen: string }} cachedSnapshot - Initial disk snapshot.
+ * @param {{
+ *   frame: Uint8Array|null,
+ *   lastSeen: string,
+ *   maskLocators?: import('./privacy-mask').MaskLocatorLookup|null,
+ *   deferInitialCardRender?: boolean,
+ * }} cachedSnapshot - Initial disk snapshot and optional privacy-mask bootstrap options.
  * @returns {{
  *   card: StatusCard,
  *   telemetry: Telemetry,
@@ -176,6 +182,7 @@ function resolveInitialCoordinatorFlags(resolvedCfg, boot) {
  *   frames: FramePipeline,
  *   audioQueue: AudioQueue,
  *   viewerSet: ViewerSet,
+ *   privacyMasks: PrivacyMaskTracker|null,
  * }}
  */
 function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
@@ -206,6 +213,10 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
   const frames = new FramePipeline({initialSnapshot: cachedSnapshot.frame, useHwaccel: Boolean(ACTIVE_HWACCEL)});
   const audioQueue = new AudioQueue(AUDIO_CHUNK);
   const viewerSet = new ViewerSet();
+  const maskLocators = cachedSnapshot && cachedSnapshot.maskLocators ? cachedSnapshot.maskLocators : null;
+  const privacyMasks = caps.supportsPrivacyMasks
+    ? new PrivacyMaskTracker(resolvedCfg, maskLocators ? {locators: maskLocators} : undefined)
+    : null;
   return {
     card,
     telemetry,
@@ -221,6 +232,7 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
     frames,
     audioQueue,
     viewerSet,
+    privacyMasks,
   };
 }
 
@@ -230,7 +242,12 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
 class Camera {
   /**
    * @param {CameraConfig|Record<string, unknown>} rawCamCfg - Camera entry from config.yaml cameras[].
-   * @param {{ frame: Uint8Array|null, lastSeen: string }} [cachedSnapshot] - Initial cached frame from disk.
+   * @param {{
+   *   frame: Uint8Array|null,
+   *   lastSeen: string,
+   *   maskLocators?: import('./privacy-mask').MaskLocatorLookup|null,
+   *   deferInitialCardRender?: boolean,
+   * }} [cachedSnapshot] - Initial cached frame from disk and optional privacy-mask bootstrap options.
    * @param {((cam: Camera) => void)|null} [renderCardsFn] - Optional callback to pre-render initial status cards.
    */
   constructor(rawCamCfg, cachedSnapshot = {frame: null, lastSeen: ''}, renderCardsFn = null) {
@@ -319,12 +336,14 @@ class Camera {
     this.audioQueue = models.audioQueue;
     /** @type {import('./camera/viewer-set').ViewerSet} */
     this.viewerSet = models.viewerSet;
+    /** @type {PrivacyMaskTracker|null} */
+    this.privacyMasks = models.privacyMasks;
 
     this._configSummaryMemo = createCameraConfigSummaryMemo(resolvedCfg, models);
     this._statusSummaryCtx = createCameraStatusSummaryContext(resolvedCfg, models);
     this._debugHudCtx = createCameraDebugHudContext(resolvedCfg, models);
 
-    if (this.renderCardsFn) {
+    if (this.renderCardsFn && !(cachedSnapshot && cachedSnapshot.deferInitialCardRender)) {
       this.renderCardsFn(this);
     }
   }
@@ -1258,6 +1277,19 @@ class Camera {
   }
 
   /** @returns {boolean} */
+  hasPrivacyMasks() {
+    return this.privacyMasks !== null;
+  }
+
+  /**
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  hasActivePrivacyOverlay(now = Date.now()) {
+    return this.privacyMasks !== null ? this.privacyMasks.hasActiveOverlay(now) : false;
+  }
+
+  /** @returns {boolean} */
   isP2pReady() {
     return this.session.isP2pReady();
   }
@@ -1358,6 +1390,11 @@ class Camera {
   /** @returns {import('./camera/backfill-state').BackfillState} */
   getBackfill() {
     return this.backfill;
+  }
+
+  /** @returns {PrivacyMaskTracker|null} */
+  getPrivacyMasks() {
+    return this.privacyMasks;
   }
 
   /** @returns {Readonly<{ name: string, state: string }>} */

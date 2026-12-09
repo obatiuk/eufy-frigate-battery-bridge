@@ -63,6 +63,9 @@ const {
   resolveFrameRates,
   resolveTelemetryConfig,
   resolveCardConfig,
+  resolveRootMaskTrackingConfig,
+  resolveMaskTrackingConfig,
+  resolvePrivacyMasksConfig,
   resolveCameraTriggers,
   resolveExplicitTriggerMetadata,
   resolveCameraTimers,
@@ -113,6 +116,8 @@ const {
  *   forward_face_names: boolean,
  *   card_frigate_mask: boolean,
  *   card_show_on_live: boolean,
+ *   mask_tracking: import('./camera-config').RootMaskTrackingConfig,
+ *   mask_model_path: string,
  *   triggers: Set<string>,
  *   event_priorities: Readonly<Record<string, unknown>>|null,
  *   cache_dir: string,
@@ -189,6 +194,8 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
   const cardConfig = resolveCardConfig(normalizedCam, resolvedBase);
   const telemetryConfig = resolveTelemetryConfig(normalizedCam, resolvedBase);
   const hwRecordingConfig = resolveHardwareRecordingConfig(normalizedCam, timers, resolvedBase);
+  const maskTracking = resolveMaskTrackingConfig(normalizedCam, resolvedBase);
+  const privacyMasks = resolvePrivacyMasksConfig(normalizedCam, resolvedBase);
   warnIgnoredCameraModeOptions(safeRaw, {timers, scope}, resolvedBase);
   warnIgnoredCameraCardOptions(safeRaw, {timers, cardConfig, scope});
 
@@ -199,6 +206,7 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
     alwaysBackfill: timers.alwaysBackfill,
     backfillDownloads: timers.backfillDownloads,
     powerWorkingMode: hwRecordingConfig.powerWorkingMode,
+    privacyMasksEnabled: Boolean(maskTracking.enabled && privacyMasks.length > 0),
   });
   return /** @type {import('./camera-config').ResolvedCameraConfig} */ (
     Object.freeze(
@@ -212,6 +220,8 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
         cardConfig,
         telemetryConfig,
         hwRecordingConfig,
+        maskTracking,
+        privacyMasks,
         capabilities,
       })
     )
@@ -388,6 +398,8 @@ class BridgeConfigBuilder {
     this._built.forward_face_names = this._raw.forward_face_names !== false;
     this._built.card_frigate_mask = this._raw.card_frigate_mask !== false;
     this._built.card_show_on_live = this._raw.card_show_on_live !== false;
+    this._built.mask_tracking = resolveRootMaskTrackingConfig(this._raw);
+    this._built.mask_model_path = runtimeEnv.maskModelPath;
     this._built.triggers = buildTriggerSet(
       Array.isArray(this._raw.trigger_events) ? this._raw.trigger_events : undefined
     );

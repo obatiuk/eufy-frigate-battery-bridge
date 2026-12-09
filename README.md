@@ -47,6 +47,9 @@ feed automatically:
 - **Respects your Eufy app out of the box:** Leaves your Eufy Power Manager modes, schedules, streaming quality, and
   Motion Detection toggles untouched by default, mirrors your camera's recording timer automatically, masks its own
   corner status card in Frigate, and warns you in the logs if a motion category you want is turned off in the Eufy app.
+- **Optional privacy masks that follow moving cameras:** Cover a TV screen (so people on TV never trigger false Frigate
+  alerts) or hide a neighbor's window with a frosted-glass blur or solid cover - even on pan/tilt or portable cameras
+  like Eufy Baby Monitors.
 
 ## Table of Contents
 
@@ -63,6 +66,8 @@ Read straight through from top to bottom for a first-time setup, or jump directl
     (Start Simple, Add Only What You Need)](#step-2-create-configyaml-start-simple-add-only-what-you-need)
   - [Step 3: Add Your Cameras to Frigate (`config.yml`)](#step-3-add-your-cameras-to-frigate-configyml)
   - [Step 4: Start the Bridge](#step-4-start-the-bridge)
+  - [Step 5 (Optional): Privacy Masks
+    (Hiding TVs, Windows & Private Areas)](#step-5-optional-privacy-masks-hiding-tvs-windows--private-areas)
 - [Status Card Styles & Colors](#status-card-styles--colors)
 - [What the Bridge Takes Care of Automatically](#what-the-bridge-takes-care-of-automatically)
 - [Waking Cameras & Notifications with Home Assistant](#waking-cameras--notifications-with-home-assistant)
@@ -77,6 +82,8 @@ Read straight through from top to bottom for a first-time setup, or jump directl
     Battery Protection](#4-recording-timers-live-view-frame-rates--battery-protection)
   - [5. Transport, Clip Backfill, Power Manager &
     Custom Hardware Settings](#5-transport-clip-backfill-power-manager--custom-hardware-settings)
+  - [6. Dynamic Privacy Masks & Auto-Tracking
+    (`mask_tracking` & `privacy_masks`)](#6-dynamic-privacy-masks--auto-tracking-mask_tracking--privacy_masks)
 - [Credits & License](#credits--license)
 
 ## Understanding Camera, Power & Streaming Quality Modes
@@ -366,6 +373,101 @@ bridge will automatically mask that card in Frigate so status updates never trig
 **click into a single camera** in Frigate (viewing the multi-camera dashboard grid intentionally leaves sleeping
 cameras asleep).
 
+### Step 5 (Optional): Privacy Masks (Hiding TVs, Windows & Private Areas)
+
+Once your cameras are streaming smoothly in Frigate, you can stop here - privacy masks are completely optional and add
+zero CPU or memory overhead when unused.
+
+If a camera faces a **TV** (causing Frigate to send false "Person detected" alerts for actors on screen) or sees a
+**neighbor's window, mirror, or street**, you can blur or cover that area right inside the video feed. Unlike standard
+fixed masks in Frigate, the bridge's masks can **automatically follow a TV or window** if a portable camera (like a
+Eufy Baby Monitor) pans, tilts, or gets bumped - and they always stay neatly tucked behind your corner status card
+while keeping your saved sleeping snapshots clean underneath.
+
+#### Add Your First Mask in 3 Easy Steps
+
+You do not need to calculate coordinates by hand or tune dozens of settings - the built-in visual editor creates the
+config for you, and the defaults work well out of the box:
+
+1. **Open the visual mask editor:** Visit `http://127.0.0.1:8080/ui/masks` in your browser and select your camera from
+   the dropdown at the top. (If you set `BRIDGE_HTTP_TOKEN`, paste your token into the bar at the top first.)
+2. **Draw over the area and copy the snippet:**
+   - Choose **Box** to drag a rectangle over a TV or screen, or choose **Polygon** to click corners around an angled
+     window or wall (click the first point, double-click, or press `Enter` to close the shape). You can drag any shape
+     to move it, pull its corners or edges to resize it, or click **Load Configured** later to tweak existing masks.
+   - Give the mask a short name (`id`), set what it is (`tv` or `laptop` for smart auto-tracking, or `region` for a
+     window or custom shape), pick a cover look (`frost` is a soft frosted-glass blur by default; `black` is a solid
+     dark cover), and click **Copy YAML**.
+3. **Paste into `config.yaml` and restart:** Paste the `privacy_masks:` block under that camera in `config.yaml` and
+   restart the bridge:
+
+```bash
+docker compose restart
+```
+
+#### Two Simple Starter Examples
+
+In most setups, you only need a few lines under your camera - leaving out `mask_tracking` and extra options lets the
+bridge use its built-in defaults (frosted blur, smart tracking, night-vision protection, and automatic memory cleanup):
+
+```yaml
+cameras:
+  # Example 1: Hide a TV on a portable or pan/tilt camera (auto-tracks after panning)
+  - name: nursery
+    title: Baby Monitor
+    mode: rtsp
+    rtsp_url: rtsp://${RTSP_USER}:${RTSP_PASSWORD}@192.0.2.20:554/live0
+    privacy_masks:
+      - id: living_tv
+        target: tv # automatically finds the TV and covers it with frosted glass
+        approx_box: [0.55, 0.15, 0.35, 0.35] # optional hint copied from /ui/masks
+        frigate_mask: motion # optional: also keeps Frigate's motion mask synced
+
+  # Example 2: Hide a neighbor's window with a fixed angled polygon
+  - name: driveway
+    serial: SN0000000001
+    mode: rtsp
+    privacy_masks:
+      - id: neighbor_window
+        target: region # fixed shape - zero AI, zero extra memory
+        polygon:
+          - [0.02, 0.08]
+          - [0.26, 0.05]
+          - [0.24, 0.36]
+          - [0.02, 0.38]
+        cover: black
+```
+
+#### Choosing How a Mask Tracks Movement
+
+You can usually **leave `detector` out** and let the bridge pick automatically (`onnx` for `tv`/`laptop` targets,
+`static` for `region` areas). If you want more control, here is what each option does:
+
+| Tracking Option | Best For                                                        | How It Works                                                                                                                             |
+| :-------------- | :-------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| **Omitted**     | Almost everyone (recommended starting point)                    | Picks smart AI tracking (`onnx`) for `tv` / `laptop`, and a fixed cover (`static`) for `region` windows or walls.                        |
+| `static`        | Fixed mounted cameras (`target: region`)                        | Holds your exact box or polygon in place with zero extra CPU or memory.                                                                  |
+| `scene_shift`   | Fixed cameras that occasionally get bumped (`target: region`)   | Watches the room's background edges (no AI needed) and gently shifts your window or mirror mask if the camera moves slightly.            |
+| `onnx`          | TVs or screens on pan/tilt or portable cameras (`target: tv`)   | Runs a built-in offline detector whenever the camera finishes moving, tracks the TV anywhere in view, and unloads after `5` min idle.    |
+| `hybrid`        | TVs that turn off often or sit in rooms with night-vision glare | Combines `scene_shift` and `onnx` so the TV stays covered smoothly even when the screen is turned off or infrared night vision turns on. |
+
+**Cover styles & checking your alignment:**
+
+- **Pick how the cover looks (`cover`):** `"frost"` _(default)_ paints a smooth frosted-glass blur, `"black"` paints
+  solid black (great for stopping all Frigate motion inside the box), `"pixelate"` draws mosaic blocks, and `"none"`
+  keeps the video untouched (useful if you only want Frigate's own mask updated via `frigate_mask`).
+- **Keep Frigate's own masks in sync (optional):** Set `frigate_mask: motion` (or `objects` / `both`) on a mask so
+  Frigate ignores motion or objects behind it automatically as the mask moves - without ever touching masks you created
+  yourself in Frigate.
+- **Test & double-check alignment:** After panning a camera, open `http://127.0.0.1:8080/ui/masks` and click **Probe
+  Now** to see where the bridge locked on. You can also turn on the **Frigate Stream Debug Overlay** (`outline` or
+  `grid`) right from that page to preview mask borders live inside Frigate - it turns itself off automatically after
+  `10` minutes so debug lines never burn into overnight recordings.
+
+Every privacy-mask option (including timers, night-vision tuning, and drift guards) is listed in
+[Section 6 of the Complete Settings Reference](#6-dynamic-privacy-masks--auto-tracking-mask_tracking--privacy_masks),
+and deeper technical details live in [docs/privacy-masks.md](docs/privacy-masks.md).
+
 ## Status Card Styles & Colors
 
 While a camera sleeps (and during live video unless `card_show_on_live: false` is set), the bridge draws a clean status
@@ -583,6 +685,9 @@ event so your phone gets an instant alert first and the event picture a moment l
   Wi-Fi, temperature, hardware recording settings, and Eufy app motion-detection toggles.
 - **`curl http://127.0.0.1:8080/api/config`:** Shows the bridge version, Git commit, and active settings (with URL
   passwords masked as `***` and inapplicable fields set to `null`).
+- **`http://127.0.0.1:8080/ui/masks` & `/api/masks`:** Read-only browser box picker, live tracking status, on-demand
+  probes, and timed `debug_overlay` calibration for dynamic privacy masks (see
+  [docs/privacy-masks.md](docs/privacy-masks.md)).
 - **On-screen diagnostic bar (`card_theme: hud`):** Draws a live status bar directly on the camera feed inside Frigate
   showing session state (`IDLE`, `WK_RTSP`, `WK_P2P`, `LIVE`, `BF_HSHK`, `BF_PLAY`, `BF_TAIL`, `COOLDWN`), FPS, service
   links, battery/Wi-Fi, hardware settings, and active timers.
@@ -665,29 +770,30 @@ Settings are split cleanly between two places so container networking stays sepa
 
 ### 1. Container Environment Variables (`docker-compose.yml`)
 
-| Variable                |           Default           | Meaning                                                                                                               |
-| :---------------------- | :-------------------------: | :-------------------------------------------------------------------------------------------------------------------- |
-| `BRIDGE_CONFIG`         |    `/config/config.yaml`    | Path to `config.yaml` (falls back to `./config.yaml` when `/config/config.yaml` is absent)                            |
-| `BRIDGE_LOG_LEVEL`      |           `info`            | Log verbosity (`info`, `debug`, `warn` / `warning`, or `error`)                                                       |
-| `BRIDGE_HTTP_PORT`      |           `8080`            | `HTTP` listen port (`0 - 65535`, `0` disables) for `/healthz`, `/api/status`, `/api/config`, and `/api/wake/:cameras` |
-| `BRIDGE_HTTP_TOKEN`     |              -              | Optional Bearer token required on `/api/*` (`/healthz` and `/health` stay open for probes)                            |
-| `BRIDGE_CACHE_DIR`      |       `/config/cache`       | Folder where clean `JPEG` camera snapshots are saved across restarts                                                  |
-| `BRIDGE_HWACCEL`        |              -              | GPU encoding: empty (`libx264` CPU), `vaapi` (Intel/AMD), `qsv`, `nvenc` (NVIDIA), or `v4l2m2m`                       |
-| `BRIDGE_HWACCEL_DEVICE` |    `/dev/dri/renderD128`    | GPU device node used when `BRIDGE_HWACCEL` is `vaapi` or `qsv`                                                        |
-| `EUFY_WS_HOST`          |     `eufy-security-ws`      | Hostname of `eufy-security-ws` (skipped automatically when all cameras use `rtsp_url`)                                |
-| `EUFY_WS_PORT`          |           `3000`            | `WebSocket` port of `eufy-security-ws`                                                                                |
-| `EUFY_WS_URL`           |              -              | Optional full `ws://` / `wss://` override for `eufy-security-ws`                                                      |
-| `FRIGATE_HOST`          |          `frigate`          | Hostname of Frigate (also becomes default `GO2RTC_HOST` when `GO2RTC_HOST` is omitted)                                |
-| `FRIGATE_PORT`          |           `5000`            | Frigate `HTTP` API port                                                                                               |
-| `FRIGATE_URL`           |              -              | Optional full `HTTP` / `HTTPS` override for Frigate API                                                               |
-| `GO2RTC_HOST`           | Derived from `FRIGATE_HOST` | Hostname of `go2rtc` (inherits host from `FRIGATE_URL` / `FRIGATE_HOST` by default)                                   |
-| `GO2RTC_API_PORT`       |           `1984`            | `go2rtc` `HTTP` API port                                                                                              |
-| `GO2RTC_RTSP_PORT`      |           `8554`            | `go2rtc` `RTSP` publish port                                                                                          |
-| `GO2RTC_RTSP_USER`      |              -              | Optional `RTSP` publish username (URL-encoded into generated `rtsp://` publish URL)                                   |
-| `GO2RTC_RTSP_PASSWORD`  |              -              | Optional `RTSP` publish password (URL-encoded into generated `rtsp://` publish URL)                                   |
-| `GO2RTC_URL`            |              -              | Optional full `HTTP` / `HTTPS` override for `go2rtc` API                                                              |
-| `GO2RTC_RTSP_URL`       |              -              | Optional full `rtsp://` / `rtsps://` publish URL override (appends `/{name}` automatically when omitted)              |
-| `HA_WEBHOOK_URL`        |              -              | Optional Home Assistant webhook URL for instant event & snapshot notifications                                        |
+| Variable                 |           Default           | Meaning                                                                                                               |
+| :----------------------- | :-------------------------: | :-------------------------------------------------------------------------------------------------------------------- |
+| `BRIDGE_CONFIG`          |    `/config/config.yaml`    | Path to `config.yaml` (falls back to `./config.yaml` when `/config/config.yaml` is absent)                            |
+| `BRIDGE_LOG_LEVEL`       |           `info`            | Log verbosity (`info`, `debug`, `warn` / `warning`, or `error`)                                                       |
+| `BRIDGE_HTTP_PORT`       |           `8080`            | `HTTP` listen port (`0 - 65535`, `0` disables) for `/healthz`, `/api/status`, `/api/config`, and `/api/wake/:cameras` |
+| `BRIDGE_HTTP_TOKEN`      |              -              | Optional Bearer token required on `/api/*` (`/healthz` and `/health` stay open for probes)                            |
+| `BRIDGE_CACHE_DIR`       |       `/config/cache`       | Folder where clean `JPEG` camera snapshots are saved across restarts                                                  |
+| `BRIDGE_HWACCEL`         |              -              | GPU encoding: empty (`libx264` CPU), `vaapi` (Intel/AMD), `qsv`, `nvenc` (NVIDIA), or `v4l2m2m`                       |
+| `BRIDGE_HWACCEL_DEVICE`  |    `/dev/dri/renderD128`    | GPU device node used when `BRIDGE_HWACCEL` is `vaapi` or `qsv`                                                        |
+| `BRIDGE_MASK_MODEL_PATH` |              -              | Optional mounted custom Layer 1 `.onnx` model path overriding the built-in privacy-mask detector model                |
+| `EUFY_WS_HOST`           |     `eufy-security-ws`      | Hostname of `eufy-security-ws` (skipped automatically when all cameras use `rtsp_url`)                                |
+| `EUFY_WS_PORT`           |           `3000`            | `WebSocket` port of `eufy-security-ws`                                                                                |
+| `EUFY_WS_URL`            |              -              | Optional full `ws://` / `wss://` override for `eufy-security-ws`                                                      |
+| `FRIGATE_HOST`           |          `frigate`          | Hostname of Frigate (also becomes default `GO2RTC_HOST` when `GO2RTC_HOST` is omitted)                                |
+| `FRIGATE_PORT`           |           `5000`            | Frigate `HTTP` API port                                                                                               |
+| `FRIGATE_URL`            |              -              | Optional full `HTTP` / `HTTPS` override for Frigate API                                                               |
+| `GO2RTC_HOST`            | Derived from `FRIGATE_HOST` | Hostname of `go2rtc` (inherits host from `FRIGATE_URL` / `FRIGATE_HOST` by default)                                   |
+| `GO2RTC_API_PORT`        |           `1984`            | `go2rtc` `HTTP` API port                                                                                              |
+| `GO2RTC_RTSP_PORT`       |           `8554`            | `go2rtc` `RTSP` publish port                                                                                          |
+| `GO2RTC_RTSP_USER`       |              -              | Optional `RTSP` publish username (URL-encoded into generated `rtsp://` publish URL)                                   |
+| `GO2RTC_RTSP_PASSWORD`   |              -              | Optional `RTSP` publish password (URL-encoded into generated `rtsp://` publish URL)                                   |
+| `GO2RTC_URL`             |              -              | Optional full `HTTP` / `HTTPS` override for `go2rtc` API                                                              |
+| `GO2RTC_RTSP_URL`        |              -              | Optional full `rtsp://` / `rtsps://` publish URL override (appends `/{name}` automatically when omitted)              |
+| `HA_WEBHOOK_URL`         |              -              | Optional Home Assistant webhook URL for instant event & snapshot notifications                                        |
 
 ### 2. Core Camera, Status Card & Snapshot Settings (`config.yaml`)
 
@@ -701,28 +807,30 @@ Settings are split cleanly between two places so container networking stays sepa
 - **Clean Frigate event thumbnails (`instant_event_snapshot: true`):** Waits for `1` second of real video (`0.8s` on
   clip backfill) before creating a Frigate event so thumbnails show live action instead of the standby screen.
 
-| Key                           |      Scope      |     Default     |               Valid Values                | Meaning                                                                                                                                                                                                |
-| :---------------------------- | :-------------: | :-------------: | :---------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cameras`                     |     Global      |  **Required**   |              List of cameras              | Cameras managed by the bridge (`serial` required unless `name` + `rtsp_url` are set)                                                                                                                   |
-| `serial`                      |     Camera      |  **Required**   |              `SN0000000001`               | Camera serial number from the Eufy app (optional when `name` and `rtsp_url` are set)                                                                                                                   |
-| `name`                        |     Camera      |    `serial`     |             Safe name string              | Camera stream name in Frigate (defaults to `serial` when omitted)                                                                                                                                      |
-| `title`                       |     Camera      |    Eufy name    |                Any string                 | Friendly display name for logs and Home Assistant notifications                                                                                                                                        |
-| `mode`                        |     Camera      |    `"auto"`     |  `auto`/`rtsp`/`backfill`/`p2p`/`custom`  | Operating mode for events and Live View                                                                                                                                                                |
-| `rtsp_url`                    |     Camera      |        -        |         `rtsp://...` / `rtsps://`         | Direct camera `RTSP` URL (`"rtsp"` or `"auto"` mode only); streams continuously without `eufy-security-ws`                                                                                             |
-| `width` / `height`            |     Global      | `1280` / `720`  |        `320 - 3840` / `240 - 2160`        | Output `RTSP` stream resolution in pixels (even integers)                                                                                                                                              |
-| `audio`                       |     Global      |     `true`      |             `true` or `false`             | Include camera audio in the output `RTSP` stream                                                                                                                                                       |
-| `preserve_aspect_ratio`       | Global & Camera |     `true`      |             `true` or `false`             | Keep native camera proportions (such as `4:3` or portrait doorbells) with dark sidebars                                                                                                                |
-| `card_theme`                  | Global & Camera |   `"minimal"`   | `minimal`/`glance`/`pebbles`/`hud`/`none` | Visual style of the status card                                                                                                                                                                        |
-| `card_position`               | Global & Camera | `"bottom-left"` |       7 screen corners/edges/center       | `"bottom-left"`, `"bottom-center"`, `"bottom-right"`, `"top-left"`, `"top-center"`, `"top-right"`, or `"center"`                                                                                       |
-| `sleep_screen`                | Global & Camera |  `"snapshot"`   |       `snapshot`, `slate`, `black`        | Sleeping backdrop (`"snapshot"` last camera frame, `"slate"` `#222222`, or `"black"` `#101010`)                                                                                                        |
-| `card_show_on_live`           | Global & Camera |     `true`      |             `true` or `false`             | Keep non-`center` status cards visible (`Red` indicator) during active streams (`"hud"` always shows)                                                                                                  |
-| `card_frigate_mask`           | Global & Camera |     `true`      |             `true` or `false`             | Automatically sync the corner status card mask (`eufy_bridge_card`) into Frigate                                                                                                                       |
-| `telemetry`                   | Global & Camera |     `true`      |        `true`, `false`, or object         | Show/hide card items (`{"enabled": true, "battery": true, "power_source": true, "wifi": true, "rssi": true, "temperature": false, "last_seen": false}`; disabled automatically when `rtsp_url` is set) |
-| `telemetry_poll_secs`         |     Global      |      `300`      |        `0 - 86400` (`0` disables)         | How often in seconds to refresh sleeping battery, Wi-Fi, and temperature readings                                                                                                                      |
-| `offline_grace_secs`          | Global & Camera |      `300`      |        `0 - 86400` (`0` disables)         | Seconds a direct `rtsp_url` camera or `HomeBase` station can remain unreachable or flapping before stopping its encoder so Frigate marks it offline                                                    |
-| `startup_snapshot`            | Global & Camera |     `true`      |        `true`, `false`, `"always"`        | Briefly wake a camera on startup when `sleep_screen: "snapshot"` has no saved file (`"always"` refreshes on every restart)                                                                             |
-| `instant_event_snapshot`      |     Global      |     `true`      |             `true` or `false`             | Create Frigate events after `1s` of live video (`0.8s` on backfill) and fall back to a clean snapshot on timeout                                                                                       |
-| `snapshot_capture_delay_secs` |     Global      |       `3`       |                 `0 - 60`                  | Seconds of live video to wait before creating a Frigate event when `instant_event_snapshot` is `false`                                                                                                 |
+| Key                           |      Scope      |     Default     |               Valid Values                | Meaning                                                                                                                                             |
+| :---------------------------- | :-------------: | :-------------: | :---------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cameras`                     |     Global      |  **Required**   |              List of cameras              | Cameras managed by the bridge (`serial` required unless `name` + `rtsp_url` are set)                                                                |
+| `serial`                      |     Camera      |  **Required**   |              `SN0000000001`               | Camera serial number from the Eufy app (optional when `name` and `rtsp_url` are set)                                                                |
+| `name`                        |     Camera      |    `serial`     |             Safe name string              | Camera stream name in Frigate (defaults to `serial` when omitted)                                                                                   |
+| `title`                       |     Camera      |    Eufy name    |                Any string                 | Friendly display name for logs and Home Assistant notifications                                                                                     |
+| `mode`                        |     Camera      |    `"auto"`     |  `auto`/`rtsp`/`backfill`/`p2p`/`custom`  | Operating mode for events and Live View                                                                                                             |
+| `rtsp_url`                    |     Camera      |        -        |         `rtsp://...` / `rtsps://`         | Direct camera `RTSP` URL (`"rtsp"` or `"auto"` mode only); streams continuously without `eufy-security-ws`                                          |
+| `width` / `height`            |     Global      | `1280` / `720`  |        `320 - 3840` / `240 - 2160`        | Output `RTSP` stream resolution in pixels (even integers)                                                                                           |
+| `audio`                       |     Global      |     `true`      |             `true` or `false`             | Include camera audio in the output `RTSP` stream                                                                                                    |
+| `preserve_aspect_ratio`       | Global & Camera |     `true`      |             `true` or `false`             | Keep native camera proportions (such as `4:3` or portrait doorbells) with dark sidebars                                                             |
+| `card_theme`                  | Global & Camera |   `"minimal"`   | `minimal`/`glance`/`pebbles`/`hud`/`none` | Visual style of the status card                                                                                                                     |
+| `card_position`               | Global & Camera | `"bottom-left"` |       7 screen corners/edges/center       | `"bottom-left"`, `"bottom-center"`, `"bottom-right"`, `"top-left"`, `"top-center"`, `"top-right"`, or `"center"`                                    |
+| `sleep_screen`                | Global & Camera |  `"snapshot"`   |       `snapshot`, `slate`, `black`        | Sleeping backdrop (`"snapshot"` last camera frame, `"slate"` `#222222`, or `"black"` `#101010`)                                                     |
+| `card_show_on_live`           | Global & Camera |     `true`      |             `true` or `false`             | Keep non-`center` status cards visible (`Red` indicator) during active streams (`"hud"` always shows)                                               |
+| `card_frigate_mask`           | Global & Camera |     `true`      |             `true` or `false`             | Automatically sync the corner status card mask (`eufy_bridge_card`) into Frigate                                                                    |
+| `mask_tracking`               | Global & Camera |  Auto-enabled   |                  Object                   | Privacy-mask tracking defaults (see [Section 6](#6-dynamic-privacy-masks--auto-tracking-mask_tracking--privacy_masks))                              |
+| `privacy_masks`               |     Camera      |      `[]`       |               List of masks               | Per-camera privacy masks (see [Section 6](#6-dynamic-privacy-masks--auto-tracking-mask_tracking--privacy_masks))                                    |
+| `telemetry`                   | Global & Camera |     `true`      |        `true`, `false`, or object         | Show/hide card items (`enabled`, `battery`, `power_source`, `wifi`, `rssi`, `temperature`, `last_seen`; off when `rtsp_url` is set)                 |
+| `telemetry_poll_secs`         |     Global      |      `300`      |        `0 - 86400` (`0` disables)         | How often in seconds to refresh sleeping battery, Wi-Fi, and temperature readings                                                                   |
+| `offline_grace_secs`          | Global & Camera |      `300`      |        `0 - 86400` (`0` disables)         | Seconds a direct `rtsp_url` camera or `HomeBase` station can remain unreachable or flapping before stopping its encoder so Frigate marks it offline |
+| `startup_snapshot`            | Global & Camera |     `true`      |        `true`, `false`, `"always"`        | Briefly wake a camera on startup when `sleep_screen: "snapshot"` has no saved file (`"always"` refreshes on every restart)                          |
+| `instant_event_snapshot`      |     Global      |     `true`      |             `true` or `false`             | Create Frigate events after `1s` of live video (`0.8s` on backfill) and fall back to a clean snapshot on timeout                                    |
+| `snapshot_capture_delay_secs` |     Global      |       `3`       |                 `0 - 60`                  | Seconds of live video to wait before creating a Frigate event when `instant_event_snapshot` is `false`                                              |
 
 ### 3. Event Triggers, Priorities & Face Recognition
 
@@ -802,6 +910,47 @@ low_battery_threshold`, and `backfill_enabled: true` in `"backfill"` mode.
 | `recording_end_early`          | Camera (`custom`) |   `end_early`   |                          `true` or `false`                           | Camera hardware setting to stop recording early when motion stops (honored when `mode: custom` and `power_mode: custom`)         |
 | `recording_retrigger_interval` | Camera (`custom`) |       `5`       |                               `0 - 60`                               | Minimum pause in seconds between camera hardware motion triggers (honored when `mode: custom` and `power_mode: custom`)          |
 | `track_stuck_spotlight`        |  Global & Camera  |     `false`     |                          `true` or `false`                           | **Experimental:** Turn off a camera spotlight left stuck on (`> 130s` idle); disabled by default while detection is refined      |
+
+### 6. Dynamic Privacy Masks & Auto-Tracking (`mask_tracking` & `privacy_masks`)
+
+Adding a non-empty `privacy_masks` list to a camera turns privacy masking on automatically for that camera - you only
+need `mask_tracking` if you want to adjust timers, night-vision behavior, or debug overlays (either globally at the top
+of `config.yaml` or inside a specific camera). Cameras with no `privacy_masks` (or `mask_tracking.enabled: false`) skip
+tracking completely with zero overhead.
+
+**Tracking & Night-Vision Defaults (`mask_tracking` - Global & Camera):**
+
+| Key                       |      Scope      |    Default     |                   Valid Values                    | Meaning                                                                                                                                                        |
+| :------------------------ | :-------------: | :------------: | :-----------------------------------------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                 | Global & Camera |  Auto-enabled  |                 `true` or `false`                 | Turn tracking on or off (when omitted, auto-enables on cameras with `privacy_masks`; set `false` to pause masks without deleting them)                         |
+| `detector`                | Global & Camera | Auto by target | `"static"`, `"scene_shift"`, `"onnx"`, `"hybrid"` | Default tracking method (`"static"` for `region`, `"onnx"` for objects like `tv`; `"hybrid"` combines `scene_shift` + `onnx`)                                  |
+| `probe_interval_secs`     | Global & Camera |      `5`       |                    `1 - 3600`                     | Seconds between lightweight checks to see if the camera has moved (ignores motion inside already-masked boxes such as flashing TV video)                       |
+| `settle_secs`             | Global & Camera |      `2`       |                    `0.5 - 60`                     | Seconds the camera must sit still after moving before running a fresh detection probe                                                                          |
+| `miss_threshold`          | Global & Camera |      `3`       |                     `1 - 20`                      | Consecutive empty probes after a real camera move before clearing a mask (prevents dark rooms or turned-off TVs from uncovering by mistake)                    |
+| `worker_idle_unload_secs` | Global & Camera |     `300`      |           `0 - 86400` (`0` keeps warm)            | Seconds of stillness before the offline `onnx` detector exits to free memory (`~210 MB`); it restarts automatically when the camera moves                      |
+| `ir_mode`                 | Global & Camera |   `"boost"`    |   `"off"`, `"boost"`, `"scene_shift"`, `"hold"`   | How `onnx`/`hybrid` masks behave in black-and-white night vision (`"boost"` requires higher confidence, `"scene_shift"` tracks edges, `"hold"` locks in place) |
+| `ir_confidence_boost`     | Global & Camera |     `0.15`     |                     `0 - 0.5`                     | Extra confidence added to `min_confidence` during night vision when `ir_mode` is `"boost"`                                                                     |
+| `debug_overlay`           | Global & Camera |    `"off"`     |     `"off"`, `"outline"`, `"grid"`, `"full"`      | Draws alignment boxes, coordinate rulers, or motion-tile markers beneath the status card (also toggleable temporarily from `/ui/masks`)                        |
+| `debug_color`             | Global & Camera |   `"yellow"`   |       `"yellow"`, `"magenta"`, or `"cyan"`        | Outline color used when `debug_overlay` is active                                                                                                              |
+
+**Individual Mask Entries (`privacy_masks[]` - Camera):**
+
+| Key                      | Scope  |    Default     |                   Valid Values                    | Meaning                                                                                                                                        |
+| :----------------------- | :----: | :------------: | :-----------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                     | Camera |  **Required**  |            Letters, numbers, `-`, `_`             | Short unique name for this mask on the camera (also used for Frigate's `eufy_bridge_mask_<id>` key)                                            |
+| `target`                 | Camera |  **Required**  |      Object name (e.g. `"tv"`) or `"region"`      | What to cover: a recognized object (`"tv"`, `"laptop"`, etc.) for auto-tracking, or `"region"` for any fixed or edge-tracked area              |
+| `detector`               | Camera | Auto by target | `"static"`, `"scene_shift"`, `"onnx"`, `"hybrid"` | Overrides `mask_tracking.detector` for this single mask (`"region"` supports `"static"` or `"scene_shift"`)                                    |
+| `approx_box`             | Camera |       -        |           `[x, y, w, h]` inside `0 - 1`           | Normalized box from `/ui/masks` (required unless `polygon` is set for `"region"`, `"static"`, `"scene_shift"`, or `search_scope: hint_region`) |
+| `polygon`                | Camera |       -        |   List of `>= 3` `[x, y]` points inside `0 - 1`   | Custom multi-corner shape from `/ui/masks` for angled windows or walls (automatically computes `approx_box` when omitted)                      |
+| `cover`                  | Camera |   `"frost"`    |   `"none"`, `"black"`, `"frost"`, `"pixelate"`    | Visual cover painted into the video stream (`"frost"` frosted blur, `"black"` solid dark, `"pixelate"` blocks, `"none"` video untouched)       |
+| `frigate_mask`           | Camera |    `"none"`    |    `"none"`, `"motion"`, `"objects"`, `"both"`    | Optional Frigate mask sync (`eufy_bridge_mask_<id>`), independent of `card_frigate_mask` and safe around your own Frigate masks                |
+| `search_scope`           | Camera | `"full_frame"` |         `"full_frame"` or `"hint_region"`         | Where `onnx`/`hybrid` searches: anywhere in view (`"full_frame"`, best for pan/tilt cameras) or only around `approx_box` (`"hint_region"`)     |
+| `min_confidence`         | Camera |     `0.4`      |                   `0.05 - 1.0`                    | How sure the `onnx`/`hybrid` detector must be before locking onto an object (raise if false matches occur, lower if a TV is missed)            |
+| `max_instances`          | Camera |      `1`       |               `0 - 20` (`0` = all)                | How many matching objects to cover at once (`1` covers the best match; `0` covers every matching object in view)                               |
+| `padding`                | Camera |     `0.04`     |                     `0 - 0.5`                     | Slight extra margin (`4%` by default) added around detected boxes so TV frames and edges stay cleanly covered                                  |
+| `frigate_bottom_pad`     | Camera |      `0`       |                     `0 - 0.5`                     | Extra downward margin added only to Frigate's `objects` mask (helpful for elevated TVs so Frigate ignores on-screen actors cleanly)            |
+| `max_aspect_ratio_drift` | Camera |     `1.8`      |              `0 - 10` (`0` disables)              | Rejects wild `onnx`/`hybrid` matches whose width-to-height shape differs too much from your `approx_box` / `polygon` hint                      |
+| `max_area_ratio_drift`   | Camera |     `2.8`      |              `0 - 20` (`0` disables)              | Rejects wild `onnx`/`hybrid` matches whose size is much larger or smaller than your `approx_box` / `polygon` hint                              |
 
 ## Credits & License
 

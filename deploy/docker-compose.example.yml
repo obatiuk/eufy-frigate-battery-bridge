@@ -21,6 +21,8 @@ services:
       # Optional hardware-accelerated encoding (uncomment devices/group_add below when enabled)
       # BRIDGE_HWACCEL: vaapi
       # BRIDGE_HWACCEL_DEVICE: /dev/dri/renderD128
+      # Optional custom Layer 1 ONNX model overriding the built-in privacy-mask detector
+      # BRIDGE_MASK_MODEL_PATH: /config/models/custom-nanodet.onnx
       # Optional zero-overhead binary flight recorder (.ebtr); unset by default
       # BRIDGE_TRACE_DIR: /traces
       # BRIDGE_TRACE_MODE: adaptive

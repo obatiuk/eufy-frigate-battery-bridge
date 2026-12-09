@@ -10,14 +10,19 @@
 
 const {describe, it, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {EventEmitter} = require('node:events');
 
-require('../../../helpers/test-env');
+const {TEST_CACHE_DIR} = require('../../../helpers/test-env');
 const {flushAsync} = require('../../../helpers/async');
+const {FRAME, W, H} = require('../../../../src/config');
 const {Camera} = require('../../../../src/domain/camera');
+const {MASK_TRACKER_STATES} = require('../../../../src/domain/privacy-mask');
 const {StreamSession} = require('../../../../src/domain/camera/stream-session');
 const {stations} = require('../../../../src/domain/station');
 const {log} = require('../../../../src/logger');
+const {renderCameraCards} = require('../../../../src/overlay/card-renderer');
 const {
   configureEufyClientHooks,
   connectWs,
@@ -447,4 +452,280 @@ describe('Stream Orchestrator Housekeeping Loop (src/services/orchestrator/house
       assert.equal(camEncoders().length > encCountBeforeReconnect, true);
     }
   );
+
+  it('expires timed debug_overlay overrides and immediately re-renders sleeping cards', () => {
+    // Verify: housekeeping calls tracker.expireDebugOverlay(now) and re-renders sleeping cards once the TTL expires.
+    const baseFrame = Buffer.alloc(FRAME);
+    baseFrame.fill(180, 0, W * H);
+    baseFrame.fill(128, W * H);
+
+    const cam = new Camera(
+      {
+        name: 'debug_ttl_cam',
+        rtsp_url: 'rtsp://127.0.0.1:8554/debug_ttl',
+        sleep_screen: 'snapshot',
+        card_theme: 'none',
+        privacy_masks: [
+          {id: 'win', target: 'region', detector: 'static', approx_box: [0.4, 0.2, 0.3, 0.3], cover: 'none'},
+        ],
+      },
+      {frame: baseFrame, lastSeen: '12:00'},
+      renderCameraCards
+    );
+    const tracker = cam.getPrivacyMasks();
+    assert.ok(tracker);
+    const cleanSleepingBuf = Buffer.from(cam.getCard().getAsleepBuffer());
+
+    const t0 = Date.now();
+    tracker.setDebugOverlayOverride('outline', 10_000, t0);
+    renderCameraCards(cam);
+    const debugSleepingBuf = Buffer.from(cam.getCard().getAsleepBuffer());
+    assert.equal(
+      Buffer.compare(cleanSleepingBuf, debugSleepingBuf) !== 0,
+      true,
+      'Active debug_overlay override must paint debug chrome onto sleeping card'
+    );
+
+    orchestrator.initOrchestrator([cam], new Map(), () => false);
+
+    // Mid-TTL tick: override stays active and sleeping card keeps debug chrome
+    runHousekeepingTick(t0 + 5_000);
+    assert.equal(tracker.getEffectiveDebugOverlay(t0 + 5_000), 'outline');
+    assert.equal(Buffer.compare(debugSleepingBuf, cam.getCard().getAsleepBuffer()), 0);
+
+    // At expiry: override clears and sleeping card immediately re-renders without debug chrome
+    runHousekeepingTick(t0 + 10_000);
+    assert.equal(tracker.getEffectiveDebugOverlay(t0 + 10_000), 'off');
+    assert.equal(
+      Buffer.compare(cleanSleepingBuf, cam.getCard().getAsleepBuffer()),
+      0,
+      'Expired debug_overlay override must re-render sleeping card cleanly'
+    );
+  });
+
+  it(
+    'evaluates clean frames, dispatches non-overlapping async probes, refreshes sleeping cards, ' +
+      'and triggers Frigate mask sync when tracked boxes change',
+    async () => {
+      // Verify: periodic housekeeping evaluates clean frames, prevents overlapping probes while one is in flight,
+      // refreshes sleeping cards and syncs Frigate privacy masks on box changes, and tracks MOVING -> SETTLING pans.
+      /**
+       * Builds a high-contrast 1280x720 checkerboard YUV420p frame shifted horizontally by `shiftX` pixels.
+       *
+       * @param {number} shiftX - Horizontal pixel shift.
+       * @returns {Buffer}
+       */
+      const createTexturedFrame = (shiftX) => {
+        const buf = Buffer.alloc(FRAME);
+        for (let y = 0; y < H; y++) {
+          const rowOff = y * W;
+          const by = Math.floor(y / 90) & 1;
+          for (let x = 0; x < W; x++) {
+            const bx = Math.floor((x + shiftX) / 128) & 1;
+            buf[rowOff + x] = (bx ^ by) === 0 ? 50 : 210;
+          }
+        }
+        buf.fill(128, W * H);
+        return buf;
+      };
+
+      const sampleY = (/** @type {Uint8Array} */ buf, /** @type {number} */ nx, /** @type {number} */ ny) =>
+        buf[Math.floor(ny * H) * W + Math.floor(nx * W)];
+
+      let locateCalls = 0;
+      let prewarmCalls = 0;
+      /** @type {readonly [number, number, number, number]} */
+      let nextBox = Object.freeze([0.5, 0.2, 0.3, 0.3]);
+      /** @type {() => void} */
+      let releaseFirstProbe = () => {};
+      const firstProbeGate = new Promise((resolve) => {
+        releaseFirstProbe = () => resolve(undefined);
+      });
+
+      const fakeOnnxLocator = {
+        name: 'onnx',
+        prewarm() {
+          prewarmCalls += 1;
+        },
+        async locate() {
+          locateCalls += 1;
+          if (locateCalls === 1) {
+            await firstProbeGate;
+          }
+          return Object.freeze({
+            detector: 'onnx',
+            detections: Object.freeze([{target: 'tv', box: nextBox, score: 0.91, detector: 'onnx'}]),
+            durationMs: 6,
+            ok: true,
+          });
+        },
+      };
+
+      const frame0 = createTexturedFrame(0);
+      const cacheFile = path.join(TEST_CACHE_DIR, 'hk_mask_cam_privacy_masks.json');
+      const cam = new Camera(
+        {
+          name: 'hk_mask_cam',
+          rtsp_url: 'rtsp://127.0.0.1:8554/hk_mask',
+          sleep_screen: 'snapshot',
+          card_theme: 'none',
+          card_frigate_mask: false,
+          mask_tracking: {settle_secs: 2, probe_interval_secs: 5},
+          privacy_masks: [
+            {
+              id: 'living_tv',
+              target: 'tv',
+              detector: 'onnx',
+              cover: 'black',
+              frigate_mask: 'motion',
+              padding: 0,
+            },
+          ],
+        },
+        {
+          frame: Buffer.from(frame0),
+          lastSeen: '12:00',
+          maskLocators: {get: (n) => (n === 'onnx' ? fakeOnnxLocator : undefined)},
+        },
+        renderCameraCards
+      );
+      const tracker = cam.getPrivacyMasks();
+      assert.ok(tracker);
+
+      /** @type {Array<{ url: string, method: string, body: string }>} */
+      const fetchCalls = [];
+      const origFetch = global.fetch;
+      global.fetch = /** @type {typeof fetch} */ (
+        async (url, init) => {
+          const method = init && init.method ? String(init.method) : 'GET';
+          const body = init && typeof init.body === 'string' ? init.body : '';
+          fetchCalls.push({url: String(url), method, body});
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {cameras: {hk_mask_cam: {motion: {mask: {}}, objects: {mask: {}}}}};
+              },
+              async text() {
+                return '';
+              },
+            })
+          );
+        }
+      );
+
+      try {
+        resetFrigateMaskSyncState();
+        const t0 = 2_000_000;
+        cam.beginSession('rtsp', t0, false);
+        cam.recordDecodedFrame(frame0, frame0, {now: t0, lastSeenHm: '12:00'});
+        orchestrator.initOrchestrator([cam], new Map(), () => false);
+
+        // Tick 1 dispatches initial async probe; subsequent ticks while probe is in flight MUST NOT overlap
+        runHousekeepingTick(t0);
+        await flushAsync(4);
+        assert.equal(locateCalls, 1);
+
+        runHousekeepingTick(t0 + 500);
+        runHousekeepingTick(t0 + 6_000);
+        await flushAsync(4);
+        assert.equal(locateCalls, 1, 'In-flight probe must prevent overlapping async probes');
+
+        // Release probe #1 -> locks box, refreshes sleeping card with black cover, and syncs Frigate mask
+        releaseFirstProbe();
+        await flushAsync(8);
+        assert.equal(tracker.getState(), MASK_TRACKER_STATES.STABLE);
+        assert.equal(sampleY(cam.getCard().getAsleepBuffer(), 0.65, 0.35), 16);
+        assert.equal(
+          fetchCalls.some((c) => c.method === 'PUT' && c.body.includes('eufy_bridge_mask_living_tv')),
+          true,
+          'Changed privacy mask box must trigger Frigate mask sync'
+        );
+
+        // Pan camera horizontally -> MOVING (prewarms ONNX) -> SETTLING -> probe #2 after settle_secs
+        const pannedFrame = createTexturedFrame(64);
+        cam.recordDecodedFrame(pannedFrame, pannedFrame, {now: t0 + 7_000, lastSeenHm: '12:01'});
+        runHousekeepingTick(t0 + 7_000);
+        assert.equal(tracker.getState(), MASK_TRACKER_STATES.MOVING);
+        assert.equal(prewarmCalls, 1);
+
+        cam.recordDecodedFrame(pannedFrame, pannedFrame, {now: t0 + 7_500, lastSeenHm: '12:01'});
+        runHousekeepingTick(t0 + 7_500);
+        assert.equal(tracker.getState(), MASK_TRACKER_STATES.SETTLING);
+        assert.equal(locateCalls, 1);
+
+        nextBox = Object.freeze([0.1, 0.2, 0.3, 0.3]);
+        cam.recordDecodedFrame(pannedFrame, pannedFrame, {now: t0 + 9_500, lastSeenHm: '12:01'});
+        runHousekeepingTick(t0 + 9_500);
+        await flushAsync(8);
+        assert.equal(locateCalls, 2);
+        assert.deepEqual(tracker.getActiveMasks()[0].box, [0.1, 0.2, 0.3, 0.3]);
+        assert.equal(sampleY(cam.getCard().getAsleepBuffer(), 0.25, 0.35), 16);
+
+        await tracker.waitForPendingSaves();
+      } finally {
+        global.fetch = origFetch;
+        stop(cam, 'cleanup', {initiator: 'bridge'});
+        resetFrigateMaskSyncState();
+        fs.rmSync(cacheFile, {force: true});
+      }
+    }
+  );
+
+  it('avoids repeated probing on unchanged sleeping snapshots so idle ONNX workers can unload', async () => {
+    // Verify: a sleeping camera with an unchanged cached snapshot runs at most one initial probe and does not
+    // repeatedly re-probe every probe_interval_secs while asleep.
+    let locateCalls = 0;
+    /** @type {readonly [number, number, number, number]} */
+    const sleepTvBox = Object.freeze([0.5, 0.2, 0.3, 0.3]);
+    const fakeLocator = {
+      name: 'onnx',
+      async locate() {
+        locateCalls += 1;
+        return Object.freeze({
+          detector: 'onnx',
+          detections: Object.freeze([Object.freeze({target: 'tv', box: sleepTvBox, score: 0.9})]),
+          durationMs: 3,
+          ok: true,
+        });
+      },
+    };
+    const snapshot = Buffer.alloc(FRAME);
+    snapshot.fill(150, 0, W * H);
+    snapshot.fill(128, W * H);
+    const cacheFile = path.join(TEST_CACHE_DIR, 'sleep_once_mask_cam_privacy_masks.json');
+
+    const cam = new Camera(
+      {
+        serial: 'SN0000000911',
+        name: 'sleep_once_mask_cam',
+        mode: 'backfill',
+        startup_snapshot: false,
+        mask_tracking: {probe_interval_secs: 5},
+        privacy_masks: [{id: 'tv', target: 'tv', detector: 'onnx', cover: 'black'}],
+      },
+      {frame: snapshot, lastSeen: '12:00', maskLocators: {get: (n) => (n === 'onnx' ? fakeLocator : undefined)}},
+      renderCameraCards
+    );
+    const tracker = cam.getPrivacyMasks();
+    assert.ok(tracker);
+
+    try {
+      orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false);
+      const t0 = 3_000_000;
+      runHousekeepingTick(t0);
+      await flushAsync(6);
+      assert.equal(locateCalls, 1);
+
+      runHousekeepingTick(t0 + 6_000);
+      runHousekeepingTick(t0 + 12_000);
+      runHousekeepingTick(t0 + 60_000);
+      await flushAsync(6);
+      assert.equal(locateCalls, 1, 'Unchanged sleeping snapshot must not re-trigger probes every probe_interval_secs');
+      await tracker.waitForPendingSaves();
+    } finally {
+      fs.rmSync(cacheFile, {force: true});
+    }
+  });
 });

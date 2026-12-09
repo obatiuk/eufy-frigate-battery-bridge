@@ -10,7 +10,7 @@ This file holds only what is specific to this project. Step-by-step procedures l
 ## Before You Change or Verify Code
 
 1. Read `docs/ACCEPTANCE.md` sections 1 (mode matrix) and 3 (file and concern maps), then every
-   `docs/acceptance/AT-NN.md` listed for the files and concern you change. `make check` runs all 19 locked acceptance
+   `docs/acceptance/AT-NN.md` listed for the files and concern you change. `make check` runs all 20 locked acceptance
    tests regardless.
 2. Never edit, weaken, skip, or delete a test in `test/acceptance/AT-NN.test.js` unless the user explicitly asks to
    change that requirement. A requirement change edits `docs/acceptance/AT-NN.md` and `test/acceptance/AT-NN.test.js`
@@ -29,13 +29,14 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | [`docs/upstream-integrations.md`](docs/upstream-integrations.md)   | `src/services/eufy/*`, Frigate, `go2rtc`, `HA_WEBHOOK_URL`, `service-versions.js`         |
 | [`docs/config-modes.md`](docs/config-modes.md)                     | `src/config/*`, `deploy/config.*.yaml` schema/examples, modes, timers, Power Manager      |
 | [`docs/status-card-and-hud.md`](docs/status-card-and-hud.md)       | `src/domain/status-card.js`, `src/overlay/*`, Frigate mask sync, `hud` theme              |
+| [`docs/privacy-masks.md`](docs/privacy-masks.md)                   | `mask_tracking`, `privacy_masks`, `privacy-painter.js`, `mask-detector/*`, `/ui/masks`    |
 | [`docs/architecture.md`](docs/architecture.md)                     | module layout, layer rules, state machines, immutable builders                            |
 | [`docs/logging-and-initiators.md`](docs/logging-and-initiators.md) | log lines, stop reasons, `initiator=...` values                                           |
 | [`docs/operations.md`](docs/operations.md)                         | build, test, publish, health check, trace CLI, `SIGUSR1`/`SIGUSR2` diagnostics            |
 | [`docs/INTEGRATION.md`](docs/INTEGRATION.md)                       | `test/integration/*`, `IT-01..IT-04` real `ffmpeg`, loopback `HTTP`, and startup tests    |
-| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-34` hot-path and `ffmpeg` benchmarks       |
-| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-70` index, or code listed in an entry's files list                |
-| [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)                         | mode matrix, `AT-01..AT-19` index, file map, and subsystem concern map                    |
+| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-36` hot-path and `ffmpeg` benchmarks       |
+| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-72` index, or code listed in an entry's files list                |
+| [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)                         | mode matrix, `AT-01..AT-20` index, file map, and subsystem concern map                    |
 | [`docs/acceptance/AT-NN.md`](docs/acceptance/)                     | the behavior locked by acceptance test `AT-NN`                                            |
 | [`README.md`](README.md)                                           | user-facing setup, configuration reference, troubleshooting                               |
 | [`docs/TODO.md`](docs/TODO.md) and [`CHANGELOG.md`](CHANGELOG.md)  | open work (`docs/TODO.md`) and finished work (`CHANGELOG.md`)                             |

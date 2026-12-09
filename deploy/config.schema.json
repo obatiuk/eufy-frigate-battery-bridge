@@ -155,6 +155,9 @@
     "telemetry": {
       "$ref": "#/definitions/telemetry"
     },
+    "mask_tracking": {
+      "$ref": "#/definitions/maskTracking"
+    },
     "forward_face_names": {
       "type": "boolean",
       "default": true,
@@ -401,6 +404,185 @@
       "default": true,
       "description": "Show or hide specific status card telemetry items."
     },
+    "maskTracking": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Shared or per-camera dynamic privacy-mask tracking defaults (auto-enabled per camera when privacy_masks is non-empty unless enabled is false).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Explicitly enable or disable privacy-mask tracking (when omitted, auto-enables on cameras with non-empty privacy_masks)."
+        },
+        "detector": {
+          "type": "string",
+          "enum": ["static", "scene_shift", "onnx", "hybrid"],
+          "description": "Default Layer 1 privacy-mask locator backend (when omitted, infers \"onnx\" for semantic targets and \"static\" for target \"region\")."
+        },
+        "probe_interval_secs": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 5,
+          "description": "Seconds between lightweight mask-excluded scene-change gate checks."
+        },
+        "settle_secs": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 60,
+          "default": 2,
+          "description": "Seconds the camera scene must remain still after movement before dispatching a detection probe."
+        },
+        "miss_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3,
+          "description": "Consecutive settled probe misses required after a confirmed scene move before clearing a tracked mask."
+        },
+        "worker_idle_unload_secs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 300,
+          "description": "Seconds of idle stability before the shared Layer 1 ONNX worker subprocess unloads to reclaim memory (0 disables auto-unload)."
+        },
+        "debug_overlay": {
+          "type": "string",
+          "enum": ["off", "outline", "grid", "full"],
+          "default": "off",
+          "description": "In-feed calibration debug overlay mode (\"off\", \"outline\", \"grid\", or \"full\")."
+        },
+        "debug_color": {
+          "type": "string",
+          "enum": ["yellow", "magenta", "cyan"],
+          "default": "yellow",
+          "description": "Primary outline color for the in-feed calibration debug overlay."
+        },
+        "ir_mode": {
+          "type": "string",
+          "enum": ["off", "boost", "scene_shift", "hold"],
+          "default": "boost",
+          "description": "Monochrome IR night-vision guard mode for ONNX/hybrid masks (\"boost\", \"scene_shift\", \"hold\", or \"off\")."
+        },
+        "ir_confidence_boost": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.5,
+          "default": 0.15,
+          "description": "Extra confidence added to min_confidence in monochrome IR when ir_mode is \"boost\"."
+        }
+      }
+    },
+    "privacyMask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "target"],
+      "description": "Dynamic or fixed privacy mask entry applied to live frames and sleeping snapshot cards.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "Unique safe identifier for this mask on the camera (used for eufy_bridge_mask_<id> Frigate sync keys)."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Semantic object target (such as \"tv\" or \"laptop\") or \"region\" for an anchored box."
+        },
+        "detector": {
+          "type": "string",
+          "enum": ["static", "scene_shift", "onnx", "hybrid"],
+          "description": "Per-mask locator backend override (defaults to camera/root mask_tracking.detector, or \"static\" for \"region\" and \"onnx\" otherwise)."
+        },
+        "approx_box": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "description": "Normalized [x, y, w, h] box inside [0, 1] (required unless polygon is set for target \"region\", detector \"static\"/\"scene_shift\", or search_scope \"hint_region\")."
+        },
+        "polygon": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "description": "Arbitrary N-point polygon of >= 3 normalized [x, y] pairs inside [0, 1] with non-zero area (auto-derives approx_box when omitted)."
+        },
+        "search_scope": {
+          "type": "string",
+          "enum": ["full_frame", "hint_region"],
+          "default": "full_frame",
+          "description": "Detection search area (\"full_frame\" for PTZ/movable cameras, or \"hint_region\" around approx_box for fixed cameras)."
+        },
+        "min_confidence": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 1,
+          "default": 0.4,
+          "description": "Minimum detection confidence score required to accept a semantic match."
+        },
+        "max_instances": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 1,
+          "description": "Maximum simultaneous instances to track for this mask (1 picks best match, 0 tracks all matches)."
+        },
+        "cover": {
+          "type": "string",
+          "enum": ["none", "black", "frost", "pixelate"],
+          "default": "frost",
+          "description": "In-stream video cover style painted over the masked region."
+        },
+        "frigate_mask": {
+          "type": "string",
+          "enum": ["none", "motion", "objects", "both"],
+          "default": "none",
+          "description": "Frigate dynamic mask sync target for eufy_bridge_mask_<id> (independent of card_frigate_mask)."
+        },
+        "padding": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.5,
+          "default": 0.04,
+          "description": "Normalized box expansion margin applied around detected boxes."
+        },
+        "frigate_bottom_pad": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.5,
+          "default": 0,
+          "description": "Extra normalized bottom margin added when syncing Frigate object masks."
+        },
+        "max_aspect_ratio_drift": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 1.8,
+          "description": "Max symmetric aspect-ratio drift ratio vs configured approx_box/polygon for ONNX/hybrid matches (0 disables)."
+        },
+        "max_area_ratio_drift": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 2.8,
+          "description": "Max symmetric area ratio drift vs configured approx_box/polygon for ONNX/hybrid matches (0 disables)."
+        }
+      }
+    },
     "triggerEvents": {
       "type": "array",
       "minItems": 1,
@@ -607,6 +789,16 @@
         },
         "telemetry": {
           "$ref": "#/definitions/telemetry"
+        },
+        "mask_tracking": {
+          "$ref": "#/definitions/maskTracking"
+        },
+        "privacy_masks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/privacyMask"
+          },
+          "description": "Dynamic or fixed privacy masks applied to this camera (auto-enables mask tracking unless mask_tracking.enabled is false)."
         }
       }
     }

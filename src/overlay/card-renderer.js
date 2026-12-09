@@ -12,9 +12,11 @@
 const {FRAME, SHORT_KEYFRAME_BURST_MS, CARD_STATUS_TITLES, SLEEP_SCREENS} = require('../config');
 const {evaluateTelemetryState} = require('../domain/telemetry');
 const {prepareBackgroundCanvas} = require('./yuv-canvas');
+const {FrostTemporalCache, paintPrivacyCovers, paintPrivacyDebugOverlay} = require('./privacy-painter');
 const {rendererFor} = require('./themes');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
+/** @typedef {import("../domain/privacy-mask").PrivacyMaskTracker} PrivacyMaskTracker */
 /** @typedef {import("../domain/telemetry-visuals").EvaluatedTelemetryVisualState} EvaluatedTelemetryVisualState */
 /** @typedef {import("../domain/camera/debug-hud").DebugHudModel} DebugHudModel */
 /** @typedef {import("./themes").CardStatus} CardStatus */
@@ -24,6 +26,8 @@ const SOLID_BLACK_BACKDROP = Object.freeze({screen: SLEEP_SCREENS.BLACK});
 const SOLID_SLATE_BACKDROP = Object.freeze({screen: SLEEP_SCREENS.SLATE});
 /** @type {WeakMap<EvaluatedTelemetryVisualState, Readonly<CardStatus>>} */
 const liveCardStatusByVisual = new WeakMap();
+/** @type {WeakMap<Camera, FrostTemporalCache>} */
+const frostCacheByCamera = new WeakMap();
 /** @type {{ canvas: Uint8Array|null, backdrop: boolean, sleepingSource: object|null }} */
 const dynamicBackdropScratch = {canvas: null, backdrop: true, sleepingSource: null};
 /**
@@ -35,6 +39,62 @@ const dynamicBackdropScratch = {canvas: null, backdrop: true, sleepingSource: nu
  * }}
  */
 const dynamicHudStatusScratch = {visual: null, backdrop: true, hud: null, sleepingSource: null};
+
+/**
+ * Returns the per-camera temporal frost damping cache, allocating it lazily on first frosted live frame.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @returns {FrostTemporalCache}
+ */
+function getFrostCache(cam) {
+  let cache = frostCacheByCamera.get(cam);
+  if (!cache) {
+    cache = new FrostTemporalCache();
+    frostCacheByCamera.set(cam, cache);
+  }
+  return cache;
+}
+
+/**
+ * Paints active privacy covers (with per-camera temporal frost damping) and optional debug overlay onto a live frame
+ * scratch buffer in deterministic order (`privacy covers -> debug overlay`), ahead of StatusCard compositing.
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {Uint8Array} canvas - Target scratch YUV420p frame buffer (never `lastFrame`).
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ */
+function paintLivePrivacyOverlays(cam, canvas, now) {
+  const tracker = cam.getPrivacyMasks();
+  if (!tracker) {
+    return;
+  }
+  if (tracker.hasActiveCovers()) {
+    paintPrivacyCovers(canvas, tracker.getActiveMasks(), getFrostCache(cam));
+  }
+  if (tracker.hasActiveDebugOverlay(now)) {
+    paintPrivacyDebugOverlay(canvas, tracker, now);
+  }
+}
+
+/**
+ * Paints active privacy covers (undamped, `frostCache = null`) and optional debug overlay onto a sleeping snapshot
+ * background in deterministic order (`privacy covers -> debug overlay`), ahead of StatusCard compositing.
+ *
+ * @param {PrivacyMaskTracker|null} tracker - Camera privacy-mask tracker, or `null` when disabled.
+ * @param {Uint8Array} canvas - Target scratch YUV420p frame buffer (never `lastFrame`).
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ */
+function paintSleepingPrivacyOverlays(tracker, canvas, now) {
+  if (!tracker) {
+    return;
+  }
+  if (tracker.hasActiveCovers()) {
+    paintPrivacyCovers(canvas, tracker.getActiveMasks(), null);
+  }
+  if (tracker.hasActiveDebugOverlay(now)) {
+    paintPrivacyDebugOverlay(canvas, tracker, now);
+  }
+}
 
 /**
  * Resolves the stable cache identity for a sleeping card background (the snapshot Buffer or solid screen sentinel).
@@ -52,18 +112,23 @@ function resolveSleepingSource(cardCfg, lastFrame, hasBackground) {
 }
 
 /**
- * Snapshots everything one render pass needs from a camera: its card context and the prepared sleeping background.
+ * Snapshots everything one render pass needs from a camera: its card context and the prepared sleeping background
+ * (with undamped privacy covers and optional debug overlay painted onto snapshot backdrops, skipped on solid screens).
  *
  * @param {Camera} cam - Camera domain instance.
+ * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
  * @returns {Readonly<{
  *   ctx: ReturnType<Camera["prepareCardRenderContext"]>,
  *   background: { baseCanvas: Uint8Array, hasBackground: boolean },
  *   sleepingSource: object
  * }>}
  */
-function captureCardScene(cam) {
+function captureCardScene(cam, now = Date.now()) {
   const ctx = cam.prepareCardRenderContext();
   const background = prepareBackgroundCanvas(ctx.cardConfig, ctx.lastFrame);
+  if (background.hasBackground && cam.hasActivePrivacyOverlay(now)) {
+    paintSleepingPrivacyOverlays(cam.getPrivacyMasks(), background.baseCanvas, now);
+  }
   const sleepingSource = resolveSleepingSource(ctx.cardConfig, ctx.lastFrame, background.hasBackground);
   return Object.freeze({ctx, background, sleepingSource});
 }
@@ -101,7 +166,8 @@ function paintStatusCard(titleText, scene, targetBuf) {
 function renderCameraCards(cam) {
   const card = cam.getCard();
   card.setLazyCardRenderer((titleText, targetBuf) => paintStatusCard(titleText, captureCardScene(cam), targetBuf));
-  const scene = captureCardScene(cam);
+  const now = Date.now();
+  const scene = captureCardScene(cam, now);
   const {ctx} = scene;
 
   cam.commitRenderedCards(
@@ -110,7 +176,7 @@ function renderCameraCards(cam) {
       waking: ctx.wakingBuf ? paintStatusCard(CARD_STATUS_TITLES.WAKING_UP, scene, ctx.wakingBuf) : null,
       busy: ctx.busyBuf ? paintStatusCard(CARD_STATUS_TITLES.WAITING, scene, ctx.busyBuf) : null,
     },
-    Date.now(),
+    now,
     SHORT_KEYFRAME_BURST_MS
   );
 }
@@ -164,13 +230,23 @@ function resolveDynamicBackdrop(cam, rawFrame, now) {
  */
 function renderLiveFrameWithCard(cam, rawFrame, now = Date.now()) {
   const card = cam.getCard();
-  if (!card.shouldOverlayOnLive() && !card.hasDynamicOverlay()) {
+  const drawCard = card.shouldOverlayOnLive() || card.hasDynamicOverlay();
+  const hasPrivacy = cam.hasActivePrivacyOverlay(now);
+  if (!drawCard && !hasPrivacy) {
     return rawFrame;
+  }
+  if (!drawCard) {
+    const out = card.prepareLiveOverlayBuffer(rawFrame);
+    paintLivePrivacyOverlays(cam, out, now);
+    return out;
   }
   const layout = card.getLayout();
   const renderer = rendererFor(layout);
   if (!layout.isDynamic && !renderer.needsHud) {
     const {out, st} = cam.prepareLiveCardOverlay(rawFrame);
+    if (hasPrivacy) {
+      paintLivePrivacyOverlays(cam, out, now);
+    }
     let cardStatus = liveCardStatusByVisual.get(st);
     if (!cardStatus) {
       cardStatus = Object.freeze({visual: st, backdrop: true, hud: null});
@@ -182,11 +258,19 @@ function renderLiveFrameWithCard(cam, rawFrame, now = Date.now()) {
   const base = layout.isDynamic ? resolveDynamicBackdrop(cam, rawFrame, now) : null;
   const baseCanvas = base ? base.canvas : rawFrame;
   const backdrop = base ? base.backdrop : true;
+  const sleepingSource = base ? base.sleepingSource : null;
   const {out, st} = cam.prepareLiveCardOverlay(baseCanvas);
+  if (hasPrivacy && backdrop) {
+    if (sleepingSource) {
+      paintSleepingPrivacyOverlays(cam.getPrivacyMasks(), out, now);
+    } else {
+      paintLivePrivacyOverlays(cam, out, now);
+    }
+  }
   dynamicHudStatusScratch.visual = st;
   dynamicHudStatusScratch.backdrop = backdrop;
   dynamicHudStatusScratch.hud = renderer.needsHud ? cam.buildDebugHud(now) : null;
-  dynamicHudStatusScratch.sleepingSource = base ? base.sleepingSource : null;
+  dynamicHudStatusScratch.sleepingSource = sleepingSource;
   renderer.draw(out, /** @type {import('./themes').CardStatus} */ (dynamicHudStatusScratch));
   return out;
 }

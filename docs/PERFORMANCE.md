@@ -1,39 +1,38 @@
 # On-Demand Performance Suite (`PERFORMANCE.md`)
 
-Read when: measuring or comparing hot-path heap/CPU allocations, visual frame digests, or real-`ffmpeg` `P2P`/`RTSP`
-decode and encoder pacing (`make perf*`), or editing `test/performance/PT-01.perf.js..PT-34.perf.js`.
-Related: [operations.md](operations.md), [media-pipeline.md](media-pipeline.md),
-[status-card-and-hud.md](status-card-and-hud.md).
+Read when: measuring hot-path allocations, visual digests, or real-`ffmpeg` decode/mux pacing (`make perf*`), or
+editing `test/performance/PT-01.perf.js..PT-36.perf.js`. Related: [operations.md](operations.md),
+[media-pipeline.md](media-pipeline.md), [status-card-and-hud.md](status-card-and-hud.md),
+[privacy-masks.md](privacy-masks.md).
 
 ## 1. Commands & Report Workflow
 
 Report-only (`*.perf.js`, excluded by `.dockerignore`); never runs in `make check`, `make test`, or `CI`.
 
-- **Measure Checkout:** `make perf` (runs `PT-01..PT-34` across `PERF_RUNS=3` child processes, writing
-  `<UTC-ts>-<sha>[-dirty]-<step>-<label>.json` + `INDEX.jsonl` in `PERF_REPORT_DIR`, default `.perf/reports/`; accepts
-  `PERF_FILTER=<a|b>` and `PERF_LABEL=<name>`)
-- **Compare Two Reports:** `make perf-compare` (aligned diff of `PERF_BEFORE`/`PERF_AFTER` or latest two reports, with
-  `Noise` min-max spread `~` markers, `PT-16` `SHA-1` diffs, and env mismatch warnings; accepts `PERF_FILTER=<a|b>`)
-- **Inspect Trend:** `make perf-trend` (chronological `INDEX.jsonl` tables grouped by host, harness, and schema with
-  `Latest vs Previous`, `Latest vs Baseline`, and `Latest vs Best`; accepts `PERF_FILTER=<a|b>`)
+- **Measure:** `make perf` (runs `PT-01..PT-36` across `PERF_RUNS=3` children, saving
+  `<UTC-ts>-<sha>[-dirty]-<step>-<label>.json` + `INDEX.jsonl` in `PERF_REPORT_DIR`, default `.perf/reports/`; supports
+  `PERF_FILTER=<a|b>`, `PERF_LABEL=<name>`)
+- **Compare:** `make perf-compare` (diffs `PERF_BEFORE`/`PERF_AFTER` or latest two reports with `Noise` `~` markers,
+  `PT-16` `SHA-1` diffs, and env mismatch warnings; supports `PERF_FILTER=<a|b>`)
+- **Trend:** `make perf-trend` (`INDEX.jsonl` history tables by host/harness/schema with
+  `Latest vs Previous/Baseline/Best`; supports `PERF_FILTER=<a|b>`)
 
 ## 2. Sampler & Real-`ffmpeg` Methodology
 
 1. **Zero-GC Child Sampler (`helpers/measure.js`):** Each `(scenario, run)` runs in an isolated
    `node --expose-gc --min-semi-space-size=64 --max-semi-space-size=64` child with scrubbed env vars and an offline
    `fetch` stub. After warmup (`400` iters, `100` for `hud`), two `global.gc()` passes precede `heapUsed`, `hrtime`, and
-   `cpuUsage()` sampling (`>=...*` lower bound if GCs persist after `3` halving retries; `PT-33` asserts `0` GCs).
+   `cpuUsage()` sampling (`>=...*` if GCs persist after `3` halving retries; `PT-33`, `PT-35`, `PT-36` assert `0` GCs).
 2. **Real `ffmpeg` `P2P` Decode & `/proc` Footprint (`PT-26..PT-28`):** Caches a `12s` `1920x1080` `15 fps` `libx265` +
-   `16 kHz` `AAC` `ADTS` `lavfi` clip in `.tmp/perf/media` for `buildP2pDecoderArgs()` + `buildP2pAudioDecoderArgs()`
+   `16 kHz` `AAC` `ADTS` clip in `.tmp/perf/media` for `buildP2pDecoderArgs()` + `buildP2pAudioDecoderArgs()`
    (`backfill`: `3x` bursts/`200ms` + `2s` `AAC` clumps; `live`: `1x` over `4s`). `PT-28` samples `/proc` `Pss`,
-   threads, and `/usr/bin/time` CPU seconds.
+   threads, and CPU seconds.
 3. **Loopback `RTSP`, Encoder Pacing & Trace Replay (`PT-30..PT-32`, `PT-34`):** `PT-30` serves `1280x720` `15 fps`
-   `H.264` + `AAC` over `127.0.0.1` `TCP` `RTSP` into `buildRtspDecoderArgs()` across probe, Wi-Fi stall/burst, and
-   backward `RTP` resync. `PT-31` and `PT-32` stream steady `15 fps` + `64ms` `PCM` and `6x` HomeBase `HEVC` backfill
-   into a loopback `RTSP` `RECORD` sink; `PT-34` replays packet/probe timings (`PERF_TRACE_PROFILE` override). Missing
-   `ffmpeg` skips cleanly (`0`).
+   `H.264` + `AAC` over `127.0.0.1` `TCP` `RTSP` across probe, stall/burst, and backward `RTP` resync. `PT-31`/`PT-32`
+   stream steady `15 fps` + `64ms` `PCM` and `6x` `HEVC` backfill into a loopback `RTSP` sink; `PT-34` replays trace
+   timings (`PERF_TRACE_PROFILE`). Missing `ffmpeg` skips cleanly (`0`).
 
-## 3. Scenario Catalog (`PT-01` - `PT-34`, `1:1` `test/performance/PT-NN.perf.js`)
+## 3. Scenario Catalog (`PT-01` - `PT-36`, `1:1` `test/performance/PT-NN.perf.js`)
 
 Every row maps `1:1` to `test/performance/PT-NN.perf.js` (`module.exports = {SCENARIO}`) and `SCENARIOS` in
 `test/performance/run.js` (enforced by `make docs-check`).
@@ -74,3 +73,5 @@ Every row maps `1:1` to `test/performance/PT-NN.perf.js` (`module.exports = {SCE
 | `PT-32` | `media`     | Real `ffmpeg` HomeBase backfill decode + `RTSP` mux pacing   | `rtpStepJitterMs`, `clumpedFrames`, `effectiveFps` |
 | `PT-33` | `in-memory` | Flight recorder `traceEmit` + `hashYuvFrame64` hot loop      | `bytesPerIter`, `usPerIter`, `cpuUsPerIter`        |
 | `PT-34` | `media`     | Real `ffmpeg` trace-envelope replay + mux pacing             | `maxGapMs`, `fastForwardFrames`, `effectiveFps`    |
+| `PT-35` | `in-memory` | Privacy covers (`black`/`frost`/`pixelate`) + debug paint    | `bytesPerIter`, `usPerIter`, `frostUsPerIter`      |
+| `PT-36` | `in-memory` | `SceneChangeGate` `48x27` mask-excluded evaluation           | `bytesPerIter`, `usPerIter`, `cpuUsPerIter`        |

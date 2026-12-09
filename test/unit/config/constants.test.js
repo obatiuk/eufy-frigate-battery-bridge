@@ -35,6 +35,47 @@ const {
   MIN_SNAP_CAPTURE_DELAY_SECS,
   MAX_SNAP_CAPTURE_DELAY_SECS,
   DEFAULT_SNAP_CAPTURE_DELAY_SECS,
+  ALLOWED_TOP_KEYS,
+  ALLOWED_CAMERA_KEYS,
+  ALLOWED_MASK_TRACKING_KEYS,
+  ALLOWED_PRIVACY_MASK_KEYS,
+  MASK_DETECTORS,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
+  MASK_REGION_TARGET,
+  MASK_BOX_COORDINATE_COUNT,
+  DEFAULT_MASK_COVER,
+  DEFAULT_MASK_FRIGATE_MODE,
+  DEFAULT_MASK_SEARCH_SCOPE,
+  DEFAULT_MASK_DEBUG_OVERLAY,
+  DEFAULT_MASK_DEBUG_COLOR,
+  MIN_MASK_PROBE_INTERVAL_SECS,
+  MAX_MASK_PROBE_INTERVAL_SECS,
+  DEFAULT_MASK_PROBE_INTERVAL_SECS,
+  MIN_MASK_SETTLE_SECS,
+  MAX_MASK_SETTLE_SECS,
+  DEFAULT_MASK_SETTLE_SECS,
+  MIN_MASK_MISS_THRESHOLD,
+  MAX_MASK_MISS_THRESHOLD,
+  DEFAULT_MASK_MISS_THRESHOLD,
+  MIN_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MAX_MASK_WORKER_IDLE_UNLOAD_SECS,
+  DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MIN_MASK_CONFIDENCE,
+  MAX_MASK_CONFIDENCE,
+  DEFAULT_MASK_MIN_CONFIDENCE,
+  MIN_MASK_MAX_INSTANCES,
+  MAX_MASK_MAX_INSTANCES,
+  DEFAULT_MASK_MAX_INSTANCES,
+  MIN_MASK_PADDING,
+  MAX_MASK_PADDING,
+  DEFAULT_MASK_PADDING,
+  MIN_MASK_FRIGATE_BOTTOM_PAD,
+  MAX_MASK_FRIGATE_BOTTOM_PAD,
+  DEFAULT_MASK_FRIGATE_BOTTOM_PAD,
   COLOR_WHITE,
   COLOR_RED,
   COLOR_GREY,
@@ -105,5 +146,88 @@ describe('Configuration Constants & Numeric Clamping (src/config/constants.js)',
     assert.equal(MIN_SNAP_CAPTURE_DELAY_SECS, 0);
     assert.equal(MAX_SNAP_CAPTURE_DELAY_SECS, 60);
     assert.equal(DEFAULT_SNAP_CAPTURE_DELAY_SECS, 3);
+  });
+
+  it('freezes Layer 1 mask_tracking and privacy_masks enums, schema sets, and numeric defaults/bounds', () => {
+    // Verify: constants.js exports frozen Layer 1 privacy-mask enums, schema key sets, and numeric defaults/bounds.
+    assert.equal(ALLOWED_TOP_KEYS.has('mask_tracking'), true);
+    assert.equal(ALLOWED_TOP_KEYS.has('privacy_masks'), false);
+    assert.equal(ALLOWED_CAMERA_KEYS.has('mask_tracking'), true);
+    assert.equal(ALLOWED_CAMERA_KEYS.has('privacy_masks'), true);
+
+    assert.deepEqual([...ALLOWED_MASK_TRACKING_KEYS].sort(), [
+      'debug_color',
+      'debug_overlay',
+      'detector',
+      'enabled',
+      'ir_confidence_boost',
+      'ir_mode',
+      'miss_threshold',
+      'probe_interval_secs',
+      'settle_secs',
+      'worker_idle_unload_secs',
+    ]);
+    assert.deepEqual([...ALLOWED_PRIVACY_MASK_KEYS].sort(), [
+      'approx_box',
+      'cover',
+      'detector',
+      'frigate_bottom_pad',
+      'frigate_mask',
+      'id',
+      'max_area_ratio_drift',
+      'max_aspect_ratio_drift',
+      'max_instances',
+      'min_confidence',
+      'padding',
+      'polygon',
+      'search_scope',
+      'target',
+    ]);
+
+    assert.equal(Object.isFrozen(MASK_DETECTORS), true);
+    assert.deepEqual(MASK_DETECTORS, {STATIC: 'static', SCENE_SHIFT: 'scene_shift', ONNX: 'onnx', HYBRID: 'hybrid'});
+    assert.equal(Object.isFrozen(MASK_COVERS), true);
+    assert.deepEqual(MASK_COVERS, {NONE: 'none', BLACK: 'black', FROST: 'frost', PIXELATE: 'pixelate'});
+    assert.equal(Object.isFrozen(MASK_FRIGATE_MODES), true);
+    assert.deepEqual(MASK_FRIGATE_MODES, {NONE: 'none', MOTION: 'motion', OBJECTS: 'objects', BOTH: 'both'});
+    assert.equal(Object.isFrozen(MASK_SEARCH_SCOPES), true);
+    assert.deepEqual(MASK_SEARCH_SCOPES, {FULL_FRAME: 'full_frame', HINT_REGION: 'hint_region'});
+    assert.equal(Object.isFrozen(MASK_DEBUG_OVERLAYS), true);
+    assert.deepEqual(MASK_DEBUG_OVERLAYS, {OFF: 'off', OUTLINE: 'outline', GRID: 'grid', FULL: 'full'});
+    assert.equal(Object.isFrozen(MASK_DEBUG_COLORS), true);
+    assert.deepEqual(MASK_DEBUG_COLORS, {YELLOW: 'yellow', MAGENTA: 'magenta', CYAN: 'cyan'});
+
+    assert.equal(MASK_REGION_TARGET, 'region');
+    assert.equal(MASK_BOX_COORDINATE_COUNT, 4);
+    assert.equal(DEFAULT_MASK_COVER, 'frost');
+    assert.equal(DEFAULT_MASK_FRIGATE_MODE, 'none');
+    assert.equal(DEFAULT_MASK_SEARCH_SCOPE, 'full_frame');
+    assert.equal(DEFAULT_MASK_DEBUG_OVERLAY, 'off');
+    assert.equal(DEFAULT_MASK_DEBUG_COLOR, 'yellow');
+
+    assert.equal(MIN_MASK_PROBE_INTERVAL_SECS, 1);
+    assert.equal(MAX_MASK_PROBE_INTERVAL_SECS, 3600);
+    assert.equal(DEFAULT_MASK_PROBE_INTERVAL_SECS, 5);
+    assert.equal(MIN_MASK_SETTLE_SECS, 0.5);
+    assert.equal(MAX_MASK_SETTLE_SECS, 60);
+    assert.equal(DEFAULT_MASK_SETTLE_SECS, 2);
+    assert.equal(MIN_MASK_MISS_THRESHOLD, 1);
+    assert.equal(MAX_MASK_MISS_THRESHOLD, 20);
+    assert.equal(DEFAULT_MASK_MISS_THRESHOLD, 3);
+    assert.equal(MIN_MASK_WORKER_IDLE_UNLOAD_SECS, 0);
+    assert.equal(MAX_MASK_WORKER_IDLE_UNLOAD_SECS, 86400);
+    assert.equal(DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS, 300);
+    assert.equal(MIN_MASK_CONFIDENCE, 0.05);
+    assert.equal(MAX_MASK_CONFIDENCE, 1);
+    assert.equal(DEFAULT_MASK_MIN_CONFIDENCE, 0.4);
+    assert.equal(MIN_MASK_MAX_INSTANCES, 0);
+    assert.equal(MAX_MASK_MAX_INSTANCES, 20);
+    assert.equal(DEFAULT_MASK_MAX_INSTANCES, 1);
+    assert.equal(MIN_MASK_PADDING, 0);
+    assert.equal(MAX_MASK_PADDING, 0.5);
+    assert.equal(DEFAULT_MASK_PADDING, 0.04);
+    assert.equal(MIN_MASK_FRIGATE_BOTTOM_PAD, 0);
+    assert.equal(MAX_MASK_FRIGATE_BOTTOM_PAD, 0.5);
+    assert.equal(DEFAULT_MASK_FRIGATE_BOTTOM_PAD, 0);
   });
 });

@@ -34,7 +34,7 @@ const GROUP_TITLES = Object.freeze({
 });
 const BYTE_LOWER_BOUND_METRICS = new Set(['bytesPerIter', 'totalKB']);
 const MEDIA_SCENARIO_IDS = new Set(['PT-26', 'PT-27', 'PT-28', 'PT-30', 'PT-31', 'PT-32', 'PT-34']);
-const IN_MEMORY_SCENARIO_IDS = new Set(['PT-33']);
+const IN_MEMORY_SCENARIO_IDS = new Set(['PT-33', 'PT-35', 'PT-36']);
 
 const HIGHER_IS_BETTER_METRICS = new Set(['framesBeforeEof', 'framesOut']);
 

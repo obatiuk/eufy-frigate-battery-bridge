@@ -10,7 +10,18 @@
 'use strict';
 
 const {formatFileTimestamp} = require('../logger');
-const {CAMERA_MODES} = require('./constants');
+const {
+  CAMERA_MODES,
+  MS_PER_SECOND,
+  DEFAULT_MASK_PROBE_INTERVAL_SECS,
+  DEFAULT_MASK_SETTLE_SECS,
+  DEFAULT_MASK_MISS_THRESHOLD,
+  DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS,
+  DEFAULT_MASK_DEBUG_OVERLAY,
+  DEFAULT_MASK_DEBUG_COLOR,
+  DEFAULT_MASK_IR_MODE,
+  DEFAULT_MASK_IR_CONFIDENCE_BOOST,
+} = require('./constants');
 
 const URL_SCHEME_DELIM = '://';
 const CACHE_SNAPSHOT_INFIX = '_snapshot_';
@@ -18,6 +29,21 @@ const CACHE_JPEG_EXT = '.jpg';
 const LEGACY_CACHE_PREFIX = 'last_';
 const NAME_SERIAL_SEP = '_';
 const DOORBELL_SERIAL_PREFIX = 'T8214';
+/** @type {MaskTrackingConfig} */
+const DEFAULT_DISABLED_MASK_TRACKING = Object.freeze({
+  enabled: false,
+  detector: null,
+  probeIntervalMs: DEFAULT_MASK_PROBE_INTERVAL_SECS * MS_PER_SECOND,
+  settleMs: DEFAULT_MASK_SETTLE_SECS * MS_PER_SECOND,
+  missThreshold: DEFAULT_MASK_MISS_THRESHOLD,
+  workerIdleUnloadMs: DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS * MS_PER_SECOND,
+  debugOverlay: /** @type {'off'|'outline'|'grid'|'full'} */ (DEFAULT_MASK_DEBUG_OVERLAY),
+  debugColor: /** @type {'yellow'|'magenta'|'cyan'} */ (DEFAULT_MASK_DEBUG_COLOR),
+  irMode: /** @type {'off'|'boost'|'scene_shift'|'hold'} */ (DEFAULT_MASK_IR_MODE),
+  irConfidenceBoost: DEFAULT_MASK_IR_CONFIDENCE_BOOST,
+});
+/** @type {ReadonlyArray<PrivacyMaskConfig>} */
+const EMPTY_PRIVACY_MASKS = Object.freeze([]);
 
 /**
  * @typedef {Readonly<{
@@ -28,6 +54,7 @@ const DOORBELL_SERIAL_PREFIX = 'T8214';
  *   supportsRtspPull: boolean,
  *   supportsPowerSync: boolean,
  *   supportsTelemetry: boolean,
+ *   supportsPrivacyMasks: boolean,
  * }>} CameraCapabilities
  */
 
@@ -88,6 +115,57 @@ const DOORBELL_SERIAL_PREFIX = 'T8214';
  */
 
 /**
+ * @typedef {Readonly<{
+ *   enabled: boolean|null,
+ *   detector: 'static'|'scene_shift'|'onnx'|'hybrid'|null,
+ *   probeIntervalMs: number,
+ *   settleMs: number,
+ *   missThreshold: number,
+ *   workerIdleUnloadMs: number,
+ *   debugOverlay: 'off'|'outline'|'grid'|'full',
+ *   debugColor: 'yellow'|'magenta'|'cyan',
+ *   irMode: 'off'|'boost'|'scene_shift'|'hold',
+ *   irConfidenceBoost: number,
+ * }>} RootMaskTrackingConfig
+ */
+
+/**
+ * @typedef {Readonly<{
+ *   enabled: boolean,
+ *   detector: 'static'|'scene_shift'|'onnx'|'hybrid'|null,
+ *   probeIntervalMs: number,
+ *   settleMs: number,
+ *   missThreshold: number,
+ *   workerIdleUnloadMs: number,
+ *   debugOverlay: 'off'|'outline'|'grid'|'full',
+ *   debugColor: 'yellow'|'magenta'|'cyan',
+ *   irMode: 'off'|'boost'|'scene_shift'|'hold',
+ *   irConfidenceBoost: number,
+ * }>} MaskTrackingConfig
+ */
+
+/** @typedef {ReadonlyArray<readonly [number, number]>} NormalizedPolygon */
+
+/**
+ * @typedef {Readonly<{
+ *   id: string,
+ *   target: string,
+ *   detector: 'static'|'scene_shift'|'onnx'|'hybrid',
+ *   approxBox: readonly [number, number, number, number]|null,
+ *   polygon: NormalizedPolygon|null,
+ *   searchScope: 'full_frame'|'hint_region',
+ *   minConfidence: number,
+ *   maxInstances: number,
+ *   cover: 'none'|'black'|'frost'|'pixelate',
+ *   frigateMask: 'none'|'motion'|'objects'|'both',
+ *   padding: number,
+ *   frigateBottomPad: number,
+ *   maxAspectRatioDrift: number,
+ *   maxAreaRatioDrift: number,
+ * }>} PrivacyMaskConfig
+ */
+
+/**
  * @typedef {Readonly<CameraConfig & {
  *   timers: CameraTimersConfig,
  *   triggers: Set<string>,
@@ -95,6 +173,8 @@ const DOORBELL_SERIAL_PREFIX = 'T8214';
  *   cardConfig: CardResolvedConfig,
  *   telemetryConfig: Readonly<TelemetryVisibilityConfig & Record<string, boolean>>,
  *   hwRecordingConfig: HardwareRecordingConfig,
+ *   maskTracking: MaskTrackingConfig,
+ *   privacyMasks: ReadonlyArray<PrivacyMaskConfig>,
  * } & Record<string, unknown>>} ResolvedCameraConfig
  */
 
@@ -119,6 +199,7 @@ function isDoorbellSerial(serial) {
  *   alwaysBackfill?: boolean,
  *   backfillDownloads?: boolean,
  *   powerWorkingMode?: number|null,
+ *   privacyMasksEnabled?: boolean,
  * }} [spec={}] - Resolved mode, hardware, and Power Manager inputs.
  * @returns {CameraCapabilities}
  */
@@ -136,6 +217,7 @@ function resolveCameraCapabilities(spec = {}) {
     supportsRtspPull: Boolean(isDirect || (spec.useRtsp && !isDoorbell)),
     supportsPowerSync: Boolean(usesEufyWs && hasPowerTarget),
     supportsTelemetry: usesEufyWs,
+    supportsPrivacyMasks: Boolean(spec.privacyMasksEnabled),
   });
 }
 
@@ -224,6 +306,36 @@ function resolveUntimedCapabilitySpec(props, camCfg) {
 }
 
 /**
+ * Resolves or freezes the `maskTracking` field from `CameraConfig` constructor props.
+ *
+ * @param {Record<string, unknown>} props - Constructor properties bag.
+ * @returns {MaskTrackingConfig}
+ */
+function resolvePropsMaskTracking(props) {
+  if (!props.maskTracking || typeof props.maskTracking !== 'object') {
+    return DEFAULT_DISABLED_MASK_TRACKING;
+  }
+  return Object.isFrozen(props.maskTracking)
+    ? /** @type {MaskTrackingConfig} */ (props.maskTracking)
+    : /** @type {MaskTrackingConfig} */ (Object.freeze({...props.maskTracking}));
+}
+
+/**
+ * Resolves or freezes the `privacyMasks` array from `CameraConfig` constructor props.
+ *
+ * @param {Record<string, unknown>} props - Constructor properties bag.
+ * @returns {ReadonlyArray<PrivacyMaskConfig>}
+ */
+function resolvePropsPrivacyMasks(props) {
+  if (!Array.isArray(props.privacyMasks)) {
+    return EMPTY_PRIVACY_MASKS;
+  }
+  return Object.isFrozen(props.privacyMasks)
+    ? /** @type {ReadonlyArray<PrivacyMaskConfig>} */ (props.privacyMasks)
+    : Object.freeze([...props.privacyMasks]);
+}
+
+/**
  * Resolves or reuses frozen startup capability traits from `CameraConfig` constructor props.
  *
  * @param {Record<string, unknown>} props - Constructor properties bag.
@@ -234,7 +346,7 @@ function resolvePropsCapabilities(props, camCfg) {
   if (props.capabilities && typeof props.capabilities === 'object' && Object.isFrozen(props.capabilities)) {
     return /** @type {CameraCapabilities} */ (props.capabilities);
   }
-  const {timers, hwRecordingConfig} = camCfg;
+  const {timers, hwRecordingConfig, maskTracking, privacyMasks} = camCfg;
   const baseSpec = timers
     ? {
         rtspDirect: Boolean(camCfg.rtsp_url || timers.rtspDirect),
@@ -247,6 +359,7 @@ function resolvePropsCapabilities(props, camCfg) {
     ...baseSpec,
     serial: camCfg.serial,
     powerWorkingMode: hwRecordingConfig ? hwRecordingConfig.powerWorkingMode : null,
+    privacyMasksEnabled: Boolean(maskTracking && maskTracking.enabled && privacyMasks.length > 0),
   });
 }
 
@@ -308,6 +421,10 @@ class CameraConfig {
     this.hwRecordingConfig = props.hwRecordingConfig
       ? /** @type {HardwareRecordingConfig} */ (props.hwRecordingConfig)
       : null;
+    /** @type {MaskTrackingConfig} */
+    this.maskTracking = resolvePropsMaskTracking(props);
+    /** @type {ReadonlyArray<PrivacyMaskConfig>} */
+    this.privacyMasks = resolvePropsPrivacyMasks(props);
     /** @type {CameraCapabilities} */
     this.capabilities = resolvePropsCapabilities(props, this);
   }
@@ -538,12 +655,39 @@ class CameraConfig {
   }
 
   /**
+   * Returns true when privacy-mask tracking is enabled and at least one privacy mask is configured.
+   *
+   * @returns {boolean}
+   */
+  hasPrivacyMasks() {
+    return this.capabilities.supportsPrivacyMasks;
+  }
+
+  /**
    * Returns the frozen startup capability traits stamped onto this camera configuration.
    *
    * @returns {CameraCapabilities}
    */
   getCapabilities() {
     return this.capabilities;
+  }
+
+  /**
+   * Returns the frozen resolved mask-tracking configuration for this camera.
+   *
+   * @returns {MaskTrackingConfig}
+   */
+  getMaskTracking() {
+    return this.maskTracking;
+  }
+
+  /**
+   * Returns the frozen list of resolved privacy mask entries configured for this camera.
+   *
+   * @returns {ReadonlyArray<PrivacyMaskConfig>}
+   */
+  getPrivacyMasks() {
+    return this.privacyMasks;
   }
 
   /**

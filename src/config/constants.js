@@ -82,6 +82,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'telemetry_poll_secs',
   'offline_grace_secs',
   'telemetry',
+  'mask_tracking',
   'forward_face_names',
   'ring_label',
   'event_priorities',
@@ -126,6 +127,8 @@ const ALLOWED_CAMERA_KEYS = new Set([
   'startup_snapshot',
   'offline_grace_secs',
   'telemetry',
+  'mask_tracking',
+  'privacy_masks',
 ]);
 
 /**
@@ -385,6 +388,171 @@ const ALLOWED_TELEMETRY_KEYS = new Set([
   'last_seen',
 ]);
 
+/** @type {Set<string>} */
+const ALLOWED_MASK_TRACKING_KEYS = new Set([
+  'enabled',
+  'detector',
+  'probe_interval_secs',
+  'settle_secs',
+  'miss_threshold',
+  'worker_idle_unload_secs',
+  'debug_overlay',
+  'debug_color',
+  'ir_mode',
+  'ir_confidence_boost',
+]);
+
+/** @type {Set<string>} */
+const ALLOWED_PRIVACY_MASK_KEYS = new Set([
+  'id',
+  'target',
+  'detector',
+  'approx_box',
+  'polygon',
+  'search_scope',
+  'min_confidence',
+  'max_instances',
+  'cover',
+  'frigate_mask',
+  'padding',
+  'frigate_bottom_pad',
+  'max_aspect_ratio_drift',
+  'max_area_ratio_drift',
+]);
+
+/**
+ * Supported Release 1 (Layer 1) privacy-mask locator backends.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_DETECTORS = Object.freeze({
+  STATIC: 'static',
+  SCENE_SHIFT: 'scene_shift',
+  ONNX: 'onnx',
+  HYBRID: 'hybrid',
+});
+
+/**
+ * Supported monochrome IR night-vision handling modes for dynamic object privacy masks.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_IR_MODES = Object.freeze({
+  OFF: 'off',
+  BOOST: 'boost',
+  SCENE_SHIFT: 'scene_shift',
+  HOLD: 'hold',
+});
+
+/**
+ * Supported in-stream privacy-mask video cover styles.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_COVERS = Object.freeze({
+  NONE: 'none',
+  BLACK: 'black',
+  FROST: 'frost',
+  PIXELATE: 'pixelate',
+});
+
+/**
+ * Supported Frigate dynamic mask sync targets per privacy mask entry.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_FRIGATE_MODES = Object.freeze({
+  NONE: 'none',
+  MOTION: 'motion',
+  OBJECTS: 'objects',
+  BOTH: 'both',
+});
+
+/**
+ * Supported detection search scopes for privacy mask entries.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_SEARCH_SCOPES = Object.freeze({
+  FULL_FRAME: 'full_frame',
+  HINT_REGION: 'hint_region',
+});
+
+/**
+ * Supported in-feed calibration debug overlay modes.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_DEBUG_OVERLAYS = Object.freeze({
+  OFF: 'off',
+  OUTLINE: 'outline',
+  GRID: 'grid',
+  FULL: 'full',
+});
+
+/**
+ * Supported primary outline colors for the in-feed calibration debug overlay.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const MASK_DEBUG_COLORS = Object.freeze({
+  YELLOW: 'yellow',
+  MAGENTA: 'magenta',
+  CYAN: 'cyan',
+});
+
+const MASK_REGION_TARGET = 'region';
+const MASK_BOX_COORDINATE_COUNT = 4;
+const MASK_MIN_POLYGON_POINTS = 3;
+const MASK_POINT_COORDINATE_COUNT = 2;
+const MASK_MIN_POLYGON_AREA = 1e-6;
+const DEFAULT_MASK_COVER = MASK_COVERS.FROST;
+const DEFAULT_MASK_FRIGATE_MODE = MASK_FRIGATE_MODES.NONE;
+const DEFAULT_MASK_SEARCH_SCOPE = MASK_SEARCH_SCOPES.FULL_FRAME;
+const DEFAULT_MASK_DEBUG_OVERLAY = MASK_DEBUG_OVERLAYS.OFF;
+const DEFAULT_MASK_DEBUG_COLOR = MASK_DEBUG_COLORS.YELLOW;
+const DEFAULT_MASK_IR_MODE = MASK_IR_MODES.BOOST;
+const MIN_MASK_IR_CONFIDENCE_BOOST = 0;
+const MAX_MASK_IR_CONFIDENCE_BOOST = 0.5;
+const DEFAULT_MASK_IR_CONFIDENCE_BOOST = 0.15;
+const MIN_MASK_PROBE_INTERVAL_SECS = 1;
+const MAX_MASK_PROBE_INTERVAL_SECS = 3600;
+const DEFAULT_MASK_PROBE_INTERVAL_SECS = 5;
+const MIN_MASK_SETTLE_SECS = 0.5;
+const MAX_MASK_SETTLE_SECS = 60;
+const DEFAULT_MASK_SETTLE_SECS = 2;
+const MIN_MASK_MISS_THRESHOLD = 1;
+const MAX_MASK_MISS_THRESHOLD = 20;
+const DEFAULT_MASK_MISS_THRESHOLD = 3;
+const MIN_MASK_WORKER_IDLE_UNLOAD_SECS = 0;
+const MAX_MASK_WORKER_IDLE_UNLOAD_SECS = 86400;
+const DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS = 300;
+const MIN_MASK_CONFIDENCE = 0.05;
+const MAX_MASK_CONFIDENCE = 1;
+const DEFAULT_MASK_MIN_CONFIDENCE = 0.4;
+const MIN_MASK_MAX_INSTANCES = 0;
+const MAX_MASK_MAX_INSTANCES = 20;
+const DEFAULT_MASK_MAX_INSTANCES = 1;
+const MIN_MASK_PADDING = 0;
+const MAX_MASK_PADDING = 0.5;
+const DEFAULT_MASK_PADDING = 0.04;
+const MIN_MASK_FRIGATE_BOTTOM_PAD = 0;
+const MAX_MASK_FRIGATE_BOTTOM_PAD = 0.5;
+const DEFAULT_MASK_FRIGATE_BOTTOM_PAD = 0;
+const MIN_MASK_ASPECT_RATIO_DRIFT = 0;
+const MAX_MASK_ASPECT_RATIO_DRIFT = 10;
+const DEFAULT_MASK_MAX_ASPECT_RATIO_DRIFT = 1.8;
+const MIN_MASK_AREA_RATIO_DRIFT = 0;
+const MAX_MASK_AREA_RATIO_DRIFT = 20;
+const DEFAULT_MASK_MAX_AREA_RATIO_DRIFT = 2.8;
+
 /** @type {Readonly<Record<string, readonly string[]>>} */
 const TRIGGER_EVENT_ALIASES = Object.freeze({
   motion: ['motion detected', 'radar motion detected'],
@@ -642,6 +810,59 @@ module.exports = {
   INTEGER_CONFIG_KEYS,
   FLOAT_CONFIG_KEYS,
   ALLOWED_TELEMETRY_KEYS,
+  ALLOWED_MASK_TRACKING_KEYS,
+  ALLOWED_PRIVACY_MASK_KEYS,
+  MASK_DETECTORS,
+  MASK_IR_MODES,
+  MASK_COVERS,
+  MASK_FRIGATE_MODES,
+  MASK_SEARCH_SCOPES,
+  MASK_DEBUG_OVERLAYS,
+  MASK_DEBUG_COLORS,
+  MASK_REGION_TARGET,
+  MASK_BOX_COORDINATE_COUNT,
+  MASK_MIN_POLYGON_POINTS,
+  MASK_POINT_COORDINATE_COUNT,
+  MASK_MIN_POLYGON_AREA,
+  DEFAULT_MASK_COVER,
+  DEFAULT_MASK_FRIGATE_MODE,
+  DEFAULT_MASK_SEARCH_SCOPE,
+  DEFAULT_MASK_DEBUG_OVERLAY,
+  DEFAULT_MASK_DEBUG_COLOR,
+  DEFAULT_MASK_IR_MODE,
+  MIN_MASK_IR_CONFIDENCE_BOOST,
+  MAX_MASK_IR_CONFIDENCE_BOOST,
+  DEFAULT_MASK_IR_CONFIDENCE_BOOST,
+  MIN_MASK_PROBE_INTERVAL_SECS,
+  MAX_MASK_PROBE_INTERVAL_SECS,
+  DEFAULT_MASK_PROBE_INTERVAL_SECS,
+  MIN_MASK_SETTLE_SECS,
+  MAX_MASK_SETTLE_SECS,
+  DEFAULT_MASK_SETTLE_SECS,
+  MIN_MASK_MISS_THRESHOLD,
+  MAX_MASK_MISS_THRESHOLD,
+  DEFAULT_MASK_MISS_THRESHOLD,
+  MIN_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MAX_MASK_WORKER_IDLE_UNLOAD_SECS,
+  DEFAULT_MASK_WORKER_IDLE_UNLOAD_SECS,
+  MIN_MASK_CONFIDENCE,
+  MAX_MASK_CONFIDENCE,
+  DEFAULT_MASK_MIN_CONFIDENCE,
+  MIN_MASK_MAX_INSTANCES,
+  MAX_MASK_MAX_INSTANCES,
+  DEFAULT_MASK_MAX_INSTANCES,
+  MIN_MASK_PADDING,
+  MAX_MASK_PADDING,
+  DEFAULT_MASK_PADDING,
+  MIN_MASK_FRIGATE_BOTTOM_PAD,
+  MAX_MASK_FRIGATE_BOTTOM_PAD,
+  DEFAULT_MASK_FRIGATE_BOTTOM_PAD,
+  MIN_MASK_ASPECT_RATIO_DRIFT,
+  MAX_MASK_ASPECT_RATIO_DRIFT,
+  DEFAULT_MASK_MAX_ASPECT_RATIO_DRIFT,
+  MIN_MASK_AREA_RATIO_DRIFT,
+  MAX_MASK_AREA_RATIO_DRIFT,
+  DEFAULT_MASK_MAX_AREA_RATIO_DRIFT,
   TRIGGER_EVENT_ALIASES,
   DEFAULT_TRIGGER_EVENTS,
   MIN_CAMERA_PRIORITY,

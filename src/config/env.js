@@ -57,6 +57,7 @@ const TRAILING_SLASHES_REGEX = /\/+$/;
 const TRAILING_API_PATH_REGEX = /\/api$/i;
 const ENV_VAR_EXPR_REGEX = /^[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?$/;
 const INVALID_HTTP_TOKEN_REGEX = /[\s\u0000-\u001f\u007f]/;
+const INVALID_ENV_PATH_REGEX = /[\u0000-\u001f\u007f]/;
 const ENV_ESCAPED_OPEN_TOKEN = '$${';
 const ENV_DOLLAR_CHAR = '$';
 const ENV_DEFAULT_SEPARATOR = ':-';
@@ -469,6 +470,24 @@ function parseEnvHttpToken(env) {
 }
 
 /**
+ * Reads and validates optional BRIDGE_MASK_MODEL_PATH for overriding the built-in Layer 1 ONNX model.
+ * Rejects ASCII control characters without touching the filesystem during pure env resolution.
+ *
+ * @param {Record<string, string|undefined>} env - Environment dictionary.
+ * @returns {string}
+ */
+function parseEnvMaskModelPath(env) {
+  const rawPath = readEnvString(env, 'BRIDGE_MASK_MODEL_PATH');
+  if (!rawPath) {
+    return '';
+  }
+  if (INVALID_ENV_PATH_REGEX.test(rawPath)) {
+    throw new Error('BRIDGE_MASK_MODEL_PATH must not contain control characters');
+  }
+  return rawPath;
+}
+
+/**
  * Resolves bridge container runtime settings from BRIDGE_* environment variables.
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
@@ -483,7 +502,8 @@ function parseEnvHttpToken(env) {
  *   traceMode: 'adaptive'|'full',
  *   traceMaxMb: number,
  *   traceKeepRuns: number,
- *   traceRedact: 'default'|'strict'
+ *   traceRedact: 'default'|'strict',
+ *   maskModelPath: string
  * }>}
  */
 function resolveRuntimeEnv(env = process.env) {
@@ -503,6 +523,7 @@ function resolveRuntimeEnv(env = process.env) {
     traceMaxMb: parseEnvTraceMaxMb(env),
     traceKeepRuns: parseEnvTraceKeepRuns(env),
     traceRedact: parseEnvTraceRedact(readEnvString(env, 'BRIDGE_TRACE_REDACT')),
+    maskModelPath: parseEnvMaskModelPath(env),
   });
 }
 

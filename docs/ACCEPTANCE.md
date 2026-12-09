@@ -5,8 +5,8 @@
 >
 > 1. **Read the Matrix, the Index, and the Relevant Criteria Before Touching Code:** Read section 1 (the matrix) and
 >    section 3 (the file and concern maps) of this document, then read every `docs/acceptance/AT-NN.md` listed for the
->    files and subsystem concern you change. `make check` always runs all 19 locked tests as a full safety net.
-> 2. **1:1 Executable Acceptance Suite (`test/acceptance/AT-NN.test.js`):** Every acceptance criterion (`AT-01`-`AT-19`)
+>    files and subsystem concern you change. `make check` always runs all 20 locked tests as a full safety net.
+> 2. **1:1 Executable Acceptance Suite (`test/acceptance/AT-NN.test.js`):** Every acceptance criterion (`AT-01`-`AT-20`)
 >    has one file in `docs/acceptance/` and one matching locked test file `test/acceptance/AT-NN.test.js` whose test
 >    title starts with `AT-NN:`.
 > 3. **Never Modify or Weaken Acceptance Tests Without Explicit User Confirmation:** Do **not** delete, skip, or weaken
@@ -33,7 +33,7 @@ must strictly enforce the following behavior across all event and wake sources:
 
 ---
 
-## 2. Index of Locked Criteria (`AT-01` - `AT-19`)
+## 2. Index of Locked Criteria (`AT-01` - `AT-20`)
 
 | ID                           | Criterion                                                                                                          |
 | :--------------------------- | :----------------------------------------------------------------------------------------------------------------- |
@@ -56,6 +56,7 @@ must strictly enforce the following behavior across all event and wake sources:
 | [AT-17](acceptance/AT-17.md) | `POST /api/wake/:cameras`, Frigate Event Snapshots/Extensions, Auto-Masks & `HA_WEBHOOK_URL`                       |
 | [AT-18](acceptance/AT-18.md) | 6-Color Status Palette, Debug HUD Service Statuses, Frame Pacing, Snapshot Isolation & `hwaccel` Fallback          |
 | [AT-19](acceptance/AT-19.md) | YAML Config Validation, Env Endpoints, Direct `rtsp_url` Resolution, Clamping, Warnings & `/api/config`            |
+| [AT-20](acceptance/AT-20.md) | Dynamic Privacy Masks, In-Stream Covers, Frigate Mask Sync, Mask HTTP API & Box Picker                             |
 
 ## 3. File Map: Which Criteria to Read Before Changing a File
 
@@ -84,24 +85,28 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | `src/domain/backfill-job.js`                   | AT-01, AT-02, AT-03, AT-04, AT-15, AT-16, AT-17                                                  |
 | `src/domain/telemetry.js`                      | AT-07, AT-08, AT-10, AT-18, AT-19                                                                |
 | `src/domain/telemetry-visuals.js`              | AT-18, AT-19                                                                                     |
-| `src/domain/status-card.js`                    | AT-17, AT-18, AT-19                                                                              |
+| `src/domain/status-card.js`                    | AT-17, AT-18, AT-19, AT-20                                                                       |
+| `src/domain/privacy-mask.js`                   | AT-20                                                                                            |
+| `src/domain/privacy-mask-guards.js`            | AT-20                                                                                            |
 | `src/services/stream-orchestrator.js`          | Section 3.1 concern map (read the matching concern rows)                                         |
 | `src/services/orchestrator/context.js`         | AT-07, AT-08, AT-13, AT-14                                                                       |
 | `src/services/orchestrator/wake.js`            | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-08, AT-11, AT-13, AT-14, AT-16, AT-17        |
 | `src/services/orchestrator/arbitration.js`     | AT-05, AT-06, AT-09, AT-11, AT-13, AT-14, AT-16                                                  |
 | `src/services/orchestrator/backfill-queue.js`  | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17                                           |
 | `src/services/orchestrator/event-router.js`    | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-11, AT-15, AT-16                             |
-| `src/services/orchestrator/housekeeping.js`    | AT-05, AT-06, AT-08, AT-10, AT-11, AT-12, AT-16, AT-17                                           |
+| `src/services/orchestrator/housekeeping.js`    | AT-05, AT-06, AT-08, AT-10, AT-11, AT-12, AT-16, AT-17, AT-20                                    |
 | `src/services/eufy-client.js`                  | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-16, AT-18                                    |
 | `src/services/eufy/ws-transport.js`            | AT-05, AT-06, AT-08, AT-16, AT-18                                                                |
 | `src/services/eufy/telemetry-sync.js`          | AT-01, AT-02, AT-05, AT-07, AT-08, AT-10, AT-18                                                  |
 | `src/services/eufy/station-recovery.js`        | AT-05, AT-06, AT-08, AT-16, AT-18                                                                |
 | `src/services/frigate-client.js`               | AT-03, AT-04, AT-07, AT-08, AT-09, AT-11, AT-12, AT-14, AT-16, AT-17, AT-18                      |
-| `src/services/http-server.js`                  | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-19                                                  |
+| `src/services/http-server.js`                  | AT-01, AT-02, AT-03, AT-04, AT-08, AT-17, AT-19, AT-20                                           |
 | `src/services/wake-request.js`                 | AT-01, AT-02, AT-03, AT-04, AT-17                                                                |
-| `src/services/http-responses.js`               | AT-08, AT-17, AT-19                                                                              |
-| `src/services/api-payloads.js`                 | AT-08, AT-19                                                                                     |
-| `src/services/frigate-masks.js`                | AT-17, AT-19                                                                                     |
+| `src/services/http-responses.js`               | AT-08, AT-17, AT-19, AT-20                                                                       |
+| `src/services/api-payloads.js`                 | AT-08, AT-19, AT-20                                                                              |
+| `src/services/frigate-masks.js`                | AT-17, AT-19, AT-20                                                                              |
+| `src/services/mask-detector/*`                 | AT-20                                                                                            |
+| `src/services/mask-ui.js`                      | AT-20                                                                                            |
 | `src/services/go2rtc-viewers.js`               | AT-03, AT-04, AT-09, AT-14                                                                       |
 | `src/services/upstream-health.js`              | AT-08, AT-18                                                                                     |
 | `src/services/service-versions.js`             | AT-08                                                                                            |
@@ -109,7 +114,7 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | `src/media/encoder.js`                         | AT-07, AT-08, AT-14, AT-16, AT-18                                                                |
 | `src/media/ffmpeg-args.js`                     | AT-05, AT-06, AT-07, AT-08, AT-14, AT-16, AT-18                                                  |
 | `src/media/decoder.js`                         | AT-05, AT-06, AT-16, AT-18                                                                       |
-| `src/overlay/*`                                | AT-17, AT-18                                                                                     |
+| `src/overlay/*`                                | AT-17, AT-18, AT-20                                                                              |
 | `src/config/index.js`                          | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-10, AT-12, AT-13, AT-16, AT-17, AT-18, AT-19 |
 | `src/config/constants.js`                      | AT-01, AT-02, AT-03, AT-04, AT-05, AT-06, AT-07, AT-10, AT-12, AT-13, AT-16, AT-17, AT-18, AT-19 |
 | `src/config/camera-config.js`                  | AT-05, AT-10, AT-19                                                                              |
@@ -117,21 +122,22 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | `src/config/validation.js`                     | AT-05, AT-19                                                                                     |
 | `src/config/resolvers.js`                      | AT-01, AT-02, AT-03, AT-04, AT-05, AT-07, AT-10, AT-12, AT-13, AT-18, AT-19                      |
 | `src/config/builder.js`                        | AT-05, AT-07, AT-10, AT-12, AT-16, AT-19                                                         |
-| `src/app.js`                                   | AT-08                                                                                            |
+| `src/app.js`                                   | AT-08, AT-20                                                                                     |
 | `src/logger.js`                                | AT-19                                                                                            |
 
 ### 3.1 Concern Map for `camera.js` and `stream-orchestrator.js`
 
 `camera.js` and `stream-orchestrator.js` coordinate every camera mode and stream state, so read the `3`-`8` criteria
-matching the subsystem concern(s) you touch instead of loading all `19` files at once:
+matching the subsystem concern(s) you touch instead of loading all `20` files at once:
 
-| Subsystem concern in `camera.js` / `stream-orchestrator.js`                                        | Read these criteria first                              |
-| :------------------------------------------------------------------------------------------------- | :----------------------------------------------------- |
-| `"backfill"` mode wakes, `/api/wake` routing, and clip download/playback                           | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17 |
-| `"rtsp"`, `"p2p"`, and `"auto"` mode wakes, direct `rtsp_url` probes, and stream adoption          | AT-05, AT-06, AT-08, AT-11, AT-12                      |
-| Per-station `P2P` arbitration, priority preemption, and back-to-back switching                     | AT-06, AT-13, AT-14                                    |
-| Mid-stream hold extensions, `end_early`, duration caps, and `idle_timeout_secs`                    | AT-11, AT-12, AT-17                                    |
-| Human Frigate Live View, dashboard grid ignore, post-viewer linger, cooldown, and blocks           | AT-03, AT-04, AT-09, AT-11, AT-14                      |
-| Offline / deep-standby protection, post-sleep `3s` guard, wedged `P2P` radio, Power Manager, light | AT-07, AT-08, AT-10                                    |
-| `POST /api/wake/:cameras`, Frigate events/snapshots/masks, `HA_WEBHOOK_URL`, status colors, HUD    | AT-01, AT-02, AT-17, AT-18                             |
-| Configuration resolution, identity/title defaults, direct `rtsp_url` isolation, and `/api/config`  | AT-05, AT-10, AT-12, AT-19                             |
+| Subsystem concern in `camera.js` / `stream-orchestrator.js`                                            | Read these criteria first                              |
+| :----------------------------------------------------------------------------------------------------- | :----------------------------------------------------- |
+| `"backfill"` mode wakes, `/api/wake` routing, and clip download/playback                               | AT-01, AT-02, AT-03, AT-04, AT-13, AT-15, AT-16, AT-17 |
+| `"rtsp"`, `"p2p"`, and `"auto"` mode wakes, direct `rtsp_url` probes, and stream adoption              | AT-05, AT-06, AT-08, AT-11, AT-12                      |
+| Per-station `P2P` arbitration, priority preemption, and back-to-back switching                         | AT-06, AT-13, AT-14                                    |
+| Mid-stream hold extensions, `end_early`, duration caps, and `idle_timeout_secs`                        | AT-11, AT-12, AT-17                                    |
+| Human Frigate Live View, dashboard grid ignore, post-viewer linger, cooldown, and blocks               | AT-03, AT-04, AT-09, AT-11, AT-14                      |
+| Offline / deep-standby protection, post-sleep `3s` guard, wedged `P2P` radio, Power Manager, light     | AT-07, AT-08, AT-10                                    |
+| `POST /api/wake/:cameras`, Frigate events/snapshots/masks, `HA_WEBHOOK_URL`, status colors, HUD        | AT-01, AT-02, AT-17, AT-18                             |
+| Configuration resolution, identity/title defaults, direct `rtsp_url` isolation, and `/api/config`      | AT-05, AT-10, AT-12, AT-19                             |
+| Dynamic privacy masks, in-stream covers, Frigate `eufy_bridge_mask_*` sync, `/api/masks*`, `/ui/masks` | AT-17, AT-18, AT-20                                    |

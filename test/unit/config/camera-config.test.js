@@ -69,6 +69,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: true,
       supportsPowerSync: false,
       supportsTelemetry: false,
+      supportsPrivacyMasks: false,
     });
 
     const keepAutoCam = resolveCameraConfig({
@@ -84,6 +85,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: true,
       supportsPowerSync: false,
       supportsTelemetry: true,
+      supportsPrivacyMasks: false,
     });
 
     const doorbellBackfill = resolveCameraConfig({
@@ -98,6 +100,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: false,
       supportsPowerSync: false,
       supportsTelemetry: true,
+      supportsPrivacyMasks: false,
     });
 
     const p2pSurveillanceNoBf = resolveCameraConfig({
@@ -114,6 +117,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: false,
       supportsPowerSync: true,
       supportsTelemetry: true,
+      supportsPrivacyMasks: false,
     });
 
     const customBackfillPower = resolveCameraConfig({
@@ -131,6 +135,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: true,
       supportsPowerSync: true,
       supportsTelemetry: true,
+      supportsPrivacyMasks: false,
     });
   });
 
@@ -152,6 +157,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
         supportsRtspPull: true,
         supportsPowerSync: false,
         supportsTelemetry: true,
+        supportsPrivacyMasks: false,
       }
     );
     assert.equal(CameraConfig.isDoorbellSerial('t8214t0000000415'), true);
@@ -170,6 +176,7 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: false,
       supportsPowerSync: false,
       supportsTelemetry: true,
+      supportsPrivacyMasks: false,
     });
 
     const untimedBackfill = new CameraConfig({
@@ -184,6 +191,77 @@ describe('CameraConfig & CameraCapabilities (src/config/camera-config.js)', () =
       supportsRtspPull: true,
       supportsPowerSync: false,
       supportsTelemetry: true,
+      supportsPrivacyMasks: false,
     });
+  });
+
+  it('attaches frozen maskTracking, privacyMasks, accessors, and supportsPrivacyMasks on CameraConfig', () => {
+    // Verify: CameraConfig exposes frozen maskTracking and privacyMasks accessors plus hasPrivacyMasks() and
+    // supportsPrivacyMasks capability across direct RTSP and Eufy cameras.
+    const defaultCam = resolveCameraConfig({serial: 'SN0000000418'});
+    assert.equal(Object.isFrozen(defaultCam.maskTracking), true);
+    assert.equal(Object.isFrozen(defaultCam.privacyMasks), true);
+    assert.equal(defaultCam.getMaskTracking(), defaultCam.maskTracking);
+    assert.equal(defaultCam.getPrivacyMasks(), defaultCam.privacyMasks);
+    assert.equal(defaultCam.getMaskTracking().enabled, false);
+    assert.deepEqual(defaultCam.getPrivacyMasks(), []);
+    assert.equal(defaultCam.hasPrivacyMasks(), false);
+    assert.equal(defaultCam.getCapabilities().supportsPrivacyMasks, false);
+
+    const directMaskedCam = resolveCameraConfig({
+      name: 'nursery_masked',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      privacy_masks: [{id: 'living_tv', target: 'tv', approx_box: [0.55, 0.15, 0.35, 0.35]}],
+    });
+    assert.equal(Object.isFrozen(directMaskedCam.getMaskTracking()), true);
+    assert.equal(Object.isFrozen(directMaskedCam.getPrivacyMasks()), true);
+    assert.equal(Object.isFrozen(directMaskedCam.getPrivacyMasks()[0]), true);
+    assert.equal(Object.isFrozen(directMaskedCam.getPrivacyMasks()[0].approxBox), true);
+    assert.equal(directMaskedCam.getMaskTracking().enabled, true);
+    assert.equal(directMaskedCam.getPrivacyMasks().length, 1);
+    assert.equal(directMaskedCam.hasPrivacyMasks(), true);
+    assert.equal(directMaskedCam.getCapabilities().supportsPrivacyMasks, true);
+
+    const disabledMaskedCam = resolveCameraConfig({
+      serial: 'SN0000000419',
+      mask_tracking: {enabled: false},
+      privacy_masks: [{id: 'living_tv', target: 'tv'}],
+    });
+    assert.equal(disabledMaskedCam.getMaskTracking().enabled, false);
+    assert.equal(disabledMaskedCam.getPrivacyMasks().length, 1);
+    assert.equal(disabledMaskedCam.hasPrivacyMasks(), false);
+    assert.equal(disabledMaskedCam.getCapabilities().supportsPrivacyMasks, false);
+
+    const directConstructed = new CameraConfig({
+      serial: 'SN0000000420',
+      maskTracking: Object.freeze({
+        enabled: true,
+        detector: null,
+        probeIntervalMs: 5000,
+        settleMs: 2000,
+        missThreshold: 3,
+        workerIdleUnloadMs: 300000,
+        debugOverlay: 'off',
+        debugColor: 'yellow',
+      }),
+      privacyMasks: [
+        Object.freeze({
+          id: 'tv',
+          target: 'tv',
+          detector: 'onnx',
+          approxBox: null,
+          searchScope: 'full_frame',
+          minConfidence: 0.4,
+          maxInstances: 1,
+          cover: 'frost',
+          frigateMask: 'none',
+          padding: 0.04,
+          frigateBottomPad: 0,
+        }),
+      ],
+    });
+    assert.equal(Object.isFrozen(directConstructed.getPrivacyMasks()), true);
+    assert.equal(directConstructed.hasPrivacyMasks(), true);
+    assert.equal(directConstructed.getCapabilities().supportsPrivacyMasks, true);
   });
 });

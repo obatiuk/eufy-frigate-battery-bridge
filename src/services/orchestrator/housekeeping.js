@@ -12,10 +12,18 @@
 const {STREAM_MODES} = require('../../config');
 const {log, formatErrorMessage} = require('../../logger');
 const {WAKE_KINDS, DOWNLOAD_COMPLETED_INITIATOR} = require('../../domain/camera');
+const {MASK_TRACKER_STATES} = require('../../domain/privacy-mask');
 const {renderCameraCards} = require('../../overlay/card-renderer');
 const {resumeOfflineEncoder, stopEncoder} = require('../../media/encoder');
 const {stopDecoder} = require('../../media/decoder');
-const {FRIGATE_CAMERA_STATES, frigateEvent, isFrigateCameraIdle, checkPeriodicMaskSync} = require('../frigate-client');
+const {
+  FRIGATE_CAMERA_STATES,
+  frigateEvent,
+  isFrigateCameraIdle,
+  syncFrigateMotionMasks,
+  checkPeriodicMaskSync,
+} = require('../frigate-client');
+const {HTTP_STATUS_SERVICE_UNAVAILABLE} = require('../http-responses');
 const {setCameraProperty, isWsReady, canRunStartupProbeNow} = require('../eufy-client');
 const {
   MIN_EVENT_VIDEO_DURATION_MS,
@@ -31,11 +39,19 @@ const {hasPendingBackfillWork, processBackfillQueue} = require('./backfill-queue
 const {handleRtspStreamDropped} = require('./event-router');
 
 /** @typedef {import("../../domain/camera").Camera} Camera */
+/** @typedef {import("../../domain/privacy-mask").ProbeApplyResult} ProbeApplyResult */
 
 const DOWNLOAD_NO_VIDEO_TIMEOUT_MS = 10000;
 const HOUSEKEEPING_INTERVAL_MS = 500;
 const STARTUP_PROBE_READY_DELAY_MS = 6000;
 const STARTUP_PROBE_HOLD_MS = 25000;
+const SNAPSHOT_UNAVAILABLE_ERROR_CODE = 'SNAPSHOT_UNAVAILABLE';
+const EMPTY_PROBE_RESULT = Object.freeze({applied: false, boxesChanged: false, stale: false});
+
+/** @type {WeakMap<Camera, Promise<ProbeApplyResult>>} */
+const inFlightMaskProbes = new WeakMap();
+/** @type {WeakMap<Camera, { frame: Uint8Array|null, frameAt: number }>} */
+const lastMaskEvaluatedFrames = new WeakMap();
 
 /**
  * Clears per-step housekeeping error rate-limit state (used by unit and regression tests).
@@ -276,6 +292,147 @@ function prepareExpiredCameraHolds(now, clockNow) {
 }
 
 /**
+ * Resolves the latest clean raw YUV420p frame for privacy-mask evaluation or probing (preferring the live
+ * decoded session frame while active, falling back to the clean cached snapshot `lastFrame`).
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @returns {Uint8Array|null}
+ */
+function resolveCleanMaskFrame(cam) {
+  const frames = cam.getFrames();
+  if (cam.isSessionActive() && frames.hasFreshSessionFrame()) {
+    return frames.getCurrentFrame();
+  }
+  return frames.hasValidSnapshotFrame() ? frames.getLastFrame() : null;
+}
+
+/**
+ * Applies post-probe side effects after a privacy-mask probe completes: refreshes sleeping cards and triggers
+ * Frigate mask synchronization when boxes change (or refreshes debug sleeping cards when debug overlay is active).
+ *
+ * @param {Camera} cam - Camera domain instance.
+ * @param {ProbeApplyResult} probeRes - Outcome returned by `PrivacyMaskTracker.runProbe()`.
+ * @param {{ cams?: Camera[], now: number, shuttingDown: boolean }} opts - Post-probe execution context.
+ */
+function applyMaskProbeSideEffects(cam, probeRes, opts) {
+  if (probeRes.boxesChanged) {
+    renderCameraCards(cam);
+    if (!opts.shuttingDown) {
+      const configuredCams = getCams();
+      const syncCams =
+        opts.cams && opts.cams.length > 0 ? opts.cams : configuredCams.length > 0 ? configuredCams : [cam];
+      void syncFrigateMotionMasks(syncCams, {
+        forceResync: false,
+        shuttingDown: false,
+        now: opts.now,
+      }).catch((err) => logHousekeepingError({scope: cam, step: 'privacy-mask-sync', err}));
+    }
+    return;
+  }
+  const tracker = cam.getPrivacyMasks();
+  if (probeRes.applied && tracker && tracker.hasActiveDebugOverlay(opts.now)) {
+    renderCameraCards(cam);
+  }
+}
+
+/**
+ * Dispatches a non-overlapping asynchronous privacy-mask detection probe on `cam`'s clean frame,
+ * coalescing concurrent callers onto any in-flight probe and refreshing sleeping cards + Frigate masks on box changes.
+ *
+ * @param {Camera} cam - Camera domain instance with privacy masks enabled.
+ * @param {{ now?: number, cams?: Camera[], isShuttingDown?: () => boolean }} [opts={}] - Probe timing and hooks.
+ * @returns {Promise<
+ *   ProbeApplyResult
+ *   | Readonly<{ ok: false, statusCode: number, errorCode: string, error: string }>
+ * >}
+ */
+function probeCameraPrivacyMasks(cam, opts = {}) {
+  const tracker = cam.getPrivacyMasks();
+  if (!tracker) {
+    return Promise.resolve(EMPTY_PROBE_RESULT);
+  }
+  const existing = inFlightMaskProbes.get(cam);
+  if (existing) {
+    return existing;
+  }
+  const cleanFrame = resolveCleanMaskFrame(cam);
+  if (!cleanFrame) {
+    return Promise.resolve(
+      Object.freeze({
+        ok: false,
+        statusCode: HTTP_STATUS_SERVICE_UNAVAILABLE,
+        errorCode: SNAPSHOT_UNAVAILABLE_ERROR_CODE,
+        error: 'No clean snapshot frame available for camera: ' + cam.getName(),
+      })
+    );
+  }
+
+  const now = opts.now ?? Date.now();
+  const shuttingDownFn = typeof opts.isShuttingDown === 'function' ? opts.isShuttingDown : isShuttingDown;
+  const frameCopy = Buffer.from(cleanFrame);
+  const probePromise = Promise.resolve()
+    .then(() => tracker.runProbe(frameCopy, now))
+    .then((probeRes) => {
+      applyMaskProbeSideEffects(cam, probeRes, {
+        cams: opts.cams,
+        now,
+        shuttingDown: shuttingDownFn(),
+      });
+      return probeRes;
+    })
+    .finally(() => {
+      if (inFlightMaskProbes.get(cam) === probePromise) {
+        inFlightMaskProbes.delete(cam);
+      }
+    });
+  inFlightMaskProbes.set(cam, probePromise);
+  return probePromise;
+}
+
+/**
+ * Handles per-tick privacy-mask debug-overlay TTL expiry, periodic scene-change evaluation on clean frames,
+ * and non-overlapping off-thread probe dispatch without touching hot-path encoders or canvases.
+ *
+ * @param {Camera} cam - Camera domain instance with privacy masks enabled.
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ */
+function inspectCameraPrivacyMasks(cam, now) {
+  const tracker = cam.getPrivacyMasks();
+  if (!tracker) {
+    return;
+  }
+  if (tracker.expireDebugOverlay(now)) {
+    renderCameraCards(cam);
+  }
+  if (isShuttingDown() || !tracker.hasDynamicMasks()) {
+    return;
+  }
+  const cleanFrame = resolveCleanMaskFrame(cam);
+  if (!cleanFrame) {
+    return;
+  }
+  const frameAt = cam.getFrames().getFrameTimestamp();
+  const prevEval = lastMaskEvaluatedFrames.get(cam);
+  const frameChanged = !prevEval || prevEval.frame !== cleanFrame || prevEval.frameAt !== frameAt;
+  if (!frameChanged && !cam.isSessionActive() && tracker.getState() === MASK_TRACKER_STATES.STABLE) {
+    return;
+  }
+  if (prevEval) {
+    prevEval.frame = cleanFrame;
+    prevEval.frameAt = frameAt;
+  } else {
+    lastMaskEvaluatedFrames.set(cam, {frame: cleanFrame, frameAt});
+  }
+  const evalRes = tracker.evaluateFrame(cleanFrame, now);
+  if (!evalRes.shouldProbe || inFlightMaskProbes.has(cam)) {
+    return;
+  }
+  void probeCameraPrivacyMasks(cam, {now, cams: getCams(), isShuttingDown}).catch((err) =>
+    logHousekeepingError({scope: cam, step: 'privacy-mask-probe', err})
+  );
+}
+
+/**
  * Executes one per-camera idle or active session health step inside runHousekeepingTick.
  *
  * @param {Camera} cam - Camera domain instance.
@@ -291,6 +448,9 @@ function inspectCameraOnTick(cam, now, clockNow) {
   } else if (cam.evaluateSustainedLinkOffline(now)) {
     renderCameraCards(cam);
     stopEncoder(cam);
+  }
+  if (cam.hasPrivacyMasks()) {
+    inspectCameraPrivacyMasks(cam, now);
   }
   const session = cam.getSession();
   const telemetry = cam.getTelemetry();
@@ -432,6 +592,7 @@ function startHousekeepingLoop() {
 
 module.exports = {
   resetHousekeepingErrorState,
+  probeCameraPrivacyMasks,
   runHousekeepingTick,
   startHousekeepingLoop,
   stopHousekeepingLoop,

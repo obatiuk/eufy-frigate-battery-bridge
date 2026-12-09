@@ -42,7 +42,7 @@ large module.
 
 - The logger resolves the `[STATE]` tag only from an explicit scope: a name string, `{name, state}`, or an object with
   `getLogScope()` (`Camera`, `BackfillJob`). Sub-FSM scopes are plain `{name, state}` objects.
-- Locked `test/acceptance/AT-NN.test.js`: never weaken, skip, or delete any `AT-01..AT-19` assertion unless the user
+- Locked `test/acceptance/AT-NN.test.js`: never weaken, skip, or delete any `AT-01..AT-20` assertion unless the user
   explicitly approves a requirement change (updating `docs/acceptance/AT-NN.md` and `test/acceptance/AT-NN.test.js`
   together).
 - `eventActive` and `eventPriority` stay on `Camera` (session semantics).

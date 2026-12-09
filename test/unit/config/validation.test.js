@@ -253,4 +253,398 @@ describe('Configuration Schema Validation & Example Parity (src/config/validatio
       }
     );
   });
+
+  it('accepts valid top-level and per-camera mask_tracking and privacy_masks configurations', () => {
+    // Verify: validateConfig accepts valid Layer 1 mask_tracking and privacy_masks across onnx, scene_shift, static.
+    assert.doesNotThrow(() =>
+      validateConfig({
+        mask_tracking: {
+          enabled: true,
+          probe_interval_secs: 5,
+          settle_secs: 2.5,
+          miss_threshold: 3,
+          worker_idle_unload_secs: 300,
+          debug_overlay: 'off',
+          debug_color: 'yellow',
+        },
+        cameras: [
+          {
+            name: 'nursery_cam',
+            rtsp_url: 'rtsp://192.0.2.20:554/live0',
+            privacy_masks: [
+              {
+                id: 'living_tv',
+                target: 'tv',
+                approx_box: [0.55, 0.15, 0.35, 0.35],
+                search_scope: 'full_frame',
+                min_confidence: 0.4,
+                max_instances: 1,
+                cover: 'frost',
+                frigate_mask: 'motion',
+                padding: 0.04,
+                frigate_bottom_pad: 0.05,
+              },
+              {
+                id: 'desk_laptop',
+                target: 'laptop',
+                detector: 'onnx',
+                max_instances: 0,
+                cover: 'pixelate',
+                frigate_mask: 'none',
+              },
+            ],
+          },
+          {
+            serial: 'SN0000000001',
+            mode: 'rtsp',
+            mask_tracking: {
+              detector: 'scene_shift',
+              probe_interval_secs: 10,
+              settle_secs: 3,
+              debug_overlay: 'outline',
+              debug_color: 'magenta',
+            },
+            privacy_masks: [
+              {
+                id: 'living_tv',
+                target: 'region',
+                approx_box: [0.02, 0.08, 0.24, 0.3],
+                cover: 'black',
+                frigate_mask: 'both',
+              },
+            ],
+          },
+          {
+            serial: 'SN0000000002',
+            mode: 'backfill',
+            mask_tracking: {enabled: false, debug_overlay: 'grid', debug_color: 'cyan'},
+            privacy_masks: [
+              {
+                id: 'public_sidewalk',
+                target: 'region',
+                approx_box: [0, 0, 1, 0.22],
+                cover: 'none',
+                frigate_mask: 'objects',
+              },
+            ],
+          },
+          {
+            serial: 'SN0000000003',
+            privacy_masks: [],
+          },
+        ],
+      })
+    );
+  });
+
+  it('rejects invalid mask_tracking values, env-only BRIDGE_MASK_* keys, and unknown nested keys in one pass', () => {
+    // Verify: validateConfig rejects BRIDGE_MASK_* / env-only keys and invalid mask_tracking fields in one pass.
+    assert.throws(
+      () =>
+        validateConfig({
+          BRIDGE_MASK_MODEL_PATH: '/config/models/custom.onnx',
+          mask_model_path: '/config/models/custom.onnx',
+          BRIDGE_MASK_DETECTOR_URL: 'http://detector:8090/detect',
+          privacy_masks: [],
+          mask_tracking: {
+            enabled: 'yes',
+            detector: 'http',
+            probe_interval_secs: 0.5,
+            settle_secs: 0.1,
+            miss_threshold: 0,
+            worker_idle_unload_secs: -1,
+            debug_overlay: 'verbose',
+            debug_color: 'green',
+            ir_mode: 'invalid_ir',
+            ir_confidence_boost: 0.9,
+            BRIDGE_MASK_MODEL_PATH: '/config/models/custom.onnx',
+            fallback_detector: 'onnx',
+          },
+          cameras: [
+            {
+              serial: 'SN0000000010',
+              BRIDGE_MASK_MODEL_PATH: '/config/models/custom.onnx',
+              mask_tracking: 'invalid',
+              privacy_masks: 'not-an-array',
+            },
+          ],
+        }),
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /unknown key "BRIDGE_MASK_MODEL_PATH"/);
+        assert.match(msg, /unknown key "mask_model_path"/);
+        assert.match(msg, /unknown key "BRIDGE_MASK_DETECTOR_URL"/);
+        assert.match(msg, /unknown key "privacy_masks"/);
+        assert.match(msg, /"mask_tracking\.enabled" must be a boolean/);
+        assert.match(msg, /"mask_tracking\.detector" must be one of "static", "scene_shift", "onnx", or "hybrid"/);
+        assert.match(msg, /"mask_tracking\.probe_interval_secs"/);
+        assert.match(msg, /"mask_tracking\.settle_secs"/);
+        assert.match(msg, /"mask_tracking\.miss_threshold"/);
+        assert.match(msg, /"mask_tracking\.worker_idle_unload_secs"/);
+        assert.match(msg, /"mask_tracking\.debug_overlay"/);
+        assert.match(msg, /"mask_tracking\.debug_color"/);
+        assert.match(msg, /"mask_tracking\.ir_mode"/);
+        assert.match(msg, /"mask_tracking\.ir_confidence_boost"/);
+        assert.match(msg, /unknown mask_tracking key "mask_tracking\.BRIDGE_MASK_MODEL_PATH"/);
+        assert.match(msg, /unknown mask_tracking key "mask_tracking\.fallback_detector"/);
+        assert.match(msg, /unknown camera key "cameras\[0\]\.BRIDGE_MASK_MODEL_PATH"/);
+        assert.match(msg, /cameras\[0\] "mask_tracking" must be a mapping/);
+        assert.match(msg, /cameras\[0\] "privacy_masks" must be an array/);
+        return true;
+      }
+    );
+  });
+
+  it('rejects invalid privacy_masks entries, duplicate IDs, bad approx_box, and region constraints in one pass', () => {
+    // Verify: validateConfig reports missing id/target, bad approx_box, numeric bounds, duplicates, and region rules.
+    assert.throws(
+      () =>
+        validateConfig({
+          cameras: [
+            {
+              name: 'nursery_cam',
+              rtsp_url: 'rtsp://192.0.2.20:554/live0',
+              privacy_masks: [
+                'not-a-mapping',
+                {
+                  id: 'bad/id.dot',
+                  target: '   ',
+                  detector: 'http',
+                  search_scope: 'crop',
+                  cover: 'blur',
+                  frigate_mask: 'all',
+                  min_confidence: 1.2,
+                  max_instances: -1,
+                  padding: 0.6,
+                  frigate_bottom_pad: -0.05,
+                  max_aspect_ratio_drift: -1,
+                  max_area_ratio_drift: 99,
+                  approx_box: [0.8, 0.1, 0.3, 0.2],
+                  unknown_mask_key: true,
+                },
+                {
+                  id: 'living_tv',
+                  target: 'tv',
+                  max_instances: 1.5,
+                  min_confidence: 0,
+                  approx_box: [0.1, 0.1, 0, 0.2],
+                },
+                {
+                  id: 'LIVING_TV',
+                  target: 'region',
+                  detector: 'onnx',
+                },
+                {
+                  id: 'static_no_box',
+                  target: 'tv',
+                  detector: 'static',
+                },
+                {
+                  id: 'shift_no_box',
+                  target: 'tv',
+                  detector: 'scene_shift',
+                },
+                {
+                  id: 'hint_no_box',
+                  target: 'tv',
+                  search_scope: 'hint_region',
+                },
+              ],
+            },
+            {
+              serial: 'SN0000000020',
+              mask_tracking: {detector: 'onnx'},
+              privacy_masks: [
+                {
+                  id: 'inherited_onnx_region',
+                  target: 'region',
+                  approx_box: [0.1, 0.1, 0.2, 0.2],
+                },
+              ],
+            },
+          ],
+        }),
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[0\] must be a mapping/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "id" contains unsafe characters/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "target" must be a non-empty string/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "detector"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "search_scope"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "cover"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "frigate_mask"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "min_confidence"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "max_instances"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "padding"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "frigate_bottom_pad"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "max_aspect_ratio_drift"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "max_area_ratio_drift"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "approx_box"/);
+        assert.match(msg, /unknown privacy_masks key "cameras\[0\]\.privacy_masks\[1\]\.unknown_mask_key"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[2\] "max_instances"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[2\] "min_confidence"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[2\] "approx_box"/);
+        assert.match(msg, /duplicate privacy_masks id "LIVING_TV" at cameras\[0\]\.privacy_masks\[3\]/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[3\] target "region" cannot use detector "onnx"/);
+        assert.match(
+          msg,
+          /cameras\[0\]\.privacy_masks\[3\] "approx_box" or "polygon" is required when target is "region"/
+        );
+        assert.match(
+          msg,
+          /cameras\[0\]\.privacy_masks\[4\] "approx_box" or "polygon" is required for detector "static"/
+        );
+        assert.match(
+          msg,
+          /cameras\[0\]\.privacy_masks\[5\] "approx_box" or "polygon" is required for detector "scene_shift"/
+        );
+        assert.match(
+          msg,
+          /cameras\[0\]\.privacy_masks\[6\] "approx_box" or "polygon" is required when search_scope is "hint_region"/
+        );
+        assert.match(msg, /cameras\[1\]\.privacy_masks\[0\] target "region" cannot use detector "onnx"/);
+        return true;
+      }
+    );
+
+    assert.throws(
+      () =>
+        validateConfig({
+          mask_tracking: {miss_threshold: 2.5, worker_idle_unload_secs: 300.5},
+          cameras: [
+            {
+              serial: 'SN0000000030',
+              privacy_masks: [
+                {},
+                {id: 'neg_x', target: 'tv', approx_box: [-0.01, 0.1, 0.2, 0.2]},
+                {id: 'short_box', target: 'tv', approx_box: [0.1, 0.1, 0.2]},
+                {id: 'nan_box', target: 'tv', approx_box: [0.1, Number.NaN, 0.2, 0.2]},
+                {id: 'tall_box', target: 'tv', approx_box: [0.1, 0.8, 0.2, 0.3]},
+              ],
+            },
+          ],
+        }),
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /"mask_tracking\.miss_threshold"/);
+        assert.match(msg, /"mask_tracking\.worker_idle_unload_secs"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[0\] "id" must be a non-empty string/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[0\] "target" must be a non-empty string/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "approx_box"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[2\] "approx_box"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[3\] "approx_box"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[4\] "approx_box"/);
+        return true;
+      }
+    );
+  });
+
+  it('validates arbitrary N-point polygon privacy_masks entries and accepts polygon without approx_box', () => {
+    // Verify: polygon accepts >= 3 normalized [x, y] pairs with non-zero area (alone or with approx_box)
+    // across static, scene_shift, hint_region, and onnx, while rejecting < 3 points, out-of-range, or collinear shapes.
+    assert.doesNotThrow(() =>
+      validateConfig({
+        cameras: [
+          {
+            name: 'poly_cam',
+            rtsp_url: 'rtsp://192.0.2.40:554/live0',
+            privacy_masks: [
+              {
+                id: 'angled_window',
+                target: 'region',
+                detector: 'static',
+                polygon: [
+                  [0.05, 0.1],
+                  [0.32, 0.06],
+                  [0.3, 0.42],
+                  [0.04, 0.38],
+                ],
+              },
+              {
+                id: 'l_shaped_mirror',
+                target: 'region',
+                detector: 'scene_shift',
+                polygon: [
+                  [0.5, 0.1],
+                  [0.8, 0.1],
+                  [0.8, 0.25],
+                  [0.65, 0.25],
+                  [0.65, 0.5],
+                  [0.5, 0.5],
+                ],
+              },
+              {
+                id: 'angled_tv',
+                target: 'tv',
+                detector: 'onnx',
+                search_scope: 'hint_region',
+                polygon: [
+                  [0.4, 0.2],
+                  [0.7, 0.18],
+                  [0.72, 0.48],
+                  [0.42, 0.5],
+                ],
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    assert.throws(
+      () =>
+        validateConfig({
+          cameras: [
+            {
+              serial: 'SN0000000031',
+              privacy_masks: [
+                {
+                  id: 'too_few',
+                  target: 'region',
+                  polygon: [
+                    [0.1, 0.1],
+                    [0.2, 0.2],
+                  ],
+                },
+                {
+                  id: 'out_of_bounds',
+                  target: 'region',
+                  polygon: [
+                    [0.1, 0.1],
+                    [1.2, 0.1],
+                    [0.5, 0.5],
+                  ],
+                },
+                {
+                  id: 'collinear',
+                  target: 'region',
+                  polygon: [
+                    [0.1, 0.1],
+                    [0.2, 0.2],
+                    [0.3, 0.3],
+                  ],
+                },
+                {
+                  id: 'bad_point',
+                  target: 'tv',
+                  polygon: [
+                    [0.1, 0.1, 0.2],
+                    [0.3, 0.1],
+                    [0.2, 0.3],
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[0\] "polygon"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[1\] "polygon"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[2\] "polygon"/);
+        assert.match(msg, /cameras\[0\]\.privacy_masks\[3\] "polygon"/);
+        return true;
+      }
+    );
+  });
 });
