@@ -254,7 +254,7 @@ describe('Stream Orchestrator Housekeeping Loop (src/services/orchestrator/house
       name: 'eufy_offline_mask_cam',
       mode: 'p2p',
       card_theme: 'glance',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
       startup_snapshot: false,
     });
     const cams = [cam];

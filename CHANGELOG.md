@@ -4,6 +4,8 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- **BREAKING:** Rename the status card Frigate mask option from `auto_frigate_mask` to `card_frigate_mask` in
+  `config.yaml` and `/api/config` responses, rejecting the removed `auto_frigate_mask` key at startup
 - Pause the persistent `RTSP` encoder after a configurable grace period (5 minutes by default) when a direct `RTSP`
   camera stays unreachable or keeps flapping without sustained video or when a `HomeBase` station remains disconnected,
   so Frigate reports the camera offline and automatically recovers the stream as soon as connectivity stabilizes while
@@ -18,8 +20,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 - Pace `HomeBase` `RTSP` recovery resets with a settle pause between disabling and re-enabling `RTSP`, serialize
   concurrent wake attempts behind in-flight resets, and automatically re-enable `RTSP` and retry when starting a stream
   is rejected as disabled
+- **BREAKING:** Require `Content-Type: application/json` on `/api/wake` `POST` requests with a non-empty body
+  (returning `415` otherwise while keeping empty `POST` bodies without headers allowed)
 - Add optional Bearer token authentication for HTTP API endpoints while keeping container liveness probes
-  unauthenticated, require JSON content types on wake POST requests with a body, and document host loopback binding
+  unauthenticated and document host loopback binding
 
 ## v0.0.5
 

@@ -527,7 +527,7 @@ event so your phone gets an instant alert first and the event picture a moment l
   `Waiting` status), Live View and `/api/wake` wait so they never cut off the `HomeBase 3` recording.
 - **Frigate is recording 24/7 or creating false motion alerts while cameras sleep:**
   Set `record.continuous.days: 0` for each battery camera in Frigate's `config.yml`, verify `FRIGATE_HOST` is reachable
-  from the bridge container, and keep `auto_frigate_mask: true` with a non-`center` `card_position`.
+  from the bridge container, and keep `card_frigate_mask: true` with a non-`center` `card_position`.
 
 ### Live View & Streaming
 
@@ -716,7 +716,7 @@ Settings are split cleanly between two places so container networking stays sepa
 | `card_position`               | Global & Camera | `"bottom-left"` |       7 screen corners/edges/center       | `"bottom-left"`, `"bottom-center"`, `"bottom-right"`, `"top-left"`, `"top-center"`, `"top-right"`, or `"center"`                                                                                       |
 | `sleep_screen`                | Global & Camera |  `"snapshot"`   |       `snapshot`, `slate`, `black`        | Sleeping backdrop (`"snapshot"` last camera frame, `"slate"` `#222222`, or `"black"` `#101010`)                                                                                                        |
 | `card_show_on_live`           | Global & Camera |     `true`      |             `true` or `false`             | Keep non-`center` status cards visible (`Red` indicator) during active streams (`"hud"` always shows)                                                                                                  |
-| `auto_frigate_mask`           | Global & Camera |     `true`      |             `true` or `false`             | Automatically sync the corner status card mask (`eufy_bridge_card`) into Frigate                                                                                                                       |
+| `card_frigate_mask`           | Global & Camera |     `true`      |             `true` or `false`             | Automatically sync the corner status card mask (`eufy_bridge_card`) into Frigate                                                                                                                       |
 | `telemetry`                   | Global & Camera |     `true`      |        `true`, `false`, or object         | Show/hide card items (`{"enabled": true, "battery": true, "power_source": true, "wifi": true, "rssi": true, "temperature": false, "last_seen": false}`; disabled automatically when `rtsp_url` is set) |
 | `telemetry_poll_secs`         |     Global      |      `300`      |        `0 - 86400` (`0` disables)         | How often in seconds to refresh sleeping battery, Wi-Fi, and temperature readings                                                                                                                      |
 | `offline_grace_secs`          | Global & Camera |      `300`      |        `0 - 86400` (`0` disables)         | Seconds a direct `rtsp_url` camera or `HomeBase` station can remain unreachable or flapping before stopping its encoder so Frigate marks it offline                                                    |

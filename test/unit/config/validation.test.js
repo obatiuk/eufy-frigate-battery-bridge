@@ -51,6 +51,7 @@ describe('Configuration Schema Validation & Example Parity (src/config/validatio
         'hwaccel',
         'hwaccel_device',
         'backfill_only',
+        'auto_frigate_mask',
       ]) {
         assert.equal(
           envOnlyKey in schema.properties,
@@ -174,8 +175,9 @@ describe('Configuration Schema Validation & Example Parity (src/config/validatio
           hwaccel: 'vaapi',
           log_level: 'debug',
           backfill_only: true,
+          auto_frigate_mask: true,
           unknown_top: 123,
-          cameras: [{serial: 'T8161T0000000000', unknown_cam: true}],
+          cameras: [{serial: 'T8161T0000000000', auto_frigate_mask: false, unknown_cam: true}],
         }),
       (err) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -186,10 +188,26 @@ describe('Configuration Schema Validation & Example Parity (src/config/validatio
         assert.match(msg, /unknown key "hwaccel"/);
         assert.match(msg, /unknown key "log_level"/);
         assert.match(msg, /unknown key "backfill_only"/);
+        assert.match(msg, /unknown key "auto_frigate_mask"/);
         assert.match(msg, /unknown key "unknown_top"/);
+        assert.match(msg, /unknown camera key "cameras\[0\]\.auto_frigate_mask"/);
         assert.match(msg, /unknown camera key "cameras\[0\]\.unknown_cam"/);
         return true;
       }
+    );
+    assert.doesNotThrow(() =>
+      validateConfig({
+        card_frigate_mask: false,
+        cameras: [{serial: 'T8161T0000000000', card_frigate_mask: true}],
+      })
+    );
+    assert.throws(
+      () =>
+        validateConfig({
+          card_frigate_mask: 'yes',
+          cameras: [{serial: 'T8161T0000000000', card_frigate_mask: 1}],
+        }),
+      /"card_frigate_mask" must be a boolean.*cameras\[0\] "card_frigate_mask" must be a boolean/
     );
     assert.throws(() => validateConfig({cameras: []}), /"cameras" must list at least one/);
     assert.throws(() => validateConfig({cameras: [{}]}), /"cameras" must list at least one/);

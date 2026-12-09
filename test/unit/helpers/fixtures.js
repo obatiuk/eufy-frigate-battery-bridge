@@ -182,7 +182,7 @@ class CameraRawConfigBuilder {
    *   cardShowOnLive?: boolean,
    *   sleepScreen?: string|boolean,
    *   startupSnapshot?: boolean|string,
-   *   autoFrigateMask?: boolean
+   *   cardFrigateMask?: boolean
    * }} [opts={}] - Raw card and snapshot options.
    * @returns {this}
    */
@@ -193,7 +193,7 @@ class CameraRawConfigBuilder {
       ['card_show_on_live', opts.cardShowOnLive],
       ['sleep_screen', opts.sleepScreen],
       ['startup_snapshot', opts.startupSnapshot],
-      ['auto_frigate_mask', opts.autoFrigateMask],
+      ['card_frigate_mask', opts.cardFrigateMask],
     ]);
     return this;
   }

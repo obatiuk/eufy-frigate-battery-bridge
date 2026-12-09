@@ -51,7 +51,7 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
       'streaming_quality',
       'track_stuck_spotlight',
       'forward_face_names',
-      'auto_frigate_mask',
+      'card_frigate_mask',
       'card_show_on_live',
       'ha_webhook_configured',
       'cameras',
@@ -78,7 +78,7 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
         streaming_quality: 'high',
         track_stuck_spotlight: true,
         forward_face_names: false,
-        auto_frigate_mask: false,
+        card_frigate_mask: false,
         card_show_on_live: false,
         cameras: [{serial: 'SN0000000601', mode: 'rtsp'}],
       },
@@ -124,7 +124,7 @@ describe('API payload helpers (src/services/api-payloads.js)', () => {
     assert.equal(eufyPayload.streaming_quality, 'high');
     assert.equal(eufyPayload.track_stuck_spotlight, true);
     assert.equal(eufyPayload.forward_face_names, false);
-    assert.equal(eufyPayload.auto_frigate_mask, false);
+    assert.equal(eufyPayload.card_frigate_mask, false);
     assert.equal(eufyPayload.card_show_on_live, false);
     assert.equal(eufyPayload.ha_webhook_configured, true);
 

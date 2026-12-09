@@ -84,7 +84,7 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
   `play`/`rewind` contours in `"glance"` and `"pebbles"`, or a solid pill / hollow pill ring in `"minimal"`), while
   keeping `FramePipeline`'s `lastFrame` (`cam.getLastFrame()`) and `/config/cache` snapshots clean (`"hud"` always
   renders on live frames unless `suppressLiveCard` is active).
-- `auto_frigate_mask` (`true` by default): Computes the normalized polygon bounding box for each camera's corner status
+- `card_frigate_mask` (`true` by default): Computes the normalized polygon bounding box for each camera's corner status
   card (with a `6px` chroma/anti-aliasing safety margin) and syncs both `motion.mask.eufy_bridge_card` and
   `objects.mask.eufy_bridge_card` into Frigate via `GET /api/config` and `PUT /api/config/set` (`requires_restart: 0`)
   on startup, every 60s, and after Frigate restarts (deleting only bridge-created `eufy_bridge_card` masks when

@@ -59,7 +59,7 @@ describe('RT-69: WAN-Outage Direct RTSP Continuity & HomeBase LAN Preservation',
         rtsp_url: 'rtsp://192.0.2.10:554/live0',
         station_serial: 'T8030P0000000090',
         card_theme: 'glance',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
         startup_snapshot: false,
       });
       const hbRtspCam = new Camera({
@@ -68,7 +68,7 @@ describe('RT-69: WAN-Outage Direct RTSP Continuity & HomeBase LAN Preservation',
         mode: 'rtsp',
         station_serial: 'T8030P0000000090',
         card_theme: 'glance',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
         startup_snapshot: false,
       });
       const deadP2pCam = new Camera({

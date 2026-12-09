@@ -64,7 +64,7 @@ const frigateHealth = new UpstreamHealthTracker({
   onFirstOutage: (/** @type {{ url: string, reason: string }} */ {url, reason}) =>
     log.warn('bridge', 'Frigate API unreachable (' + url + ', ' + reason + '), retrying periodically'),
   onRepeatOutage: (/** @type {{ url: string, reason: string }} */ {reason}) =>
-    log.debug('bridge', 'could not fetch Frigate /api/config for auto_frigate_mask: ' + reason),
+    log.debug('bridge', 'could not fetch Frigate /api/config for card_frigate_mask: ' + reason),
   onRecovered: () =>
     log.info('bridge', 'Frigate API recovered after restart/outage, re-verifying motion & object masks'),
 });
@@ -90,7 +90,7 @@ function resetFrigateMaskSyncState() {
 function warnMissingFrigateCameraOnce(cam) {
   const camName = cam.getName();
   if (missingCameraLogGate.acquire(camName)) {
-    log.warn(cam, 'camera "' + camName + '" not found in Frigate /api/config cameras; skipping auto_frigate_mask sync');
+    log.warn(cam, 'camera "' + camName + '" not found in Frigate /api/config cameras; skipping card_frigate_mask sync');
   }
 }
 

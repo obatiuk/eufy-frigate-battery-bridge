@@ -418,7 +418,7 @@ class FrigateEventFiling {
    * Builds the frozen Frigate external event and auto-mask status sub-object for GET /api/status.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {boolean|null} maskSynced - Synced Frigate mask status (or null when auto_frigate_mask is off).
+   * @param {boolean|null} maskSynced - Synced Frigate mask status (or null when card_frigate_mask is off).
    * @param {string} [stateOverride] - Optional pre-evaluated effective event state.
    * @returns {Readonly<{
    *   state: string,

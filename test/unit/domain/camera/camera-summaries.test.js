@@ -164,7 +164,7 @@ describe('camera-summaries pure projections', () => {
       'sleep_screen',
       'startup_snapshot',
       'card_show_on_live',
-      'auto_frigate_mask',
+      'card_frigate_mask',
       'preserve_aspect_ratio',
       'offline_grace_secs',
       'telemetry',

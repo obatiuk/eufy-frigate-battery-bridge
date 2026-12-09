@@ -52,7 +52,7 @@ describe('RT-57: Make Frigate Mask Sync Safer & Warn Once per Missing Camera', (
         name: 'front_gate',
         card_theme: 'glance',
         card_position: 'bottom-left',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
       });
 
       /** @type {string[]} */
@@ -124,7 +124,7 @@ describe('RT-57: Make Frigate Mask Sync Safer & Warn Once per Missing Camera', (
         name: 'unmapped_bridge_cam',
         card_theme: 'minimal',
         card_position: 'bottom-left',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
       });
 
       /** @type {string[]} */

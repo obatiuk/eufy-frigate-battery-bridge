@@ -43,7 +43,7 @@ describe('Locked Acceptance Criterion AT-17 (docs/acceptance/AT-17.md)', () => {
         station_serial: 'T8030P0000000029',
         card_theme: 'glance',
         card_position: 'bottom-left',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
       });
       const rtspCam = new Camera({
         serial: 'T8161T0000000030',
@@ -52,7 +52,7 @@ describe('Locked Acceptance Criterion AT-17 (docs/acceptance/AT-17.md)', () => {
         mode: 'rtsp',
         station_serial: 'T8030P0000000001',
         card_theme: 'none',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
       });
       const cleanSnap = Buffer.alloc(1382400, 0x55);
       const snapCam = new Camera(

@@ -12,7 +12,7 @@ card_theme: minimal
 card_position: bottom-left
 sleep_screen: snapshot
 card_show_on_live: true
-auto_frigate_mask: true
+card_frigate_mask: true
 preserve_aspect_ratio: true
 startup_snapshot: true
 instant_event_snapshot: true
@@ -136,7 +136,7 @@ cameras:
     card_position: bottom-left
     sleep_screen: snapshot
     card_show_on_live: true
-    auto_frigate_mask: true
+    card_frigate_mask: true
     preserve_aspect_ratio: true
     startup_snapshot: true
     offline_grace_secs: 300

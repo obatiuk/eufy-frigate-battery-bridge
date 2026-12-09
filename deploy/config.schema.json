@@ -54,8 +54,8 @@
     "card_show_on_live": {
       "$ref": "#/definitions/cardShowOnLive"
     },
-    "auto_frigate_mask": {
-      "$ref": "#/definitions/autoFrigateMask"
+    "card_frigate_mask": {
+      "$ref": "#/definitions/cardFrigateMask"
     },
     "preserve_aspect_ratio": {
       "$ref": "#/definitions/preserveAspectRatio"
@@ -209,7 +209,7 @@
       "default": true,
       "description": "Keep the corner status card visible (Red live/replay indicator) during active streams."
     },
-    "autoFrigateMask": {
+    "cardFrigateMask": {
       "type": "boolean",
       "default": true,
       "description": "Automatically mask the corner status card in Frigate so status changes never trigger motion."
@@ -593,8 +593,8 @@
         "card_show_on_live": {
           "$ref": "#/definitions/cardShowOnLive"
         },
-        "auto_frigate_mask": {
-          "$ref": "#/definitions/autoFrigateMask"
+        "card_frigate_mask": {
+          "$ref": "#/definitions/cardFrigateMask"
         },
         "preserve_aspect_ratio": {
           "$ref": "#/definitions/preserveAspectRatio"

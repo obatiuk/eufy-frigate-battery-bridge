@@ -251,7 +251,7 @@ function buildCameraConfigSummary(ctx) {
     sleep_screen: cardCfg.sleep_screen,
     startup_snapshot: canProbeSnapshot ? ctx.startupSnapshot : null,
     card_show_on_live: cardCfg.card_show_on_live,
-    auto_frigate_mask: ctx.card.hasAutoFrigateMask(),
+    card_frigate_mask: ctx.card.hasAutoFrigateMask(),
     preserve_aspect_ratio: Boolean(ctx.preserveAspect),
     offline_grace_secs: Math.round(ctx.timers.offlineGraceMs / MS_PER_SECOND),
     telemetry: supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,

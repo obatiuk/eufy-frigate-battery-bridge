@@ -63,7 +63,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
       card_position: cam.cardConfig.position,
       sleep_screen: cam.cardConfig.sleepScreen,
       card_show_on_live: built.card_show_on_live,
-      auto_frigate_mask: built.auto_frigate_mask,
+      card_frigate_mask: built.card_frigate_mask,
       preserve_aspect_ratio: built.preserve_aspect_ratio,
       startup_snapshot: built.startup_snapshot,
       instant_event_snapshot: built.instant_event_snapshot,
@@ -118,7 +118,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
       card_position: cam.cardConfig.position,
       sleep_screen: cam.cardConfig.sleepScreen,
       card_show_on_live: cam.cardShowOnLive,
-      auto_frigate_mask: cam.autoFrigateMask,
+      card_frigate_mask: cam.autoFrigateMask,
       preserve_aspect_ratio: cam.preserveAspect,
       startup_snapshot: cam.startupSnapshot,
       offline_grace_secs: cam.timers.offlineGraceMs / MS,
@@ -485,5 +485,28 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/config/b
       false,
       'offline_grace_secs must not trigger ignored-option warnings on direct rtsp_url cameras'
     );
+  });
+
+  it('resolves card_frigate_mask globally and per-camera with true default and per-camera override', () => {
+    // Verify: card_frigate_mask defaults to true and supports global false with per-camera true/false overrides.
+    const defaultCfg = new BridgeConfigBuilder({
+      cameras: [{serial: 'SN0000000440', name: 'default_mask_cam'}],
+    }).build();
+    assert.equal(defaultCfg.card_frigate_mask, true);
+    assert.equal(defaultCfg.cameras[0].autoFrigateMask, true);
+
+    const customCfg = new BridgeConfigBuilder({
+      card_frigate_mask: false,
+      cameras: [
+        {serial: 'SN0000000441', name: 'inherit_false'},
+        {serial: 'SN0000000442', name: 'override_true', card_frigate_mask: true},
+      ],
+    }).build();
+    assert.equal(customCfg.card_frigate_mask, false);
+    assert.equal(customCfg.cameras[0].autoFrigateMask, false);
+    assert.equal(customCfg.cameras[1].autoFrigateMask, true);
+
+    const camOverrideFalse = resolveCameraConfig({serial: 'SN0000000443', card_frigate_mask: false});
+    assert.equal(camOverrideFalse.autoFrigateMask, false);
   });
 });

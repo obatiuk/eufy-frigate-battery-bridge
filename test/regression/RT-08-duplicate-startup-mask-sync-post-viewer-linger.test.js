@@ -28,7 +28,7 @@ describe('RT-08: Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` Re-Wake
         serial: 'T8161T0000080001',
         name: 'mask_indep_cam',
         mode: 'rtsp',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
         card_theme: 'glance',
         card_position: 'bottom-left',
       });

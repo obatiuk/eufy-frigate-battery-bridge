@@ -71,32 +71,32 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
       name: 'driveway',
       card_theme: 'glance',
       card_position: 'bottom-left',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const intactCam = new Camera({
       serial: 'T8161T1111111111',
       name: 'garage',
       card_theme: 'minimal',
       card_position: 'top-right',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const deleteCam = new Camera({
       serial: 'T8214T2222222222',
       name: 'doorbell',
       card_theme: 'none',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const userOnlyCam = new Camera({
       serial: 'T8214T3333333333',
       name: 'patio',
       card_theme: 'none',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const legacyListCam = new Camera({
       serial: 'T8214T4444444444',
       name: 'porch',
       card_theme: 'none',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
 
     const intactPoly = intactCam.getCard().computeMaskPolygon();
@@ -213,7 +213,7 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
       serial: 'T8214T5555555555',
       name: 'doorbell',
       card_theme: 'none',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const camCfg = {
       motion: {mask: {eufy_bridge_card: {enabled: true, coordinates: '0,0,1,1'}}},
@@ -268,7 +268,7 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
       name: 'shed_cam',
       card_theme: 'glance',
       card_position: 'bottom-left',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     /** @type {string[]} */
     const putUrls = [];
@@ -336,7 +336,7 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
         shuttingDown: false,
         frigateUrl: 'http://127.0.0.1:5000',
       });
-      assert.equal(warnings.filter((w) => w.includes('shed_cam')).length, 1);
+      assert.equal(warnings.filter((w) => w.includes('shed_cam') && w.includes('card_frigate_mask')).length, 1);
     } finally {
       log.warn = origWarn;
       global.fetch = origFetch;
@@ -354,14 +354,14 @@ describe('Frigate Motion & Object Mask Sync (src/services/frigate-masks.js)', ()
       mode: 'rtsp',
       rtsp_url: 'rtsp://192.0.2.10:554/live0',
       card_theme: 'glance',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const eufyCam = new Camera({
       serial: 'SN0000000802',
       name: 'driveway_eufy',
       mode: 'p2p',
       card_theme: 'glance',
-      auto_frigate_mask: true,
+      card_frigate_mask: true,
     });
     const cams = [directCam, eufyCam];
 

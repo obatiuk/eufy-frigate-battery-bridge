@@ -965,7 +965,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       assert.equal(p2pNoCardSummary.power_mode, 'keep');
       assert.equal(p2pNoCardSummary.streaming_quality, 'keep');
       assert.equal(p2pNoCardSummary.recording_clip_length, null);
-      assert.equal(p2pNoCardSummary.auto_frigate_mask, true);
+      assert.equal(p2pNoCardSummary.card_frigate_mask, true);
 
       const backfillMinimalSummary = new Camera({
         serial: 'T8214T0000000098',

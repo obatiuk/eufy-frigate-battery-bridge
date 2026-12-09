@@ -30,7 +30,7 @@ describe('StatusCard configuration keys', () => {
 
   it('ignores raw snake_case config.yaml keys because the camera resolves them before building the card', () => {
     // Verify: only resolveCameraConfig() output reaches StatusCard, so a snake_case fallback is dead code.
-    const card = new StatusCard({auto_frigate_mask: false, card_show_on_live: false});
+    const card = new StatusCard({card_frigate_mask: false, card_show_on_live: false});
     assert.equal(card.autoFrigateMask, true);
     assert.equal(card.showOnLive, true);
   });

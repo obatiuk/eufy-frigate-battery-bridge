@@ -152,7 +152,7 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
         station_serial: 'T8030P0000008880',
         card_theme: 'glance',
         card_position: 'bottom-left',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
       });
 
       try {

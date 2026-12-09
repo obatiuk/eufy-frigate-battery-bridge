@@ -266,7 +266,7 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
         serial: 'T8161T7700000001',
         name: 'health_sep_cam',
         mode: 'rtsp',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
         card_position: 'bottom-left',
       });
       /** @type {string[]} */

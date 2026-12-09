@@ -98,7 +98,7 @@ describe('Stream Orchestrator Facade & Lifecycle (src/services/stream-orchestrat
         serial: 'T8161T9300000004',
         name: 'quiet_mask_cam',
         mode: 'rtsp',
-        auto_frigate_mask: true,
+        card_frigate_mask: true,
         card_position: 'bottom-left',
       });
 

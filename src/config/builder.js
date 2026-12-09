@@ -111,7 +111,7 @@ const {
  *   startup_snapshot: unknown,
  *   ring_label: string,
  *   forward_face_names: boolean,
- *   auto_frigate_mask: boolean,
+ *   card_frigate_mask: boolean,
  *   card_show_on_live: boolean,
  *   triggers: Set<string>,
  *   event_priorities: Readonly<Record<string, unknown>>|null,
@@ -132,7 +132,7 @@ function buildCameraScalarProps(normalizedCam, baseCfg, capabilities) {
   return {
     priority: clampNum(normalizedCam.priority, MIN_CAMERA_PRIORITY, MAX_CAMERA_PRIORITY, DEFAULT_CAMERA_PRIORITY),
     preserveAspect: Boolean(normalizedCam.preserve_aspect_ratio ?? baseCfg.preserve_aspect_ratio ?? true),
-    autoFrigateMask: Boolean(normalizedCam.auto_frigate_mask ?? baseCfg.auto_frigate_mask ?? true),
+    autoFrigateMask: Boolean(normalizedCam.card_frigate_mask ?? baseCfg.card_frigate_mask ?? true),
     cardShowOnLive: Boolean(normalizedCam.card_show_on_live ?? baseCfg.card_show_on_live ?? true),
     trackStuckSpotlight: Boolean(
       normalizedCam.track_stuck_spotlight ?? baseCfg.track_stuck_spotlight ?? DEFAULT_TRACK_STUCK_SPOTLIGHT
@@ -386,7 +386,7 @@ class BridgeConfigBuilder {
     const runtimeEnv = resolveRuntimeEnv(this._env);
     this._built.ring_label = this._raw.ring_label ? String(this._raw.ring_label) : 'person';
     this._built.forward_face_names = this._raw.forward_face_names !== false;
-    this._built.auto_frigate_mask = this._raw.auto_frigate_mask !== false;
+    this._built.card_frigate_mask = this._raw.card_frigate_mask !== false;
     this._built.card_show_on_live = this._raw.card_show_on_live !== false;
     this._built.triggers = buildTriggerSet(
       Array.isArray(this._raw.trigger_events) ? this._raw.trigger_events : undefined
