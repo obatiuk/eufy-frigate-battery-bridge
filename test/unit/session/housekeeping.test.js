@@ -1373,4 +1373,31 @@ describe('Stream Orchestrator Housekeeping Loop (src/session/housekeeping.js)', 
       }
     }
   });
+
+  it('replays deferred Wake-on-PTZ commands on active live sessions during runHousekeepingTick', () => {
+    const cam = new Camera({
+      serial: 'SN0000002201',
+      name: 'hk_ptz_cam',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true},
+    });
+    /** @type {string[]} */
+    const readyCalls = [];
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, buildRealSessionPorts());
+    orchestratorContext.registerPtzLifecycleHooks({
+      onLiveReady: (c) => {
+        readyCalls.push(c.getName());
+      },
+    });
+
+    cam.beginSession('p2p', 1000, true);
+    cam.getSession().setGotVideo(true);
+    cam.getSession().getHold().extendViewUntil(10_000);
+    cam.getPtz().setDeferredCommand({kind: 'move', direction: 'left', at: 1000});
+
+    runHousekeepingTick(2000);
+    assert.deepEqual(readyCalls, ['hk_ptz_cam']);
+    stop(cam, 'cleanup', {initiator: 'bridge'});
+  });
 });

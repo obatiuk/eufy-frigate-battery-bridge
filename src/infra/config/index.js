@@ -59,6 +59,13 @@ const {
 } = require('./constants');
 const {stripRtspUrlFragment, resolveCameraCapabilities, CameraConfig} = require('./camera-config');
 const {
+  PTZ_ENABLED_AUTO,
+  DEFAULT_PTZ_CONFIG,
+  DISABLED_DIRECT_PTZ_CONFIG,
+  resolveRootPtzConfig,
+  resolvePtzConfig,
+} = require('./ptz-config');
+const {
   BRIDGE_VERSION,
   BRIDGE_COMMIT,
   resolveBuildInfo,
@@ -195,6 +202,11 @@ module.exports = {
   MAX_STREAMING_QUALITY,
   CameraConfig,
   resolveCameraCapabilities,
+  PTZ_ENABLED_AUTO,
+  DEFAULT_PTZ_CONFIG,
+  DISABLED_DIRECT_PTZ_CONFIG,
+  resolveRootPtzConfig,
+  resolvePtzConfig,
   BridgeConfigBuilder,
   resolveCameraConfig,
   clampNum,

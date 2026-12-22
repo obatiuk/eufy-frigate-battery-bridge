@@ -28,6 +28,7 @@ const {
 const {log, maskSecrets, formatLocalHm} = require('../infra/logger');
 const {Telemetry} = require('./telemetry');
 const {StatusCard} = require('./status-card');
+const {PtzState} = require('./ptz');
 
 /** @typedef {import('./mask-states').PrivacyMaskTrackerPort} PrivacyMaskTracker */
 const {ViewerSet} = require('./camera/viewer-set');
@@ -101,6 +102,7 @@ const MIN_WAKE_DELAY_MS = 1;
  *   audioQueue: AudioQueue,
  *   viewerSet: ViewerSet,
  *   privacyMasks: PrivacyMaskTracker|null,
+ *   ptz: PtzState,
  * }}
  */
 function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
@@ -132,6 +134,7 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
   const audioQueue = new AudioQueue(AUDIO_CHUNK);
   const viewerSet = new ViewerSet();
   const privacyMasks = cachedSnapshot && cachedSnapshot.privacyMasks ? cachedSnapshot.privacyMasks : null;
+  const ptz = new PtzState(resolvedCfg.getPtzConfig(), {isRtspDirect: !caps.usesEufyWs});
   return {
     card,
     telemetry,
@@ -148,6 +151,7 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
     audioQueue,
     viewerSet,
     privacyMasks,
+    ptz,
   };
 }
 
@@ -253,6 +257,8 @@ class Camera {
     this.viewerSet = models.viewerSet;
     /** @type {PrivacyMaskTracker|null} */
     this.privacyMasks = models.privacyMasks;
+    /** @type {PtzState} */
+    this.ptz = models.ptz;
 
     this._configSummaryMemo = CameraConfigSummary.createCameraConfigSummaryMemo(resolvedCfg, models);
     this._statusSummaryCtx = createCameraStatusSummaryContext(resolvedCfg, models);
@@ -313,9 +319,7 @@ class Camera {
     const now = Date.now();
     const aMotion = Number(a.session.isInMotion(now));
     const bMotion = Number(b.session.isInMotion(now));
-    if (bMotion !== aMotion) {
-      return bMotion - aMotion;
-    }
+    if (bMotion !== aMotion) return bMotion - aMotion;
     if (aMotion) {
       const prioDiff = b.getEffectivePriority(now) - a.getEffectivePriority(now);
       return prioDiff !== 0 ? prioDiff : b.session.getHold().getLastMotionAt() - a.session.getHold().getLastMotionAt();
@@ -1334,6 +1338,11 @@ class Camera {
     return this.privacyMasks;
   }
 
+  /** @returns {PtzState} */
+  getPtz() {
+    return this.ptz;
+  }
+
   /** @returns {AudioQueue} */
   getAudioQueue() {
     return this.audioQueue;
@@ -1567,7 +1576,11 @@ class Camera {
     const sleepMsg = this.session.formatSleepLog({initiator, why, effectiveNow, hadVideo, backfillSummary});
 
     this.wake.clearApiTimer();
-    this.frames.preserveCurrentAsLastFrame();
+    if (!this.ptz.isMotionBlurWindow(effectiveNow) || !this.frames.hasValidSnapshotFrame()) {
+      this.frames.preserveCurrentAsLastFrame();
+    } else {
+      this.ptz.reconcileFrameSnapshot(this.frames, effectiveNow);
+    }
     const endedWithVideo = isDownload ? hadVideo && isCompletedDownloadStop(hadDownloadFinished, initiator) : hadVideo;
     this.endSession(effectiveNow, {hadVideo: endedWithVideo, preemptedByViewer, closedMode});
     this.radioGuard.setStoppingP2p(closedMode === STREAM_MODES.P2P);
@@ -2069,15 +2082,13 @@ class Camera {
    * @returns {Uint8Array|null}
    */
   consumeNextLiveFrame(now, frameIntervalMs = DEFAULT_LIVE_FRAME_PACE_MS, lastSeenHm = '') {
+    this.ptz.capturePreBlurSnapshot(this.frames, now);
     const nextBuf = this.frames.consumeNextLiveFrame(now, frameIntervalMs, this.session.isActiveLive());
-    if (!nextBuf) {
-      return null;
-    }
+    if (!nextBuf) return null;
+    this.ptz.reconcileFrameSnapshot(this.frames, now);
     this.session.setLastVideoAt(now);
     const resolvedHm = lastSeenHm === true ? formatLocalHm(new Date(now)) : lastSeenHm;
-    if (resolvedHm) {
-      this.telemetry.updateLastSeen(resolvedHm);
-    }
+    if (resolvedHm) this.telemetry.updateLastSeen(resolvedHm);
     return nextBuf;
   }
 
@@ -2573,14 +2584,14 @@ class Camera {
         this.sessionLifecycle.transitionTo(SESSION_STATES.STREAMING_LIVE, now, 'first live frame decoded');
       }
     }
+    this.ptz.capturePreBlurSnapshot(this.frames, now);
     this.frames.commitDecodedFrame(liveFrame, snapshotCopy, now);
+    this.ptz.reconcileFrameSnapshot(this.frames, now);
     this.session.setLastVideoAt(now);
     this.needsStartupSnapshot = false;
     this.telemetry.markDeviceOnline();
     this.cancelBackfillIfLiveConfirmed(now, cancelBackfillMs);
-    if (lastSeenHm) {
-      this.telemetry.updateLastSeen(lastSeenHm);
-    }
+    if (lastSeenHm) this.telemetry.updateLastSeen(lastSeenHm);
   }
 
   /**
@@ -3274,16 +3285,10 @@ class Camera {
    * @returns {boolean}
    */
   promoteDeferredWakeIfReady(now = Date.now()) {
-    if (!this.wake.hasDeferred() || this.session.isActive() || this.backfill.hasPending()) {
-      return false;
-    }
+    if (!this.wake.hasDeferred() || this.session.isActive() || this.backfill.hasPending()) return false;
     const deferred = this.wake.takeDeferred();
-    if (!deferred) {
-      return false;
-    }
-    if (deferred.createEvent) {
-      this.session.getHold().recordMotionCleared(0);
-    }
+    if (!deferred) return false;
+    if (deferred.createEvent) this.session.getHold().recordMotionCleared(0);
     this.applyWakeRequest(deferred, now);
     return true;
   }
@@ -3307,9 +3312,7 @@ class Camera {
    * }} snap - Pre-end session snapshot.
    */
   _requeuePreemptedEventIfNeeded(effectiveNow, snap) {
-    if (!CameraPolicies.shouldRequeuePreemptedEvent(snap, effectiveNow)) {
-      return;
-    }
+    if (!CameraPolicies.shouldRequeuePreemptedEvent(snap, effectiveNow)) return;
     this.backfill.requeuePreemptedEvent({
       name: this.name,
       at: this.session.getStartedAt() || effectiveNow,

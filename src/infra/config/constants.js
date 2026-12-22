@@ -83,6 +83,7 @@ const ALLOWED_TOP_KEYS = new Set([
   'offline_grace_secs',
   'telemetry',
   'mask_tracking',
+  'ptz',
   'forward_face_names',
   'ring_label',
   'event_priorities',
@@ -129,6 +130,7 @@ const ALLOWED_CAMERA_KEYS = new Set([
   'telemetry',
   'mask_tracking',
   'privacy_masks',
+  'ptz',
 ]);
 
 /**
@@ -758,13 +760,9 @@ function clampNum(val, min, ...bounds) {
   if (val === undefined || val === null || typeof val === 'boolean' || typeof val === 'object') {
     return fallback;
   }
-  if (typeof val === 'string' && !val.trim()) {
-    return fallback;
-  }
+  if (typeof val === 'string' && !val.trim()) return fallback;
   const numeric = Number(val);
-  if (!Number.isFinite(numeric)) {
-    return fallback;
-  }
+  if (!Number.isFinite(numeric)) return fallback;
   return Math.min(max, Math.max(min, numeric));
 }
 

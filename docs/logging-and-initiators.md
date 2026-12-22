@@ -38,6 +38,8 @@ YYYY-MM-DD HH:MM:SS - [DEBUG] - [camera] [STATE] message
 - `eufy-ws`: Woken externally via `eufy-security-ws` and adopted by the bridge (or logged when `device.start_livestream`
   returns an RPC error).
 - `api-wake`: Woken or extended via the `POST/GET /api/wake` or `/api/wake/:cameras` HTTP endpoint.
+- `onvif-ptz`: Woken or hold-extended by an ONVIF Profile S (`/onvif/*`) or `POST /api/ptz/:camera` pan/tilt/preset
+  command.
 - `eufy/camera-event-end` / `eufy/rtsp-end` / `eufy/download-finished`: Cleanly ended by Eufy/HomeBase when the camera
   finishes its P2P event recording, RTSP stream, or post-event clip download.
 - `eufy/camera`: Stream stopped by Eufy/HomeBase (`WARN` if hold/viewer is still active, or normal `INFO` `SLEEP` after

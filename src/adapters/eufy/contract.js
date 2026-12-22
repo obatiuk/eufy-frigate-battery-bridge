@@ -86,6 +86,31 @@ const SPOTLIGHT_CONTROL_METHODS = Object.freeze(['setSpotlightEnabled']);
 const VERSION_CHECK_METHODS = Object.freeze(['validateVersion']);
 
 /**
+ * Canonical vendor-neutral PTZ movement directions across Eufy platform adapters.
+ *
+ * @readonly
+ * @enum {string}
+ */
+const PTZ_DIRECTIONS = Object.freeze({
+  LEFT: 'left',
+  RIGHT: 'right',
+  UP: 'up',
+  DOWN: 'down',
+  ROTATE_360: 'rotate360',
+});
+
+/**
+ * Required PTZ control methods when `capabilities.supportsPtzControl` is true.
+ */
+const PTZ_CONTROL_METHODS = Object.freeze([
+  'ptzMove',
+  'ptzGotoPreset',
+  'ptzSavePreset',
+  'ptzDeletePreset',
+  'ptzCalibrate',
+]);
+
+/**
  * @typedef {Readonly<{
  *   supportsRtsp: boolean,
  *   supportsBackfillQuery: boolean,
@@ -95,6 +120,7 @@ const VERSION_CHECK_METHODS = Object.freeze(['validateVersion']);
  *   supportsStationRecycle: boolean,
  *   supportsFaceRecognition: boolean,
  *   supportsVersionCheck: boolean,
+ *   supportsPtzControl: boolean,
  * }>} EufyPlatformCapabilities
  */
 
@@ -264,6 +290,18 @@ const VERSION_CHECK_METHODS = Object.freeze(['validateVersion']);
  * }>} ConnectivityEvent
  */
 
+/** @typedef {'left'|'right'|'up'|'down'|'rotate360'} PtzDirection */
+
+/**
+ * @typedef {{
+ *   ptzMove: (cam: Camera, direction: PtzDirection) => Promise<EufyActionResult>,
+ *   ptzGotoPreset: (cam: Camera, token: string) => Promise<EufyActionResult>,
+ *   ptzSavePreset: (cam: Camera, token: string) => Promise<EufyActionResult>,
+ *   ptzDeletePreset: (cam: Camera, token: string) => Promise<EufyActionResult>,
+ *   ptzCalibrate: (cam: Camera) => Promise<EufyActionResult>,
+ * }} PtzControl
+ */
+
 /**
  * @typedef {{
  *   start: () => Promise<void>,
@@ -275,7 +313,8 @@ const VERSION_CHECK_METHODS = Object.freeze(['validateVersion']);
  *   isCloudDriverOffline: () => boolean,
  *   getCapabilities: () => EufyPlatformCapabilities,
  *   validateVersion?: (versionInfo: Readonly<Record<string, unknown>>) => Readonly<{ok: boolean}>,
- * } & StreamControl & TelemetryControl & Partial<RtspControl> & Partial<RecordingSource>} EufyPlatformPort
+ * } & StreamControl & TelemetryControl & Partial<RtspControl> &
+ *   Partial<RecordingSource> & Partial<PtzControl>} EufyPlatformPort
  */
 
 /** @type {readonly (keyof EufyPlatformCapabilities)[]} */
@@ -288,6 +327,7 @@ const REQUIRED_CAPABILITY_KEYS = Object.freeze([
   'supportsStationRecycle',
   'supportsFaceRecognition',
   'supportsVersionCheck',
+  'supportsPtzControl',
 ]);
 
 /** @type {ReadonlySet<string>} */
@@ -299,6 +339,7 @@ const CAPABILITY_METHOD_GATES = Object.freeze([
   Object.freeze({flag: 'supportsBackfillQuery', methods: RECORDING_SOURCE_METHODS}),
   Object.freeze({flag: 'supportsSpotlightControl', methods: SPOTLIGHT_CONTROL_METHODS}),
   Object.freeze({flag: 'supportsVersionCheck', methods: VERSION_CHECK_METHODS}),
+  Object.freeze({flag: 'supportsPtzControl', methods: PTZ_CONTROL_METHODS}),
 ]);
 
 /**
@@ -396,5 +437,7 @@ module.exports = {
   RTSP_CONTROL_METHODS,
   RECORDING_SOURCE_METHODS,
   TELEMETRY_CONTROL_METHODS,
+  PTZ_DIRECTIONS,
+  PTZ_CONTROL_METHODS,
   EufyPlatform,
 };

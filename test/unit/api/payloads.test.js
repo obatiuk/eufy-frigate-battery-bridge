@@ -60,6 +60,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       'mask_detector_model',
       'mask_detector_token_configured',
       'mask_detector_timeout_ms',
+      'ptz',
       'ha_webhook_configured',
       'cameras',
     ];
@@ -175,6 +176,14 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(serializedEufy.includes('detector_user'), false);
     assert.equal(serializedEufy.includes('p@ss:word'), false);
     assert.equal(eufyPayload.ha_webhook_configured, true);
+    assert.deepEqual(eufyPayload.ptz, {
+      enabled: 'auto',
+      step_ms: 700,
+      max_steps: 15,
+      presets: 4,
+      home_preset: null,
+      expose_calibrate: false,
+    });
 
     const customKeptPayload = assembleConfigPayload(syntheticCfg, {
       version: '9.9.9',
@@ -213,6 +222,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       'streaming_quality',
       'track_stuck_spotlight',
       'forward_face_names',
+      'ptz',
     ]) {
       assert.equal(directOnlyPayload[eufyKey], null, eufyKey + ' must be null when hasEufyCameras is false');
     }
@@ -512,7 +522,8 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(Object.isFrozen(cfgPayload), true);
     assert.equal(Object.isFrozen(cfgPayload.cameras), true);
     assert.equal(Object.isFrozen(cfgPayload.mask_tracking), true);
-    assert.equal(Object.keys(cfgPayload).length, 34);
+    assert.equal(Object.isFrozen(cfgPayload.ptz), true);
+    assert.equal(Object.keys(cfgPayload).length, 35);
 
     freezeSpy.mock.resetCalls();
     const emptyStatusA = assembleStatusPayload({

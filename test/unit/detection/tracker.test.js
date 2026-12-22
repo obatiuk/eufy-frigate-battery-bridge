@@ -2510,4 +2510,75 @@ describe('PrivacyMask Cache Persistence & Config Fingerprint Invalidation', () =
       log.warn = origWarn;
     }
   });
+
+  it('transitions on PTZ move/settle hooks for immediate post-settle probe and seeds preset mask boxes', async () => {
+    let prewarmCalls = 0;
+    /** @type {import('../../../src/detection/locators/contract').MaskLocatorBackend} */
+    const stubOnnx = {
+      name: 'onnx',
+      prewarm() {
+        prewarmCalls += 1;
+      },
+      async locate() {
+        return Object.freeze({
+          detector: 'onnx',
+          ok: true,
+          durationMs: 5,
+          detections: Object.freeze([
+            Object.freeze({
+              id: 'wall_tv',
+              target: 'television screen',
+              detector: 'onnx',
+              box: /** @type {const} */ ([0.2, 0.25, 0.3, 0.25]),
+              score: 0.91,
+            }),
+          ]),
+        });
+      },
+    };
+    const camCfg = buildMaskCameraConfig({
+      mask_tracking: {settle_secs: 4, probe_interval_secs: 60},
+      privacy_masks: [
+        {
+          id: 'wall_tv',
+          target: 'television screen',
+          detector: 'onnx',
+          cover: 'black',
+          frigate_mask: 'both',
+        },
+      ],
+    });
+    const tracker = new PrivacyMaskTracker(camCfg, {
+      locators: {onnx: stubOnnx},
+      cacheDir: '',
+      width: TEST_W,
+      height: TEST_H,
+    });
+    const quietFrame = createTexturedYuvFrame({shiftX: 0, shiftY: 0, seed: 7});
+
+    tracker.evaluateFrame(quietFrame, 1000);
+    await tracker.runProbe(quietFrame, 1050);
+    assert.equal(tracker.getState(), MASK_TRACKER_STATES.STABLE);
+    assert.deepEqual(tracker.captureLockedBoxesById(), {
+      wall_tv: [[0.2, 0.25, 0.3, 0.25]],
+    });
+
+    // Starting a PTZ move transitions STABLE -> MOVING immediately and prewarms dynamic locators.
+    assert.equal(tracker.notifyPtzMoveStarted(2000), true);
+    assert.equal(tracker.getState(), MASK_TRACKER_STATES.MOVING);
+    assert.equal(prewarmCalls, 1);
+
+    // Settling PTZ backdates _settlingSince so the very next quiet frame returns shouldProbe=true immediately.
+    assert.equal(tracker.notifyPtzMoveSettled(3500), true);
+    assert.equal(tracker.getState(), MASK_TRACKER_STATES.SETTLING);
+    assert.equal(tracker.getSettlingRemainingMs(3500), 0);
+    const evalAfterSettle = tracker.evaluateFrame(quietFrame, 3550);
+    assert.equal(evalAfterSettle.shouldProbe, true);
+
+    // Seeding cached preset masks updates active masks immediately on frame 1 of GotoPreset.
+    const appliedSeed = tracker.applyPresetMaskSeed({wall_tv: [/** @type {const} */ ([0.6, 0.15, 0.25, 0.3])]}, 4000);
+    assert.equal(appliedSeed, true);
+    assert.deepEqual(tracker.getActiveMasks()[0].box, [0.6, 0.15, 0.25, 0.3]);
+    assert.equal(tracker.getMaskStates()[0].status, MASK_BOX_STATUSES.LOCKED);
+  });
 });

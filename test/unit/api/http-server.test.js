@@ -367,7 +367,7 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
 
     assert.equal(Array.isArray(HTTP_ROUTE_SPECS), true);
     assert.equal(Object.isFrozen(HTTP_ROUTE_SPECS), true);
-    assert.equal(HTTP_ROUTE_SPECS.length, 10);
+    assert.equal(HTTP_ROUTE_SPECS.length, 12);
     for (const route of HTTP_ROUTE_SPECS) {
       assert.equal(Object.isFrozen(route), true);
       assert.equal(typeof route.id, 'string');
@@ -1312,4 +1312,92 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
       }
     }
   );
+
+  it('mounts /onvif/* SOAP (outside /api/* Bearer auth) and Bearer-protected POST /api/ptz/:camera', async () => {
+    const {PassThrough} = require('node:stream');
+    const {setPtzHandlers} = require('../../../src/api/http-server');
+    assert.equal(typeof setPtzHandlers, 'function');
+
+    const cam = new Camera({
+      serial: 'SN0000003201',
+      name: 'mux_ptz',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true},
+    });
+    let movedDir = '';
+    const handler = createHttpRequestHandler([cam], {
+      wakeCameraExternal: () => ({}),
+      isShuttingDown: () => false,
+      httpToken: 'changeme',
+      ptzHandlers: {
+        startContinuousMove: async () => ({ok: true, code: 'OK'}),
+        stopMove: () => ({ok: true, code: 'OK'}),
+        moveStep: async (_c, dir) => {
+          movedDir = dir;
+          return {ok: true, code: 'OK'};
+        },
+        gotoPreset: async () => ({ok: true, code: 'OK'}),
+        savePreset: async () => ({ok: true, code: 'OK'}),
+        deletePreset: async () => ({ok: true, code: 'OK'}),
+        calibrate: async () => ({ok: true, code: 'OK'}),
+        gotoHome: async () => ({ok: true, code: 'OK'}),
+        setHomePosition: async () => ({ok: true, code: 'OK'}),
+      },
+    });
+
+    const invoke = async (
+      /** @type {string} */ method,
+      /** @type {string} */ url,
+      /** @type {{ headers?: Record<string, string>, body?: string }} */ opts = {}
+    ) => {
+      const req = Object.assign(new PassThrough(), {method, url, headers: opts.headers || {}});
+      let status = 0;
+      let body = '';
+      const done = new Promise((resolve) => {
+        const res = {
+          setHeader() {},
+          writeHead(/** @type {number} */ code) {
+            status = code;
+          },
+          end(/** @type {unknown} */ chunk = '') {
+            body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+            resolve(null);
+          },
+        };
+        void handler(
+          /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+          /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+        );
+      });
+      req.end(opts.body || '');
+      await done;
+      return {status, body};
+    };
+
+    // Unauthenticated ONVIF GetSystemDateAndTime succeeds even when httpToken='changeme'.
+    const onvifTime = await invoke('POST', '/onvif/device_service', {
+      headers: {'content-type': 'application/soap+xml'},
+      body:
+        '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" ' +
+        'xmlns:tds="http://www.onvif.org/ver10/device/wsdl">' +
+        '<s:Body><tds:GetSystemDateAndTime/></s:Body></s:Envelope>',
+    });
+    assert.equal(onvifTime.status, 200);
+    assert.equal(onvifTime.body.includes('GetSystemDateAndTimeResponse'), true);
+
+    // POST /api/ptz/:camera requires Bearer token when httpToken='changeme'.
+    const unauthRest = await invoke('POST', '/api/ptz/mux_ptz', {
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({action: 'move', direction: 'right'}),
+    });
+    assert.equal(unauthRest.status, 401);
+
+    const authedRest = await invoke('POST', '/api/ptz/mux_ptz', {
+      headers: {authorization: 'Bearer changeme', 'content-type': 'application/json'},
+      body: JSON.stringify({action: 'move', direction: 'right'}),
+    });
+    assert.equal(authedRest.status, 200);
+    assert.equal(movedDir, 'right');
+  });
 });

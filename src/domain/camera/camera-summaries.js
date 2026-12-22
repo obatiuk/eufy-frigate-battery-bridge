@@ -63,6 +63,7 @@ const EMPTY_FROZEN_ARRAY = Object.freeze([]);
  *   backfill: import('./backfill-state').BackfillState,
  *   hardwareTriggers: import('./hardware-trigger-ledger').HardwareTriggerLedger,
  *   offline: import('./offline-state').OfflineState,
+ *   ptz?: import('../ptz').PtzState,
  * }} CameraStatusSummaryContext
  */
 /**
@@ -455,6 +456,7 @@ function buildTriggersSummary(ctx, now) {
  *   triggers: ReturnType<typeof buildTriggersSummary>|null,
  *   telemetry: ReturnType<import('../telemetry').Telemetry['toStatusSummary']>,
  *   metrics: ReturnType<typeof buildMetricsSummary>,
+ *   ptz: ReturnType<import('../ptz').PtzState['toStatusSummary']>|null,
  * }>} CameraStatusSummary
  */
 
@@ -493,6 +495,7 @@ function createStatusSummaryDraft(rtspDirect) {
     triggers: null,
     telemetry: null,
     metrics: ZERO_CAMERA_METRICS,
+    ptz: null,
   };
 }
 
@@ -627,6 +630,7 @@ class CameraStatusBuilder {
     d.backfill = usesEufyWs ? backfill.toStatusSummary(session.isBackfillPlayback(), SESSION_STATES.IDLE) : null;
     d.triggers = usesEufyWs ? buildTriggersSummary(ctx, this._now) : null;
     d.telemetry = supportsTelemetry ? telemetry.toStatusSummary() : null;
+    d.ptz = usesEufyWs && ctx.ptz ? ctx.ptz.toStatusSummary(this._now) : null;
     return this;
   }
 
@@ -687,6 +691,7 @@ function buildCameraStatusSummary(ctx, now) {
  *   backfill: import('./backfill-state').BackfillState,
  *   hardwareTriggers: import('./hardware-trigger-ledger').HardwareTriggerLedger,
  *   offline: import('./offline-state').OfflineState,
+ *   ptz?: import('../ptz').PtzState,
  * }} models - Composed camera sub-models.
  * @returns {CameraStatusSummaryContext}
  */
@@ -719,6 +724,7 @@ function createCameraStatusSummaryContext(resolvedCfg, models) {
     backfill: models.backfill,
     hardwareTriggers: models.hardwareTriggers,
     offline: models.offline,
+    ptz: models.ptz,
   };
 }
 

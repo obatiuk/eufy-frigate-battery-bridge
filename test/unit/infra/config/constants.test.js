@@ -164,9 +164,11 @@ describe('Configuration Constants & Numeric Clamping (src/infra/config/constants
   it('freezes mask_tracking and privacy_masks enums, schema sets, and numeric defaults/bounds', () => {
     // Verify: constants.js exports frozen Layer 1 and Layer 2 privacy-mask enums, schema key sets, and bounds.
     assert.equal(ALLOWED_TOP_KEYS.has('mask_tracking'), true);
+    assert.equal(ALLOWED_TOP_KEYS.has('ptz'), true);
     assert.equal(ALLOWED_TOP_KEYS.has('privacy_masks'), false);
     assert.equal(ALLOWED_CAMERA_KEYS.has('mask_tracking'), true);
     assert.equal(ALLOWED_CAMERA_KEYS.has('privacy_masks'), true);
+    assert.equal(ALLOWED_CAMERA_KEYS.has('ptz'), true);
 
     assert.deepEqual([...ALLOWED_MASK_TRACKING_KEYS].sort(), [
       'debug_color',

@@ -522,4 +522,60 @@ describe('SessionManager Callback Reactions (src/session/manager.js)', () => {
     clearManager.attach();
     assert.equal(orchestratorContext.getPrivacyMaskInspector(), null);
   });
+
+  it('exposes frozen manager.ptz coordinator facade and wires detection PTZ hooks on attach()', async () => {
+    const cam = new Camera({
+      serial: 'SN0000002301',
+      name: 'mgr_ptz_cam',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true},
+    });
+    /** @type {string[]} */
+    const ptzMoves = [];
+    /** @type {string[]} */
+    const detEvents = [];
+    const platform = {
+      ...buildPlatformStub(),
+      ptzMove: async (/** @type {Camera} */ c, /** @type {string} */ dir) => {
+        ptzMoves.push(c.getName() + ':' + dir);
+        return {ok: true};
+      },
+      ptzGotoPreset: async () => ({ok: true}),
+      ptzSavePreset: async () => ({ok: true}),
+      ptzDeletePreset: async () => ({ok: true}),
+      ptzCalibrate: async () => ({ok: true}),
+    };
+    const manager = createSessionManager({
+      cams: [cam],
+      bySerial: new Map([[cam.getSerial(), cam]]),
+      isShuttingDown: () => false,
+      platform,
+      notifier: null,
+      frigate: null,
+      go2rtc: null,
+      detection: {
+        inspectCamera: null,
+        onPtzMoveStarted: (c) => {
+          detEvents.push('start:' + c.getName());
+        },
+        onPtzMoveSettled: (c) => {
+          detEvents.push('settle:' + c.getName());
+        },
+      },
+      media: buildMediaStub(),
+    });
+
+    assert.ok(manager.ptz);
+    assert.equal(Object.isFrozen(manager.ptz), true);
+    manager.attach();
+
+    assert.ok(orchestratorContext.getDetectionPtzHooks());
+    cam.beginSession('p2p', 1000, true);
+    cam.getSession().setGotVideo(true);
+    const res = await manager.ptz.moveStep(cam, 'left', 1200);
+    assert.equal(res.ok, true);
+    assert.deepEqual(ptzMoves, ['mgr_ptz_cam:left']);
+    assert.deepEqual(detEvents, ['start:mgr_ptz_cam']);
+  });
 });

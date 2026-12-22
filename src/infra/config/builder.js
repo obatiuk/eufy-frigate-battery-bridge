@@ -54,6 +54,12 @@ const {
   clampNum,
 } = require('./constants');
 const {stripRtspUrlFragment, hasDirectRtspUrl, resolveCameraCapabilities, CameraConfig} = require('./camera-config');
+const {
+  resolveRootPtzConfig,
+  resolvePtzConfig,
+  warnIgnoredPtzOptions,
+  warnIgnoredTopPtzOption,
+} = require('./ptz-config');
 const {resolveServiceEndpoints, resolveRuntimeEnv, resolveCacheDir, resolveHwaccel} = require('./env');
 const {validateConfig} = require('./validation');
 const {
@@ -117,6 +123,7 @@ const {
  *   card_frigate_mask: boolean,
  *   card_show_on_live: boolean,
  *   mask_tracking: import('./camera-config').RootMaskTrackingConfig,
+ *   ptz: import('./ptz-config').PtzConfig,
  *   mask_model_path: string,
  *   mask_detector_url: string,
  *   mask_detector_model: string,
@@ -200,7 +207,9 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
   const hwRecordingConfig = resolveHardwareRecordingConfig(normalizedCam, timers, resolvedBase);
   const maskTracking = resolveMaskTrackingConfig(normalizedCam, resolvedBase);
   const privacyMasks = resolvePrivacyMasksConfig(normalizedCam, resolvedBase);
+  const ptzConfig = resolvePtzConfig(normalizedCam, resolvedBase);
   warnIgnoredCameraModeOptions(safeRaw, {timers, scope}, resolvedBase);
+  warnIgnoredPtzOptions(safeRaw, {rtspDirect: timers.rtspDirect, scope});
   warnIgnoredCameraCardOptions(safeRaw, {timers, cardConfig, scope});
 
   const capabilities = resolveCameraCapabilities({
@@ -226,6 +235,7 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
         hwRecordingConfig,
         maskTracking,
         privacyMasks,
+        ptzConfig,
         capabilities,
       })
     )
@@ -403,6 +413,7 @@ class BridgeConfigBuilder {
     this._built.card_frigate_mask = this._raw.card_frigate_mask !== false;
     this._built.card_show_on_live = this._raw.card_show_on_live !== false;
     this._built.mask_tracking = resolveRootMaskTrackingConfig(this._raw);
+    this._built.ptz = resolveRootPtzConfig(this._raw);
     this._built.mask_model_path = runtimeEnv.maskModelPath;
     this._built.mask_detector_url = runtimeEnv.maskDetectorUrl;
     this._built.mask_detector_model = runtimeEnv.maskDetectorModel;
@@ -452,7 +463,12 @@ class BridgeConfigBuilder {
     if (!this._hasEventsAndOverlays) this.withEventsAndOverlays();
     if (!this._hasCameras) this.withCameras();
     const runtimeEnv = resolveRuntimeEnv(this._env);
+    const allDirect =
+      Array.isArray(this._raw.cameras) &&
+      this._raw.cameras.length > 0 &&
+      this._raw.cameras.every((/** @type {Record<string, unknown>} */ cam) => hasDirectRtspUrl(cam));
     warnIgnoredTopLevelOptions(this._raw, runtimeEnv.hwaccelMode, this._env);
+    warnIgnoredTopPtzOption(this._raw, allDirect);
     return /** @type {Readonly<BridgeConfig>} */ (Object.freeze({...this._built}));
   }
 }

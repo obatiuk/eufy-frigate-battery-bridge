@@ -29,22 +29,22 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   ├── app/                                # Static wiring, startup bootstrap & bounded SIGTERM shutdown drain
 │   ├── infra/                              # config/, logger, timers, upstream-health, ffmpeg-args, service-versions, trace/, snapshot-cache.js
 │   ├── domain/
-│   │   ├── camera.js                       # Camera aggregate root composing 15 encapsulated sub-models
+│   │   ├── camera.js                       # Camera aggregate root composing 17 encapsulated sub-models
 │   │   ├── camera/                         # states, frame-pipeline, stream-session, decoder-link, hold-window, backfill-{state,playback},
 │   │   │                                   # debug-hud{,-format}, camera-{policies,summaries,config-summary,wake-responses}, audio-queue,
 │   │   │                                   # session-{attempt,lifecycle}, frigate-{activity,event-filing}, hardware-trigger-ledger,
 │   │   │                                   # idle-radio-guard, offline-state, viewer-set, wake-scheduler.js
-│   │   └── *.js                            # {backfill-job,frigate-states,link-outage,mask-states,station,status-card,telemetry,telemetry-visuals}.js
+│   │   └── *.js                            # {backfill-job,frigate-states,link-outage,mask-states,ptz,station,status-card,telemetry,telemetry-visuals}.js
 │   ├── overlay/                            # yuv-canvas, {ui,card}-glyphs, card-renderer, privacy-{debug,frost,geometry,painter}.js, themes/
 │   ├── media/                              # encoder/ (frame-pump, hwaccel, supervisor, tickers) & decoder/ (p2p-decoder, rtsp-decoder)
 │   ├── detection/                          # geometry, guards, scene-change-gate, {box-store,mask-matching,tracker,probe-runner}.js, locators/, ui/
 │   ├── adapters/                           # eufy/{contract,eufy-ws/*}, frigate/*, go2rtc/viewers, notifier/*
-│   ├── api/                                # http-server, payloads, responses, routes/{wake,masks}.js
-│   └── session/                            # context, wake, arbitrator, backfill, {livestream,download}-events.js, event-router, housekeeping, manager, index
+│   ├── api/                                # http-server, payloads, responses, routes/{wake,masks,ptz,onvif-soap}.js
+│   └── session/                            # context, wake, arbitrator, backfill, {livestream,download}-events.js, event-router, housekeeping, ptz, manager, index
 └── test/
     ├── helpers/                            # Shared helpers: async, fresh-modules, media/service mocks, session-ports & test-env
     ├── unit/                               # 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
-    ├── integration/                        # IT-01..IT-05.test.js: real ffmpeg & loopback HTTP (INTEGRATION.md)
+    ├── integration/                        # IT-01..IT-06.test.js: real ffmpeg & loopback HTTP/ONVIF (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-20.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
     ├── regression/                         # RT-01..RT-86-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
     └── performance/                        # PT-01..PT-36.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
@@ -81,7 +81,7 @@ shrinking exact-count `HOOK_ALLOWLIST` (`configure*Hooks`), `MODULE_LET_ALLOWLIS
   tiers, sibling slices in the same tier may not import each other, and unknown slices fail across all `9` layers):**
   - `infra`: `logger`, `timers`, `upstream-health` < `config` < `ffmpeg-args`, `service-versions`, `trace` <
     `snapshot-cache`
-  - `domain`: `backfill-job`, `frigate-states`, `link-outage`, `mask-states`, `station`, `status-card`,
+  - `domain`: `backfill-job`, `frigate-states`, `link-outage`, `mask-states`, `ptz`, `station`, `status-card`,
     `telemetry-visuals` < `telemetry` < `camera`
   - `overlay`: `yuv-canvas`, `privacy-geometry` < `ui-glyphs`, `privacy-frost`, `privacy-debug` < `card-glyphs`,
     `privacy-painter` < `themes` < `card-renderer`
@@ -90,7 +90,7 @@ shrinking exact-count `HOOK_ALLOWLIST` (`configure*Hooks`), `MODULE_LET_ALLOWLIS
   - `detection`: `geometry`, `guards` < `scene-change-gate` < `mask-matching`, `box-store` < `tracker` < `locators`,
     `probe-runner` < `ui` < `index`
   - `session`: `context` < `wake` < `arbitrator` < `backfill` < `livestream-events`, `download-events` < `event-router`
-    < `housekeeping` < `manager` < `index`
+    < `housekeeping` < `ptz` < `manager` < `index`
   - `api`: `responses` < `payloads` < `routes` < `http-server`
   - `root`: `shutdown` < `wiring` < `bootstrap` < `app`
 - **Domain & Overlay I/O Purity:** Files in `domain/` and `overlay/` may not `require` `node:fs`, `node:fs/promises`,
@@ -144,7 +144,8 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
 - **Aggregate Encapsulation & Composed Sub-Models:** `Camera` and its composed domain sub-models encapsulate internal
   fields behind domain methods. Cross-sub-model coordination lives on `Camera` itself (`coordinator` never gets a
   getter), while single-subsystem callers reach composed sub-models via typed read-only getters (`getSession()`,
-  `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
+  `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`, `getPtz()`) without adding
+  single-statement
   `this.<member>.<method>(...)` pass-through wrappers. Within `Camera`, `StreamSession` (`getSession()`) composes
   `DecoderLink` (`getDecoder()`, decoder backpressure FSM, A/V packet queues, and spawn retry state) and `HoldWindow`
   (`getHold()`, motion/viewer hold timestamps, additive half-hold extensions, and `end_early` clear shortening);
@@ -152,7 +153,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   backpressure watermarks, VFR decimation, and wallclock pacing); and `Telemetry` (`getTelemetry()`) composes
   `LinkOutageTracker` (`src/domain/link-outage.js`) for `offline_grace_secs` outage tracking.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-05`, `RT-01..RT-86`, `PT-01..PT-36`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-06`, `RT-01..RT-86`, `PT-01..PT-36`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

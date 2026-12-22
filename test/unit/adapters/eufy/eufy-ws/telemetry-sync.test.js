@@ -55,6 +55,7 @@ describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/telemetry-sy
   it('classifies tracked properties, detection triggers, and face names in telemetry-sync.js', () => {
     // Verify telemetry-sync maps detection properties and filters unknown/stranger face placeholders.
     assert.equal(isTrackedPropertyEvent('battery'), true);
+    assert.equal(isTrackedPropertyEvent('panAndTilt'), true);
     assert.equal(isTrackedPropertyEvent('untrackedProp'), false);
     assert.equal(resolvePropertyTriggerEvent('personDetected'), 'person detected');
     assert.equal(resolvePropertyTriggerEvent('ringing'), 'rings');
@@ -1745,4 +1746,15 @@ describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/telemetry-sy
       }
     }
   );
+
+  it('populates Camera PtzState when applyDeviceProperties observes PTZ properties', () => {
+    const cam = new Camera({serial: 'SN0000001090', name: 'sync_ptz_cam', mode: 'p2p', startup_snapshot: false});
+    assert.equal(cam.getPtz().isSupported(), false);
+    applyDeviceProperties(
+      cam,
+      {state: {value: 1}, battery: {value: 80}, panTilt: {value: true}},
+      {allowCardRebuild: false, fullSync: true}
+    );
+    assert.equal(cam.getPtz().isSupported(), true);
+  });
 });

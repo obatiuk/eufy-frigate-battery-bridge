@@ -37,7 +37,7 @@ const {
   startTelemetryPoller,
   fetchAllCameraTelemetry,
 } = require('../adapters/eufy/eufy-ws');
-const {wakeCameraExternal, trigger, stop, startHousekeepingLoop} = require('../session');
+const {wakeCameraExternal, trigger, stop, startHousekeepingLoop, ptzHandlers} = require('../session');
 const {logHousekeepingError} = require('../session/housekeeping');
 const {
   MASK_UI_HANDLERS,
@@ -305,6 +305,7 @@ function buildHttpServerHooks(cams, detection) {
     rerenderSleepingCards,
     maskUi: activeDetection ? activeDetection.maskUi : MASK_UI_HANDLERS,
     statusSources: STANDALONE_STATUS_SOURCES,
+    ptzHandlers,
   };
 }
 

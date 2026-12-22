@@ -39,6 +39,7 @@ const {
   getRtspControl,
   getRecordingSource,
   getTelemetryControl,
+  getPtzControl,
   getMedia,
   getFrigate,
   resetOrchestratorContext,
@@ -77,6 +78,7 @@ describe('App Static Dependency Wiring (src/app/wiring.js)', () => {
     assert.equal(getRtspControl(), null);
     assert.equal(getRecordingSource(), null);
     assert.equal(getTelemetryControl(), null);
+    assert.equal(getPtzControl(), null);
     assert.equal(typeof getMedia().onVideo, 'function');
     assert.equal(typeof getMedia().onAudio, 'function');
     assert.equal(typeof getMedia().flushDecoderInput, 'function');
@@ -105,6 +107,7 @@ describe('App Static Dependency Wiring (src/app/wiring.js)', () => {
     assert.equal(getRtspControl(), wired.eufyPlatform);
     assert.equal(getRecordingSource(), wired.eufyPlatform);
     assert.equal(getTelemetryControl(), wired.eufyPlatform);
+    assert.equal(getPtzControl(), wired.eufyPlatform);
 
     // configureEufyClientHooks(sessionManager.eufyHooks) is active
     assert.deepEqual(getCams(), [eufyCam]);
@@ -468,5 +471,88 @@ describe('App Static Dependency Wiring (src/app/wiring.js)', () => {
       },
       {unload: [wiringPath]}
     );
+  });
+
+  it('binds sessionManager.ptz handlers onto the active HTTP server via setPtzHandlers', async (t) => {
+    // Verify: wireServices binds sessionManager.ptz onto the active HTTP server so /api/ptz/:camera and /onvif/*
+    // transition from early-boot 503 to live session PTZ coordinator dispatch.
+    /** @type {((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => unknown)|null} */
+    let capturedHandler = null;
+    t.mock.method(
+      http,
+      'createServer',
+      (
+        /** @type {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => unknown} */ fn
+      ) => {
+        capturedHandler = fn;
+        return {on() {}, listen() {}, close() {}, closeAllConnections() {}};
+      }
+    );
+
+    const invokePostJson = async (/** @type {string} */ url, /** @type {Record<string, unknown>} */ payload) => {
+      const raw = JSON.stringify(payload);
+      const req = Object.assign(new PassThrough(), {
+        method: 'POST',
+        url,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(raw)),
+        },
+      });
+      /** @type {Record<string, string>} */
+      const headers = {};
+      let status = 0;
+      let body = '';
+      const done = new Promise((resolve) => {
+        const res = {
+          setHeader(/** @type {string} */ k, /** @type {unknown} */ v) {
+            headers[String(k).toLowerCase()] = String(v);
+          },
+          writeHead(/** @type {number} */ code, /** @type {Record<string, unknown>} */ hdrs = {}) {
+            status = code;
+            for (const [k, v] of Object.entries(hdrs)) {
+              headers[String(k).toLowerCase()] = String(v);
+            }
+          },
+          end(/** @type {unknown} */ chunk = '') {
+            body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+            resolve(null);
+          },
+        };
+        if (capturedHandler) {
+          void capturedHandler(
+            /** @type {import('node:http').IncomingMessage} */ (/** @type {unknown} */ (req)),
+            /** @type {import('node:http').ServerResponse} */ (/** @type {unknown} */ (res))
+          );
+        }
+      });
+      req.end(raw);
+      await done;
+      return {status, headers, body};
+    };
+
+    const ptzCam = new Camera({
+      serial: 'SN0000000911',
+      name: 'wire_ptz',
+      mode: 'p2p',
+      ptz: {enabled: true},
+    });
+    startHttpServer([ptzCam], {wakeCameraExternal: () => ({}), isShuttingDown: () => false});
+    try {
+      const beforeWire = await invokePostJson('/api/ptz/wire_ptz', {action: 'stop'});
+      assert.equal(beforeWire.status, 503);
+
+      const wired = wireServices([ptzCam], new Map([[ptzCam.getSerial(), ptzCam]]), {
+        isShuttingDown: () => false,
+        haWebhookUrl: '',
+      });
+      assert.ok(wired.sessionManager.ptz);
+
+      const afterWire = await invokePostJson('/api/ptz/wire_ptz', {action: 'stop'});
+      assert.equal(afterWire.status, 200);
+      assert.equal(JSON.parse(afterWire.body).ok, true);
+    } finally {
+      stopHttpServer();
+    }
   });
 });

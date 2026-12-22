@@ -23,6 +23,7 @@ const {
   isPlatformReady,
   canRunStartupProbeNow,
   getTelemetryControl,
+  invokePtzLiveReady,
   getMedia,
   getFrigate,
 } = require('./context');
@@ -354,6 +355,9 @@ function inspectCameraOnTick(cam, now, clockNow) {
   if (viewMaxReason) {
     stop(cam, viewMaxReason, {preemptedByViewer: false, initiator: STOP_INITIATORS.VIEW_LIMIT});
     return;
+  }
+  if (session.isActiveLive() && cam.getPtz().hasDeferredCommand()) {
+    invokePtzLiveReady(cam);
   }
 
   void evaluateEarlySleep(cam, now).catch((err) => logHousekeepingError({scope: cam, step: 'early-sleep', err}));

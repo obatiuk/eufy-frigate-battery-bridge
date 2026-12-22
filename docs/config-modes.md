@@ -90,15 +90,16 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
   6. Ignored-option startup warnings & `null`-filtered `/api/config` (`warnIgnoredCameraModeOptions`,
      `warnIgnoredCameraCardOptions`, `warnIgnoredTopLevelOptions`, `buildConfigPayload`, `Camera.toConfigSummary`):
      Logs a `[WARN ]` message whenever any explicitly specified top-level or per-camera option is ignored (such as
-     session timeout, Eufy WS, telemetry, backfill, `power_mode`, or `streaming_quality` options when `rtsp_url` is set
-     or when all cameras specify `rtsp_url`, `backfill_only`, `power_mode: "custom"`, or integer `streaming_quality`
-     outside `"custom"` mode, `recording_*` clip options when `power_mode !== "custom"`, `use_rtsp` when overridden by
-     `"rtsp"`/`"p2p"` mode, `idle_timeout_secs` in backfill-only mode, card/telemetry options when `card_theme: "none"`,
-     `card_position: "center"`, `card_theme: "minimal"`, or `telemetry.enabled: false`, `startup_snapshot` when
-     `sleep_screen` is `"slate"` or `"black"`, `BRIDGE_HWACCEL_DEVICE` when `BRIDGE_HWACCEL` does not use a device node,
-     `BRIDGE_MASK_DETECTOR_*` env vars and root/per-camera `mask_tracking.fallback_detector` when no camera (or that
-     camera) uses enabled `detector: "http"`, and `BRIDGE_MASK_DETECTOR_{MODEL,TOKEN,TIMEOUT_MS}` when
-     `BRIDGE_MASK_DETECTOR_URL` is unset), and sets those inapplicable fields to `null` in `GET /api/config`.
+     session timeout, Eufy WS, telemetry, backfill, `power_mode`, `streaming_quality`, or `ptz` options when `rtsp_url`
+     is set or when all cameras specify `rtsp_url`, `backfill_only`, `power_mode: "custom"`, or integer
+     `streaming_quality` outside `"custom"` mode, `recording_*` clip options when `power_mode !== "custom"`, `use_rtsp`
+     when overridden by `"rtsp"`/`"p2p"` mode, `idle_timeout_secs` in backfill-only mode, card/telemetry options when
+     `card_theme: "none"`, `card_position: "center"`, `card_theme: "minimal"`, or `telemetry.enabled: false`,
+     `startup_snapshot` when `sleep_screen` is `"slate"` or `"black"`, `BRIDGE_HWACCEL_DEVICE` when `BRIDGE_HWACCEL`
+     does not use a device node, `BRIDGE_MASK_DETECTOR_*` env vars and root/per-camera
+     `mask_tracking.fallback_detector` when no camera (or that camera) uses enabled `detector: "http"`, and
+     `BRIDGE_MASK_DETECTOR_{MODEL,TOKEN,TIMEOUT_MS}` when `BRIDGE_MASK_DETECTOR_URL` is unset), and sets those
+     inapplicable fields to `null` in `GET /api/config`.
 
 ## Non-Invasive `power_mode`, `streaming_quality` & Telemetry Auto-Mirroring
 
@@ -194,3 +195,13 @@ camera.mask_tracking.detector -> root.mask_tracking.detector -> target` (`"stati
   `mask_detector_token_configured` (`false` when URL or token unset, never exposing raw tokens), and
   `mask_detector_timeout_ms` (`null` when URL unset), plus per-camera `mask_tracking` (`null` when `privacy_masks` is
   empty) and `privacy_masks` (`[]` when unconfigured) across both Eufy WS and direct `rtsp_url` cameras.
+
+## Pan-and-Tilt Control (`ptz`)
+
+- **Top-level and per-camera `ptz` (`src/infra/config/ptz-config.js`):** Optional mapping inherited by Eufy WS cameras
+  from top-level `ptz` defaults (`enabled: "auto"` in `"auto" | true | false`, `step_ms: 700` integer `250..5000`,
+  `max_steps: 15` integer `1..60`, `presets: 4` integer `1..8`, `home_preset: null` integer `1..8` or `null`, and
+  `expose_calibrate: false` boolean). `"auto"` enables ONVIF Profile S (`/onvif/*`) and `POST /api/ptz/:camera` only
+  when `eufy-security-ws` telemetry reports pan-and-tilt support without serial-prefix heuristics; `true` forces PTZ
+  exposure on Eufy WS cameras, and `false` disables it. Specifying `ptz` on a direct `rtsp_url` camera (or at top level
+  when all cameras use `rtsp_url`) logs a startup `[WARN ]` and resolves `ptz: null` in `GET /api/config`.

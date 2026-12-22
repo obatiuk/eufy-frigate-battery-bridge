@@ -17,6 +17,7 @@ const {
   CAMERA_MODES,
   POWER_MODES,
   MASK_FRIGATE_MODES,
+  DEFAULT_PTZ_CONFIG,
   resolveRootMaskTrackingConfig,
 } = require('../infra/config');
 const {CAMERA_RUNTIME_STATUSES} = require('../domain/camera');
@@ -80,6 +81,16 @@ const DEFAULT_ROOT_MASK_TRACKING_SUMMARY = Object.freeze({
 });
 /** @type {WeakMap<object, typeof DEFAULT_ROOT_MASK_TRACKING_SUMMARY>} */
 const rootMaskTrackingSummaryCache = new WeakMap();
+const DEFAULT_ROOT_PTZ_SUMMARY = Object.freeze({
+  enabled: DEFAULT_PTZ_CONFIG.enabled,
+  step_ms: DEFAULT_PTZ_CONFIG.stepMs,
+  max_steps: DEFAULT_PTZ_CONFIG.maxSteps,
+  presets: DEFAULT_PTZ_CONFIG.presets,
+  home_preset: DEFAULT_PTZ_CONFIG.homePreset,
+  expose_calibrate: DEFAULT_PTZ_CONFIG.exposeCalibrate,
+});
+/** @type {WeakMap<object, typeof DEFAULT_ROOT_PTZ_SUMMARY>} */
+const rootPtzSummaryCache = new WeakMap();
 
 const DEFAULT_STATUS_SERVICES = Object.freeze({
   ws_connected: null,
@@ -240,6 +251,45 @@ function formatRootMaskTrackingSummary(rawTracking) {
 }
 
 /**
+ * Formats and memoizes root `ptz` defaults into a frozen snake_case `/api/config` summary object, reusing
+ * `DEFAULT_ROOT_PTZ_SUMMARY` without extra freezes when values match defaults.
+ *
+ * @param {unknown} rawPtz - Resolved `bridgeConfig.ptz` object.
+ * @returns {typeof DEFAULT_ROOT_PTZ_SUMMARY}
+ */
+function formatRootPtzSummary(rawPtz) {
+  if (!rawPtz || typeof rawPtz !== 'object' || rawPtz === DEFAULT_PTZ_CONFIG) {
+    return DEFAULT_ROOT_PTZ_SUMMARY;
+  }
+  const cached = rootPtzSummaryCache.get(rawPtz);
+  if (cached) {
+    return cached;
+  }
+  const ptz = /** @type {import('../infra/config/ptz-config').PtzConfig} */ (rawPtz);
+  if (
+    ptz.enabled === DEFAULT_PTZ_CONFIG.enabled &&
+    ptz.stepMs === DEFAULT_PTZ_CONFIG.stepMs &&
+    ptz.maxSteps === DEFAULT_PTZ_CONFIG.maxSteps &&
+    ptz.presets === DEFAULT_PTZ_CONFIG.presets &&
+    ptz.homePreset === DEFAULT_PTZ_CONFIG.homePreset &&
+    ptz.exposeCalibrate === DEFAULT_PTZ_CONFIG.exposeCalibrate
+  ) {
+    rootPtzSummaryCache.set(rawPtz, DEFAULT_ROOT_PTZ_SUMMARY);
+    return DEFAULT_ROOT_PTZ_SUMMARY;
+  }
+  const summary = Object.freeze({
+    enabled: ptz.enabled,
+    step_ms: ptz.stepMs,
+    max_steps: ptz.maxSteps,
+    presets: ptz.presets,
+    home_preset: ptz.homePreset,
+    expose_calibrate: ptz.exposeCalibrate,
+  });
+  rootPtzSummaryCache.set(rawPtz, summary);
+  return summary;
+}
+
+/**
  * @template [TCam=Readonly<Record<string, unknown>>]
  * @typedef {Readonly<{
  *   version: string|null,
@@ -274,6 +324,7 @@ function formatRootMaskTrackingSummary(rawTracking) {
  *   mask_detector_model: string|null,
  *   mask_detector_token_configured: boolean,
  *   mask_detector_timeout_ms: number|null,
+ *   ptz: typeof DEFAULT_ROOT_PTZ_SUMMARY|null,
  *   ha_webhook_configured: boolean,
  *   cameras: readonly TCam[],
  * }> & Readonly<Record<string, unknown>>} ConfigPayload
@@ -355,6 +406,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
     mask_detector_model: maskDetectorModel,
     mask_detector_token_configured: maskDetectorTokenConfigured,
     mask_detector_timeout_ms: maskDetectorTimeoutMs,
+    ptz: null,
     ha_webhook_configured: Boolean(bridgeConfig.ha_webhook_url),
     cameras: freezeArrayOrEmpty(opts.cameraSummaries),
   };
@@ -376,6 +428,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
     draft.streaming_quality = bridgeConfig.streaming_quality;
     draft.track_stuck_spotlight = Boolean(bridgeConfig.track_stuck_spotlight);
     draft.forward_face_names = Boolean(bridgeConfig.forward_face_names);
+    draft.ptz = formatRootPtzSummary(bridgeConfig.ptz);
   }
   return /** @type {ConfigPayload<TCam>} */ (Object.freeze(draft));
 }

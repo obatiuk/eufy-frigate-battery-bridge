@@ -128,6 +128,43 @@ const {EpisodeLogGate} = require('../infra/upstream-health');
  */
 /**
  * @typedef {{
+ *   ptzMove: (cam: Camera, direction: string) => Promise<EufyActionResult>,
+ *   ptzGotoPreset: (cam: Camera, token: string) => Promise<EufyActionResult>,
+ *   ptzSavePreset: (cam: Camera, token: string) => Promise<EufyActionResult>,
+ *   ptzDeletePreset: (cam: Camera, token: string) => Promise<EufyActionResult>,
+ *   ptzCalibrate: (cam: Camera) => Promise<EufyActionResult>,
+ * }} PtzControl
+ */
+/**
+ * @typedef {{
+ *   onPtzMoveStarted?: ((cam: Camera, now?: number) => void)|null,
+ *   onPtzMoveSettled?: ((cam: Camera, now?: number) => Promise<void>|void)|null,
+ * }} DetectionPtzHooks
+ */
+/**
+ * @typedef {{
+ *   closedMode: string,
+ *   initiator: string,
+ *   preemptedByViewer: boolean,
+ *   wokeWithoutDeviceReply: boolean,
+ * }} PtzSessionStopMeta
+ */
+/**
+ * @typedef {{
+ *   onLiveReady?: ((cam: Camera) => void)|null,
+ *   onSessionStopping?: ((cam: Camera, meta: PtzSessionStopMeta) => (() => Promise<void>)|null)|null,
+ * }} PtzLifecycleHooks
+ */
+/**
+ * @typedef {{
+ *   stepTimer: ManagedTimer,
+ *   settleTimer: ManagedTimer,
+ *   epoch: number,
+ *   readySessionId: number,
+ * }} PtzLoopState
+ */
+/**
+ * @typedef {{
  *   isEnabled: () => boolean,
  *   notify: (cam: Camera, extra?: Record<string, unknown>) => Promise<boolean>,
  * }} NotifierPort
@@ -260,7 +297,7 @@ const {EpisodeLogGate} = require('../infra/upstream-health');
  */
 /**
  * @typedef {(OrchestratorPlatformPort & Partial<StreamControl> & Partial<RtspControl> &
- *   Partial<RecordingSource> & Partial<TelemetryControl>)|null} SessionPlatformPort
+ *   Partial<RecordingSource> & Partial<TelemetryControl> & Partial<PtzControl>)|null} SessionPlatformPort
  */
 /**
  * @typedef {{
@@ -269,6 +306,7 @@ const {EpisodeLogGate} = require('../infra/upstream-health');
  *   rtspControl?: RtspControl|null,
  *   recordingSource?: RecordingSource|null,
  *   telemetryControl?: TelemetryControl|null,
+ *   ptzControl?: PtzControl|null,
  *   media?: MediaHooksPort|null,
  *   frigate?: FrigateHooksPort|null,
  * }} OrchestratorDeps
@@ -301,10 +339,14 @@ const PLATFORM_DEP_KEYS = Object.freeze([
   'rtspControl',
   'recordingSource',
   'telemetryControl',
+  'ptzControl',
 ]);
 
 const DEFAULT_SHUTTING_DOWN_FN = () => false;
 const NOOP_ARBITRATE_FN = () => {};
+const NOOP_PTZ_LIVE_READY_FN = () => {};
+/** @returns {(() => Promise<void>)|null} */
+const NOOP_PTZ_SESSION_STOPPING_FN = () => null;
 
 /**
  * Resolves role-segregated platform ports from optional orchestrator dependencies.
@@ -316,6 +358,7 @@ const NOOP_ARBITRATE_FN = () => {};
  *   rtspControl: RtspControl|null,
  *   recordingSource: RecordingSource|null,
  *   telemetryControl: TelemetryControl|null,
+ *   ptzControl: PtzControl|null,
  * }}
  */
 function resolveOrchestratorPorts(deps) {
@@ -334,6 +377,7 @@ function resolveOrchestratorPorts(deps) {
     rtspControl: /** @type {RtspControl|null} */ (pickRole('rtspControl', 'startRtspStream')),
     recordingSource: /** @type {RecordingSource|null} */ (pickRole('recordingSource', 'queryRecordings')),
     telemetryControl: /** @type {TelemetryControl|null} */ (pickRole('telemetryControl', 'refreshAllTelemetry')),
+    ptzControl: /** @type {PtzControl|null} */ (pickRole('ptzControl', 'ptzMove')),
   };
 }
 
@@ -382,12 +426,26 @@ class OrchestratorContext {
     this.recordingSource = null;
     /** @type {TelemetryControl|null} */
     this.telemetryControl = null;
+    /** @type {PtzControl|null} */
+    this.ptzControl = null;
     /** @type {MediaHooksPort|null} */
     this.media = null;
     /** @type {FrigateHooksPort|null} */
     this.frigate = null;
     /** @type {((cam: Camera, now: number) => void)|null} */
     this.privacyMaskInspector = null;
+    /** @type {DetectionPtzHooks|null} */
+    this.detectionPtzHooks = null;
+    /** @type {(cam: Camera) => void} */
+    this.defaultPtzLiveReadyFn = NOOP_PTZ_LIVE_READY_FN;
+    /** @type {(cam: Camera) => void} */
+    this.ptzLiveReadyFn = NOOP_PTZ_LIVE_READY_FN;
+    /** @type {(cam: Camera, meta: PtzSessionStopMeta) => (() => Promise<void>)|null} */
+    this.defaultPtzSessionStoppingFn = NOOP_PTZ_SESSION_STOPPING_FN;
+    /** @type {(cam: Camera, meta: PtzSessionStopMeta) => (() => Promise<void>)|null} */
+    this.ptzSessionStoppingFn = NOOP_PTZ_SESSION_STOPPING_FN;
+    /** @type {Map<string, PtzLoopState>} */
+    this.ptzLoops = new Map();
     /** @type {Map<string, ManagedTimer>} */
     this.stationReconnectTimers = new Map();
 
@@ -433,6 +491,21 @@ class OrchestratorContext {
     return timer !== undefined ? timer.isActive() : false;
   }
 
+  /**
+   * Returns true when `sessionId` was explicitly marked live-ready for PTZ commands on `camKey`.
+   *
+   * @param {string} camKey - Camera name or serial identifier.
+   * @param {number} sessionId - Active session identifier.
+   * @returns {boolean}
+   */
+  isPtzSessionMarkedReady(camKey, sessionId) {
+    if (sessionId <= 0) {
+      return false;
+    }
+    const state = this.ptzLoops.get(camKey);
+    return state !== undefined ? state.readySessionId === sessionId : false;
+  }
+
   /** @returns {OrchestratorPlatformPort|null} */
   getPlatform() {
     return this.platform;
@@ -456,6 +529,11 @@ class OrchestratorContext {
   /** @returns {TelemetryControl|null} */
   getTelemetryControl() {
     return this.telemetryControl;
+  }
+
+  /** @returns {PtzControl|null} */
+  getPtzControl() {
+    return this.ptzControl;
   }
 
   /** @returns {MediaHooksPort} */
@@ -486,6 +564,7 @@ class OrchestratorContext {
       this.rtspControl = null;
       this.recordingSource = null;
       this.telemetryControl = null;
+      this.ptzControl = null;
       this.media = null;
       this.frigate = null;
       return;
@@ -497,6 +576,7 @@ class OrchestratorContext {
       this.rtspControl = ports.rtspControl;
       this.recordingSource = ports.recordingSource;
       this.telemetryControl = ports.telemetryControl;
+      this.ptzControl = ports.ptzControl;
     }
     if (Object.hasOwn(deps, 'media')) {
       this.media = deps.media ?? null;
@@ -555,7 +635,11 @@ class OrchestratorContext {
     this.bySerial = new Map();
     this.isShuttingDownFn = DEFAULT_SHUTTING_DOWN_FN;
     this.arbitrateFn = this.defaultArbitrateFn;
+    this.ptzLiveReadyFn = this.defaultPtzLiveReadyFn;
+    this.ptzSessionStoppingFn = this.defaultPtzSessionStoppingFn;
     this.privacyMaskInspector = null;
+    this.detectionPtzHooks = null;
+    this.clearAllPtzLoops();
     this.configurePorts(undefined);
     this.resetStationOrchestration();
   }
@@ -663,6 +747,120 @@ class OrchestratorContext {
   /** @returns {((cam: Camera, now: number) => void)|null} */
   getPrivacyMaskInspector() {
     return this.privacyMaskInspector;
+  }
+
+  /**
+   * Registers or clears optional detection PTZ move/settle callbacks.
+   *
+   * @param {DetectionPtzHooks|null} hooks - Detection PTZ callbacks or null.
+   */
+  setDetectionPtzHooks(hooks) {
+    this.detectionPtzHooks = hooks && typeof hooks === 'object' ? hooks : null;
+  }
+
+  /** @returns {DetectionPtzHooks|null} */
+  getDetectionPtzHooks() {
+    return this.detectionPtzHooks;
+  }
+
+  /**
+   * Registers PTZ live-ready and pre-stop lifecycle callbacks without upward slice imports.
+   *
+   * @param {PtzLifecycleHooks} hooks - PTZ lifecycle callbacks.
+   * @param {boolean} [asDefault=false] - Whether to preserve these callbacks across reset().
+   */
+  registerPtzLifecycleHooks(hooks, asDefault = false) {
+    const liveReady = hooks && typeof hooks.onLiveReady === 'function' ? hooks.onLiveReady : NOOP_PTZ_LIVE_READY_FN;
+    const stopping =
+      hooks && typeof hooks.onSessionStopping === 'function' ? hooks.onSessionStopping : NOOP_PTZ_SESSION_STOPPING_FN;
+    if (asDefault) {
+      this.defaultPtzLiveReadyFn = liveReady;
+      this.defaultPtzSessionStoppingFn = stopping;
+    }
+    this.ptzLiveReadyFn = liveReady;
+    this.ptzSessionStoppingFn = stopping;
+  }
+
+  /**
+   * Invokes the registered PTZ live-ready callback for `cam`, optionally recording that the current live session's
+   * start handshake succeeded.
+   *
+   * @param {Camera} cam - Camera whose live stream is ready.
+   * @param {{ markReady?: boolean }} [opts] - Optional live-handshake readiness marker.
+   */
+  invokePtzLiveReady(cam, opts) {
+    if (opts && opts.markReady && cam.getSession().isActiveLive()) {
+      const sessionId = cam.getSession().getId();
+      if (sessionId > 0) {
+        this.acquirePtzLoopState(cam.getScopeName()).readySessionId = sessionId;
+      }
+    }
+    this.ptzLiveReadyFn(cam);
+  }
+
+  /**
+   * Clears any recorded PTZ live-ready session marker for `camKey` while preserving loop timers and epoch.
+   *
+   * @param {string} camKey - Camera name or serial identifier.
+   */
+  clearPtzSessionReady(camKey) {
+    const state = this.ptzLoops.get(camKey);
+    if (state) {
+      state.readySessionId = 0;
+    }
+  }
+
+  /**
+   * Invokes the registered PTZ session-stopping callback for `cam`, returning any pre-stop RPC thunk.
+   *
+   * @param {Camera} cam - Stopping Camera instance.
+   * @param {PtzSessionStopMeta} meta - Session teardown metadata.
+   * @returns {(() => Promise<void>)|null}
+   */
+  invokePtzSessionStopping(cam, meta) {
+    return this.ptzSessionStoppingFn(cam, meta);
+  }
+
+  /**
+   * Returns (creating on first use) the encapsulated PTZ step/settle timer and epoch slot for `camKey`.
+   *
+   * @param {string} camKey - Camera name or serial identifier.
+   * @returns {PtzLoopState}
+   */
+  acquirePtzLoopState(camKey) {
+    let state = this.ptzLoops.get(camKey);
+    if (!state) {
+      state = {stepTimer: new ManagedTimer(), settleTimer: new ManagedTimer(), epoch: 0, readySessionId: 0};
+      this.ptzLoops.set(camKey, state);
+    }
+    return state;
+  }
+
+  /**
+   * Cancels any active PTZ step/settle timers for `camKey` and advances its epoch counter.
+   *
+   * @param {string} camKey - Camera name or serial identifier.
+   * @returns {PtzLoopState}
+   */
+  cancelPtzLoopTimers(camKey) {
+    const state = this.acquirePtzLoopState(camKey);
+    state.epoch += 1;
+    state.stepTimer.clear();
+    state.settleTimer.clear();
+    return state;
+  }
+
+  /**
+   * Clears all tracked per-camera PTZ step and settle timers.
+   */
+  clearAllPtzLoops() {
+    for (const state of this.ptzLoops.values()) {
+      state.epoch += 1;
+      state.readySessionId = 0;
+      state.stepTimer.clear();
+      state.settleTimer.clear();
+    }
+    this.ptzLoops.clear();
   }
 
   /**
@@ -812,6 +1010,18 @@ const getStreamControl = () => orchestratorContext.getStreamControl();
 const getRtspControl = () => orchestratorContext.getRtspControl();
 const getRecordingSource = () => orchestratorContext.getRecordingSource();
 const getTelemetryControl = () => orchestratorContext.getTelemetryControl();
+const getPtzControl = () => orchestratorContext.getPtzControl();
+/**
+ * @param {Camera} cam - Camera whose live stream is ready.
+ * @param {{ markReady?: boolean }} [opts] - Optional live-handshake readiness marker.
+ */
+const invokePtzLiveReady = (cam, opts) => orchestratorContext.invokePtzLiveReady(cam, opts);
+/**
+ * @param {Camera} cam - Stopping Camera instance.
+ * @param {PtzSessionStopMeta} meta - Session teardown metadata.
+ * @returns {(() => Promise<void>)|null}
+ */
+const invokePtzSessionStopping = (cam, meta) => orchestratorContext.invokePtzSessionStopping(cam, meta);
 const getMedia = () => orchestratorContext.getMedia();
 const getFrigate = () => orchestratorContext.getFrigate();
 const getActiveStationTransitionCount = () => orchestratorContext.getActiveStationTransitionCount();
@@ -854,6 +1064,9 @@ module.exports = {
   getRtspControl,
   getRecordingSource,
   getTelemetryControl,
+  getPtzControl,
+  invokePtzLiveReady,
+  invokePtzSessionStopping,
   getMedia,
   getFrigate,
   getActiveStationTransitionCount,

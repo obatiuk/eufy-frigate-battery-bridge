@@ -85,6 +85,12 @@ describe('Stream Orchestrator Facade & Lifecycle (src/session/index.js)', () => 
     assert.equal(typeof orchestrator.waitForStationTransitions, 'function');
     assert.equal(typeof configureOrchestratorPorts, 'function');
     assert.equal(typeof resetHousekeepingErrorState, 'function');
+    assert.equal(typeof orchestrator.startContinuousMove, 'function');
+    assert.equal(typeof orchestrator.stopMove, 'function');
+    assert.equal(typeof orchestrator.moveStep, 'function');
+    assert.equal(typeof orchestrator.gotoPreset, 'function');
+    assert.equal(typeof orchestrator.ptzHandlers, 'object');
+    assert.equal(Object.isFrozen(orchestrator.ptzHandlers), true);
   });
 
   it('does not register the arbitrator on module load and registers it in initOrchestrator', () => {

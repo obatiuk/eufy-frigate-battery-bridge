@@ -45,6 +45,11 @@ const {
   MASK_DEBUG_COLORS,
 } = require('../../../../src/infra/config/constants');
 const {CameraConfig} = require('../../../../src/infra/config/camera-config');
+const {
+  DEFAULT_PTZ_CONFIG,
+  DISABLED_DIRECT_PTZ_CONFIG,
+  resolveRootPtzConfig,
+} = require('../../../../src/infra/config/ptz-config');
 const {validateConfig} = require('../../../../src/infra/config/validation');
 const {resolveRootMaskTrackingConfig, resolvePrivacyMasksConfig} = require('../../../../src/infra/config/resolvers');
 const {BridgeConfigBuilder, resolveCameraConfig} = require('../../../../src/infra/config/builder');
@@ -890,5 +895,90 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
     assert.equal(strictHold.getMaskTracking().detector, 'http');
     assert.equal(strictHold.getMaskTracking().fallbackDetector, 'none');
     assert.equal(strictHold.getPrivacyMasks()[0].detector, 'http');
+  });
+
+  it('Verify: wires root and per-camera ptz defaults, schema parity, and direct-RTSP warnings in builder', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'deploy/config.schema.json'), 'utf8'));
+    assert.ok(schema.properties.ptz, 'schema missing top-level ptz');
+    assert.ok(schema.definitions.camera.properties.ptz, 'schema missing camera ptz');
+    const ptzDef = schema.definitions.ptz;
+    assert.ok(ptzDef, 'schema missing definitions.ptz');
+    assert.equal(ptzDef.properties.enabled.default, DEFAULT_PTZ_CONFIG.enabled);
+    assert.equal(ptzDef.properties.step_ms.default, DEFAULT_PTZ_CONFIG.stepMs);
+    assert.equal(ptzDef.properties.step_ms.minimum, 250);
+    assert.equal(ptzDef.properties.step_ms.maximum, 5000);
+    assert.equal(ptzDef.properties.max_steps.default, DEFAULT_PTZ_CONFIG.maxSteps);
+    assert.equal(ptzDef.properties.max_steps.minimum, 1);
+    assert.equal(ptzDef.properties.max_steps.maximum, 60);
+    assert.equal(ptzDef.properties.presets.default, DEFAULT_PTZ_CONFIG.presets);
+    assert.equal(ptzDef.properties.presets.minimum, 1);
+    assert.equal(ptzDef.properties.presets.maximum, 8);
+    assert.equal(ptzDef.properties.home_preset.default, DEFAULT_PTZ_CONFIG.homePreset);
+    assert.equal(ptzDef.properties.expose_calibrate.default, DEFAULT_PTZ_CONFIG.exposeCalibrate);
+    assert.equal(resolveRootPtzConfig({}).stepMs, 700);
+
+    const built = new BridgeConfigBuilder({
+      ptz: {
+        step_ms: 900,
+        max_steps: 20,
+        presets: 6,
+        home_preset: 1,
+      },
+      cameras: [
+        {serial: 'SN0000000470', name: 'inherit_ptz'},
+        {
+          serial: 'SN0000000471',
+          name: 'override_ptz',
+          ptz: {enabled: true, step_ms: 500, home_preset: null, expose_calibrate: true},
+        },
+      ],
+    }).build();
+
+    assert.equal(Object.isFrozen(built.ptz), true);
+    assert.deepEqual(built.ptz, {
+      enabled: 'auto',
+      stepMs: 900,
+      maxSteps: 20,
+      presets: 6,
+      homePreset: 1,
+      exposeCalibrate: false,
+    });
+    assert.deepEqual(built.cameras[0].getPtzConfig(), built.ptz);
+    assert.deepEqual(built.cameras[1].getPtzConfig(), {
+      enabled: true,
+      stepMs: 500,
+      maxSteps: 20,
+      presets: 6,
+      homePreset: null,
+      exposeCalibrate: true,
+    });
+
+    /** @type {Array<{ scope: string, msg: string }>} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (scope, ...args) => warns.push({scope: String(scope), msg: args.join(' ')});
+    try {
+      const directBuilt = new BridgeConfigBuilder({
+        ptz: {step_ms: 800},
+        cameras: [
+          {
+            name: 'direct_ptz_cam',
+            rtsp_url: 'rtsp://127.0.0.1:8554/direct',
+            ptz: {enabled: true},
+          },
+        ],
+      }).build();
+      assert.equal(directBuilt.cameras[0].getPtzConfig(), DISABLED_DIRECT_PTZ_CONFIG);
+    } finally {
+      log.warn = origWarn;
+    }
+    assert.equal(
+      warns.some((w) => w.scope === 'direct_ptz_cam' && w.msg.includes('ptz') && w.msg.includes('rtsp_url')),
+      true
+    );
+    assert.equal(
+      warns.some((w) => w.scope === 'bridge' && w.msg.includes('ptz') && w.msg.includes('rtsp_url')),
+      true
+    );
   });
 });

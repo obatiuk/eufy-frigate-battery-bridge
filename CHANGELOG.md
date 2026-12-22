@@ -4,6 +4,11 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- Add native pan-and-tilt camera control for Frigate and Home Assistant over a single-port multi-camera ONVIF Profile S
+  service and companion REST endpoint, with automatic capability discovery, wake-on-pan for sleeping cameras,
+  acknowledgment-paced hold-to-move stepping with instant stop, preset recall and saving, optional motor calibration and
+  home auto-park before sleep, critical-battery protection, post-pan snapshot blur shielding, and immediate dynamic
+  privacy-mask re-probing and per-preset mask caching
 - Organize source code into clear top-down layers so dependencies flow in one direction, decouple HTTP status routes and
   stream sessions from external service clients, keep domain and overlay drawing free of file or network I/O, and
   enforce import, file-size, and global-state limits in automated checks

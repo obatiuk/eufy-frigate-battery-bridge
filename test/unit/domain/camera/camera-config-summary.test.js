@@ -77,6 +77,7 @@ describe('camera-config-summary pure projections', () => {
       'telemetry',
       'mask_tracking',
       'privacy_masks',
+      'ptz',
     ];
 
     const makeSummaryCtx = (/** @type {Record<string, unknown>} */ raw) => {
@@ -108,6 +109,7 @@ describe('camera-config-summary pure projections', () => {
         card,
         telemetry,
         radioGuard,
+        ptzConfig: cfg.getPtzConfig(),
       };
     };
 
@@ -126,6 +128,14 @@ describe('camera-config-summary pure projections', () => {
     assert.equal(eufyBuilt.power_mode, 'battery');
     assert.equal(eufyBuilt.idle_timeout_secs, 15);
     assert.equal(eufyBuilt.track_stuck_spotlight, true);
+    assert.deepEqual(eufyBuilt.ptz, {
+      enabled: 'auto',
+      step_ms: 700,
+      max_steps: 15,
+      presets: 4,
+      home_preset: null,
+      expose_calibrate: false,
+    });
 
     const bfCtx = makeSummaryCtx({
       serial: 'T8214T0000000502',
@@ -150,6 +160,7 @@ describe('camera-config-summary pure projections', () => {
     assert.equal(directBuilt.telemetry, null);
     assert.equal(directBuilt.mask_tracking, null);
     assert.deepEqual(directBuilt.privacy_masks, []);
+    assert.equal(directBuilt.ptz, null);
     assert.equal(Object.isFrozen(directBuilt.privacy_masks), true);
     assert.equal(directBuilt.rtsp_url, 'rtsp://***@127.0.0.1:8554/stream');
   });
@@ -441,7 +452,7 @@ describe('camera-config-summary pure projections', () => {
     const freezeSpy = t.mock.method(Object, 'freeze');
     const builtCfg = buildCameraConfigSummary(cfgCtx);
     assert.equal(Object.isFrozen(builtCfg), true);
-    assert.equal(Object.keys(builtCfg).length, 39);
+    assert.equal(Object.keys(builtCfg).length, 40);
     const unexpectedCfgFreezes = freezeSpy.mock.calls.filter(
       (call) => call.arguments[0] !== builtCfg && call.arguments[0] !== builtCfg.telemetry
     );

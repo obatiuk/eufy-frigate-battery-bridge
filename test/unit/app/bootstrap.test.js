@@ -1329,4 +1329,26 @@ describe('Application Bootstrap & Privacy-Mask Wiring (src/app/bootstrap.js)', (
       stopHttpServer();
     }
   });
+
+  it('wires ptzHandlers on standalone buildHttpServerHooks while deferring during early null-detection boot', () => {
+    // Verify: early-boot buildHttpServerHooks(cams, null) omits ptzHandlers until wireServices() runs,
+    // whereas standalone buildHttpServerHooks(cams) includes frozen session ptzHandlers.
+    const cam = new Camera(
+      resolveCameraConfig({
+        serial: 'SN0000000921',
+        name: 'boot_ptz_cam',
+        mode: 'p2p',
+        ptz: {enabled: true},
+      })
+    );
+    const earlyHooks = buildHttpServerHooks([cam], null);
+    assert.equal(earlyHooks.ptzHandlers, undefined);
+
+    const standaloneHooks = buildHttpServerHooks([cam]);
+    assert.ok(standaloneHooks.ptzHandlers);
+    assert.equal(Object.isFrozen(standaloneHooks.ptzHandlers), true);
+    assert.equal(typeof standaloneHooks.ptzHandlers.startContinuousMove, 'function');
+    assert.equal(typeof standaloneHooks.ptzHandlers.stopMove, 'function');
+    assert.equal(typeof standaloneHooks.ptzHandlers.gotoPreset, 'function');
+  });
 });

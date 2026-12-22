@@ -1393,9 +1393,68 @@ describe('Stream Orchestrator Wake & Stop Lifecycle (src/session/wake.js)', () =
       createEvent: true,
       delayMs: 1000,
     });
+    assert.equal(scheduledDisconnect.status, 'scheduled');
     assert.equal(scheduledShutdown.status, 'scheduled');
     shuttingDown = true;
     t.mock.timers.tick(1000);
     assert.equal(p2pCam.isSessionActive(), false);
+  });
+
+  it('invokes registered PTZ live-ready and pre-stop hooks across startLivestream and stop in wake.js', async () => {
+    const cam = new Camera({
+      serial: 'SN0000002100',
+      name: 'wake_hook_ptz',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true},
+    });
+    /** @type {string[]} */
+    const events = [];
+    const stubPlatform = {
+      isReady: () => true,
+      isInitialTelemetryLoaded: () => true,
+      isSettledForEvents: () => true,
+      canRunStartupProbeNow: () => false,
+      isCloudDriverOffline: () => false,
+      noteActivity: () => {},
+      recordWakeTimeout: async () => {},
+      isConnectionRecycling: () => false,
+      recoverConnection: async () => true,
+      onCameraConnectivity: () => {},
+      scheduleReconnect: () => {},
+      startLiveStream: async () => {
+        events.push('start_rpc');
+        return {ok: true};
+      },
+      stopLiveStream: async () => {
+        events.push('stop_rpc');
+        return {ok: true};
+      },
+      prepareP2pRetry: async () => {},
+    };
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: stubPlatform,
+    });
+    const {orchestratorContext} = require('../../../src/session/context');
+    orchestratorContext.registerPtzLifecycleHooks({
+      onLiveReady: (c) => {
+        events.push('ptz_live_ready:' + c.getName());
+      },
+      onSessionStopping: (c) => async () => {
+        events.push('ptz_before_stop:' + c.getName());
+      },
+    });
+
+    cam.beginSession('p2p', 1000, false);
+    await startLivestream(cam);
+    stop(cam, 'idle', {initiator: 'bridge-timer'});
+    await orchestrator.waitForStationTransitions();
+    assert.deepEqual(events, [
+      'start_rpc',
+      'ptz_live_ready:wake_hook_ptz',
+      'ptz_before_stop:wake_hook_ptz',
+      'stop_rpc',
+    ]);
   });
 });

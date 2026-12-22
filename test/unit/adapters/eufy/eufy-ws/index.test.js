@@ -124,6 +124,7 @@ describe('EufyWsPlatform Adapter (src/adapters/eufy/eufy-ws/index.js)', () => {
       supportsStationRecycle: true,
       supportsFaceRecognition: true,
       supportsVersionCheck: true,
+      supportsPtzControl: true,
     });
 
     assert.equal(platform.validateVersion({serverVersion: '1.9.9', maxSchemaVersion: 18}).ok, true);
@@ -1038,4 +1039,46 @@ describe('EufyWsPlatform Adapter (src/adapters/eufy/eufy-ws/index.js)', () => {
       }
     }
   );
+
+  it('Verify: implements all PTZ_CONTROL_METHODS on EufyWsPlatform over Schema 21 RPCs', async () => {
+    const cam = new Camera({
+      serial: 'SN0000001055',
+      name: 'ws_ptz_cam',
+      mode: 'p2p',
+      station_serial: 'SN0000001050',
+      startup_snapshot: false,
+      ptz: {enabled: true, expose_calibrate: true},
+    });
+    const session = new EufyWsSession();
+    const platform = new EufyWsPlatform({session, isShuttingDown: () => false});
+
+    try {
+      await connectScriptedSession(session, [cam]);
+      ScriptedWs.sent = [];
+
+      assert.deepEqual(await platform.ptzMove(cam, 'left'), {ok: true});
+      assert.deepEqual(await platform.ptzGotoPreset(cam, '1'), {ok: true});
+      assert.deepEqual(await platform.ptzSavePreset(cam, '2'), {ok: true});
+      assert.deepEqual(await platform.ptzDeletePreset(cam, '2'), {ok: true});
+      assert.deepEqual(await platform.ptzCalibrate(cam), {ok: true});
+
+      assert.deepEqual(
+        ScriptedWs.sent.map((m) => ({
+          command: m.command,
+          serialNumber: m.serialNumber,
+          ...(m.direction !== undefined ? {direction: m.direction} : {}),
+          ...(m.position !== undefined ? {position: m.position} : {}),
+        })),
+        [
+          {command: 'device.pan_and_tilt', serialNumber: 'SN0000001055', direction: 1},
+          {command: 'device.preset_position', serialNumber: 'SN0000001055', position: 1},
+          {command: 'device.save_preset_position', serialNumber: 'SN0000001055', position: 2},
+          {command: 'device.delete_preset_position', serialNumber: 'SN0000001055', position: 2},
+          {command: 'device.calibrate', serialNumber: 'SN0000001055'},
+        ]
+      );
+    } finally {
+      session.reset();
+    }
+  });
 });

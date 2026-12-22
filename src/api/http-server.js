@@ -55,6 +55,8 @@ const {
   handleMaskProbeRequest,
   handleMaskDebugRequest,
 } = require('./routes/masks');
+const {extractPtzCameraToken, handlePtzHttpRequest} = require('./routes/ptz');
+const {isOnvifPathname, handleOnvifSoapRequest} = require('./routes/onvif-soap');
 
 const HEALTH_OK_PAYLOAD = Object.freeze({ok: true});
 const HEALTH_SHUTTING_DOWN_PAYLOAD = Object.freeze({ok: false});
@@ -100,6 +102,7 @@ const TOKEN_HASH_ALGORITHM = 'sha256';
 const DEFAULT_SNAPSHOT_MIN_INTERVAL_MS = 1000;
 
 /** @typedef {import('./payloads').StatusSources} StatusSources */
+/** @typedef {import('./routes/ptz').HttpPtzHandlers} HttpPtzHandlers */
 /**
  * @typedef {{
  *   jpeg: Buffer,
@@ -150,6 +153,8 @@ const DEFAULT_SNAPSHOT_MIN_INTERVAL_MS = 1000;
  *   ) => Promise<void>|void,
  *   maskUi?: MaskUiHandlers|null,
  *   statusSources: StatusSources,
+ *   httpToken: string,
+ *   ptzHandlers: HttpPtzHandlers|null,
  * }} HttpRouteContext
  */
 /**
@@ -174,6 +179,8 @@ const DEFAULT_SNAPSHOT_MIN_INTERVAL_MS = 1000;
  *   getDetectionHandlers?: () => HttpDetectionHandlers|null,
  *   statusSources?: StatusSources|null,
  *   getStatusSources?: () => StatusSources|null,
+ *   ptzHandlers?: HttpPtzHandlers|null,
+ *   getPtzHandlers?: () => HttpPtzHandlers|null,
  *   snapshotMinIntervalMs?: number,
  * }} HttpServerHooks
  */
@@ -183,6 +190,7 @@ const DEFAULT_SNAPSHOT_MIN_INTERVAL_MS = 1000;
  *   server: http.Server,
  *   detection: HttpDetectionHandlers|null,
  *   statusSources: StatusSources|null,
+ *   ptz: HttpPtzHandlers|null,
  * }|null}
  */
 let httpServer = null;
@@ -502,6 +510,30 @@ const HTTP_ROUTE_SPECS = Object.freeze([
       }
     },
   }),
+  Object.freeze({
+    id: 'ptz',
+    match: (/** @type {string} */ pathname) => Boolean(extractPtzCameraToken(pathname)),
+    methods: POST_ONLY_METHODS,
+    allowHeader: ALLOWED_POST_ONLY_METHODS_HEADER,
+    methodHint: 'POST /api/ptz/:camera',
+    handle: (
+      /** @type {http.IncomingMessage} */ req,
+      /** @type {http.ServerResponse} */ res,
+      /** @type {HttpRouteContext} */ ctx
+    ) => handlePtzHttpRequest(req, res, ctx),
+  }),
+  Object.freeze({
+    id: 'onvif',
+    match: isOnvifPathname,
+    methods: POST_ONLY_METHODS,
+    allowHeader: ALLOWED_POST_ONLY_METHODS_HEADER,
+    methodHint: 'POST /onvif/device_service',
+    handle: (
+      /** @type {http.IncomingMessage} */ req,
+      /** @type {http.ServerResponse} */ res,
+      /** @type {HttpRouteContext} */ ctx
+    ) => handleOnvifSoapRequest(req, res, ctx),
+  }),
 ]);
 
 /**
@@ -520,9 +552,11 @@ function createHttpRequestHandler(cams, hooks) {
     maskUi,
     getDetectionHandlers,
     getStatusSources,
+    getPtzHandlers,
   } = hooks;
   const resolveDetectionHandlers = typeof getDetectionHandlers === 'function' ? getDetectionHandlers : null;
   const resolveStatusSources = typeof getStatusSources === 'function' ? getStatusSources : null;
+  const resolvePtzHandlers = typeof getPtzHandlers === 'function' ? getPtzHandlers : null;
   const nowFn = typeof hooks.now === 'function' ? hooks.now : Date.now;
   /** @type {MaskSnapshotState} */
   const snapshotState = {
@@ -568,6 +602,7 @@ function createHttpRequestHandler(cams, hooks) {
       const activeMaskUi = maskUi !== undefined ? maskUi : boundDetection ? boundDetection.maskUi || null : null;
       const activeStatusSources =
         hooks.statusSources || (resolveStatusSources ? resolveStatusSources() : null) || DISCONNECTED_STATUS_SOURCES;
+      const activePtzHandlers = hooks.ptzHandlers || (resolvePtzHandlers ? resolvePtzHandlers() : null) || null;
       const routeCtx = {
         urlObj,
         cams,
@@ -579,6 +614,8 @@ function createHttpRequestHandler(cams, hooks) {
         rerenderSleepingCards,
         maskUi: activeMaskUi,
         statusSources: activeStatusSources,
+        httpToken: expectedToken,
+        ptzHandlers: activePtzHandlers,
       };
       const matchedRoute = HTTP_ROUTE_SPECS.find((route) => route.match(urlObj.pathname, routeCtx));
       if (!matchedRoute) {
@@ -633,9 +670,10 @@ function startHttpServer(cams, hooks) {
     ...hooks,
     getDetectionHandlers: () => (httpServer ? httpServer.detection : null),
     getStatusSources: () => (httpServer ? httpServer.statusSources : null),
+    getPtzHandlers: () => (httpServer ? httpServer.ptz : null),
   };
   const server = http.createServer(createHttpRequestHandler(cams, serverHooks));
-  httpServer = {server, detection: null, statusSources: null};
+  httpServer = {server, detection: null, statusSources: null, ptz: null};
 
   server.on('error', (err) => {
     log.error('bridge', 'HTTP server error on port ' + HTTP_PORT + ': ' + formatErrorMessage(err));
@@ -684,6 +722,18 @@ function setStatusSources(sources) {
 }
 
 /**
+ * Binds or clears late-initialized PTZ coordinator handlers on the active HTTP server for `/onvif/*` and `/api/ptz/*`.
+ *
+ * @param {HttpPtzHandlers|null} handlers - Injected session PTZ handlers, or null to reset.
+ */
+function setPtzHandlers(handlers) {
+  if (!httpServer) {
+    return;
+  }
+  httpServer.ptz = handlers ?? null;
+}
+
+/**
  * Stops the HTTP server during graceful shutdown.
  */
 function stopHttpServer() {
@@ -720,5 +770,6 @@ module.exports = {
   startHttpServer,
   setDetectionHandlers,
   setStatusSources,
+  setPtzHandlers,
   stopHttpServer,
 };

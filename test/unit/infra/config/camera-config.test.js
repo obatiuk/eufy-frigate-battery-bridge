@@ -294,4 +294,46 @@ describe('CameraConfig & CameraCapabilities (src/infra/config/camera-config.js)'
     assert.equal(httpMaskedCam.hasPrivacyMasks(), true);
     assert.equal(httpMaskedCam.getCapabilities().supportsPrivacyMasks, true);
   });
+
+  it('Verify: attaches frozen PtzConfig and getPtzConfig() on CameraConfig across Eufy and direct RTSP cameras', () => {
+    const bareCam = new CameraConfig({serial: 'SN0000000430'});
+    assert.equal(Object.isFrozen(bareCam.getPtzConfig()), true);
+    assert.deepEqual(bareCam.getPtzConfig(), {
+      enabled: 'auto',
+      stepMs: 700,
+      maxSteps: 15,
+      presets: 4,
+      homePreset: null,
+      exposeCalibrate: false,
+    });
+
+    const configuredCam = new CameraConfig({
+      serial: 'SN0000000431',
+      ptz: {
+        enabled: true,
+        step_ms: 1000,
+        max_steps: 10,
+        presets: 6,
+        home_preset: 1,
+        expose_calibrate: true,
+      },
+    });
+    assert.equal(Object.isFrozen(configuredCam.getPtzConfig()), true);
+    assert.deepEqual(configuredCam.getPtzConfig(), {
+      enabled: true,
+      stepMs: 1000,
+      maxSteps: 10,
+      presets: 6,
+      homePreset: 1,
+      exposeCalibrate: true,
+    });
+
+    const directCam = new CameraConfig({
+      name: 'nursery_direct_ptz',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      ptz: {enabled: true, step_ms: 1000},
+    });
+    assert.equal(Object.isFrozen(directCam.getPtzConfig()), true);
+    assert.equal(directCam.getPtzConfig().enabled, false);
+  });
 });

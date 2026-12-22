@@ -331,4 +331,30 @@ describe('OrchestratorContext State & Transitions (src/session/context.js)', () 
     assert.equal(ctx.hasStationReconnectTimer('HB0000000903'), false);
     assert.deepEqual(fired, ['hb3-fired']);
   });
+
+  it('manages ptzControl role port, per-camera PTZ loop timers, and PTZ lifecycle hooks on OrchestratorContext', () => {
+    const ctx = new OrchestratorContext();
+    assert.equal(ctx.getPtzControl(), null);
+    assert.equal(ctx.getDetectionPtzHooks(), null);
+
+    const stubPtzControl = {
+      ptzMove: async () => ({ok: true}),
+      ptzGotoPreset: async () => ({ok: true}),
+      ptzSavePreset: async () => ({ok: true}),
+      ptzDeletePreset: async () => ({ok: true}),
+      ptzCalibrate: async () => ({ok: true}),
+    };
+    ctx.configurePorts({ptzControl: stubPtzControl});
+    assert.equal(ctx.getPtzControl(), stubPtzControl);
+
+    const loop = ctx.acquirePtzLoopState('cam_a');
+    loop.stepTimer.after(10_000, () => {});
+    assert.equal(loop.stepTimer.isActive(), true);
+    const canceled = ctx.cancelPtzLoopTimers('cam_a');
+    assert.equal(canceled.epoch, 1);
+    assert.equal(canceled.stepTimer.isActive(), false);
+
+    ctx.reset();
+    assert.equal(ctx.getPtzControl(), null);
+  });
 });

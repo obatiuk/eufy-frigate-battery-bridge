@@ -420,9 +420,17 @@ cameras:
     live:
       streams:
         Main: garage
+    onvif: # Optional for Eufy pan-and-tilt cameras (point at bridge port 8080; user = camera name)
+      host: eufy-frigate-battery-bridge
+      port: 8080
+      user: garage
+      password: changeme # Matches BRIDGE_HTTP_TOKEN when set (or any placeholder when unset)
 ```
 
-Restart Frigate whenever you add new cameras so `go2rtc` registers the empty stream slots.
+Restart Frigate whenever you add new cameras so `go2rtc` registers the empty stream slots. On Eufy pan-and-tilt cameras,
+Frigate's Live View PTZ pad and presets work directly through the `onvif:` block on port `8080` (waking sleeping cameras
+automatically, pacing hold-to-move steps with instant stop, and re-aligning dynamic privacy masks after pans), alongside
+`POST /api/ptz/<camera>` for Home Assistant scripts.
 
 ### Step 4: Start the Bridge
 
@@ -1032,6 +1040,7 @@ Use these options for `HomeBase 2` with `backfill_enabled: false`, multi-station
 | `recording_end_early`          | custom |   `end_early`   |                 `true` or `false`                  | Camera hardware stop-early toggle; honored with `mode: custom` and `power_mode: custom`        |
 | `recording_retrigger_interval` | custom |       `5`       |                       `0-60`                       | Min pause (`s`) between hardware motion triggers; honored with `mode` and `power_mode: custom` |
 | `track_stuck_spotlight`        |  Both  |     `false`     |                 `true` or `false`                  | **Experimental:** Turn off a spotlight left stuck on for `> 130s` idle; disabled by default    |
+| `ptz`                          |  Both  | `auto` enabled  | Object (`enabled`, `step_ms`, `max_steps`, `home`) | Pan-and-tilt tuning (`step_ms: 700`, `max_steps: 15`, `presets: 4`, `home_preset`, calibrate)  |
 
 ### 6. Dynamic Privacy Masks & Auto-Tracking
 

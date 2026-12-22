@@ -46,7 +46,7 @@ const {
   flushDecoderInput,
 } = require('../media/decoder');
 const {createDetectionFeature} = require('../detection');
-const {setDetectionHandlers, setStatusSources} = require('../api/http-server');
+const {setDetectionHandlers, setStatusSources, setPtzHandlers} = require('../api/http-server');
 const {createSessionManager} = require('../session');
 const {logHousekeepingError} = require('../session/housekeeping');
 const {isShuttingDown: defaultIsShuttingDown} = require('./shutdown');
@@ -135,6 +135,7 @@ function wireServices(cams, bySerial, opts = {}) {
       isGo2rtcConnected,
     })
   );
+  setPtzHandlers(sessionManager.ptz ?? null);
   configureUpstreamHealthHooks({
     onRenderCards: renderCameraCards,
     onPushFrame: pushFrameToEncoder,

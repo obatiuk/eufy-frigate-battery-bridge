@@ -8,16 +8,26 @@
  */
 'use strict';
 
-const {SLEEP_SCREENS, resolveCameraCapabilities} = require('../../infra/config');
+const {SLEEP_SCREENS, DEFAULT_PTZ_CONFIG, resolveCameraCapabilities} = require('../../infra/config');
 
 const MS_PER_SECOND = 1000;
 
 /** @type {readonly never[]} */
 const EMPTY_FROZEN_ARRAY = Object.freeze([]);
+const DEFAULT_CAMERA_PTZ_SUMMARY = Object.freeze({
+  enabled: DEFAULT_PTZ_CONFIG.enabled,
+  step_ms: DEFAULT_PTZ_CONFIG.stepMs,
+  max_steps: DEFAULT_PTZ_CONFIG.maxSteps,
+  presets: DEFAULT_PTZ_CONFIG.presets,
+  home_preset: DEFAULT_PTZ_CONFIG.homePreset,
+  expose_calibrate: DEFAULT_PTZ_CONFIG.exposeCalibrate,
+});
 /** @type {WeakMap<object, Readonly<Record<string, unknown>>>} */
 const cameraMaskTrackingSummaryCache = new WeakMap();
 /** @type {WeakMap<object, readonly Readonly<Record<string, unknown>>[]>} */
 const cameraPrivacyMasksSummaryCache = new WeakMap();
+/** @type {WeakMap<object, typeof DEFAULT_CAMERA_PTZ_SUMMARY>} */
+const cameraPtzSummaryCache = new WeakMap();
 
 /**
  * @typedef {{
@@ -46,6 +56,7 @@ const cameraPrivacyMasksSummaryCache = new WeakMap();
  *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
  *   maskTracking?: import('../../infra/config/camera-config').MaskTrackingConfig,
  *   privacyMasks?: ReadonlyArray<import('../../infra/config/camera-config').PrivacyMaskConfig>,
+ *   ptzConfig?: import('../../infra/config/ptz-config').PtzConfig,
  * }} CameraConfigSummaryContext
  */
 
@@ -162,6 +173,44 @@ function formatCameraPrivacyMasksSummary(masks) {
 }
 
 /**
+ * Formats and memoizes one frozen `PtzConfig` into its snake_case `/api/config` summary object, reusing
+ * `DEFAULT_CAMERA_PTZ_SUMMARY` without allocating when unchanged from defaults.
+ *
+ * @param {import('../../infra/config/ptz-config').PtzConfig|undefined} ptz - Resolved per-camera PTZ config.
+ * @returns {typeof DEFAULT_CAMERA_PTZ_SUMMARY}
+ */
+function formatCameraPtzSummary(ptz) {
+  if (!ptz || ptz === DEFAULT_PTZ_CONFIG) {
+    return DEFAULT_CAMERA_PTZ_SUMMARY;
+  }
+  const cached = cameraPtzSummaryCache.get(ptz);
+  if (cached) {
+    return cached;
+  }
+  if (
+    ptz.enabled === DEFAULT_PTZ_CONFIG.enabled &&
+    ptz.stepMs === DEFAULT_PTZ_CONFIG.stepMs &&
+    ptz.maxSteps === DEFAULT_PTZ_CONFIG.maxSteps &&
+    ptz.presets === DEFAULT_PTZ_CONFIG.presets &&
+    ptz.homePreset === DEFAULT_PTZ_CONFIG.homePreset &&
+    ptz.exposeCalibrate === DEFAULT_PTZ_CONFIG.exposeCalibrate
+  ) {
+    cameraPtzSummaryCache.set(ptz, DEFAULT_CAMERA_PTZ_SUMMARY);
+    return DEFAULT_CAMERA_PTZ_SUMMARY;
+  }
+  const summary = Object.freeze({
+    enabled: ptz.enabled,
+    step_ms: ptz.stepMs,
+    max_steps: ptz.maxSteps,
+    presets: ptz.presets,
+    home_preset: ptz.homePreset,
+    expose_calibrate: ptz.exposeCalibrate,
+  });
+  cameraPtzSummaryCache.set(ptz, summary);
+  return summary;
+}
+
+/**
  * Builds an immutable 39-key sanitized summary of one camera's effective configuration for GET /api/config,
  * nulling inapplicable capability slices on direct-RTSP and backfill-only cameras without duplicating the schema.
  *
@@ -217,6 +266,7 @@ function buildCameraConfigSummary(ctx) {
     telemetry: supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,
     mask_tracking: maskTracking,
     privacy_masks: privacyMasks,
+    ptz: null,
   };
   if (usesEufyWs) {
     const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
@@ -239,6 +289,7 @@ function buildCameraConfigSummary(ctx) {
     draft.recording_retrigger_interval = hwCfg.recordingRetriggerInterval;
     draft.streaming_quality = hwCfg.streamingQuality;
     draft.track_stuck_spotlight = ctx.radioGuard.hasStuckSpotlightTracking();
+    draft.ptz = formatCameraPtzSummary(ctx.ptzConfig);
   }
   return Object.freeze(draft);
 }
@@ -290,6 +341,7 @@ function createCameraConfigSummaryMemo(resolvedCfg, models) {
     radioGuard: models.radioGuard,
     maskTracking: resolvedCfg.getMaskTracking(),
     privacyMasks: resolvedCfg.getPrivacyMasks(),
+    ptzConfig: resolvedCfg.getPtzConfig(),
   };
   /** @type {Readonly<Record<string, unknown>>|null} */
   let cached = null;

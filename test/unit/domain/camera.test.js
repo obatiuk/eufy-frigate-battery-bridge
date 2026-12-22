@@ -2430,4 +2430,56 @@ describe('Camera cross-sub-model coordination', () => {
     await stopPromise;
     assert.equal(settled, true);
   });
+
+  it('composes PtzState via getPtz() and shields sleeping snapshots from mid-pan motion blur until settled', () => {
+    const prePanSnapshot = Buffer.alloc(FRAME, 0x22);
+    const blurredPanFrame = Buffer.alloc(FRAME, 0x77);
+    const settledSharpFrame = Buffer.alloc(FRAME, 0xaa);
+    const cam = new Camera(
+      {serial: 'SN0000000001', name: 'patio_ptz', mode: 'p2p', ptz: {enabled: true, home_preset: 1}},
+      {frame: prePanSnapshot, lastSeen: '10:00'}
+    );
+
+    assert.equal(cam.getPtz().isSupported(), true);
+    assert.equal(cam.getPtz().getHomePreset(), 1);
+
+    cam.beginSession('p2p', 1000, true);
+    const slot0 = cam.getFrames().acquireNextLiveFrameSlot(prePanSnapshot);
+    cam.recordDecodedFrame(slot0, slot0, {now: 1100});
+    assert.equal(cam.getFrames().getLastFrame()?.[0], 0x22);
+
+    // Start PTZ move and decode multiple mid-pan frames across both ring slots.
+    cam.getPtz().markMoveStarted('left', 1200);
+    const slot1 = cam.getFrames().acquireNextLiveFrameSlot(blurredPanFrame);
+    cam.recordDecodedFrame(slot1, slot1, {now: 1300});
+    const slot2 = cam.getFrames().acquireNextLiveFrameSlot(blurredPanFrame);
+    cam.recordDecodedFrame(slot2, slot2, {now: 1400});
+    assert.equal(
+      cam.getFrames().getLastFrame()?.[0],
+      0x22,
+      'lastFrame must retain clean pre-pan snapshot across ring wrap while PTZ is moving'
+    );
+
+    cam.getPtz().markMoveStopped(1500, 1500);
+    const slot3 = cam.getFrames().acquireNextLiveFrameSlot(blurredPanFrame);
+    cam.recordDecodedFrame(slot3, slot3, {now: 2500});
+    assert.equal(
+      cam.getFrames().getLastFrame()?.[0],
+      0x22,
+      'lastFrame must continue retaining pre-pan snapshot while inside 1500ms mechanical settle window'
+    );
+
+    // Once mechanical settle window expires, next decoded frame refreshes clean lastFrame and clears dirty flag.
+    const slot4 = cam.getFrames().acquireNextLiveFrameSlot(settledSharpFrame);
+    cam.recordDecodedFrame(slot4, slot4, {now: 3100});
+    assert.equal(cam.getFrames().getLastFrame()?.[0], 0xaa);
+    assert.equal(cam.getPtz().isPostMoveSnapshotDirty(), false);
+
+    // If session ends mid-pan before settling finishes, terminateSession preserves clean lastFrame.
+    cam.getPtz().markMoveStarted('right', 4000);
+    const slot5 = cam.getFrames().acquireNextLiveFrameSlot(blurredPanFrame);
+    cam.recordDecodedFrame(slot5, slot5, {now: 4100});
+    cam.terminateSession(4200, 'viewer_closed');
+    assert.equal(cam.getFrames().getLastFrame()?.[0], 0xaa);
+  });
 });

@@ -24,7 +24,7 @@ const {
   formatMaskProbeInterval,
   formatMaskStartupLogs,
 } = require('./guards');
-const {computeBoxIoU, computeMaxEdgeDelta, blendBoxEma} = require('./geometry');
+const {normalizeBox, computeBoxIoU, computeMaxEdgeDelta, blendBoxEma} = require('./geometry');
 const {SCENE_GRID_W, SCENE_GRID_H, SCENE_GRID_CELLS, SceneChangeGate} = require('./scene-change-gate');
 const {
   extractLocatorError,
@@ -342,10 +342,7 @@ class PrivacyMaskTracker {
    * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    */
   setDebugOverlayOverride(mode, ttlMs = 0, now = Date.now()) {
-    if (mode === null || !VALID_DEBUG_OVERLAYS.has(mode)) {
-      this.clearDebugOverlayOverride();
-      return;
-    }
+    if (mode === null || !VALID_DEBUG_OVERLAYS.has(mode)) return this.clearDebugOverlayOverride();
     this._debugOverlayOverride = mode;
     this._debugOverlayExpiresAt = ttlMs > 0 ? now + ttlMs : 0;
   }
@@ -365,9 +362,7 @@ class PrivacyMaskTracker {
    * @returns {boolean}
    */
   expireDebugOverlay(now = Date.now()) {
-    if (!this.isDebugOverlayExpired(now)) {
-      return false;
-    }
+    if (!this.isDebugOverlayExpired(now)) return false;
     this.clearDebugOverlayOverride();
     return true;
   }
@@ -579,9 +574,7 @@ class PrivacyMaskTracker {
    */
   async loadPersistedBoxes() {
     const resolved = resolveMaskCacheLocation(this._camConfig, this._cacheDir, this._hasCustomStore);
-    if (!resolved) {
-      return false;
-    }
+    if (!resolved) return false;
     /** @type {string|null|undefined} */
     let rawText = null;
     try {
@@ -590,20 +583,14 @@ class PrivacyMaskTracker {
       // Missing or unreadable cache entry is expected on cold start.
       return false;
     }
-    if (rawText === null || rawText === undefined) {
-      return false;
-    }
+    if (rawText === null || rawText === undefined) return false;
     const parsed = parsePersistedMaskPayload(rawText, this._fingerprint, this._camConfig);
-    if (!parsed) {
-      return false;
-    }
+    if (!parsed) return false;
     let restoredCount = 0;
     let repairedPolygons = 0;
     for (const rec of this._records) {
       const savedEntries = parsed.get(rec.config.id);
-      if (!savedEntries || savedEntries.length === 0) {
-        continue;
-      }
+      if (!savedEntries || savedEntries.length === 0) continue;
       rec.instances = savedEntries.map((entry) => {
         const inst = buildTrackedInstance(rec.config, entry.box, {
           score: entry.score,
@@ -643,9 +630,7 @@ class PrivacyMaskTracker {
    */
   async savePersistedBoxes(now = Date.now()) {
     const resolved = resolveMaskCacheLocation(this._camConfig, this._cacheDir, this._hasCustomStore);
-    if (!resolved) {
-      return;
-    }
+    if (!resolved) return;
     const payload = serializePersistedMaskPayload(this._records, this._fingerprint, now);
     const prior = this._pendingSave || Promise.resolve();
     const saveOp = prior.catch(ignoreStoreError).then(() => this._writePersistedPayload(resolved.filePath, payload));
@@ -659,9 +644,95 @@ class PrivacyMaskTracker {
    * @returns {Promise<void>}
    */
   async waitForPendingSaves() {
-    if (this._pendingSave) {
-      await this._pendingSave.catch(ignoreStoreError);
+    if (this._pendingSave) await this._pendingSave.catch(ignoreStoreError);
+  }
+
+  /**
+   * Immediately transitions a dynamic tracker into `MOVING` when a PTZ motor command starts, cancelling any
+   * in-flight async probe and pre-warming registered dynamic locators.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  notifyPtzMoveStarted(now = Date.now()) {
+    if (!this.hasDynamicMasks()) return false;
+    if (this._state === MASK_TRACKER_STATES.PROBING) this._probeEpoch += 1;
+    if (this._state !== MASK_TRACKER_STATES.MOVING) {
+      this.transitionTo(MASK_TRACKER_STATES.MOVING, 'ptz_move', now);
+      this._prewarmLocators();
     }
+    this._settlingSince = 0;
+    return true;
+  }
+
+  /**
+   * Transitions a dynamic tracker into `SETTLING` with `_settlingSince` backdated by `settleMs` once the PTZ
+   * mechanical settle timer finishes so the very next quiet frame triggers `shouldProbe: true`.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  notifyPtzMoveSettled(now = Date.now()) {
+    if (!this.hasDynamicMasks()) return false;
+    if (this._state === MASK_TRACKER_STATES.STABLE) this.transitionTo(MASK_TRACKER_STATES.MOVING, 'ptz_move', now);
+    if (this._state === MASK_TRACKER_STATES.MOVING) this.transitionTo(MASK_TRACKER_STATES.SETTLING, 'ptz_settled', now);
+    if (this._state !== MASK_TRACKER_STATES.SETTLING) return false;
+    this._settlingSince = now - this._tracking.settleMs;
+    return true;
+  }
+
+  /**
+   * Captures a frozen map of currently locked dynamic mask boxes keyed by mask ID for per-preset caching.
+   *
+   * @returns {Readonly<Record<string, ReadonlyArray<NormalizedBox>>>}
+   */
+  captureLockedBoxesById() {
+    /** @type {Record<string, ReadonlyArray<NormalizedBox>>} */
+    const out = {};
+    for (const rec of this._records) {
+      const held = rec.status === MASK_BOX_STATUSES.LOCKED || rec.status === MASK_BOX_STATUSES.GRACE;
+      if (rec.config.detector !== MASK_DETECTORS.STATIC && held && rec.instances.length > 0) {
+        out[rec.config.id] = Object.freeze(rec.instances.map((inst) => inst.box));
+      }
+    }
+    return Object.freeze(out);
+  }
+
+  /**
+   * Seeds dynamic mask records immediately from a cached per-preset box snapshot on `GotoPreset` before the
+   * post-settle verification probe runs.
+   *
+   * @param {(
+   *   Readonly<Record<string, ReadonlyArray<NormalizedBox>>>|
+   *   ReadonlyMap<string, ReadonlyArray<NormalizedBox>>
+   * )} boxesById - Cached boxes keyed by mask ID.
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  applyPresetMaskSeed(boxesById, now = Date.now()) {
+    if (!boxesById || typeof boxesById !== 'object') return false;
+    let changed = false;
+    for (const rec of this._records) {
+      if (rec.config.detector === MASK_DETECTORS.STATIC) continue;
+      const rawBoxes =
+        boxesById instanceof Map
+          ? boxesById.get(rec.config.id)
+          : /** @type {Readonly<Record<string, ReadonlyArray<NormalizedBox>>>} */ (boxesById)[rec.config.id];
+      if (!Array.isArray(rawBoxes) || rawBoxes.length === 0) continue;
+      const meta = {score: 1, detector: rec.config.detector, updatedAt: now};
+      const seeded = rawBoxes
+        .map((c) => normalizeBox(c))
+        .filter((b) => b !== null)
+        .map((b) => buildTrackedInstance(rec.config, /** @type {NormalizedBox} */ (b), meta));
+      if (seeded.length > 0) {
+        rec.instances = seeded;
+        rec.status = MASK_BOX_STATUSES.LOCKED;
+        rec.missCount = 0;
+        changed = true;
+      }
+    }
+    if (changed) this._rebuildActiveMasksCache();
+    return changed;
   }
 
   /**
@@ -845,19 +916,13 @@ class PrivacyMaskTracker {
    * @param {{ out: CandidatePrivacyMask[], isIr: boolean }} ctx - Destination list and IR flag.
    */
   _collectGroupCandidates(records, candidates, ctx) {
-    if (!candidates || candidates.length === 0) {
-      return;
-    }
+    if (!candidates || candidates.length === 0) return;
     for (let i = 0; i < records.length; i++) {
       const rec = records[i];
-      if (rec.status === MASK_BOX_STATUSES.LOCKED && rec.instances.length > 0) {
-        continue;
-      }
+      if (rec.status === MASK_BOX_STATUSES.LOCKED && rec.instances.length > 0) continue;
       const minConfidence = resolveEffectiveMinConfidence(rec.config, this._tracking, ctx.isIr);
       const cand = pickCandidateForMask(rec, candidates, {width: this._width, height: this._height, minConfidence});
-      if (cand) {
-        ctx.out.push(cand);
-      }
+      if (cand) ctx.out.push(cand);
     }
   }
 
@@ -865,9 +930,7 @@ class PrivacyMaskTracker {
    * Emits a single one-time INFO log when dynamic background probing starts for this camera.
    */
   _logBackgroundProbingOnce() {
-    if (this._bgProbingLogged || !this.hasDynamicMasks()) {
-      return;
-    }
+    if (this._bgProbingLogged || !this.hasDynamicMasks()) return;
     this._bgProbingLogged = true;
     log.info(
       this._camConfig,
@@ -904,9 +967,7 @@ class PrivacyMaskTracker {
    */
   _hasRecordsInGrace() {
     for (let i = 0; i < this._records.length; i++) {
-      if (this._records[i].status === MASK_BOX_STATUSES.GRACE) {
-        return true;
-      }
+      if (this._records[i].status === MASK_BOX_STATUSES.GRACE) return true;
     }
     return false;
   }
@@ -931,9 +992,7 @@ class PrivacyMaskTracker {
    * @returns {MaskLocatorBackend|undefined}
    */
   _resolveLocator(detectorName) {
-    if (!this._locators) {
-      return undefined;
-    }
+    if (!this._locators) return undefined;
     if (typeof (/** @type {MaskLocatorLookup} */ (this._locators).get) === 'function') {
       return /** @type {MaskLocatorLookup} */ (this._locators).get(detectorName);
     }

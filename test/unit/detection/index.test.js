@@ -490,4 +490,80 @@ describe('Optional Detection Feature (src/detection/index.js)', () => {
     assert.deepEqual(fallbackOnlyOnnx, [300000]);
     assert.deepEqual(fallbackOnlyTimeouts, [MASK_DETECTOR_TIMEOUT_MS]);
   });
+
+  it('exposes onPtzMoveStarted and onPtzMoveSettled hooks for post-pan re-probing', async () => {
+    // Verify: DetectionFeature transitions dynamic privacy-mask trackers to MOVING on PTZ start and immediately
+    // probes + syncs Frigate masks on PTZ settle (while skipping probes during shutdown or on unmasked cameras).
+    let locateCalls = 0;
+    const camCfg = resolveCameraConfig({
+      name: 'ptz_det_cam',
+      serial: 'SN0000000901',
+      mode: 'p2p',
+      privacy_masks: [{id: 'tv', target: 'tv', detector: 'onnx', approx_box: [0.1, 0.1, 0.2, 0.2]}],
+    });
+    const registry = new MaskLocatorRegistry().register('onnx', {
+      name: 'onnx',
+      locate: async () => {
+        locateCalls += 1;
+        return {
+          detector: 'onnx',
+          detections: [{target: 'tv', box: [0.45, 0.35, 0.25, 0.25], score: 0.94, detector: 'onnx'}],
+          durationMs: 3,
+          ok: true,
+        };
+      },
+    });
+    const tracker = new PrivacyMaskTracker(camCfg, {locators: registry});
+    const maskedCam = new Camera(camCfg, {
+      frame: Buffer.alloc(FRAME, 0x42),
+      lastSeen: '12:00',
+      privacyMasks: tracker,
+    });
+    const plainCam = new Camera({
+      name: 'ptz_plain_cam',
+      serial: 'SN0000000902',
+      mode: 'p2p',
+    });
+
+    let shuttingDown = false;
+    /** @type {string[]} */
+    const rendered = [];
+    /** @type {number[]} */
+    const syncedAt = [];
+    const feature = createDetectionFeature([maskedCam, plainCam], {
+      isShuttingDown: () => shuttingDown,
+      renderCameraCards: (c) => rendered.push(c.getName()),
+      syncFrigateMotionMasks: async (_cams, opts) => {
+        syncedAt.push(opts.now);
+      },
+    });
+    assert.ok(feature);
+    const ptzFeature = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (feature));
+    assert.equal(typeof ptzFeature.onPtzMoveStarted, 'function');
+    assert.equal(typeof ptzFeature.onPtzMoveSettled, 'function');
+
+    const onStart = /** @type {(cam: Camera, now?: number) => void} */ (ptzFeature.onPtzMoveStarted);
+    const onSettled = /** @type {(cam: Camera, now?: number) => Promise<void>} */ (ptzFeature.onPtzMoveSettled);
+
+    // Safe no-op on cameras without privacy masks
+    onStart(plainCam, 4000);
+    await onSettled(plainCam, 5500);
+    assert.equal(locateCalls, 0);
+
+    onStart(maskedCam, 5000);
+    assert.equal(tracker.getState(), 'moving');
+
+    await onSettled(maskedCam, 6500);
+    assert.equal(locateCalls, 1);
+    assert.equal(tracker.getState(), 'stable');
+    assert.deepEqual(rendered, ['ptz_det_cam']);
+    assert.deepEqual(syncedAt, [6500]);
+
+    // Safe no-op while shutting down
+    shuttingDown = true;
+    onStart(maskedCam, 7000);
+    assert.equal(tracker.getState(), 'moving');
+    await onSettled(maskedCam, 8500);
+    assert.equal(locateCalls, 1);
+  });
 });

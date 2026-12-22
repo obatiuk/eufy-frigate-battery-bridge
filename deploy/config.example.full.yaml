@@ -63,6 +63,15 @@ mask_tracking:
   ir_mode: boost
   ir_confidence_boost: 0.15
 
+# Native ONVIF Profile S and HTTP PTZ defaults (multiplexed onto BRIDGE_HTTP_PORT)
+ptz:
+  enabled: auto # auto (runtime capability discovery) | true (force enable) | false (lock camera)
+  step_ms: 700
+  max_steps: 15
+  presets: 4
+  home_preset: null
+  expose_calibrate: false
+
 # Event triggers, priorities, and HomeBase 3 face forwarding
 forward_face_names: true
 ring_label: person
@@ -160,6 +169,13 @@ cameras:
       rssi: true
       temperature: true
       last_seen: true
+    ptz:
+      enabled: auto
+      step_ms: 700
+      max_steps: 15
+      presets: 4
+      home_preset: 1
+      expose_calibrate: false
     priority: 50
 
   - name: baby_room

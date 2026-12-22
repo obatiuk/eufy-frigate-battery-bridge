@@ -158,6 +158,9 @@
     "mask_tracking": {
       "$ref": "#/definitions/maskTracking"
     },
+    "ptz": {
+      "$ref": "#/definitions/ptz"
+    },
     "forward_face_names": {
       "type": "boolean",
       "default": true,
@@ -487,6 +490,66 @@
         }
       }
     },
+    "ptz": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Shared or per-camera native ONVIF Profile S and HTTP PTZ control settings.",
+      "properties": {
+        "enabled": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": ["auto"]
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": "auto",
+          "description": "Enable PTZ control (\"auto\" discovers camera capability at runtime, true force-enables, false disables)."
+        },
+        "step_ms": {
+          "type": "integer",
+          "minimum": 250,
+          "maximum": 5000,
+          "default": 700,
+          "description": "ACK-paced delay in milliseconds between consecutive hold-to-move motor steps."
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 15,
+          "description": "Maximum consecutive steps per ContinuousMove hold before auto-stopping."
+        },
+        "presets": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 4,
+          "description": "Number of numeric PTZ preset positions exposed when camera metadata omits preset lists."
+        },
+        "home_preset": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            }
+          ],
+          "default": null,
+          "description": "Optional preset position (1..8) to auto-park the camera to before going to sleep after panning."
+        },
+        "expose_calibrate": {
+          "type": "boolean",
+          "default": false,
+          "description": "Expose virtual \"Calibrate\" and \"360 Pan\" entries in ONVIF GetPresets when supported."
+        }
+      }
+    },
     "privacyMask": {
       "type": "object",
       "additionalProperties": false,
@@ -813,6 +876,9 @@
             "$ref": "#/definitions/privacyMask"
           },
           "description": "Dynamic or fixed privacy masks applied to this camera (auto-enables mask tracking unless mask_tracking.enabled is false)."
+        },
+        "ptz": {
+          "$ref": "#/definitions/ptz"
         }
       }
     }

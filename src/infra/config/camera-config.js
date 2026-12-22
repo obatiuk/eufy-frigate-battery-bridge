@@ -23,6 +23,7 @@ const {
   DEFAULT_MASK_IR_MODE,
   DEFAULT_MASK_IR_CONFIDENCE_BOOST,
 } = require('./constants');
+const {DISABLED_DIRECT_PTZ_CONFIG, resolvePtzConfig} = require('./ptz-config');
 
 const URL_SCHEME_DELIM = '://';
 const CACHE_SNAPSHOT_INFIX = '_snapshot_';
@@ -179,6 +180,7 @@ const EMPTY_PRIVACY_MASKS = Object.freeze([]);
  *   hwRecordingConfig: HardwareRecordingConfig,
  *   maskTracking: MaskTrackingConfig,
  *   privacyMasks: ReadonlyArray<PrivacyMaskConfig>,
+ *   ptzConfig: import('./ptz-config').PtzConfig,
  * } & Record<string, unknown>>} ResolvedCameraConfig
  */
 
@@ -340,6 +342,20 @@ function resolvePropsPrivacyMasks(props) {
 }
 
 /**
+ * Resolves or freezes the `ptzConfig` field from `CameraConfig` constructor props.
+ *
+ * @param {Record<string, unknown>} props - Constructor properties bag.
+ * @param {CameraConfig} camCfg - Initialized `CameraConfig` instance fields.
+ * @returns {import('./ptz-config').PtzConfig}
+ */
+function resolvePropsPtzConfig(props, camCfg) {
+  if (camCfg.rtsp_url || (camCfg.timers && camCfg.timers.rtspDirect)) {
+    return DISABLED_DIRECT_PTZ_CONFIG;
+  }
+  return resolvePtzConfig(props);
+}
+
+/**
  * Resolves or reuses frozen startup capability traits from `CameraConfig` constructor props.
  *
  * @param {Record<string, unknown>} props - Constructor properties bag.
@@ -429,6 +445,8 @@ class CameraConfig {
     this.maskTracking = resolvePropsMaskTracking(props);
     /** @type {ReadonlyArray<PrivacyMaskConfig>} */
     this.privacyMasks = resolvePropsPrivacyMasks(props);
+    /** @type {import('./ptz-config').PtzConfig} */
+    this.ptzConfig = resolvePropsPtzConfig(props, this);
     /** @type {CameraCapabilities} */
     this.capabilities = resolvePropsCapabilities(props, this);
   }
@@ -692,6 +710,15 @@ class CameraConfig {
    */
   getPrivacyMasks() {
     return this.privacyMasks;
+  }
+
+  /**
+   * Returns the frozen resolved PTZ configuration for this camera.
+   *
+   * @returns {import('./ptz-config').PtzConfig}
+   */
+  getPtzConfig() {
+    return this.ptzConfig;
   }
 
   /**

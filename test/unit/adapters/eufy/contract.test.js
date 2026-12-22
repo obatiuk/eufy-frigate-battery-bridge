@@ -19,6 +19,8 @@ const {
   RTSP_CONTROL_METHODS,
   RECORDING_SOURCE_METHODS,
   TELEMETRY_CONTROL_METHODS,
+  PTZ_DIRECTIONS,
+  PTZ_CONTROL_METHODS,
   EufyPlatform,
 } = require('../../../../src/adapters/eufy/contract');
 
@@ -40,6 +42,7 @@ function makeCapabilities(overrides = {}) {
     supportsStationRecycle: false,
     supportsFaceRecognition: false,
     supportsVersionCheck: false,
+    supportsPtzControl: false,
     ...overrides,
   });
 }
@@ -54,6 +57,7 @@ const CAPABILITY_KEYS = Object.freeze([
   'supportsStationRecycle',
   'supportsFaceRecognition',
   'supportsVersionCheck',
+  'supportsPtzControl',
 ]);
 
 /** @type {ReadonlyArray<Readonly<{flag: keyof EufyPlatformCapabilities, methods: readonly string[]}>>} */
@@ -62,6 +66,7 @@ const GATED_METHOD_SPECS = Object.freeze([
   Object.freeze({flag: 'supportsBackfillQuery', methods: RECORDING_SOURCE_METHODS}),
   Object.freeze({flag: 'supportsSpotlightControl', methods: Object.freeze(['setSpotlightEnabled'])}),
   Object.freeze({flag: 'supportsVersionCheck', methods: Object.freeze(['validateVersion'])}),
+  Object.freeze({flag: 'supportsPtzControl', methods: PTZ_CONTROL_METHODS}),
 ]);
 
 /**
@@ -181,6 +186,22 @@ if (require.main === module) {
       ]);
       assert.deepEqual(RECORDING_SOURCE_METHODS, ['queryRecordings', 'startDownload', 'cancelDownload']);
       assert.deepEqual(TELEMETRY_CONTROL_METHODS, ['refreshCameraProperties', 'refreshAllTelemetry']);
+      assert.equal(Object.isFrozen(PTZ_DIRECTIONS), true);
+      assert.deepEqual(PTZ_DIRECTIONS, {
+        LEFT: 'left',
+        RIGHT: 'right',
+        UP: 'up',
+        DOWN: 'down',
+        ROTATE_360: 'rotate360',
+      });
+      assert.equal(Object.isFrozen(PTZ_CONTROL_METHODS), true);
+      assert.deepEqual(PTZ_CONTROL_METHODS, [
+        'ptzMove',
+        'ptzGotoPreset',
+        'ptzSavePreset',
+        'ptzDeletePreset',
+        'ptzCalibrate',
+      ]);
       for (const methodName of [...STREAM_CONTROL_METHODS, ...TELEMETRY_CONTROL_METHODS]) {
         assert.equal(CORE_PLATFORM_METHODS.includes(methodName), true);
       }

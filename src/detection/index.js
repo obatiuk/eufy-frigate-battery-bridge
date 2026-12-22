@@ -81,6 +81,8 @@ const {isMaskUiPathname, writeMaskUiResponse} = require('./ui/mask-ui');
  * @typedef {Readonly<{
  *   probeCamera: ReturnType<typeof createProbeRunner>['probeCamera'],
  *   inspectCamera: ReturnType<typeof createProbeRunner>['inspectCamera'],
+ *   onPtzMoveStarted: (cam: Camera, now?: number) => void,
+ *   onPtzMoveSettled: (cam: Camera, now?: number) => Promise<void>,
  *   maskUi: MaskUiHandlers,
  *   waitForPendingSaves: () => Promise<void>,
  * }>} DetectionFeature
@@ -451,9 +453,34 @@ function createDetectionFeature(cams, deps = {}) {
     syncFrigateMotionMasks: deps.syncFrigateMotionMasks,
     logError: deps.logError,
   });
+  const shuttingDownFn = typeof deps.isShuttingDown === 'function' ? deps.isShuttingDown : () => false;
   return Object.freeze({
     probeCamera: probeRunner.probeCamera,
     inspectCamera: probeRunner.inspectCamera,
+    onPtzMoveStarted: (cam, now = Date.now()) => {
+      const tracker = /** @type {{ notifyPtzMoveStarted?: (now?: number) => boolean }|null} */ (
+        cam ? cam.getPrivacyMasks() : null
+      );
+      if (tracker && typeof tracker.notifyPtzMoveStarted === 'function') {
+        tracker.notifyPtzMoveStarted(now);
+      }
+    },
+    onPtzMoveSettled: async (cam, now = Date.now()) => {
+      if (shuttingDownFn() || !cam) {
+        return;
+      }
+      const tracker =
+        /** @type {{ notifyPtzMoveSettled?: (now?: number) => boolean, hasDynamicMasks: () => boolean }|null} */ (
+          cam.getPrivacyMasks()
+        );
+      if (!tracker || typeof tracker.notifyPtzMoveSettled !== 'function') {
+        return;
+      }
+      tracker.notifyPtzMoveSettled(now);
+      if (tracker.hasDynamicMasks()) {
+        await probeRunner.probeCamera(cam, {now});
+      }
+    },
     maskUi: MASK_UI_HANDLERS,
     waitForPendingSaves: () => waitForPendingPrivacyMaskSaves(cams),
   });

@@ -818,4 +818,69 @@ describe('Configuration Schema Validation & Example Parity (src/infra/config/val
       );
     }
   });
+
+  it('Verify: validates top-level and per-camera ptz mappings and rejects invalid ptz fields in one pass', () => {
+    assert.doesNotThrow(() =>
+      validateConfig({
+        ptz: {
+          enabled: 'auto',
+          step_ms: 700,
+          max_steps: 15,
+          presets: 4,
+          home_preset: null,
+          expose_calibrate: false,
+        },
+        cameras: [
+          {
+            serial: 'SN0000000510',
+            ptz: {
+              enabled: true,
+              step_ms: 1200,
+              max_steps: 20,
+              presets: 6,
+              home_preset: 1,
+              expose_calibrate: true,
+            },
+          },
+          {
+            serial: 'SN0000000511',
+            ptz: {enabled: false},
+          },
+        ],
+      })
+    );
+
+    assert.throws(
+      () =>
+        validateConfig({
+          ptz: {
+            enabled: 'invalid',
+            step_ms: 100,
+            max_steps: 61,
+            presets: 0,
+            home_preset: 9,
+            expose_calibrate: 1,
+            bogus_ptz: true,
+          },
+          cameras: [
+            {
+              serial: 'SN0000000512',
+              ptz: ['not_a_mapping'],
+            },
+          ],
+        }),
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.match(msg, /"ptz\.enabled" must be "auto" or a boolean/);
+        assert.match(msg, /"ptz\.step_ms" must be an integer between 250 and 5000/);
+        assert.match(msg, /"ptz\.max_steps" must be an integer between 1 and 60/);
+        assert.match(msg, /"ptz\.presets" must be an integer between 1 and 8/);
+        assert.match(msg, /"ptz\.home_preset" must be null or an integer between 1 and 8/);
+        assert.match(msg, /"ptz\.expose_calibrate" must be a boolean/);
+        assert.match(msg, /unknown ptz key "ptz\.bogus_ptz"/);
+        assert.match(msg, /cameras\[0\] "ptz" must be a mapping/);
+        return true;
+      }
+    );
+  });
 });

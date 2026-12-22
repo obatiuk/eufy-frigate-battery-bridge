@@ -29,6 +29,7 @@ const {
   call,
   ensureCameraEncodersStarted,
 } = require('./ws-transport');
+const {PTZ_TRACKED_PROPERTY_NAMES, syncPtzCapabilitiesFromProperties} = require('./ptz-control');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
 
@@ -86,6 +87,7 @@ const TRACKED_PROPERTY_NAMES = new Set([
   'loiteringDetection',
   'soundDetection',
   'cryingDetection',
+  ...PTZ_TRACKED_PROPERTY_NAMES,
 ]);
 
 /**
@@ -780,10 +782,9 @@ function emitTelemetryOutcomeLog(cam, outcome) {
  * @param {{allowCardRebuild?: boolean, fullSync?: boolean}} [options] - Sync options.
  */
 function applyDeviceProperties(cam, props, options) {
-  if (!props || typeof props !== 'object') {
-    return;
-  }
+  if (!props || typeof props !== 'object') return;
   const {allowCardRebuild, fullSync} = resolveApplyDeviceOptions(cam, options);
+  syncPtzCapabilitiesFromProperties(cam, props, fullSync);
 
   if (fullSync && cam.hasPowerConservationEnabled()) {
     checkHardwareRecordingSettings(cam, props);
@@ -887,15 +888,9 @@ function noteCloudDriverConnected() {
  * @returns {boolean}
  */
 function shouldPollRefreshHomeBase(eufyCams, forceRefresh, now) {
-  if (eufyCams.length === 0) {
-    return false;
-  }
-  if (forceRefresh) {
-    return true;
-  }
-  if (eufySession.isCloudDriverOffline() && isInitialTelemetryLoaded()) {
-    return false;
-  }
+  if (eufyCams.length === 0) return false;
+  if (forceRefresh) return true;
+  if (eufySession.isCloudDriverOffline() && isInitialTelemetryLoaded()) return false;
   return eufyCams.some(needsOfflinePollRefresh) && isOfflinePollRefreshDue(now);
 }
 

@@ -27,6 +27,13 @@ const {
   MASK_DEBUG_COLORS,
 } = require('../../../../src/infra/config/constants');
 const {CameraConfig, resolveCameraCapabilities} = require('../../../../src/infra/config/camera-config');
+const {
+  PTZ_ENABLED_AUTO,
+  DEFAULT_PTZ_CONFIG,
+  DISABLED_DIRECT_PTZ_CONFIG,
+  resolveRootPtzConfig,
+  resolvePtzConfig,
+} = require('../../../../src/infra/config/ptz-config');
 const {resolveBuildInfo, resolveServiceEndpoints, expandConfigEnvVars} = require('../../../../src/infra/config/env');
 const {validateConfig} = require('../../../../src/infra/config/validation');
 const {
@@ -172,5 +179,10 @@ describe('Configuration Entry Point & Workspace Isolation (src/infra/config/inde
     assert.equal(typeof MASK_DETECTOR_URL, 'string');
     assert.equal(typeof MASK_DETECTOR_TOKEN, 'string');
     assert.equal(typeof MASK_DETECTOR_TIMEOUT_MS, 'number');
+    assert.equal(configRoot.PTZ_ENABLED_AUTO, PTZ_ENABLED_AUTO);
+    assert.equal(configRoot.DEFAULT_PTZ_CONFIG, DEFAULT_PTZ_CONFIG);
+    assert.equal(configRoot.DISABLED_DIRECT_PTZ_CONFIG, DISABLED_DIRECT_PTZ_CONFIG);
+    assert.equal(configRoot.resolveRootPtzConfig, resolveRootPtzConfig);
+    assert.equal(configRoot.resolvePtzConfig, resolvePtzConfig);
   });
 });

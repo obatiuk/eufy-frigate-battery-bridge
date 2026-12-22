@@ -58,6 +58,7 @@ const {
   ensureInitialDriverAndStationsConnected,
 } = require('./station-recovery');
 const {parseDatabaseQueryEvent: parseRawDatabaseQueryEvent, toRecordingRecord} = require('./recording-parser');
+const {ptzMove, ptzGotoPreset, ptzSavePreset, ptzDeletePreset, ptzCalibrate} = require('./ptz-control');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
 /** @typedef {import("../../../domain/camera/stream-session").SessionAttempt} SessionAttempt */
@@ -100,6 +101,7 @@ const EUFY_WS_CAPABILITIES = Object.freeze({
   supportsStationRecycle: true,
   supportsFaceRecognition: true,
   supportsVersionCheck: true,
+  supportsPtzControl: true,
 });
 
 /** @type {Readonly<Record<string, EufyErrorCode>>} */
@@ -110,7 +112,9 @@ const VENDOR_ERROR_CODE_MAP = Object.freeze({
   driver_not_connected: EUFY_ERROR_CODES.DRIVER_OFFLINE,
   station_not_connected: EUFY_ERROR_CODES.DRIVER_OFFLINE,
   device_invalid_property_value: EUFY_ERROR_CODES.INVALID_VALUE,
+  device_invalid_command_value: EUFY_ERROR_CODES.INVALID_VALUE,
   device_invalid_property: EUFY_ERROR_CODES.NOT_SUPPORTED,
+  device_command_not_supported: EUFY_ERROR_CODES.NOT_SUPPORTED,
   device_not_supported: EUFY_ERROR_CODES.NOT_SUPPORTED,
   device_property_not_supported: EUFY_ERROR_CODES.NOT_SUPPORTED,
   read_only_property: EUFY_ERROR_CODES.NOT_SUPPORTED,
@@ -745,6 +749,60 @@ class EufyWsPlatform extends EufyPlatform {
       errorCode: res.permanentRejection ? EUFY_ERROR_CODES.NOT_SUPPORTED : EUFY_ERROR_CODES.FAILED,
       permanentRejection: res.permanentRejection,
     });
+  }
+
+  /**
+   * Dispatches one discrete Schema 21 `device.pan_and_tilt` step in `direction`.
+   *
+   * @param {Camera} cam - Target Camera instance.
+   * @param {string} direction - Canonical `PTZ_DIRECTIONS` string.
+   * @returns {Promise<EufyActionResult>}
+   */
+  ptzMove(cam, direction) {
+    return ptzMove(this._session, cam, direction);
+  }
+
+  /**
+   * Recalls a numeric (`1..8`) or virtual (`calibrate`, `rotate360`) preset position.
+   *
+   * @param {Camera} cam - Target Camera instance.
+   * @param {string} token - Preset token.
+   * @returns {Promise<EufyActionResult>}
+   */
+  ptzGotoPreset(cam, token) {
+    return ptzGotoPreset(this._session, cam, token);
+  }
+
+  /**
+   * Saves the camera's current pan/tilt pose into numeric preset slot `token` (`1..8`).
+   *
+   * @param {Camera} cam - Target Camera instance.
+   * @param {string} token - Preset token (`1..8`).
+   * @returns {Promise<EufyActionResult>}
+   */
+  ptzSavePreset(cam, token) {
+    return ptzSavePreset(this._session, cam, token);
+  }
+
+  /**
+   * Deletes saved numeric preset slot `token` (`1..8`).
+   *
+   * @param {Camera} cam - Target Camera instance.
+   * @param {string} token - Preset token (`1..8`).
+   * @returns {Promise<EufyActionResult>}
+   */
+  ptzDeletePreset(cam, token) {
+    return ptzDeletePreset(this._session, cam, token);
+  }
+
+  /**
+   * Runs `device.calibrate` to re-home the camera's pan/tilt mechanism.
+   *
+   * @param {Camera} cam - Target Camera instance.
+   * @returns {Promise<EufyActionResult>}
+   */
+  ptzCalibrate(cam) {
+    return ptzCalibrate(this._session, cam);
   }
 
   /**

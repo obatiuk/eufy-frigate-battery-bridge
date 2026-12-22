@@ -64,6 +64,7 @@ const {
   MAX_MASK_AREA_RATIO_DRIFT,
 } = require('./constants');
 const {stripRtspUrlFragment, hasDirectRtspUrl, CameraConfig} = require('./camera-config');
+const {validatePtzOption} = require('./ptz-config');
 const {
   readEnvString,
   resolveServiceEndpoints,
@@ -789,6 +790,7 @@ function validateCommonOptionTypes(node, prefix, errors) {
   }
   validateTelemetryOption(node.telemetry, prefix, errors);
   validateMaskTrackingOption(node.mask_tracking, prefix, errors);
+  validatePtzOption(node.ptz, prefix, errors);
 }
 
 /**

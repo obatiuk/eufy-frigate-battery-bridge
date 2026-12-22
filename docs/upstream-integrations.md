@@ -153,3 +153,43 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   `POST` immediately on trigger (`camera`, `title`, `label`, `person`) and a second `POST` after Frigate event creation
   adding `event_id`, `review_id`, and `no_video`, logging `[WARN ]` with a `1 KB`-bounded error snippet on failure
   without interrupting Frigate event creation (`AT-17`).
+
+## Single-Port `ONVIF` Profile S (`/onvif/*`), `POST /api/ptz/:camera` & Schema 21 PTZ
+
+- **Vendor-Neutral `EufyPlatform` PTZ Contract & Schema 21 RPCs (`contract.js`, `eufy-ws/ptz-control.js`):**
+  - `EufyPlatform` gates `PTZ_CONTROL_METHODS` (`ptzMove`, `ptzGotoPreset`, `ptzSavePreset`, `ptzDeletePreset`,
+    `ptzCalibrate`) behind `capabilities.supportsPtzControl`.
+  - `ptz-control.js` discovers PTZ support dynamically from `eufy-security-ws` device properties, command metadata, and
+    preset lists (`panAndTilt`, `panTilt`, `commands`, `presets`) with zero hardcoded serial-prefix rules, and maps
+    commands to Schema 21 RPCs: `device.pan_and_tilt` (`rotate360 -> 0`, `left -> 1`, `right -> 2`, `up -> 3`,
+    `down -> 4`), `device.preset_position`, `device.save_preset_position`, `device.delete_preset_position`, and
+    `device.calibrate`.
+- **Single-Port Multi-Camera `ONVIF` Profile S Server (`src/api/routes/onvif-soap.js` on `:8080`):**
+  - Zero-dependency `SOAP` 1.1/1.2 XML parser/responder compatible with Frigate (`python-onvif-zeep`). Allows
+    unauthenticated `GetSystemDateAndTime` pre-auth per the `ONVIF` Core Specification, and verifies WS-Security
+    `<wsse:UsernameToken>` (`#PasswordDigest` = `Base64(SHA1(Nonce || Created || BRIDGE_HTTP_TOKEN))` and constant-time
+    `#PasswordText`) or `Authorization: Basic` against `BRIDGE_HTTP_TOKEN` on all other operations (`ter:NotAuthorized`
+    on mismatch).
+  - Resolves target cameras on shared `:8080` via (1) `/onvif/<camera>/(device_service|media_service|ptz_service)`, (2)
+    `<wsse:Username>` or `Basic` username matching camera `name` or `serial`, or (3) the sole PTZ-capable camera, and
+    returns camera-scoped `XAddr` URLs from `GetServices` and `GetCapabilities` so subsequent `Media` and `PTZ` requests
+    carry the target camera directly in the URL path across `GetDeviceInformation`, `GetVideoSources`, `GetProfiles`,
+    `GetServiceCapabilities`, `GetConfigurations`, `GetConfiguration`, `GetConfigurationOptions`, `GetNodes`, `GetNode`,
+    `GetStatus`, `GetPresets`, `ContinuousMove`, `RelativeMove`, `Stop`, `GotoPreset`, `SetPreset`, `RemovePreset`,
+    `GotoHomePosition`, and `SetHomePosition`.
+  - Companion `POST /api/ptz/:camera` (`src/api/routes/ptz.js`, protected by `/api/*` Bearer auth) accepts actions
+    `"move"`, `"stop"`, `"preset"`, `"save_preset"`, `"delete_preset"`, `"calibrate"`, and `"home"` with optional
+    `direction`, `pan`, `tilt`, and `preset` fields.
+- **Session PTZ Coordinator (`src/session/ptz.js`, `src/domain/ptz.js`):**
+  - Rejects unsupported cameras (`PTZ_NOT_SUPPORTED`), disconnected `eufy-security-ws` (`WS_DISCONNECTED`), and
+    unplugged cameras at or below `critical_battery_threshold` (`CRITICAL_BATTERY`).
+  - **Wake-on-PTZ & Hold Extension:** Wakes sleeping, cooldown, or backfill-playing cameras live (`initiator=onvif-ptz`,
+    bypassing viewer cooldown) while coalescing rapid clicks into one deferred command replayed automatically on live
+    readiness, and extends active holds on every move or preset recall.
+  - **ACK-Paced Hold-to-Move, Snapshot Blur Shield & Privacy-Mask Hooks:** `ContinuousMove` dispatches step 1
+    immediately, alternates pan/tilt directions on diagonal vectors, paces subsequent steps after RPC completion plus
+    `step_ms` up to `max_steps` via per-camera `ManagedTimer` instances on `OrchestratorContext`, and halts immediately
+    (`0` post-stop steps) on `Stop`. `PtzState` shields sleeping snapshot capture across active motion plus a `1.5s`
+    settle window, caches up to `16` per-preset privacy-mask box layouts for instant `GotoPreset` seeding, triggers an
+    immediate dynamic privacy-mask probe + Frigate mask sync after settle, and auto-parks to `home_preset` before
+    natural sleep.

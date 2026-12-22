@@ -25,7 +25,20 @@ const {processBackfillQueue} = require('./backfill');
 const {handleRtspStreamDropped} = require('./livestream-events');
 const {onEvent} = require('./event-router');
 const {runHousekeepingTick, startHousekeepingLoop, stopHousekeepingLoop} = require('./housekeeping');
-const {createSessionManager} = require('./manager');
+const {
+  PTZ_RESULT_CODES,
+  startContinuousMove,
+  stopMove,
+  moveStep,
+  gotoPreset,
+  savePreset,
+  deletePreset,
+  calibrate,
+  gotoHome,
+  setHomePosition,
+  registerPtzSessionHooks,
+} = require('./ptz');
+const {PTZ_HANDLERS, createSessionManager} = require('./manager');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 /** @typedef {import("./context").OrchestratorDeps} OrchestratorDeps */
@@ -41,6 +54,7 @@ const {createSessionManager} = require('./manager');
 function initOrchestrator(cameraList, serialMap, ...rest) {
   const [shuttingDownGetter, ports] = rest;
   registerArbitrator(arbitrate, true);
+  registerPtzSessionHooks(true);
   configureOrchestratorContext(cameraList, serialMap, shuttingDownGetter);
   if (ports !== undefined) {
     configureOrchestratorPorts(ports);
@@ -67,4 +81,15 @@ module.exports = {
   runHousekeepingTick,
   startHousekeepingLoop,
   stopHousekeepingLoop,
+  PTZ_RESULT_CODES,
+  ptzHandlers: PTZ_HANDLERS,
+  startContinuousMove,
+  stopMove,
+  moveStep,
+  gotoPreset,
+  savePreset,
+  deletePreset,
+  calibrate,
+  gotoHome,
+  setHomePosition,
 };

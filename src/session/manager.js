@@ -19,6 +19,18 @@ const {arbitrate} = require('./arbitrator');
 const {stop} = require('./wake');
 const {handleRtspStreamDropped} = require('./livestream-events');
 const {onEvent} = require('./event-router');
+const {
+  startContinuousMove,
+  stopMove,
+  moveStep,
+  gotoPreset,
+  savePreset,
+  deletePreset,
+  calibrate,
+  gotoHome,
+  setHomePosition,
+  registerPtzSessionHooks,
+} = require('./ptz');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
 /** @typedef {import("./context").NotifierPort} NotifierPort */
@@ -40,11 +52,25 @@ const {onEvent} = require('./event-router');
  *   go2rtc: Go2rtcHooksPort|null,
  *   detection?: {
  *     inspectCamera?: ((cam: Camera, now: number) => void)|null,
+ *     onPtzMoveStarted?: ((cam: Camera, now?: number) => void)|null,
+ *     onPtzMoveSettled?: ((cam: Camera, now?: number) => Promise<void>|void)|null,
  *   }|null,
  *   media: MediaHooksPort,
  *   stopCam?: typeof stop,
  * }} SessionManagerDeps
  */
+
+const PTZ_HANDLERS = Object.freeze({
+  startContinuousMove,
+  stopMove,
+  moveStep,
+  gotoPreset,
+  savePreset,
+  deletePreset,
+  calibrate,
+  gotoHome,
+  setHomePosition,
+});
 
 const REQUIRED_FRIGATE_PORT_KEYS = Object.freeze([
   'bindFrigateClientHooks',
@@ -165,6 +191,7 @@ function validateSessionManagerDeps(deps) {
  *   onDeviceOnlineResume: (cam: Camera) => void,
  *   onInitialTelemetryLoaded: () => void,
  *   eufyHooks: EufyClientHooks,
+ *   ptz: typeof PTZ_HANDLERS,
  * }>}
  */
 function createSessionManager(deps) {
@@ -244,12 +271,21 @@ function createSessionManager(deps) {
 
   const attach = () => {
     registerArbitrator(arbitrate, true);
+    registerPtzSessionHooks(true);
     configureOrchestratorContext(cams, bySerial, isShuttingDown);
     configureOrchestratorPorts({eufyPlatform: platform, media, frigate});
     orchestratorContext.resetStationOrchestration();
     media.bindDecoderStopHandler(stopCam);
     media.bindRtspDropHandler(handleRtspStreamDropped);
     orchestratorContext.setPrivacyMaskInspector(detection ? (detection.inspectCamera ?? null) : null);
+    orchestratorContext.setDetectionPtzHooks(
+      detection && (detection.onPtzMoveStarted || detection.onPtzMoveSettled)
+        ? {
+            onPtzMoveStarted: detection.onPtzMoveStarted ?? null,
+            onPtzMoveSettled: detection.onPtzMoveSettled ?? null,
+          }
+        : null
+    );
 
     media.bindEncoderHooks({
       isShuttingDown,
@@ -287,9 +323,11 @@ function createSessionManager(deps) {
     onDeviceOnlineResume,
     onInitialTelemetryLoaded,
     eufyHooks,
+    ptz: PTZ_HANDLERS,
   });
 }
 
 module.exports = {
+  PTZ_HANDLERS,
   createSessionManager,
 };

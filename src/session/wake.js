@@ -19,6 +19,7 @@ const {
   P2P_STOP_SETTLE_MS,
   DEFAULT_EXTERNAL_WAKE_EVENT,
   STOP_INITIATORS,
+  orchestratorContext,
   invokeArbitrate,
   getCams,
   isShuttingDown,
@@ -28,6 +29,8 @@ const {
   getRtspControl,
   getRecordingSource,
   getTelemetryControl,
+  invokePtzLiveReady,
+  invokePtzSessionStopping,
   getMedia,
   getFrigate,
   getStationTransition,
@@ -170,6 +173,7 @@ async function startRtspStream(cam, now = Date.now()) {
   }
   session.clearRtspRetryTimer();
   session.markRtspAttemptStart(now);
+  orchestratorContext.clearPtzSessionReady(cam.getScopeName());
   const attempt = cam.captureSessionAttempt(STREAM_MODES.RTSP, getCams());
   if (cam.shouldFileInitialRtspEvent()) {
     frigate.frigateEvent(cam, session.getReason(), '');
@@ -184,9 +188,17 @@ async function startRtspStream(cam, now = Date.now()) {
   }
   const r = await rtspControl.startRtspStream(cam, attempt);
   if (!isRtspWakeAttemptActive(cam, attempt)) {
+    if (attempt.isCurrent() && session.hasActiveVideoFlow()) {
+      invokePtzLiveReady(cam, {markReady: true});
+    }
     return;
   }
   await finishRtspWakeAfterStart(cam, attempt, r);
+  const rtspWakeReady =
+    r.ok || String(r.detail || r.errorCode || '').includes('already_running') || session.hasActiveVideoFlow();
+  if (attempt.isCurrent() && rtspWakeReady) {
+    invokePtzLiveReady(cam, {markReady: true});
+  }
 }
 
 /**
@@ -442,8 +454,10 @@ async function startLivestream(targetCam) {
     return;
   }
   session.beginP2pStartAttempt();
+  orchestratorContext.clearPtzSessionReady(cam.getScopeName());
   const attempt = cam.captureSessionAttempt('', getCams());
   const startOutcome = {stoppedByGuard: false, abortedPreRpc: false};
+  let liveReady = false;
 
   const runStart = async () => {
     try {
@@ -493,9 +507,14 @@ async function startLivestream(targetCam) {
             ')'
         );
         session.applyFailedStartBackoff(attempt.id, Date.now(), FAILED_START_BACKOFF_MS);
+      } else {
+        liveReady = true;
       }
     } finally {
       session.finishP2pStartAttempt(attempt.id);
+      if ((liveReady || session.hasActiveVideoFlow()) && attempt.isCurrent()) {
+        invokePtzLiveReady(cam, {markReady: true});
+      }
     }
   };
 
@@ -526,6 +545,7 @@ function formatSkippedP2pStopLog(startOutcome) {
  * @param {Camera} cam - Stopped Camera instance.
  * @param {{
  *   inFlightStart: Promise<unknown>|null,
+ *   beforeStopRpc?: (() => Promise<void>)|null,
  *   closedMode: string,
  *   hadDownloadFinished: boolean,
  *   hadUnexpectedRtsp: boolean,
@@ -534,8 +554,15 @@ function formatSkippedP2pStopLog(startOutcome) {
  * }} teardown - Terminated session snapshot.
  */
 function enqueueStopStationTeardown(cam, teardown) {
-  const {inFlightStart, closedMode, hadDownloadFinished, hadUnexpectedRtsp, wokeWithoutDeviceReply, initiator} =
-    teardown;
+  const {
+    inFlightStart,
+    beforeStopRpc,
+    closedMode,
+    hadDownloadFinished,
+    hadUnexpectedRtsp,
+    wokeWithoutDeviceReply,
+    initiator,
+  } = teardown;
   setStationTransition(
     cam,
     getStationTransition(cam)
@@ -544,6 +571,9 @@ function enqueueStopStationTeardown(cam, teardown) {
           await inFlightStart.catch(() => {
             // Start errors were already logged inside startLivestream; only wait for settlement.
           });
+        }
+        if (beforeStopRpc) {
+          await beforeStopRpc();
         }
         const platform = getPlatform();
         const streamControl = getStreamControl();
@@ -650,6 +680,12 @@ function stop(cam, why, opts = {}) {
     shouldPersistSnapshot,
     sleepMsg,
   } = cam.terminateSession(Date.now(), why, {preemptedByViewer, initiator});
+  const beforeStopRpc = invokePtzSessionStopping(cam, {
+    closedMode,
+    initiator,
+    preemptedByViewer,
+    wokeWithoutDeviceReply,
+  });
   const isRtspTimeout = closedMode === STREAM_MODES.RTSP && initiator === STOP_INITIATORS.RTSP_WAKE_TIMEOUT;
   const platform = getPlatform();
   if (wokeWithoutDeviceReply && !isRtspTimeout && platform !== null) {
@@ -670,6 +706,7 @@ function stop(cam, why, opts = {}) {
   if (cam.usesEufyWs()) {
     enqueueStopStationTeardown(cam, {
       inFlightStart,
+      beforeStopRpc,
       closedMode,
       hadDownloadFinished,
       hadUnexpectedRtsp,

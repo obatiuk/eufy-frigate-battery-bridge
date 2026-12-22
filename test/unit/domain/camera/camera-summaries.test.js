@@ -26,6 +26,7 @@ const {FrigateEventFiling} = require('../../../../src/domain/camera/frigate-even
 const {OfflineState} = require('../../../../src/domain/camera/offline-state');
 const {FramePipeline} = require('../../../../src/domain/camera/frame-pipeline');
 const {ViewerSet} = require('../../../../src/domain/camera/viewer-set');
+const {PtzState} = require('../../../../src/domain/ptz');
 const {
   CAMERA_RUNTIME_STATUSES,
   CameraStatusBuilder,
@@ -133,6 +134,7 @@ describe('camera-summaries pure projections', () => {
       'triggers',
       'telemetry',
       'metrics',
+      'ptz',
     ];
     const now = 100_000;
     const makeStatusCtx = (/** @type {Record<string, unknown>} */ raw) => {
@@ -157,6 +159,7 @@ describe('camera-summaries pure projections', () => {
       const offline = new OfflineState();
       const frames = new FramePipeline({initialSnapshot: null, useHwaccel: false});
       const viewerSet = new ViewerSet();
+      const ptz = new PtzState(cfg.getPtzConfig(), {isRtspDirect: !cfg.getCapabilities().usesEufyWs});
       return {
         name: cfg.name,
         serial: cfg.serial,
@@ -184,6 +187,7 @@ describe('camera-summaries pure projections', () => {
         backfill,
         hardwareTriggers,
         offline,
+        ptz,
       };
     };
 
@@ -202,6 +206,16 @@ describe('camera-summaries pure projections', () => {
     assert.notEqual(eufyStatus.backfill, null);
     assert.notEqual(eufyStatus.triggers, null);
     assert.notEqual(eufyStatus.telemetry, null);
+    assert.deepEqual(eufyStatus.ptz, {
+      supported: false,
+      enabled_mode: 'auto',
+      moving: false,
+      direction: null,
+      settling: false,
+      last_preset: null,
+      home_preset: null,
+      deferred: false,
+    });
 
     const directCtx = makeStatusCtx({name: 'crib_direct', rtsp_url: 'rtsp://u:p@127.0.0.1:8554/crib'});
     const directStatus = buildCameraStatusSummary(directCtx, now);
@@ -214,6 +228,7 @@ describe('camera-summaries pure projections', () => {
     assert.equal(directStatus.backfill, null);
     assert.equal(directStatus.triggers, null);
     assert.equal(directStatus.telemetry, null);
+    assert.equal(directStatus.ptz, null);
 
     const reversedStatus = new CameraStatusBuilder(now, eufyCtx.capabilities)
       .withEufyRuntime(eufyCtx)
@@ -296,7 +311,7 @@ describe('camera-summaries pure projections', () => {
     const statusA = statusBuilder.withSubsystems(statusCtx, '').withEufyRuntime(statusCtx).build();
     const statusB = buildCameraStatusSummary(statusCtx, 101_000);
     assert.equal(Object.isFrozen(statusA), true);
-    assert.equal(Object.keys(statusA).length, 27);
+    assert.equal(Object.keys(statusA).length, 28);
     assert.equal(Object.isFrozen(statusA.triggers?.active_events), true);
     assert.equal(
       statusA.triggers?.active_events,
