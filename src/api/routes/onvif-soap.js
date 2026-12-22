@@ -754,15 +754,8 @@ async function executeRelativeMoveXml(bodyInnerXml, ctx) {
   const {cam, ptzHandlers, nowMs} = ctx;
   const transXml = extractTagText(bodyInnerXml, 'Translation') || bodyInnerXml;
   const {pan, tilt} = parsePanTiltVector(transXml);
-  if (pan !== 0) {
-    const resPan = await ptzHandlers.moveStep(cam, pan < 0 ? 'left' : 'right', nowMs);
-    if (!resPan.ok) return {ok: false, outcome: resPan};
-  }
-  if (tilt !== 0) {
-    const resTilt = await ptzHandlers.moveStep(cam, tilt > 0 ? 'up' : 'down', nowMs);
-    if (!resTilt.ok) return {ok: false, outcome: resTilt};
-  }
-  return {ok: true, xml: '<tptz:RelativeMoveResponse/>'};
+  const outcome = await ptzHandlers.moveRelative(cam, {pan, tilt}, nowMs);
+  return outcome.ok ? {ok: true, xml: '<tptz:RelativeMoveResponse/>'} : {ok: false, outcome};
 }
 
 /**

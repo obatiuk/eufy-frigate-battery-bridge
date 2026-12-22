@@ -981,4 +981,90 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
       true
     );
   });
+
+  it('Regression: preserves Eufy WS URL and suppresses top-level ptz warning for pure-hybrid PTZ configs', () => {
+    const env = {EUFY_WS_HOST: 'eufy-security-ws'};
+    /** @type {Array<{ scope: string, msg: string }>} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (scope, ...args) => warns.push({scope: String(scope), msg: args.join(' ')});
+    try {
+      const explicitHybrid = new BridgeConfigBuilder(
+        {
+          ptz: {step_ms: 800},
+          cameras: [
+            {
+              name: 'nursery_hybrid',
+              serial: 'SN0000000480',
+              rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+              ptz: {enabled: true},
+            },
+          ],
+        },
+        env
+      ).build();
+      assert.equal(explicitHybrid.eufy_security_ws_url.includes('eufy-security-ws'), true);
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('ignoring top-level ptz')),
+        false
+      );
+
+      warns.length = 0;
+      const inheritedHybrid = new BridgeConfigBuilder(
+        {
+          ptz: {enabled: true, step_ms: 800},
+          cameras: [
+            {
+              name: 'nursery_inherited',
+              serial: 'SN0000000481',
+              rtsp_url: 'rtsp://127.0.0.1:8554/nursery2',
+            },
+          ],
+        },
+        env
+      ).build();
+      assert.equal(inheritedHybrid.eufy_security_ws_url.includes('eufy-security-ws'), true);
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('ignoring top-level ptz')),
+        false
+      );
+
+      warns.length = 0;
+      const autoHybrid = new BridgeConfigBuilder(
+        {
+          ptz: {step_ms: 800},
+          cameras: [
+            {
+              name: 'nursery_auto',
+              serial: 'SN0000000482',
+              rtsp_url: 'rtsp://127.0.0.1:8554/nursery3',
+            },
+          ],
+        },
+        env
+      ).build();
+      assert.equal(autoHybrid.eufy_security_ws_url, '');
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('ignoring top-level ptz')),
+        true
+      );
+
+      const disabledHybrid = new BridgeConfigBuilder(
+        {
+          cameras: [
+            {
+              name: 'nursery_disabled',
+              serial: 'SN0000000483',
+              rtsp_url: 'rtsp://127.0.0.1:8554/nursery4',
+              ptz: {enabled: false},
+            },
+          ],
+        },
+        env
+      ).build();
+      assert.equal(disabledHybrid.eufy_security_ws_url, '');
+    } finally {
+      log.warn = origWarn;
+    }
+  });
 });

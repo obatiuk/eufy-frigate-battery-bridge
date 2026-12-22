@@ -159,6 +159,7 @@ async function initCameras(cams, opts = {}) {
   // Publish cameras only after persisted boxes and initial sleeping cards settle so early HTTP requests
   // cannot race loadPersistedBoxes() before wireServices() binds detection handlers.
   cams.push(...initializedCams);
+  // Keep bySerial scoped to full Eufy cameras so rtspStream writes and motion events never touch direct rtsp_url.
   const bySerial = new Map(cams.filter((cam) => cam.usesEufyWs()).map((cam) => [cam.getSerial(), cam]));
   return {bySerial, snapshots};
 }

@@ -44,6 +44,7 @@ const {normalizeLookupKey, readJsonBody} = require('./wake');
  *   ) => Promise<HttpPtzOutcome>,
  *   stopMove: (cam: Camera, now?: number) => HttpPtzOutcome,
  *   moveStep: (cam: Camera, direction: string, now?: number) => Promise<HttpPtzOutcome>,
+ *   moveRelative: (cam: Camera, axes: { pan?: number, tilt?: number }, now?: number) => Promise<HttpPtzOutcome>,
  *   gotoPreset: (cam: Camera, token: string, now?: number) => Promise<HttpPtzOutcome>,
  *   savePreset: (cam: Camera, spec?: { token?: string, name?: string }, now?: number) => Promise<HttpPtzOutcome>,
  *   deletePreset: (cam: Camera, token: string) => Promise<HttpPtzOutcome>,

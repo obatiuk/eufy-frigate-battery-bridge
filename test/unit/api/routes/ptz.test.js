@@ -93,6 +93,7 @@ describe('REST PTZ Route Handler (src/api/routes/ptz.js)', () => {
         logCalls.push('move:' + dir);
         return {ok: true, code: 'OK'};
       },
+      moveRelative: async () => ({ok: true, code: 'OK'}),
       gotoPreset: async (_c, token) => {
         logCalls.push('preset:' + token);
         return {ok: true, code: 'OK'};

@@ -531,4 +531,125 @@ describe('Session PTZ Coordinator (src/session/ptz.js)', () => {
     assert.equal(hybridCam.isSessionActive(), false);
     assert.deepEqual(calls, ['move:nursery_hybrid_ptz:left']);
   });
+
+  it('Regression: replays both pan and tilt for diagonal moveRelative after Wake-on-PTZ', async () => {
+    const {moveRelative} = require('../../../src/session/ptz');
+    assert.equal(typeof moveRelative, 'function');
+    const cam = new Camera({
+      serial: 'SN0000002102',
+      name: 'diag_rel_ptz',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true, step_ms: 400, max_steps: 2},
+    });
+    const {platform, calls} = createMockPtzPlatform({ready: true});
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: platform,
+    });
+    registerPtzSessionHooks();
+
+    const queued = await moveRelative(cam, {pan: 0.4, tilt: -0.3}, 1000);
+    assert.equal(queued.ok, true);
+    assert.equal(queued.code, PTZ_RESULT_CODES.WAKING_QUEUED);
+    assert.equal(queued.queued, true);
+    await flushAsync(8);
+    assert.deepEqual(calls, ['startLiveStream:diag_rel_ptz', 'move:diag_rel_ptz:right', 'move:diag_rel_ptz:down']);
+  });
+
+  it('Regression: steps hybrid RTSP continuous move without hold extension and clears moving state', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const hybridCam = new Camera({
+      name: 'nursery_cont_ptz',
+      serial: 'T8352P0000002103',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      ptz: {enabled: true, step_ms: 400, max_steps: 2},
+    });
+    let holdExtensions = 0;
+    const origExtend = hybridCam.extendActiveHold.bind(hybridCam);
+    hybridCam.extendActiveHold = (now) => {
+      holdExtensions += 1;
+      return origExtend(now);
+    };
+    const {platform, calls} = createMockPtzPlatform({ready: true});
+    /** @type {string[]} */
+    const maskEvents = [];
+    orchestrator.initOrchestrator([hybridCam], new Map([[hybridCam.getSerial(), hybridCam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: platform,
+    });
+    registerPtzSessionHooks();
+    orchestratorContext.setDetectionPtzHooks({
+      onPtzMoveStarted: (c) => {
+        maskEvents.push('started:' + c.getName());
+      },
+      onPtzMoveSettled: (c) => {
+        maskEvents.push('settled:' + c.getName());
+      },
+    });
+
+    assert.equal(hybridCam.getSession().isActiveLive(), false);
+    const startRes = await startContinuousMove(hybridCam, {pan: 0.6});
+    assert.equal(startRes.ok, true);
+    assert.deepEqual(calls, ['move:nursery_cont_ptz:right']);
+    assert.equal(hybridCam.getPtz().isMoving(), true);
+    assert.equal(holdExtensions, 0);
+
+    t.mock.timers.tick(400);
+    await flushAsync(4);
+    assert.deepEqual(calls, ['move:nursery_cont_ptz:right', 'move:nursery_cont_ptz:right']);
+    assert.equal(hybridCam.getPtz().isMoving(), false);
+    assert.equal(holdExtensions, 0);
+
+    t.mock.timers.tick(1600);
+    await flushAsync(4);
+    assert.deepEqual(maskEvents, ['started:nursery_cont_ptz', 'settled:nursery_cont_ptz']);
+  });
+
+  it('Regression: clears moving state and schedules settle when non-hybrid live session drops mid-move', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    const cam = new Camera({
+      serial: 'SN0000002104',
+      name: 'drop_cont_ptz',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true, step_ms: 400, max_steps: 4},
+    });
+    const {platform, calls} = createMockPtzPlatform({ready: true});
+    /** @type {string[]} */
+    const maskEvents = [];
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: platform,
+    });
+    registerPtzSessionHooks();
+    orchestratorContext.setDetectionPtzHooks({
+      onPtzMoveStarted: (c) => {
+        maskEvents.push('started:' + c.getName());
+      },
+      onPtzMoveSettled: (c) => {
+        maskEvents.push('settled:' + c.getName());
+      },
+    });
+
+    cam.beginSession('p2p', 1000, true);
+    cam.getSession().setGotVideo(true);
+
+    const startRes = await startContinuousMove(cam, {pan: 0.6});
+    assert.equal(startRes.ok, true);
+    assert.deepEqual(calls, ['move:drop_cont_ptz:right']);
+    assert.equal(cam.getPtz().isMoving(), true);
+
+    cam.endSession(1200);
+    assert.equal(cam.getSession().isActiveLive(), false);
+
+    t.mock.timers.tick(400);
+    await flushAsync(4);
+    assert.deepEqual(calls, ['move:drop_cont_ptz:right']);
+    assert.equal(cam.getPtz().isMoving(), false);
+
+    t.mock.timers.tick(1600);
+    await flushAsync(4);
+    assert.deepEqual(maskEvents, ['started:drop_cont_ptz', 'settled:drop_cont_ptz']);
+  });
 });

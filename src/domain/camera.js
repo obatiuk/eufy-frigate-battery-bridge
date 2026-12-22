@@ -1355,7 +1355,7 @@ class Camera {
 
   /** @returns {boolean} */
   usesEufyPtz() {
-    return Boolean(this.capabilities.usesEufyWs || (this.explicitSerial && this.ptz.getConfig().enabled !== false));
+    return Boolean(this.capabilities.usesEufyWs || (this.explicitSerial && this.ptz.getConfig().enabled === true));
   }
 
   /**

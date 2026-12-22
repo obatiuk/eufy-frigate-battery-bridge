@@ -55,6 +55,7 @@ const {
 } = require('./constants');
 const {stripRtspUrlFragment, hasDirectRtspUrl, resolveCameraCapabilities, CameraConfig} = require('./camera-config');
 const {
+  hasExplicitSerial,
   resolveRootPtzConfig,
   resolvePtzConfig,
   warnIgnoredPtzOptions,
@@ -243,6 +244,27 @@ function resolveCameraConfig(camConfig = {}, baseCfg = undefined) {
 }
 
 /**
+ * Returns true when every configured camera uses direct `rtsp_url` and none enables hybrid Eufy PTZ via explicit
+ * `serial` + `ptz.enabled: true`.
+ *
+ * @param {Record<string, unknown>} rawCfg - Raw parsed YAML configuration mapping.
+ * @returns {boolean}
+ */
+function skipsEufyBackend(rawCfg) {
+  const rawCams = Array.isArray(rawCfg.cameras) ? rawCfg.cameras : [];
+  if (rawCams.length === 0) {
+    return false;
+  }
+  const rootPtz = resolveRootPtzConfig(rawCfg);
+  return rawCams.every((/** @type {Record<string, unknown>} */ cam) => {
+    if (!hasDirectRtspUrl(cam)) {
+      return false;
+    }
+    return !(hasExplicitSerial(cam) && resolvePtzConfig(cam, {ptz: rootPtz}).enabled === true);
+  });
+}
+
+/**
  * Fluent builder that constructs a deeply frozen immutable bridge configuration instance once
  * so all domain, media, overlay, and service modules reuse the same immutable configuration.
  */
@@ -280,12 +302,9 @@ class BridgeConfigBuilder {
   withEndpoints() {
     const endpoints = resolveServiceEndpoints(this._env);
     const runtimeEnv = resolveRuntimeEnv(this._env);
-    const allDirect =
-      Array.isArray(this._raw.cameras) &&
-      this._raw.cameras.length > 0 &&
-      this._raw.cameras.every((/** @type {Record<string, unknown>} */ cam) => hasDirectRtspUrl(cam));
+    const skipEufyBackend = skipsEufyBackend(this._raw);
 
-    this._built.eufy_security_ws_url = allDirect ? '' : endpoints.eufy_security_ws_url;
+    this._built.eufy_security_ws_url = skipEufyBackend ? '' : endpoints.eufy_security_ws_url;
     this._built.frigate_url = endpoints.frigate_url;
     this._built.go2rtc_url = endpoints.go2rtc_url;
     this._built.rtsp_publish_url = endpoints.rtsp_publish_url;
@@ -463,12 +482,9 @@ class BridgeConfigBuilder {
     if (!this._hasEventsAndOverlays) this.withEventsAndOverlays();
     if (!this._hasCameras) this.withCameras();
     const runtimeEnv = resolveRuntimeEnv(this._env);
-    const allDirect =
-      Array.isArray(this._raw.cameras) &&
-      this._raw.cameras.length > 0 &&
-      this._raw.cameras.every((/** @type {Record<string, unknown>} */ cam) => hasDirectRtspUrl(cam));
+    const skipEufyBackend = skipsEufyBackend(this._raw);
     warnIgnoredTopLevelOptions(this._raw, runtimeEnv.hwaccelMode, this._env);
-    warnIgnoredTopPtzOption(this._raw, allDirect);
+    warnIgnoredTopPtzOption(this._raw, skipEufyBackend);
     return /** @type {Readonly<BridgeConfig>} */ (Object.freeze({...this._built}));
   }
 }

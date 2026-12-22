@@ -72,8 +72,8 @@ const {isShuttingDown: defaultIsShuttingDown} = require('./shutdown');
 function wireServices(cams, bySerial, opts = {}) {
   const shuttingDownFn = typeof opts.isShuttingDown === 'function' ? opts.isShuttingDown : defaultIsShuttingDown;
   const webhookUrl = typeof opts.haWebhookUrl === 'string' ? opts.haWebhookUrl : cfg.ha_webhook_url;
-  const usesEufyWs = cams.some((cam) => cam.usesEufyWs());
-  const eufyPlatform = usesEufyWs ? new EufyWsPlatform({session: eufySession, isShuttingDown: shuttingDownFn}) : null;
+  const usesEufy = cams.some((cam) => cam.usesEufyWs() || cam.usesEufyPtz());
+  const eufyPlatform = usesEufy ? new EufyWsPlatform({session: eufySession, isShuttingDown: shuttingDownFn}) : null;
   const notifier = webhookUrl ? new HaWebhookNotifier({webhookUrl}) : null;
   const detection = createDetectionFeature(cams, {
     isShuttingDown: shuttingDownFn,

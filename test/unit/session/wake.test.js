@@ -1457,4 +1457,51 @@ describe('Stream Orchestrator Wake & Stop Lifecycle (src/session/wake.js)', () =
       'stop_rpc',
     ]);
   });
+
+  it('Regression: still dispatches stopLiveStream and clears p2pStopInFlight when beforeStopRpc rejects', async () => {
+    const cam = new Camera({
+      serial: 'SN0000002101',
+      name: 'wake_hook_reject',
+      mode: 'p2p',
+      startup_snapshot: false,
+      ptz: {enabled: true},
+    });
+    let stopRpcCalls = 0;
+    const stubPlatform = {
+      isReady: () => true,
+      isInitialTelemetryLoaded: () => true,
+      isSettledForEvents: () => true,
+      canRunStartupProbeNow: () => false,
+      isCloudDriverOffline: () => false,
+      noteActivity: () => {},
+      recordWakeTimeout: async () => {},
+      isConnectionRecycling: () => false,
+      recoverConnection: async () => true,
+      onCameraConnectivity: () => {},
+      scheduleReconnect: () => {},
+      startLiveStream: async () => ({ok: true}),
+      stopLiveStream: async () => {
+        stopRpcCalls += 1;
+        return {ok: true};
+      },
+      prepareP2pRetry: async () => {},
+    };
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: stubPlatform,
+    });
+    const {orchestratorContext} = require('../../../src/session/context');
+    orchestratorContext.registerPtzLifecycleHooks({
+      onSessionStopping: () => async () => {
+        throw new Error('simulated home-park RPC rejection');
+      },
+    });
+
+    cam.beginSession('p2p', 1000, false);
+    await startLivestream(cam);
+    stop(cam, 'idle', {initiator: 'bridge-timer'});
+    await orchestrator.waitForStationTransitions();
+    assert.equal(stopRpcCalls, 1);
+    assert.equal(cam.isStoppingP2p(), false);
+  });
 });

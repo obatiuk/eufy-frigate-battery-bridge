@@ -555,4 +555,21 @@ describe('App Static Dependency Wiring (src/app/wiring.js)', () => {
       stopHttpServer();
     }
   });
+
+  it('Verify: constructs EufyWsPlatform for pure-hybrid direct rtsp_url + serial PTZ cameras', () => {
+    const hybridCam = new Camera({
+      name: 'wire_hybrid_ptz',
+      serial: 'T8352P0000000912',
+      rtsp_url: 'rtsp://127.0.0.1:8554/wire_hybrid_ptz',
+      ptz: {enabled: true},
+    });
+    const wired = wireServices([hybridCam], new Map(), {
+      isShuttingDown: () => false,
+      haWebhookUrl: '',
+    });
+
+    assert.equal(wired.eufyPlatform instanceof EufyWsPlatform, true);
+    assert.equal(getPlatform(), wired.eufyPlatform);
+    assert.equal(getPtzControl(), wired.eufyPlatform);
+  });
 });

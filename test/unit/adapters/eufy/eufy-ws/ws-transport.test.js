@@ -1719,6 +1719,36 @@ describe('Eufy WebSocket Transport & Session (src/adapters/eufy/eufy-ws/ws-trans
     }
   });
 
+  it('Verify: connects eufy-security-ws when a hybrid direct rtsp_url + serial camera uses PTZ', () => {
+    const hybridCam = new Camera({
+      name: 'hybrid_ws_ptz',
+      serial: 'T8352P0000000913',
+      rtsp_url: 'rtsp://127.0.0.1:8554/hybrid_ws_ptz',
+      ptz: {enabled: true},
+    });
+    let socketsCreated = 0;
+    class TrackingWs extends FakeWebSocket {
+      /** @param {string} url */
+      constructor(url) {
+        super(url);
+        socketsCreated += 1;
+      }
+    }
+    try {
+      configureEufyClientHooks({
+        cams: [hybridCam],
+        bySerial: new Map(),
+        WebSocket: TrackingWs,
+        isShuttingDown: () => false,
+        onDeviceOnlineResume: () => {},
+      });
+      connectWs();
+      assert.equal(socketsCreated, 1);
+    } finally {
+      stopWsClient();
+    }
+  });
+
   it('Verify: catches new WebSocket() constructor throws, gates repeat logs, and schedules reconnect', (t) => {
     t.mock.timers.enable({apis: ['setTimeout']});
     /** @type {string[]} */

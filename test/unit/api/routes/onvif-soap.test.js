@@ -208,6 +208,10 @@ describe('ONVIF Profile S SOAP Route Handler (src/api/routes/onvif-soap.js)', ()
         actions.push('step:' + c.getName() + ':' + dir);
         return {ok: true, code: 'OK'};
       },
+      moveRelative: async (c, axes) => {
+        actions.push('rel:' + c.getName() + ':' + axes.pan + ':' + axes.tilt);
+        return {ok: true, code: 'OK'};
+      },
       gotoPreset: async (c, token) => {
         actions.push('goto:' + c.getName() + ':' + token);
         return {ok: true, code: 'OK'};
@@ -385,15 +389,25 @@ describe('ONVIF Profile S SOAP Route Handler (src/api/routes/onvif-soap.js)', ()
       ptzHandlers,
     });
 
+    await invokeOnvif({
+      pathname: '/onvif/yard_ptz/ptz_service',
+      xml: buildSoapEnvelope(
+        '<tptz:RelativeMove><tptz:Translation><tt:PanTilt x="-0.4" y="0.3"/></tptz:Translation></tptz:RelativeMove>',
+        {username: 'yard_ptz', password: 'changeme'}
+      ),
+      cams,
+      ptzHandlers,
+    });
     assert.deepEqual(actions, [
       'cont:front_ptz:-0.5:0.25:5000',
       'stop:front_ptz',
-      'step:yard_ptz:right',
+      'rel:yard_ptz:0.3:0',
       'goto:yard_ptz:2',
       'save:front_ptz:2',
       'del:front_ptz:2',
       'home:front_ptz',
       'sethome:front_ptz',
+      'rel:yard_ptz:-0.4:0.3',
     ]);
   });
 });

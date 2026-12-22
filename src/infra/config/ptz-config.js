@@ -367,6 +367,7 @@ module.exports = {
   DEFAULT_PTZ_EXPOSE_CALIBRATE,
   DEFAULT_PTZ_CONFIG,
   DISABLED_DIRECT_PTZ_CONFIG,
+  hasExplicitSerial,
   validatePtzOption,
   resolveRootPtzConfig,
   resolvePtzConfig,

@@ -1336,7 +1336,7 @@ class EufyWsSession {
       return;
     }
     this.ensureCameraEncodersStarted({rtspDirectOnly: true});
-    if (!cfg.eufy_security_ws_url || (this.cams.length > 0 && !this.cams.some((c) => c.usesEufyWs()))) {
+    if (!cfg.eufy_security_ws_url || (this.cams.length && !this.cams.some((c) => c.usesEufyWs() || c.usesEufyPtz()))) {
       log.info('bridge', 'skipping eufy-security-ws connection (all cameras specify direct rtsp_url)');
       this.markInitialTelemetryLoaded();
       return;

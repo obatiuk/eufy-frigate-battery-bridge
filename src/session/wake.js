@@ -573,7 +573,11 @@ function enqueueStopStationTeardown(cam, teardown) {
           });
         }
         if (beforeStopRpc) {
-          await beforeStopRpc();
+          try {
+            await beforeStopRpc();
+          } catch (err) {
+            log.debug(cam, 'pre-stop hook error: ' + formatErrorMessage(err));
+          }
         }
         const platform = getPlatform();
         const streamControl = getStreamControl();

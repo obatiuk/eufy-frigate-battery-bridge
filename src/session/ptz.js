@@ -368,21 +368,23 @@ function stopMove(cam, now = Date.now()) {
  */
 function scheduleNextContinuousStep(cam, loopState, spec) {
   const {epoch, stepIdx, directions, stepMs, maxSteps, deadline} = spec;
-  if (loopState.epoch !== epoch || isShuttingDown() || !cam.getSession().isActiveLive()) {
+  if (loopState.epoch !== epoch || isShuttingDown()) {
     return;
   }
   const checkNow = Date.now();
-  if (stepIdx >= maxSteps || (deadline > 0 && checkNow >= deadline)) {
+  const liveLost = !cam.isRtspDirect() && !cam.getSession().isActiveLive();
+  if (liveLost || stepIdx >= maxSteps || (deadline > 0 && checkNow >= deadline)) {
     cam.getPtz().markMoveStopped(checkNow, DEFAULT_PTZ_SETTLE_MS);
     schedulePostSettleNotification(cam, loopState, {epoch, settleMs: DEFAULT_PTZ_SETTLE_MS});
     return;
   }
   loopState.stepTimer.after(stepMs, () => {
-    if (loopState.epoch !== epoch || isShuttingDown() || !cam.getSession().isActiveLive()) {
+    if (loopState.epoch !== epoch || isShuttingDown()) {
       return;
     }
     const stepNow = Date.now();
-    if (deadline > 0 && stepNow >= deadline) {
+    const timerLiveLost = !cam.isRtspDirect() && !cam.getSession().isActiveLive();
+    if (timerLiveLost || (deadline > 0 && stepNow >= deadline)) {
       cam.getPtz().markMoveStopped(stepNow, DEFAULT_PTZ_SETTLE_MS);
       schedulePostSettleNotification(cam, loopState, {epoch, settleMs: DEFAULT_PTZ_SETTLE_MS});
       return;
@@ -394,7 +396,9 @@ function scheduleNextContinuousStep(cam, loopState, spec) {
       return;
     }
     const direction = directions[stepIdx % directions.length];
-    cam.extendActiveHold(stepNow);
+    if (!cam.isRtspDirect()) {
+      cam.extendActiveHold(stepNow);
+    }
     cam.getPtz().markMoveStarted(direction, stepNow);
     void ptzControl
       .ptzMove(cam, direction)
@@ -520,6 +524,61 @@ async function moveStep(cam, direction, now = Date.now()) {
   ptz.markMoveStarted(dir, now);
 
   const res = await ptzControl.ptzMove(targetCam, dir);
+  if (loopState.epoch === myEpoch) {
+    ptz.markMoveStopped(Date.now(), DEFAULT_PTZ_SETTLE_MS);
+    if (res.ok) {
+      schedulePostSettleNotification(targetCam, loopState, {epoch: myEpoch, settleMs: DEFAULT_PTZ_SETTLE_MS});
+    }
+  }
+  return toPtzCommandOutcome(res);
+}
+
+/**
+ * Executes a discrete `RelativeMove` along any non-zero pan and/or tilt axes without overwriting queued steps.
+ *
+ * @param {Camera|null|undefined} cam - Target Camera instance.
+ * @param {{ pan?: number, tilt?: number }} [axes={}] - Signed pan and tilt translation components.
+ * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+ * @returns {Promise<PtzCommandOutcome>}
+ */
+async function moveRelative(cam, axes = {}, now = Date.now()) {
+  const pan = axes.pan ?? 0;
+  const tilt = axes.tilt ?? 0;
+  const dirs = resolveMoveDirections(pan, tilt);
+  if (dirs.length === 0) {
+    return Object.freeze({ok: true, code: PTZ_RESULT_CODES.OK});
+  }
+  if (dirs.length === 1) {
+    return moveStep(cam, dirs[0], now);
+  }
+  const rejected = validatePtzPreconditions(cam);
+  if (rejected) {
+    return rejected;
+  }
+  const targetCam = /** @type {Camera} */ (cam);
+  const queued = wakeOrQueueIfAsleep(targetCam, {kind: 'relative_move', pan, tilt, at: now}, now);
+  if (queued) {
+    return queued;
+  }
+  const ptzControl = getPtzControl();
+  if (ptzControl === null) {
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
+  }
+  const ptz = targetCam.getPtz();
+  rememberCurrentLocksForPreset(targetCam, ptz.getLastPresetToken());
+  const loopState = orchestratorContext.cancelPtzLoopTimers(targetCam.getScopeName());
+  const myEpoch = loopState.epoch;
+  if (!targetCam.isRtspDirect()) {
+    targetCam.extendActiveHold(now);
+  }
+  notifyDetectionMoveStarted(targetCam, now);
+  ptz.markMoveStarted(dirs[0], now);
+
+  let res = await ptzControl.ptzMove(targetCam, dirs[0]);
+  if (res.ok && loopState.epoch === myEpoch) {
+    ptz.markMoveStarted(dirs[1], Date.now());
+    res = await ptzControl.ptzMove(targetCam, dirs[1]);
+  }
   if (loopState.epoch === myEpoch) {
     ptz.markMoveStopped(Date.now(), DEFAULT_PTZ_SETTLE_MS);
     if (res.ok) {
@@ -750,6 +809,8 @@ function handlePtzLiveReady(cam) {
         return startContinuousMove(cam, {pan: cmd.pan, tilt: cmd.tilt, timeoutMs: cmd.timeoutMs});
       case 'move':
         return moveStep(cam, cmd.direction || '');
+      case 'relative_move':
+        return moveRelative(cam, {pan: cmd.pan, tilt: cmd.tilt});
       case 'preset':
         return gotoPreset(cam, cmd.token || '');
       case 'calibrate':
@@ -834,6 +895,7 @@ module.exports = {
   startContinuousMove,
   stopMove,
   moveStep,
+  moveRelative,
   gotoPreset,
   savePreset,
   deletePreset,

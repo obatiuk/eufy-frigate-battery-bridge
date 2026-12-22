@@ -1338,6 +1338,7 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
           movedDir = dir;
           return {ok: true, code: 'OK'};
         },
+        moveRelative: async () => ({ok: true, code: 'OK'}),
         gotoPreset: async () => ({ok: true, code: 'OK'}),
         savePreset: async () => ({ok: true, code: 'OK'}),
         deletePreset: async () => ({ok: true, code: 'OK'}),

@@ -29,7 +29,7 @@ const {
 
 /**
  * @typedef {Readonly<{
- *   kind: 'continuous_move'|'move'|'preset'|'calibrate'|'home',
+ *   kind: 'continuous_move'|'move'|'relative_move'|'preset'|'calibrate'|'home',
  *   direction?: string,
  *   pan?: number,
  *   tilt?: number,
