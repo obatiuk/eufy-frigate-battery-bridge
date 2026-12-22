@@ -93,7 +93,7 @@ const DEFAULT_ROOT_PTZ_SUMMARY = Object.freeze({
 const rootPtzSummaryCache = new WeakMap();
 
 const DEFAULT_STATUS_SERVICES = Object.freeze({
-  ws_connected: null,
+  eufy_connected: null,
   initial_telemetry_loaded: null,
   frigate_connected: false,
   go2rtc_connected: false,
@@ -443,7 +443,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
  *   commit: string|null,
  *   uptime_secs: number,
  *   services: Readonly<{
- *     ws_connected: boolean|null,
+ *     eufy_connected: boolean|null,
  *     initial_telemetry_loaded: boolean|null,
  *     frigate_connected: boolean,
  *     go2rtc_connected: boolean,
@@ -473,7 +473,7 @@ function buildStatusServicesSummary(svc) {
     return DEFAULT_STATUS_SERVICES;
   }
   return Object.freeze({
-    ws_connected: svc.hasEufyCameras ? Boolean(svc.wsConnected) : null,
+    eufy_connected: svc.hasEufyCameras ? Boolean(svc.wsConnected) : null,
     initial_telemetry_loaded: svc.hasEufyCameras ? Boolean(svc.initialTelemetryLoaded) : null,
     frigate_connected: Boolean(svc.frigateConnected),
     go2rtc_connected: Boolean(svc.go2rtcConnected),

@@ -43,10 +43,10 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     scheduling a reconnect without calling `start_listening` if rejected), and sends `start_listening`. Each `call()`
     assigns `messageId: "b<seq>"` with a `20s` `.unref()` timeout (`WS_RPC_TIMEOUT_MS`, catching synchronous `ws.send`
     throws and resolving `{success: false, errorCode}` without rejecting).
-  - On `close`, marks `wsReady = false`, fails pending RPCs, stops active Eufy streams (`error/ws-disconnect`), updates
-    camera `wsConnected` health (`Grey` `Disconnected` card), and retries with jittered exponential backoff (`10s`
-    initial up to `60s` max, routing outage/recovery state and error deduplication through `UpstreamHealthTracker` and
-    `EpisodeLogGate` while `/healthz` stays `200 OK` per `AT-08`).
+  - On `close`, marks `wsReady = false`, fails pending RPCs, stops active Eufy streams (`error/eufy-disconnect`),
+    updates camera `wsConnected` health (`Grey` `Disconnected` card), and retries with jittered exponential backoff
+    (`10s` initial up to `60s` max, routing outage/recovery state and error deduplication through
+    `UpstreamHealthTracker` and `EpisodeLogGate` while `/healthz` stays `200 OK` per `AT-08`).
 - **Property Unwrapping & Serialized Hardware Sync (`telemetry-sync.js`):**
   - `unwrapProperty()` normalizes both `{value}` metadata objects and raw scalars across `eufy-security-ws` schemas,
     while `DETECTION_PROPERTY_EVENT_MAP` maps boolean `'property changed'` updates (`motionDetected`, `personDetected`,
@@ -181,7 +181,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     `"move"`, `"stop"`, `"preset"`, `"save_preset"`, `"delete_preset"`, `"calibrate"`, and `"home"` with optional
     `direction`, `pan`, `tilt`, and `preset` fields.
 - **Session PTZ Coordinator (`src/session/ptz.js`, `src/domain/ptz.js`):**
-  - Rejects unsupported cameras (`PTZ_NOT_SUPPORTED`), disconnected `eufy-security-ws` (`WS_DISCONNECTED`), and
+  - Rejects unsupported cameras (`PTZ_NOT_SUPPORTED`), disconnected `eufy-security-ws` (`EUFY_DISCONNECTED`), and
     unplugged cameras at or below `critical_battery_threshold` (`CRITICAL_BATTERY`).
   - **Wake-on-PTZ & Hold Extension:** Wakes sleeping, cooldown, or backfill-playing cameras live (`initiator=onvif-ptz`,
     bypassing viewer cooldown) while coalescing rapid clicks into one deferred command replayed automatically on live

@@ -58,7 +58,7 @@ describe('Debug HUD Text Formatters & Frozen Lookup Tables (src/domain/camera/de
     const hudCam = new Camera({serial: 'T8161T0000000042', name: 'hud_golden_cam'});
     const now = 1000000;
     const idleRows = [
-      'ST:IDLE -> IDLE        +000s | DEC:DETACH | BF:IDLE    | FPS:15/15 | WS:OK HB:OK FRG:OK RTC:OK | DROP:0 RST:0 ',
+      'ST:IDLE -> IDLE        +000s | DEC:DETACH | BF:IDLE    | FPS:15/15 | EF:OK HB:OK FRG:OK RTC:OK | DROP:0 RST:0 ',
       'LIGHT:OFF     | BAT:---% BAT | WIFI:-/4 ----dBm IDLE:0 | TMP:--C   | HW:M-/---s/EE:-/Q-/RTSP:N | SEEN:----    ',
       'SES:NONE R:00 | HOLD:---     | IDLE:---   | VID:---    | VW:0/0    | TRIG:CLEAR  ---   Q:00/00 | STOP:N       ',
       'EV:IDLE   --- /------        | BFQ:---  TRY:0/10 Q:0   | CONT:N    | CLIP:0000/0000f           | INIT:none    ',
@@ -219,9 +219,9 @@ describe('Debug HUD Text Formatters & Frozen Lookup Tables (src/domain/camera/de
 
     assert.equal(Object.isFrozen(SERVICE_STATUS_STRINGS), true);
     assert.equal(SERVICE_STATUS_STRINGS.length, 16);
-    assert.equal(SERVICE_STATUS_STRINGS[0], 'WS:DN HB:DN FRG:DN RTC:DN');
-    assert.equal(SERVICE_STATUS_STRINGS[4], 'WS:DN HB:OK FRG:DN RTC:DN');
-    assert.equal(SERVICE_STATUS_STRINGS[15], 'WS:OK HB:OK FRG:OK RTC:OK');
+    assert.equal(SERVICE_STATUS_STRINGS[0], 'EF:DN HB:DN FRG:DN RTC:DN');
+    assert.equal(SERVICE_STATUS_STRINGS[4], 'EF:DN HB:OK FRG:DN RTC:DN');
+    assert.equal(SERVICE_STATUS_STRINGS[15], 'EF:OK HB:OK FRG:OK RTC:OK');
 
     assert.equal(Object.isFrozen(SHORT_SESSION_STATE_LABELS), true);
     assert.equal(Object.isFrozen(SHORT_DECODER_STATE_LABELS), true);
@@ -275,11 +275,11 @@ describe('Debug HUD Text Formatters & Frozen Lookup Tables (src/domain/camera/de
 
     assert.equal(
       formatServicesCell({_wsOk: true, _stationOk: true, _frigateOk: true, _go2rtcOk: true}),
-      'WS:OK HB:OK FRG:OK RTC:OK'
+      'EF:OK HB:OK FRG:OK RTC:OK'
     );
     assert.equal(
       formatServicesCell({_wsOk: false, _stationOk: true, _frigateOk: false, _go2rtcOk: false}),
-      'WS:DN HB:OK FRG:DN RTC:DN'
+      'EF:DN HB:OK FRG:DN RTC:DN'
     );
 
     assert.equal(formatBatteryPercent(null), '---%');

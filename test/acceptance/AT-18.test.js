@@ -32,7 +32,7 @@ const {stop} = require('../../src/session');
 describe('Locked Acceptance Criterion AT-18 (docs/acceptance/AT-18.md)', () => {
   it(
     'AT-18: Enforces 6-color status palette (White Asleep vs Grey Disconnected), Debug HUD service statuses ' +
-      '(WS/HB/FRG/RTC), 5 fps / 15 fps pacing, and startup snapshot probe eligibility',
+      '(EF/HB/FRG/RTC), 5 fps / 15 fps pacing, and startup snapshot probe eligibility',
     async (t) => {
       const rawFrame = Buffer.alloc(1382400, 0x42);
       for (const theme of ['glance', 'minimal', 'pebbles', 'hud', 'none']) {
@@ -137,9 +137,9 @@ describe('Locked Acceptance Criterion AT-18 (docs/acceptance/AT-18.md)', () => {
       );
       await driver.givenDeviceProperties(knownZeroBatCam, {state: 1, battery: 80, chargingStatus: 1}, false);
 
-      // 2. Debug HUD Row 1 Col 6 displays WS:OK HB:OK FRG:OK RTC:OK and Row 3 Col 6 displays TRIG:...  Q:00/00
+      // 2. Debug HUD Row 1 Col 6 displays EF:OK HB:OK FRG:OK RTC:OK and Row 3 Col 6 displays TRIG:...  Q:00/00
       const hudLinesOk = cam.buildDebugHudLines(driver.now());
-      assert.ok(hudLinesOk[0].includes('WS:OK HB:OK FRG:OK RTC:OK'));
+      assert.ok(hudLinesOk[0].includes('EF:OK HB:OK FRG:OK RTC:OK'));
       assert.ok(hudLinesOk[2].includes('  Q:00/00'));
       driver.disconnectWs();
       driver.onFetch((call) => (call.pathname.endsWith('/api/config') ? {status: 503, body: {}} : null));
@@ -149,7 +149,7 @@ describe('Locked Acceptance Criterion AT-18 (docs/acceptance/AT-18.md)', () => {
         frigateUrl: 'http://frigate:5000',
       });
       const hudLinesDn = cam.buildDebugHudLines(driver.now());
-      assert.ok(hudLinesDn[0].includes('WS:DN HB:OK FRG:DN RTC:OK'));
+      assert.ok(hudLinesDn[0].includes('EF:DN HB:OK FRG:DN RTC:OK'));
       driver.onFetch(null);
       await driver.reconnectWs();
       await syncFrigateMotionMasks([cam], {

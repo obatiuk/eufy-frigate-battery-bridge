@@ -126,7 +126,7 @@ describe('Session PTZ Coordinator (src/session/ptz.js)', () => {
     platform.setReady(false);
     const offlineRes = await moveStep(ptzCam, 'left');
     assert.equal(offlineRes.ok, false);
-    assert.equal(offlineRes.code, PTZ_RESULT_CODES.WS_DISCONNECTED);
+    assert.equal(offlineRes.code, PTZ_RESULT_CODES.EUFY_DISCONNECTED);
 
     platform.setReady(true);
     ptzCam.applyTelemetryProperties({state: 1, battery: 3, chargingStatus: 0, batteryIsCharging: false}, false);
@@ -509,5 +509,26 @@ describe('Session PTZ Coordinator (src/session/ptz.js)', () => {
       'startLiveStream:p2p_fail_ptz:ok',
       'move:p2p_fail_ptz:down',
     ]);
+  });
+
+  it('Verify: hybrid direct rtsp_url + serial camera dispatches PTZ immediately without Wake-on-PTZ', async () => {
+    const hybridCam = new Camera({
+      name: 'nursery_hybrid_ptz',
+      serial: 'T8352P0000002099',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      ptz: {enabled: true, step_ms: 400, max_steps: 2},
+    });
+    const {platform, calls} = createMockPtzPlatform({ready: true});
+    orchestrator.initOrchestrator([hybridCam], new Map([[hybridCam.getSerial(), hybridCam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: platform,
+    });
+    registerPtzSessionHooks();
+
+    const res = await moveStep(hybridCam, 'left');
+    assert.equal(res.ok, true);
+    assert.equal(res.code, PTZ_RESULT_CODES.OK);
+    assert.equal(hybridCam.isSessionActive(), false);
+    assert.deepEqual(calls, ['move:nursery_hybrid_ptz:left']);
   });
 });

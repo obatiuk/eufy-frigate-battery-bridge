@@ -404,7 +404,7 @@ class EufyWsPlatform extends EufyPlatform {
         cam,
         'eufy-security-ws reports stale livestream (errorCode=' +
           formatRpcError(r) +
-          '), forcing stop and restart (initiator=bridge/eufy-ws, session=' +
+          '), forcing stop and restart (initiator=bridge/stale-stream, session=' +
           attempt.id +
           ')'
       );

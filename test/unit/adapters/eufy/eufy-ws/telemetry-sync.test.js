@@ -1757,4 +1757,27 @@ describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/telemetry-sy
     );
     assert.equal(cam.getPtz().isSupported(), true);
   });
+
+  it('Verify: skips missing opted-in power_mode/streaming_quality props with one-time WARN', () => {
+    const cam = new Camera({
+      serial: 'SN0000001099',
+      name: 'missing_tuning_props',
+      mode: 'p2p',
+      power_mode: 'battery',
+      streaming_quality: 'high',
+    });
+    /** @type {string[]} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    try {
+      applyDeviceProperties(cam, {state: {value: 1}, battery: {value: 80}}, {allowCardRebuild: false, fullSync: true});
+      applyDeviceProperties(cam, {state: {value: 1}, battery: {value: 79}}, {allowCardRebuild: false, fullSync: true});
+    } finally {
+      log.warn = origWarn;
+    }
+    assert.equal(warns.filter((m) => m.includes('power_mode') && m.includes('powerWorkingMode')).length, 1);
+    assert.equal(warns.filter((m) => m.includes('streaming_quality') && m.includes('videoStreamingQuality')).length, 1);
+    assert.equal(cam.hasServiceDisruption(), false);
+  });
 });

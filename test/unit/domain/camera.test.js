@@ -855,7 +855,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       // 1. eufy-security-ws disconnect does not mark direct rtsp_url camera as service-disrupted
       assert.equal(babyCam.getTelemetry().updateServiceHealth({wsConnected: false}), true);
       assert.equal(babyCam.hasServiceDisruption(), false);
-      assert.equal(babyCam.buildDebugHudLines(t0)[0].includes('WS:OK HB:OK FRG:OK RTC:OK'), true);
+      assert.equal(babyCam.buildDebugHudLines(t0)[0].includes('EF:OK HB:OK FRG:OK RTC:OK'), true);
 
       // 2. Passive background RTSP probe keeps sleeping card selected until first video frame arrives
       assert.equal(babyCam.shouldStartRtspDirectSession(t0), true);
@@ -874,7 +874,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       assert.deepEqual(failOut, {disruptionChanged: true, isReachableStandby: false});
       assert.equal(babyCam.hasServiceDisruption(), true);
       assert.equal(babyCam.isDeviceOffline(), false);
-      assert.equal(babyCam.buildDebugHudLines(t0 + 1000)[0].includes('WS:OK HB:DN FRG:OK RTC:OK'), true);
+      assert.equal(babyCam.buildDebugHudLines(t0 + 1000)[0].includes('EF:OK HB:DN FRG:OK RTC:OK'), true);
       const probeTermOut = babyCam.terminateSession(
         t0 + 1000,
         'direct RTSP server reachable in standby (404 Not Found)',
@@ -893,7 +893,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       const standbyOut = babyCam.recordRtspDirectProbeFailure('Server returned 404 Not Found');
       assert.deepEqual(standbyOut, {disruptionChanged: true, isReachableStandby: true});
       assert.equal(babyCam.hasServiceDisruption(), false);
-      assert.equal(babyCam.buildDebugHudLines(t0 + 6500)[0].includes('WS:OK HB:OK FRG:OK RTC:OK'), true);
+      assert.equal(babyCam.buildDebugHudLines(t0 + 6500)[0].includes('EF:OK HB:OK FRG:OK RTC:OK'), true);
 
       // 5. Decoding RTSP frames transitions to STREAMING_LIVE and continuously extends hold
       // without hitting stream_max_secs
@@ -1208,7 +1208,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       assert.equal(directLive.offline, false);
       assert.equal(directLive.offline_reason, null);
       assert.equal(directLive.last_seen, '19:27');
-      assert.equal(directLive.services.ws_connected, null);
+      assert.equal(directLive.services.eufy_connected, null);
       assert.equal(directLive.services.station_connected, null);
       assert.equal(directLive.services.endpoint_reachable, true);
       assert.equal(directLive.session.active_mode, 'rtsp');
@@ -1265,7 +1265,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       assert.equal(eufyEco.reachable, true);
       assert.equal(eufyEco.disrupted, false);
       assert.equal(eufyEco.rtsp_url, 'rtsp://***@192.0.2.187/live1');
-      assert.equal(eufyEco.services.ws_connected, true);
+      assert.equal(eufyEco.services.eufy_connected, true);
       assert.equal(eufyEco.services.station_connected, true);
       assert.equal(eufyEco.services.endpoint_reachable, null);
       assert.ok(eufyEco.telemetry);
@@ -1326,7 +1326,12 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
     // Verify: callers outside camera.js ask the Camera through methods instead of reading its fields, so the fields
     // can move into collaborators without editing callers.
     const cam = new Camera({serial: 'T8161T0000000051', name: 'accessor_cam', mode: 'rtsp', power_mode: 'battery'});
-    const doorbell = new Camera({serial: 'T8214T0000000052', name: 'doorbell_accessor', mode: 'backfill'});
+    const doorbell = new Camera({
+      serial: 'T8214T0000000052',
+      name: 'doorbell_accessor',
+      mode: 'backfill',
+      use_rtsp: false,
+    });
     const direct = new Camera({name: 'direct_accessor', rtsp_url: 'rtsp://127.0.0.1:8554/direct'});
 
     assert.equal(cam.getConfiguredMode(), 'rtsp');
@@ -2481,5 +2486,79 @@ describe('Camera cross-sub-model coordination', () => {
     cam.recordDecodedFrame(slot5, slot5, {now: 4100});
     cam.terminateSession(4200, 'viewer_closed');
     assert.equal(cam.getFrames().getLastFrame()?.[0], 0xaa);
+  });
+
+  it('Verify: enforces D5 unsupported explicit mode Disconnected, D7 one-time tuning WARN, and hybrid PTZ', () => {
+    const {log} = require('../../../src/infra/logger');
+    /** @type {string[]} */
+    const errors = [];
+    /** @type {string[]} */
+    const warns = [];
+    const origError = log.error;
+    const origWarn = log.warn;
+    log.error = (_scope, ...args) => errors.push(args.join(' '));
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    try {
+      const bfCam = new Camera({serial: 'SN0000003001', name: 'bf_unsupported', mode: 'backfill'});
+      const autoCam = new Camera({serial: 'SN0000003002', name: 'auto_healthy'});
+      const rtspCam = new Camera({serial: 'SN0000003003', name: 'rtsp_unsupported', mode: 'rtsp'});
+
+      // D5: explicit unsupported mode marks only that camera Disconnected with loud [ERROR]
+      bfCam.evaluateAdapterModeSupport({supportsBackfillQuery: false, supportsRtsp: true});
+      bfCam.evaluateAdapterModeSupport({supportsBackfillQuery: false, supportsRtsp: true});
+      assert.equal(bfCam.hasServiceDisruption(), true);
+      assert.equal(bfCam.toStatusSummary(5000).status, 'disconnected');
+      assert.equal(bfCam.toStatusSummary(5000).disrupted, true);
+      assert.match(
+        String(bfCam.toStatusSummary(5000).unsupported_mode_reason),
+        /mode="backfill".*supportsBackfillQuery/
+      );
+      assert.equal(bfCam.prepareCardRenderContext().asleepTitle, 'Disconnected');
+      assert.equal(autoCam.hasServiceDisruption(), false);
+      assert.equal(
+        errors.filter((m) => m.includes('mode="backfill"') && m.includes('supportsBackfillQuery')).length,
+        1
+      );
+
+      rtspCam.evaluateAdapterModeSupport({supportsBackfillQuery: true, supportsRtsp: false});
+      assert.equal(rtspCam.hasServiceDisruption(), true);
+      assert.match(String(rtspCam.toStatusSummary(5000).unsupported_mode_reason), /mode="rtsp".*supportsRtsp/);
+
+      // Auto mode is never marked Disconnected by missing adapter capabilities
+      autoCam.evaluateAdapterModeSupport({supportsBackfillQuery: false, supportsRtsp: false});
+      assert.equal(autoCam.hasServiceDisruption(), false);
+
+      // D7: unsupported opted-in tuning logs one-time [WARN] and keeps camera streaming-healthy
+      autoCam.warnUnsupportedTuningOnce('power_mode', 'supportsPowerModeSync');
+      autoCam.warnUnsupportedTuningOnce('power_mode', 'supportsPowerModeSync');
+      assert.equal(autoCam.hasServiceDisruption(), false);
+      assert.equal(warns.filter((m) => m.includes('power_mode') && m.includes('supportsPowerModeSync')).length, 1);
+    } finally {
+      log.error = origError;
+      log.warn = origWarn;
+    }
+
+    // Hybrid direct rtsp_url + explicit serial PTZ camera stays direct RTSP while exposing Eufy PTZ
+    const hybridCam = new Camera({
+      name: 'nursery_hybrid',
+      serial: 'T8352P0000003010',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      ptz: {enabled: true, step_ms: 600},
+    });
+    assert.equal(hybridCam.isRtspDirect(), true);
+    assert.equal(hybridCam.usesEufyWs(), false);
+    assert.equal(hybridCam.usesEufyPtz(), true);
+    assert.equal(hybridCam.getPtz().isSupported(), true);
+    assert.notEqual(hybridCam.toStatusSummary(5000).ptz, null);
+    assert.notEqual(hybridCam.toConfigSummary().ptz, null);
+
+    // D6 (T8030 removal): resolveHomeBaseStationSerial uses first non-empty sibling station without T8030 preference
+    const camWithoutStation = new Camera({serial: 'SN0000003020', name: 'no_st'});
+    const camAltStation = new Camera({serial: 'SN0000003021', name: 'alt_st', station_serial: 'ST9999000001'});
+    const camHb3 = new Camera({serial: 'SN0000003022', name: 'hb3_st', station_serial: 'T8030P000001'});
+    assert.equal(
+      camWithoutStation.resolveHomeBaseStationSerial([camWithoutStation, camAltStation, camHb3]),
+      'ST9999000001'
+    );
   });
 });

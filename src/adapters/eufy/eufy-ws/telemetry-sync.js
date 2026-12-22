@@ -610,15 +610,16 @@ async function applyResolvedStreamingQuality(cam, props, isCurrentEpoch) {
  */
 function checkStreamingQuality(cam, props) {
   const serial = cam.getSerial();
-  if (
-    eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.QUALITY, serial) ||
-    !props ||
-    !('videoStreamingQuality' in props)
-  ) {
+  if (eufySession.hasPropertySyncInFlight(PROPERTY_SYNC_KINDS.QUALITY, serial) || !props) {
+    return;
+  }
+  const telemetry = cam.getTelemetry();
+  if (!('videoStreamingQuality' in props)) {
+    const qual = telemetry.getHardwareRecordingConfig().streamingQuality;
+    if (qual !== null && qual !== 'keep') cam.warnUnsupportedTuningOnce('streaming_quality', 'videoStreamingQuality');
     return;
   }
   const qualitySyncMap = eufySession.getPropertySyncMap(PROPERTY_SYNC_KINDS.QUALITY);
-  const telemetry = cam.getTelemetry();
   if (!telemetry.needsQualityMetadataLookup()) {
     const {shouldUpdate, currentQuality, targetQuality} = telemetry.evaluateQualityChange(props);
     if (!shouldUpdate || targetQuality === null) {
@@ -677,6 +678,10 @@ function checkHardwareRecordingSettings(cam, props) {
     return;
   }
   const telemetry = cam.getTelemetry();
+  if (props && !('powerWorkingMode' in props)) {
+    const pm = telemetry.getHardwareRecordingConfig().powerMode;
+    if (pm !== null && pm !== 'keep') cam.warnUnsupportedTuningOnce('power_mode', 'powerWorkingMode');
+  }
   const updates = telemetry.evaluateRecordingModeChanges(props);
   if (updates.length === 0) {
     if (telemetry.isRecordingModeAligned(props)) {

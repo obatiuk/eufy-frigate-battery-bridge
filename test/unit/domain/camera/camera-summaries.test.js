@@ -122,6 +122,7 @@ describe('camera-summaries pure projections', () => {
       'passive_probe',
       'reachable',
       'disrupted',
+      'unsupported_mode_reason',
       'offline',
       'offline_reason',
       'last_seen',
@@ -201,7 +202,7 @@ describe('camera-summaries pure projections', () => {
     assert.equal(Object.isFrozen(eufyStatus), true);
     assert.deepEqual(Object.keys(eufyStatus), expectedStatusKeys);
     assert.deepEqual(eufyStatus, buildCameraStatusSummary(eufyCtx, now));
-    assert.equal(eufyStatus.services.ws_connected, true);
+    assert.equal(eufyStatus.services.eufy_connected, true);
     assert.equal(eufyStatus.services.endpoint_reachable, null);
     assert.notEqual(eufyStatus.backfill, null);
     assert.notEqual(eufyStatus.triggers, null);
@@ -222,7 +223,7 @@ describe('camera-summaries pure projections', () => {
     assert.deepEqual(Object.keys(directStatus), expectedStatusKeys);
     assert.equal(directStatus.serial, null);
     assert.equal(directStatus.station_serial, null);
-    assert.equal(directStatus.services.ws_connected, null);
+    assert.equal(directStatus.services.eufy_connected, null);
     assert.equal(directStatus.services.station_connected, null);
     assert.equal(directStatus.services.endpoint_reachable, true);
     assert.equal(directStatus.backfill, null);
@@ -311,7 +312,7 @@ describe('camera-summaries pure projections', () => {
     const statusA = statusBuilder.withSubsystems(statusCtx, '').withEufyRuntime(statusCtx).build();
     const statusB = buildCameraStatusSummary(statusCtx, 101_000);
     assert.equal(Object.isFrozen(statusA), true);
-    assert.equal(Object.keys(statusA).length, 28);
+    assert.equal(Object.keys(statusA).length, 29);
     assert.equal(Object.isFrozen(statusA.triggers?.active_events), true);
     assert.equal(
       statusA.triggers?.active_events,

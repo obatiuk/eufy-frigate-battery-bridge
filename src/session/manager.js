@@ -224,9 +224,9 @@ function createSessionManager(deps) {
 
   /** @param {Camera} cam */
   const onWsClosedStop = (cam) => {
-    stopCam(cam, 'bridge lost eufy-security-ws connection', {
+    stopCam(cam, 'bridge lost Eufy backend connection', {
       preemptedByViewer: false,
-      initiator: 'error/ws-disconnect',
+      initiator: 'error/eufy-disconnect',
     });
   };
 

@@ -52,6 +52,7 @@ const EMPTY_FROZEN_ARRAY = Object.freeze([]);
  *   streamingLive: boolean,
  *   waitingForSlotOrBackfill: boolean,
  *   activeTriggers: boolean,
+ *   unsupportedModeReason?: string,
  *   statusBuilder?: CameraStatusBuilder,
  *   card: import('../status-card').StatusCard,
  *   telemetry: import('../telemetry').Telemetry,
@@ -109,7 +110,7 @@ function resolveRuntimeStatusFromContext(ctx, usesEufyWs) {
   if (ctx.waitingForSlotOrBackfill) {
     return CAMERA_RUNTIME_STATUSES.WAITING;
   }
-  if (telemetry.hasServiceDisruption()) {
+  if (ctx.unsupportedModeReason || telemetry.hasServiceDisruption()) {
     return CAMERA_RUNTIME_STATUSES.DISCONNECTED;
   }
   if (usesEufyWs && telemetry.isLowBattery()) {
@@ -119,7 +120,7 @@ function resolveRuntimeStatusFromContext(ctx, usesEufyWs) {
 }
 
 const DEFAULT_CAMERA_SERVICES = Object.freeze({
-  ws_connected: null,
+  eufy_connected: null,
   station_connected: null,
   endpoint_reachable: null,
   frigate_connected: false,
@@ -127,7 +128,7 @@ const DEFAULT_CAMERA_SERVICES = Object.freeze({
 });
 
 const HEALTHY_EUFY_SERVICES_SUMMARY = Object.freeze({
-  ws_connected: true,
+  eufy_connected: true,
   station_connected: true,
   endpoint_reachable: null,
   frigate_connected: true,
@@ -135,7 +136,7 @@ const HEALTHY_EUFY_SERVICES_SUMMARY = Object.freeze({
 });
 
 const HEALTHY_DIRECT_SERVICES_SUMMARY = Object.freeze({
-  ws_connected: null,
+  eufy_connected: null,
   station_connected: null,
   endpoint_reachable: true,
   frigate_connected: true,
@@ -352,7 +353,7 @@ const DEFAULT_FRIGATE_EVENT_SUMMARY = Object.freeze({
  * @param {boolean} usesEufyWs - Whether camera connects via eufy-security-ws.
  * @param {import('../telemetry').Telemetry} telemetry - Telemetry sub-model.
  * @returns {Readonly<{
- *   ws_connected: boolean|null,
+ *   eufy_connected: boolean|null,
  *   station_connected: boolean|null,
  *   endpoint_reachable: boolean|null,
  *   frigate_connected: boolean,
@@ -369,7 +370,7 @@ function buildServicesSummary(usesEufyWs, telemetry) {
       return HEALTHY_EUFY_SERVICES_SUMMARY;
     }
     return Object.freeze({
-      ws_connected: wsOk,
+      eufy_connected: wsOk,
       station_connected: stationOk,
       endpoint_reachable: null,
       frigate_connected: frigateOk,
@@ -380,7 +381,7 @@ function buildServicesSummary(usesEufyWs, telemetry) {
     return HEALTHY_DIRECT_SERVICES_SUMMARY;
   }
   return Object.freeze({
-    ws_connected: null,
+    eufy_connected: null,
     station_connected: null,
     endpoint_reachable: stationOk,
     frigate_connected: frigateOk,
@@ -438,6 +439,7 @@ function buildTriggersSummary(ctx, now) {
  *   passive_probe: boolean,
  *   reachable: boolean,
  *   disrupted: boolean,
+ *   unsupported_mode_reason: string|null,
  *   offline: boolean,
  *   offline_reason: string|null,
  *   last_seen: string|null,
@@ -483,6 +485,7 @@ function createStatusSummaryDraft(rtspDirect) {
     passive_probe: false,
     reachable: false,
     disrupted: false,
+    unsupported_mode_reason: null,
     offline: false,
     offline_reason: null,
     last_seen: null,
@@ -564,7 +567,8 @@ class CameraStatusBuilder {
     const {telemetry, session, sessionLifecycle} = ctx;
     const d = this._mutableDraft();
     const isOffline = telemetry.isDeviceOffline();
-    const disrupted = telemetry.hasServiceDisruption();
+    const unsupportedModeReason = ctx.unsupportedModeReason || '';
+    const disrupted = Boolean(unsupportedModeReason || telemetry.hasServiceDisruption());
     d.status = resolveRuntimeStatusFromContext(ctx, usesEufyWs);
     d.session_state = ctx.sessionState;
     d.state_duration_secs = Math.max(
@@ -577,6 +581,7 @@ class CameraStatusBuilder {
       ? Boolean(telemetry.isWsConnected() && telemetry.isStationConnected() && !isOffline)
       : Boolean(telemetry.isStationConnected() && !isOffline);
     d.disrupted = disrupted;
+    d.unsupported_mode_reason = unsupportedModeReason || null;
     d.offline = isOffline;
     d.offline_reason = telemetry.getOfflineReason() || null;
     d.last_seen = telemetry.getLastSeen() || null;
@@ -630,7 +635,7 @@ class CameraStatusBuilder {
     d.backfill = usesEufyWs ? backfill.toStatusSummary(session.isBackfillPlayback(), SESSION_STATES.IDLE) : null;
     d.triggers = usesEufyWs ? buildTriggersSummary(ctx, this._now) : null;
     d.telemetry = supportsTelemetry ? telemetry.toStatusSummary() : null;
-    d.ptz = usesEufyWs && ctx.ptz ? ctx.ptz.toStatusSummary(this._now) : null;
+    d.ptz = (usesEufyWs || Boolean(ctx.explicitSerial)) && ctx.ptz ? ctx.ptz.toStatusSummary(this._now) : null;
     return this;
   }
 
@@ -713,6 +718,7 @@ function createCameraStatusSummaryContext(resolvedCfg, models) {
     streamingLive: false,
     waitingForSlotOrBackfill: false,
     activeTriggers: false,
+    unsupportedModeReason: '',
     statusBuilder: new CameraStatusBuilder(0, capabilities),
     card: models.card,
     telemetry: models.telemetry,
@@ -806,6 +812,7 @@ function buildCameraDebugHud(ctx, now, opts = undefined) {
  *   card: import('../status-card').StatusCard,
  *   telemetry: import('../telemetry').Telemetry,
  *   frames: import('./frame-pipeline').FramePipeline,
+ *   unsupportedModeReason?: string,
  *   buildHud: (titleText: string) => import('./debug-hud').DebugHudModel,
  * }} ctx - Composed card, telemetry, and frame models plus HUD callback.
  * @returns {Readonly<{
@@ -821,11 +828,12 @@ function buildCameraDebugHud(ctx, now, opts = undefined) {
  * }>}
  */
 function prepareCardRenderContext(ctx) {
-  const asleepTitle = ctx.telemetry.hasServiceDisruption()
-    ? CARD_STATUS_TITLES.DISCONNECTED
-    : ctx.telemetry.isLowBattery()
-      ? CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY
-      : CARD_STATUS_TITLES.ASLEEP;
+  const asleepTitle =
+    ctx.unsupportedModeReason || ctx.telemetry.hasServiceDisruption()
+      ? CARD_STATUS_TITLES.DISCONNECTED
+      : ctx.telemetry.isLowBattery()
+        ? CARD_STATUS_TITLES.ASLEEP_LOW_BATTERY
+        : CARD_STATUS_TITLES.ASLEEP;
   const inFlightFrame = ctx.frames.isEncoderStdinBackpressured() ? ctx.frames.getLastSentFrame() : null;
   const asleep = ctx.card.getAsleepBuffer();
   const waking = ctx.card.peekWakingBuffer();

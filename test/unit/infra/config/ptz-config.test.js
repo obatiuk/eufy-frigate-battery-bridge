@@ -137,7 +137,7 @@ describe('PTZ Configuration Resolution & Validation (src/infra/config/ptz-config
       exposeCalibrate: false,
     });
 
-    // Direct rtsp_url camera always resolves DISABLED_DIRECT_PTZ_CONFIG.
+    // Direct rtsp_url camera without explicit serial always resolves DISABLED_DIRECT_PTZ_CONFIG.
     const directPtz = resolvePtzConfig(
       {
         name: 'nursery',
@@ -147,6 +147,20 @@ describe('PTZ Configuration Resolution & Validation (src/infra/config/ptz-config
       {ptz: rootCustom}
     );
     assert.equal(directPtz, DISABLED_DIRECT_PTZ_CONFIG);
+
+    // Verify: hybrid rtsp_url + explicit serial camera resolves PTZ config normally instead of disabling it.
+    const hybridPtz = resolvePtzConfig(
+      {
+        name: 'nursery_hybrid',
+        serial: 'T8352P0000000001',
+        rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+        ptz: {enabled: true, step_ms: 900},
+      },
+      {ptz: rootCustom}
+    );
+    assert.equal(hybridPtz.enabled, true);
+    assert.equal(hybridPtz.stepMs, 900);
+    assert.equal(hybridPtz.presets, 6);
   });
 
   it('Verify: validatePtzOption collects unknown keys, invalid types, and out-of-range bounds in one pass', () => {
@@ -231,6 +245,13 @@ describe('PTZ Configuration Resolution & Validation (src/infra/config/ptz-config
       assert.equal(warns.length, 1);
       assert.equal(warns[0].scope, 'direct_cam');
       assert.equal(warns[0].msg.includes('ptz') && warns[0].msg.includes('rtsp_url'), true);
+
+      // Hybrid direct rtsp_url + explicit serial camera does not warn on ptz
+      warnIgnoredPtzOptions(
+        {name: 'hybrid_cam', serial: 'T8352P0000000001', ptz: {enabled: true}},
+        {rtspDirect: true, scope: 'hybrid_cam'}
+      );
+      assert.equal(warns.length, 1);
 
       warnIgnoredTopPtzOption({ptz: {step_ms: 800}}, false);
       assert.equal(warns.length, 1);

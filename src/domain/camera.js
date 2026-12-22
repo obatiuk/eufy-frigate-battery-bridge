@@ -134,7 +134,10 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
   const audioQueue = new AudioQueue(AUDIO_CHUNK);
   const viewerSet = new ViewerSet();
   const privacyMasks = cachedSnapshot && cachedSnapshot.privacyMasks ? cachedSnapshot.privacyMasks : null;
-  const ptz = new PtzState(resolvedCfg.getPtzConfig(), {isRtspDirect: !caps.usesEufyWs});
+  const ptz = new PtzState(resolvedCfg.getPtzConfig(), {
+    isRtspDirect: !caps.usesEufyWs,
+    hasHybridSerial: Boolean(resolvedCfg.explicitSerial),
+  });
   return {
     card,
     telemetry,
@@ -190,7 +193,7 @@ class Camera {
     this.backfillDownloads = this.capabilities.supportsBackfill;
     this.priority = resolvedCfg.priority;
     this.preserveAspect = Boolean(resolvedCfg.preserveAspect);
-    this.doorbell = CameraConfig.isDoorbellSerial(this.serial);
+    CameraPolicies.registerCameraExplicitMode(this, /** @type {Record<string, unknown>} */ (rawCamCfg));
     this.renderCardsFn = typeof renderCardsFn === 'function' ? renderCardsFn : null;
 
     this.stationSerial = this.stationFallback;
@@ -444,11 +447,6 @@ class Camera {
   }
 
   /** @returns {boolean} */
-  isDoorbell() {
-    return CameraConfig.isDoorbellSerial(this.serial);
-  }
-
-  /** @returns {boolean} */
   isRtspCapable() {
     const mode = this.session.getMode();
     return Boolean(this.capabilities.supportsRtspPull && (this.rtspUrl || this.rtspSupported))
@@ -463,7 +461,7 @@ class Camera {
 
   /** @returns {boolean} */
   hasServiceDisruption() {
-    return this.telemetry.hasServiceDisruption();
+    return Boolean(this.telemetry.hasServiceDisruption() || CameraPolicies.getUnsupportedModeReason(this));
   }
 
   /** @returns {boolean} */
@@ -554,9 +552,7 @@ class Camera {
    * @returns {boolean}
    */
   isBlockingStationBackfill(stationKey, now, opts) {
-    if (this.getStationKey() !== stationKey) {
-      return false;
-    }
+    if (this.getStationKey() !== stationKey) return false;
     const wantsWake = Boolean(
       !this.session.isActive() && !this.telemetry.isDeviceOffline() && now < this.session.getHold().wantUntil()
     );
@@ -716,9 +712,7 @@ class Camera {
    * @returns {boolean}
    */
   isWithinPostSleepGuard(now, guardMs = DEFAULT_UNSOLICITED_VIDEO_DELAY_MS) {
-    if (this.session.isActive()) {
-      return false;
-    }
+    if (this.session.isActive()) return false;
     const stoppedRef = Math.max(this.sessionLifecycle.getSleptAt() || 0, this.session.getLastStoppedAt() || 0);
     return this.radioGuard.isWithinPostSleepGuard(now, stoppedRef, guardMs);
   }
@@ -805,9 +799,7 @@ class Camera {
    * @returns {boolean}
    */
   canTurnOffStuckIdleLight(now = Date.now(), idleGraceMs = STUCK_LIGHT_GRACE_MS) {
-    if (!this.radioGuard.hasStuckSpotlightTracking() || !this.telemetry.isLightOn()) {
-      return false;
-    }
+    if (!this.radioGuard.hasStuckSpotlightTracking() || !this.telemetry.isLightOn()) return false;
     const lastActiveAt = Math.max(
       this.sessionLifecycle.getSleptAt() || 0,
       this.session.getLastStoppedAt() || 0,
@@ -933,9 +925,7 @@ class Camera {
    * @returns {boolean}
    */
   isOnStation(stationSerial = '') {
-    if (!this.usesEufyWs() || !stationSerial) {
-      return false;
-    }
+    if (!this.usesEufyWs() || !stationSerial) return false;
     return this.getStationSerial() === stationSerial;
   }
 
@@ -1364,6 +1354,24 @@ class Camera {
   }
 
   /** @returns {boolean} */
+  usesEufyPtz() {
+    return Boolean(this.capabilities.usesEufyWs || (this.explicitSerial && this.ptz.getConfig().enabled !== false));
+  }
+
+  /**
+   * @param {{supportsBackfillQuery?: boolean, supportsRtsp?: boolean}|null} adapterCaps - Adapter capability flags.
+   * @param {{supportsBackfill?: boolean, supportsRtsp?: boolean}|null} [deviceCaps=null] - Device capability flags.
+   */
+  evaluateAdapterModeSupport(adapterCaps, deviceCaps = null) {
+    return CameraPolicies.evaluateAdapterModeSupport(this, adapterCaps, deviceCaps);
+  }
+
+  /** @param {string} settingKey @param {string} missingCap */
+  warnUnsupportedTuningOnce(settingKey, missingCap) {
+    CameraPolicies.warnUnsupportedTuningOnce(this, settingKey, missingCap);
+  }
+
+  /** @returns {boolean} */
   supportsRtspPull() {
     return this.capabilities.supportsRtspPull;
   }
@@ -1408,6 +1416,7 @@ class Camera {
     ctx.streamingLive = this.isStreamingLive(now, freshMs);
     ctx.waitingForSlotOrBackfill = this.isWaitingForSlotOrBackfill(now, freshMs);
     ctx.activeTriggers = this.hasActiveHardwareTriggers(now);
+    ctx.unsupportedModeReason = CameraPolicies.getUnsupportedModeReason(this);
     return buildCameraStatusSummary(ctx, now);
   }
 
@@ -2140,13 +2149,7 @@ class Camera {
    * @returns {string}
    */
   resolveHomeBaseStationSerial(allCams = []) {
-    if (this.stationSerial) {
-      return this.stationSerial;
-    }
-    const hb3 = allCams.find((c) => c.getStationSerial().startsWith(CameraPolicies.HOMEBASE_3_SERIAL_PREFIX));
-    if (hb3) {
-      return hb3.getStationSerial();
-    }
+    if (this.stationSerial) return this.stationSerial;
     const anyStation = allCams.find((c) => Boolean(c.getStationSerial()));
     return anyStation ? anyStation.getStationSerial() : '';
   }
@@ -2738,6 +2741,7 @@ class Camera {
       card: this.card,
       telemetry: this.telemetry,
       frames: this.frames,
+      unsupportedModeReason: CameraPolicies.getUnsupportedModeReason(this),
       buildHud: (/** @type {string} */ titleText) =>
         this.buildDebugHud(Date.now(), {frameMarker: FRAME_STAGE_MARKERS.SNAPSHOT, statusTitle: titleText}),
     });
@@ -2865,7 +2869,6 @@ class Camera {
       currentStationSerial: this.stationSerial,
       currentRtspUrl: this.rtspUrl,
       currentRtspSupported: this.rtspSupported,
-      doorbell: this.doorbell,
       supportsRtspPull: this.capabilities.supportsRtspPull,
       usesEufyWs: this.capabilities.usesEufyWs,
       stationSn,

@@ -237,7 +237,7 @@ describe('SessionManager Callback Reactions (src/session/manager.js)', () => {
     manager.onWsClosedStop(cam);
     manager.onDeviceOfflineStop(cam);
     assert.equal(stoppedCams.length, 2);
-    assert.equal(stoppedCams[0].opts && stoppedCams[0].opts.initiator, 'error/ws-disconnect');
+    assert.equal(stoppedCams[0].opts && stoppedCams[0].opts.initiator, 'error/eufy-disconnect');
     assert.equal(stoppedCams[1].opts && stoppedCams[1].opts.initiator, 'error/device-offline');
   });
 

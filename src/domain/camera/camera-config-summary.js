@@ -290,6 +290,8 @@ function buildCameraConfigSummary(ctx) {
     draft.streaming_quality = hwCfg.streamingQuality;
     draft.track_stuck_spotlight = ctx.radioGuard.hasStuckSpotlightTracking();
     draft.ptz = formatCameraPtzSummary(ctx.ptzConfig);
+  } else if (ctx.explicitSerial && ctx.ptzConfig && ctx.ptzConfig.enabled !== false) {
+    draft.ptz = formatCameraPtzSummary(ctx.ptzConfig);
   }
   return Object.freeze(draft);
 }

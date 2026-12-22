@@ -519,7 +519,7 @@ describe('handleWakeHttpRequest', () => {
     assert.equal(directOnly.json.results[0].status, 'unsupported');
     assert.equal(wakeCalls, 0);
 
-    // 7. WS disconnected -> 503 WS_DISCONNECTED
+    // 7. Eufy disconnected -> 503 EUFY_DISCONNECTED
     const wsDown = await invokeWake({
       path: '/api/wake/eufy_http',
       cams,
@@ -530,7 +530,7 @@ describe('handleWakeHttpRequest', () => {
       },
     });
     assert.equal(wsDown.statusCode, 503);
-    assert.equal(wsDown.json.error_code, 'WS_DISCONNECTED');
+    assert.equal(wsDown.json.error_code, 'EUFY_DISCONNECTED');
     assert.equal(wakeCalls, 0);
 
     // 8. All wakeable targets offline -> 503 CAMERA_OFFLINE
@@ -569,7 +569,7 @@ describe('handleWakeHttpRequest', () => {
   it(
     'evaluates Eufy readiness through injected statusSources.isEufyReady ' + 'without reading global WS state',
     async () => {
-      // Verify: handleWakeHttpRequest returns 503 WS_DISCONNECTED when statusSources.isEufyReady() is false and
+      // Verify: handleWakeHttpRequest returns 503 EUFY_DISCONNECTED when statusSources.isEufyReady() is false and
       // dispatches the wake (200) when statusSources.isEufyReady() is true, even while global eufySession is down.
       const eufyCam = new Camera({serial: 'SN0000000299', name: 'eufy_port_http', mode: 'p2p'});
       let wakeCalls = 0;
@@ -585,7 +585,7 @@ describe('handleWakeHttpRequest', () => {
       });
       assert.equal(downRes.statusCode, 503);
       assert.equal(downRes.json.ok, false);
-      assert.equal(downRes.json.error_code, 'WS_DISCONNECTED');
+      assert.equal(downRes.json.error_code, 'EUFY_DISCONNECTED');
       assert.equal(wakeCalls, 0);
 
       const upRes = await invokeWake({

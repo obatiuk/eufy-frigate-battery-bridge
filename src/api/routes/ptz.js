@@ -185,8 +185,8 @@ function mapPtzFailureStatus(outcome) {
       return {statusCode: HTTP_STATUS_UNPROCESSABLE, errorCode: ERROR_CODES.UNSUPPORTED_OPERATION};
     case 'CRITICAL_BATTERY':
       return {statusCode: HTTP_STATUS_UNPROCESSABLE, errorCode: 'CRITICAL_BATTERY'};
-    case 'WS_DISCONNECTED':
-      return {statusCode: HTTP_STATUS_SERVICE_UNAVAILABLE, errorCode: ERROR_CODES.WS_DISCONNECTED};
+    case 'EUFY_DISCONNECTED':
+      return {statusCode: HTTP_STATUS_SERVICE_UNAVAILABLE, errorCode: ERROR_CODES.EUFY_DISCONNECTED};
     case 'INVALID_ARGUMENT':
       return {statusCode: HTTP_STATUS_BAD_REQUEST, errorCode: ERROR_CODES.INVALID_REQUEST};
     default:
@@ -318,7 +318,7 @@ async function handlePtzHttpRequest(req, res, ctx) {
   if (!ctx.ptzHandlers) {
     sendJson(res, HTTP_STATUS_SERVICE_UNAVAILABLE, {
       ok: false,
-      error_code: ERROR_CODES.WS_DISCONNECTED,
+      error_code: ERROR_CODES.EUFY_DISCONNECTED,
       error: PTZ_UNAVAILABLE_ERROR,
     });
     return;

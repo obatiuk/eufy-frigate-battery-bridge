@@ -141,8 +141,8 @@ Frigate Live View or recorded clips.
    - `BF:<state>`: Backfill FSM state (`IDLE`, `ACTIVE`, `WAIT_Q`, `QUERY`, `MATCH`, `PLAYING`, `DONE`, `EXPIRED`).
    - `FPS:<measured>/<target>`: Real-time measured output FPS over a rolling `1s` window vs target FPS (`05` idle / `15`
      live).
-   - `WS:<OK|DN> HB:<OK|DN> FRG:<OK|DN> RTC:<OK|DN>`: Real-time connectivity indicators for `eufy-security-ws` (`WS`),
-     `HomeBase`/camera (`HB`), `Frigate` (`FRG`), and `go2rtc` (`RTC`).
+   - `EF:<OK|DN> HB:<OK|DN> FRG:<OK|DN> RTC:<OK|DN>`: Real-time connectivity indicators for the active Eufy backend
+     (`EF`), `HomeBase`/camera (`HB`), `Frigate` (`FRG`), and `go2rtc` (`RTC`).
    - `DROP:<n> RST:<n>`: Dropped frame/packet count (`0-9+`) and mid-session restart count (`0-9`).
 2. **Row 2 - Spotlight (`light`), Battery, Radio/Idle RSSI Drain Detector & Synced Hardware Settings:**
    - `LIGHT:ON` / `LIGHT:OFF`: Real-time camera spotlight (`light`) state.

@@ -168,19 +168,20 @@ describe('RT-28: Invalid `/api/wake` Targets, Malformed Payloads & Direct `rtsp_
       assert.equal(directRes.json.results[0].status, 'unsupported');
       assert.equal(dispatchCalls.length, 0);
 
-      // 6. External outages keep /healthz 200 ({ok: true}, without ws_connected or external status), while
-      //    /api/wake on a Eufy target returns 503 WS_DISCONNECTED
+      // 6. External outages keep /healthz 200 ({ok: true}, without eufy_connected or external status), while
+      //    /api/wake on a Eufy target returns 503 EUFY_DISCONNECTED
       eufyCam.getTelemetry().updateServiceHealth({frigateConnected: false, go2rtcConnected: false});
       const wsDownHealthRes = await invokeHttp('GET', '/healthz');
       assert.equal(wsDownHealthRes.status, 200);
       assert.deepEqual(wsDownHealthRes.json, {ok: true});
+      assert.equal('eufy_connected' in wsDownHealthRes.json, false);
       assert.equal('ws_connected' in wsDownHealthRes.json, false);
       assert.equal(wsDownHealthRes.headers['content-length'], '11');
       assert.equal(wsDownHealthRes.headers['cache-control'], 'no-store');
       assert.equal(wsDownHealthRes.headers.connection, 'close');
       const wsDownRes = await invokeHttp('POST', '/api/wake/garage', '{}');
       assert.equal(wsDownRes.status, 503);
-      assert.equal(wsDownRes.json.error_code, 'WS_DISCONNECTED');
+      assert.equal(wsDownRes.json.error_code, 'EUFY_DISCONNECTED');
 
       // Connect mock WS so remaining dispatch checks run
       /** @type {Map<string, (arg?: unknown) => unknown>} */

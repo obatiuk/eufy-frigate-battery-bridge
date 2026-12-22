@@ -183,6 +183,7 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/api/http-server.js
       assert.deepEqual(Object.keys(minHealth), ['ok']);
       assert.deepEqual(minHealth, {ok: true});
       assert.deepEqual(buildHealthPayload(true), {ok: false});
+      assert.equal('eufy_connected' in minHealth, false);
       assert.equal('ws_connected' in minHealth, false);
       assert.equal('uptime_secs' in minHealth, false);
       assert.equal('active_cameras' in minHealth, false);
@@ -195,7 +196,7 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/api/http-server.js
       assert.equal(status.version, '0.0.6');
       assert.equal(status.commit, 'dev');
       assert.equal(status.uptime_secs, 60);
-      assert.equal(status.services.ws_connected, false);
+      assert.equal(status.services.eufy_connected, false);
       assert.equal(status.services.initial_telemetry_loaded, false);
       assert.equal(status.services.frigate_connected, true);
       assert.equal(status.services.go2rtc_connected, true);
@@ -228,9 +229,9 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/api/http-server.js
       assert.equal(status.cameras[4].offline, true);
       assert.equal(status.cameras[4].offline_reason, 'offline (low battery)');
 
-      // 3. Direct-RTSP-only configuration sets ws_connected/initial_telemetry_loaded to null and stations to []
+      // 3. Direct-RTSP-only configuration sets eufy_connected/initial_telemetry_loaded to null and stations to []
       const directOnlyStatus = buildStatusPayload([directLiveCam], {shuttingDown: false, startMs: t0 - 5000, now: t0});
-      assert.equal(directOnlyStatus.services.ws_connected, null);
+      assert.equal(directOnlyStatus.services.eufy_connected, null);
       assert.equal(directOnlyStatus.services.initial_telemetry_loaded, null);
       assert.deepEqual(directOnlyStatus.stations, []);
 
@@ -1257,7 +1258,7 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
       try {
         const earlyStatus = await invoke('GET', '/api/status');
         assert.equal(earlyStatus.status, 200);
-        assert.equal(earlyStatus.json.services.ws_connected, false);
+        assert.equal(earlyStatus.json.services.eufy_connected, false);
         assert.equal(earlyStatus.json.services.initial_telemetry_loaded, false);
 
         const earlyMasks = await invoke('GET', '/api/masks');
@@ -1266,7 +1267,7 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
 
         const earlyWake = await invoke('POST', '/api/wake/status_port_cam');
         assert.equal(earlyWake.status, 503);
-        assert.equal(earlyWake.json.error_code, 'WS_DISCONNECTED');
+        assert.equal(earlyWake.json.error_code, 'EUFY_DISCONNECTED');
         assert.equal(wakeCalls, 0);
 
         setStatusSources(
@@ -1286,7 +1287,7 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
         );
 
         const boundStatus = await invoke('GET', '/api/status');
-        assert.equal(boundStatus.json.services.ws_connected, true);
+        assert.equal(boundStatus.json.services.eufy_connected, true);
         assert.equal(boundStatus.json.services.initial_telemetry_loaded, true);
 
         const boundMasks = await invoke('GET', '/api/masks');
@@ -1306,7 +1307,7 @@ describe('HTTP API Payload Builders (src/api/payloads.js)', () => {
         setStatusSources(null);
         const clearedWake = await invoke('POST', '/api/wake/status_port_cam');
         assert.equal(clearedWake.status, 503);
-        assert.equal(clearedWake.json.error_code, 'WS_DISCONNECTED');
+        assert.equal(clearedWake.json.error_code, 'EUFY_DISCONNECTED');
       } finally {
         stopHttpServer();
       }

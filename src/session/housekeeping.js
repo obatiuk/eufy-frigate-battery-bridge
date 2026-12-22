@@ -322,12 +322,11 @@ function inspectCameraOnTick(cam, now, clockNow) {
       return;
     }
     const telemetryControl = getTelemetryControl();
-    if (
-      isPlatformReady() &&
-      telemetryControl !== null &&
-      typeof telemetryControl.setSpotlightEnabled === 'function' &&
-      cam.canTurnOffStuckIdleLight(now)
-    ) {
+    if (isPlatformReady() && telemetryControl !== null && cam.canTurnOffStuckIdleLight(now)) {
+      if (typeof telemetryControl.setSpotlightEnabled !== 'function') {
+        cam.warnUnsupportedTuningOnce('track_stuck_spotlight', 'supportsSpotlightControl');
+        return;
+      }
       cam.setTurningOffStuckLight(true);
       log.warn(cam, 'turning off stuck spotlight while idle (light=false) to restore deep sleep');
       void telemetryControl

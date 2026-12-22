@@ -66,7 +66,7 @@ const PTZ_RESULT_CODES = Object.freeze({
   WAKING_QUEUED: 'WAKING_QUEUED',
   CAMERA_NOT_FOUND: 'CAMERA_NOT_FOUND',
   PTZ_NOT_SUPPORTED: 'PTZ_NOT_SUPPORTED',
-  WS_DISCONNECTED: 'WS_DISCONNECTED',
+  EUFY_DISCONNECTED: 'EUFY_DISCONNECTED',
   CRITICAL_BATTERY: 'CRITICAL_BATTERY',
   INVALID_ARGUMENT: 'INVALID_ARGUMENT',
   UPSTREAM_FAILED: 'UPSTREAM_FAILED',
@@ -132,8 +132,8 @@ function validatePtzPreconditions(cam) {
   if (!isPlatformReady() || getPtzControl() === null) {
     return Object.freeze({
       ok: false,
-      code: PTZ_RESULT_CODES.WS_DISCONNECTED,
-      detail: 'eufy-security-ws is disconnected',
+      code: PTZ_RESULT_CODES.EUFY_DISCONNECTED,
+      detail: 'Eufy backend is disconnected',
     });
   }
   if (ptz.isBlockedByCriticalBattery(cam.getTelemetry(), cam.timers)) {
@@ -280,6 +280,10 @@ function isSessionReadyForPtz(cam) {
  * @returns {PtzCommandOutcome|null} Queued outcome when deferred, or `null` when ready to run immediately.
  */
 function wakeOrQueueIfAsleep(cam, cmd, now) {
+  // Hybrid direct rtsp_url + serial cameras never wake HomeBase P2P video streams for PTZ commands.
+  if (cam.isRtspDirect()) {
+    return null;
+  }
   const session = cam.getSession();
   if (isSessionReadyForPtz(cam)) {
     return null;
@@ -441,13 +445,15 @@ async function startContinuousMove(cam, velocity = {}, now = Date.now()) {
   }
   const ptzControl = getPtzControl();
   if (ptzControl === null) {
-    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.WS_DISCONNECTED, detail: 'PTZ control unavailable'});
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
   }
   const ptz = targetCam.getPtz();
   rememberCurrentLocksForPreset(targetCam, ptz.getLastPresetToken());
   const loopState = orchestratorContext.cancelPtzLoopTimers(targetCam.getScopeName());
   const myEpoch = loopState.epoch;
-  targetCam.extendActiveHold(now);
+  if (!targetCam.isRtspDirect()) {
+    targetCam.extendActiveHold(now);
+  }
   notifyDetectionMoveStarted(targetCam, now);
 
   const firstDir = directions[0];
@@ -501,13 +507,15 @@ async function moveStep(cam, direction, now = Date.now()) {
   }
   const ptzControl = getPtzControl();
   if (ptzControl === null) {
-    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.WS_DISCONNECTED, detail: 'PTZ control unavailable'});
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
   }
   const ptz = targetCam.getPtz();
   rememberCurrentLocksForPreset(targetCam, ptz.getLastPresetToken());
   const loopState = orchestratorContext.cancelPtzLoopTimers(targetCam.getScopeName());
   const myEpoch = loopState.epoch;
-  targetCam.extendActiveHold(now);
+  if (!targetCam.isRtspDirect()) {
+    targetCam.extendActiveHold(now);
+  }
   notifyDetectionMoveStarted(targetCam, now);
   ptz.markMoveStarted(dir, now);
 
@@ -550,13 +558,15 @@ async function gotoPreset(cam, token, now = Date.now()) {
   }
   const ptzControl = getPtzControl();
   if (ptzControl === null) {
-    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.WS_DISCONNECTED, detail: 'PTZ control unavailable'});
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
   }
   const ptz = targetCam.getPtz();
   rememberCurrentLocksForPreset(targetCam, ptz.getLastPresetToken());
   const loopState = orchestratorContext.cancelPtzLoopTimers(targetCam.getScopeName());
   const myEpoch = loopState.epoch;
-  targetCam.extendActiveHold(now);
+  if (!targetCam.isRtspDirect()) {
+    targetCam.extendActiveHold(now);
+  }
   notifyDetectionMoveStarted(targetCam, now);
   seedCachedMasksForPreset(targetCam, cleanToken, now);
 
@@ -592,11 +602,11 @@ async function savePreset(cam, spec = {}, now = Date.now()) {
   }
   const ptzControl = getPtzControl();
   if (ptzControl === null) {
-    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.WS_DISCONNECTED, detail: 'PTZ control unavailable'});
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
   }
   const ptz = targetCam.getPtz();
   const slot = ptz.allocatePresetToken(reqToken);
-  if (targetCam.getSession().isActiveLive()) {
+  if (!targetCam.isRtspDirect() && targetCam.getSession().isActiveLive()) {
     targetCam.extendActiveHold(now);
   }
   const res = await ptzControl.ptzSavePreset(targetCam, slot);
@@ -632,7 +642,7 @@ async function deletePreset(cam, token) {
   const targetCam = /** @type {Camera} */ (cam);
   const ptzControl = getPtzControl();
   if (ptzControl === null) {
-    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.WS_DISCONNECTED, detail: 'PTZ control unavailable'});
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
   }
   const res = await ptzControl.ptzDeletePreset(targetCam, cleanToken);
   if (res.ok) {
@@ -660,11 +670,13 @@ async function calibrate(cam, now = Date.now()) {
   }
   const ptzControl = getPtzControl();
   if (ptzControl === null) {
-    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.WS_DISCONNECTED, detail: 'PTZ control unavailable'});
+    return Object.freeze({ok: false, code: PTZ_RESULT_CODES.EUFY_DISCONNECTED, detail: 'PTZ control unavailable'});
   }
   const loopState = orchestratorContext.cancelPtzLoopTimers(targetCam.getScopeName());
   const myEpoch = loopState.epoch;
-  targetCam.extendActiveHold(now);
+  if (!targetCam.isRtspDirect()) {
+    targetCam.extendActiveHold(now);
+  }
   notifyDetectionMoveStarted(targetCam, now);
 
   const res = await ptzControl.ptzCalibrate(targetCam);

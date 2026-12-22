@@ -224,7 +224,7 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
         // 1. Eager boot helper starts non-offline Eufy encoder immediately with wsConnected=false
         ensureCameraEncodersStarted({wsConnected: false});
         assert.deepEqual(resumed, ['eufy_boot_cam']);
-        assert.equal(bootCam.toStatusSummary().services.ws_connected, false);
+        assert.equal(bootCam.toStatusSummary().services.eufy_connected, false);
         assert.equal(bootCam.hasServiceDisruption(), true);
         assert.equal(bootCam.prepareCardRenderContext().asleepTitle, 'Disconnected');
 
@@ -239,7 +239,7 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
         assert.ok(onMsg);
         await onMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         assert.equal(isWsReady(), false);
-        assert.equal(bootCam.toStatusSummary().services.ws_connected, false);
+        assert.equal(bootCam.toStatusSummary().services.eufy_connected, false);
         assert.deepEqual(resumed, ['eufy_boot_cam']);
       } finally {
         alreadyRunningCam.attachEncoder(null);

@@ -1400,4 +1400,38 @@ describe('Stream Orchestrator Housekeeping Loop (src/session/housekeeping.js)', 
     assert.deepEqual(readyCalls, ['hk_ptz_cam']);
     stop(cam, 'cleanup', {initiator: 'bridge'});
   });
+
+  it('Verify: logs one-time WARN and keeps camera streaming when track_stuck_spotlight lacks spotlight control', () => {
+    const cam = new Camera({
+      serial: 'SN0000003101',
+      name: 'hk_no_light_cap',
+      mode: 'p2p',
+      track_stuck_spotlight: true,
+    });
+    const t0 = 500_000;
+    cam.applyTelemetryProperties({state: 1, battery: 90, light: true}, false, t0);
+    const noSpotlightPlatform = Object.assign(Object.create(defaultEufyWsPlatform), {
+      isReady: () => true,
+      setSpotlightEnabled: undefined,
+    });
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: /** @type {any} */ (noSpotlightPlatform),
+    });
+    /** @type {string[]} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    try {
+      runHousekeepingTick(t0 + 131_000);
+      runHousekeepingTick(t0 + 132_000);
+    } finally {
+      log.warn = origWarn;
+    }
+    assert.equal(
+      warns.filter((m) => m.includes('track_stuck_spotlight') && m.includes('supportsSpotlightControl')).length,
+      1
+    );
+    assert.equal(cam.hasServiceDisruption(), false);
+  });
 });

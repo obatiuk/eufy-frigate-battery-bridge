@@ -84,7 +84,24 @@ function isIntegerInRange(value, min, max) {
 }
 
 /**
- * Returns true when a camera configuration entry specifies a non-empty direct `rtsp_url` or resolved `rtspDirect`.
+ * Returns true when a camera configuration entry carries an explicit hardware `serial` identifier.
+ *
+ * @param {unknown} camConfig - Candidate camera configuration object.
+ * @returns {boolean}
+ */
+function hasExplicitSerial(camConfig) {
+  if (!isPlainMapping(camConfig)) {
+    return false;
+  }
+  if (typeof camConfig.explicitSerial === 'string') {
+    return Boolean(camConfig.explicitSerial.trim());
+  }
+  return typeof camConfig.serial === 'string' ? Boolean(camConfig.serial.trim()) : false;
+}
+
+/**
+ * Returns true when a camera configuration entry is a pure direct `rtsp_url` camera without an explicit
+ * Eufy hardware `serial` for hybrid PTZ control.
  *
  * @param {unknown} camConfig - Candidate camera configuration object.
  * @returns {boolean}
@@ -93,10 +110,10 @@ function isDirectRtspCamera(camConfig) {
   if (!isPlainMapping(camConfig)) {
     return false;
   }
-  if (typeof camConfig.rtsp_url === 'string' && camConfig.rtsp_url.trim()) {
-    return true;
-  }
-  return isPlainMapping(camConfig.timers) ? Boolean(camConfig.timers.rtspDirect) : false;
+  const hasDirectUrl =
+    (typeof camConfig.rtsp_url === 'string' && Boolean(camConfig.rtsp_url.trim())) ||
+    (isPlainMapping(camConfig.timers) && Boolean(camConfig.timers.rtspDirect));
+  return hasDirectUrl ? !hasExplicitSerial(camConfig) : false;
 }
 
 /**
@@ -315,7 +332,7 @@ function resolvePtzConfig(camConfig = {}, baseCfg = {}) {
  * @param {{ rtspDirect: boolean, scope: string }} ctx - Direct-RTSP flag and camera log scope.
  */
 function warnIgnoredPtzOptions(rawCam, ctx) {
-  if (ctx.rtspDirect && isPlainMapping(rawCam) && rawCam.ptz !== undefined) {
+  if (ctx.rtspDirect && isPlainMapping(rawCam) && !hasExplicitSerial(rawCam) && rawCam.ptz !== undefined) {
     log.warn(ctx.scope, 'ignoring ptz when rtsp_url is set (direct RTSP cameras have no Eufy platform PTZ control)');
   }
 }

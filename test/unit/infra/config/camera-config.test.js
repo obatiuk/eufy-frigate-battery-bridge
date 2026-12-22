@@ -91,6 +91,7 @@ describe('CameraConfig & CameraCapabilities (src/infra/config/camera-config.js)'
     const doorbellBackfill = resolveCameraConfig({
       serial: 'T8214T0000000411',
       mode: 'backfill',
+      use_rtsp: false,
     });
     assert.deepEqual(doorbellBackfill.getCapabilities(), {
       usesEufyWs: true,
@@ -140,8 +141,9 @@ describe('CameraConfig & CameraCapabilities (src/infra/config/camera-config.js)'
   });
 
   it('enforces CameraCapabilities non-contradiction invariants on direct and un-timed CameraConfig inputs', () => {
-    // Verify resolveCameraCapabilities never sets backfillOnlyOnEvent=true when supportsBackfill=false, detects
-    // doorbell serials case-insensitively, and stamps mode-accurate traits on direct new CameraConfig(...) calls.
+    // Verify resolveCameraCapabilities never sets backfillOnlyOnEvent=true when supportsBackfill=false, does not
+    // disable RTSP by serial prefix (requires explicit use_rtsp: false), and stamps mode-accurate traits on direct
+    // new CameraConfig(...) calls.
     assert.deepEqual(
       resolveCameraCapabilities({
         serial: 'SN0000000414',
@@ -160,8 +162,9 @@ describe('CameraConfig & CameraCapabilities (src/infra/config/camera-config.js)'
         supportsPrivacyMasks: false,
       }
     );
-    assert.equal(CameraConfig.isDoorbellSerial('t8214t0000000415'), true);
-    assert.equal(resolveCameraCapabilities({serial: 't8214t0000000415', useRtsp: true}).supportsRtspPull, false);
+    assert.equal('isDoorbellSerial' in CameraConfig, false);
+    assert.equal(resolveCameraCapabilities({serial: 't8214t0000000415', useRtsp: true}).supportsRtspPull, true);
+    assert.equal(resolveCameraCapabilities({serial: 't8214t0000000415', useRtsp: false}).supportsRtspPull, false);
 
     const untimedP2p = new CameraConfig({
       serial: 'SN0000000416',
@@ -335,5 +338,17 @@ describe('CameraConfig & CameraCapabilities (src/infra/config/camera-config.js)'
     });
     assert.equal(Object.isFrozen(directCam.getPtzConfig()), true);
     assert.equal(directCam.getPtzConfig().enabled, false);
+
+    // Verify: hybrid rtsp_url + explicit serial retains resolved PtzConfig while staying direct RTSP.
+    const hybridCam = resolveCameraConfig({
+      name: 'nursery_hybrid_ptz',
+      serial: 'T8352P0000000002',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      ptz: {enabled: true, step_ms: 850},
+    });
+    assert.equal(hybridCam.getCapabilities().usesEufyWs, false);
+    assert.equal(hybridCam.explicitSerial, 'T8352P0000000002');
+    assert.equal(hybridCam.getPtzConfig().enabled, true);
+    assert.equal(hybridCam.getPtzConfig().stepMs, 850);
   });
 });

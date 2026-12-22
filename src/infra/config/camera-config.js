@@ -30,7 +30,6 @@ const CACHE_SNAPSHOT_INFIX = '_snapshot_';
 const CACHE_JPEG_EXT = '.jpg';
 const LEGACY_CACHE_PREFIX = 'last_';
 const NAME_SERIAL_SEP = '_';
-const DOORBELL_SERIAL_PREFIX = 'T8214';
 /** @type {MaskTrackingConfig} */
 const DEFAULT_DISABLED_MASK_TRACKING = Object.freeze({
   enabled: false,
@@ -185,18 +184,8 @@ const EMPTY_PRIVACY_MASKS = Object.freeze([]);
  */
 
 /**
- * Returns true when serial belongs to a P2P-only Eufy Video Doorbell (T8214*).
- *
- * @param {unknown} serial - Candidate hardware serial number.
- * @returns {boolean}
- */
-function isDoorbellSerial(serial) {
-  return Boolean(serial && String(serial).trim().toUpperCase().startsWith(DOORBELL_SERIAL_PREFIX));
-}
-
-/**
  * Stamps the immutable startup capability traits for a camera from its resolved mode, transport,
- * hardware serial, backfill, and Power Manager settings.
+ * backfill, and Power Manager settings.
  *
  * @param {{
  *   rtspDirect?: boolean,
@@ -212,7 +201,6 @@ function isDoorbellSerial(serial) {
 function resolveCameraCapabilities(spec = {}) {
   const isDirect = Boolean(spec.rtspDirect);
   const usesEufyWs = !isDirect;
-  const isDoorbell = isDoorbellSerial(spec.serial);
   const supportsBackfill = Boolean(usesEufyWs && spec.backfillDownloads);
   const hasPowerTarget = spec.powerWorkingMode !== null && spec.powerWorkingMode !== undefined;
   return Object.freeze({
@@ -220,7 +208,7 @@ function resolveCameraCapabilities(spec = {}) {
     supportsApiWake: usesEufyWs,
     supportsBackfill,
     backfillOnlyOnEvent: Boolean(supportsBackfill && spec.alwaysBackfill),
-    supportsRtspPull: Boolean(isDirect || (spec.useRtsp && !isDoorbell)),
+    supportsRtspPull: Boolean(isDirect || spec.useRtsp),
     supportsPowerSync: Boolean(usesEufyWs && hasPowerTarget),
     supportsTelemetry: usesEufyWs,
     supportsPrivacyMasks: Boolean(spec.privacyMasksEnabled),
@@ -349,7 +337,8 @@ function resolvePropsPrivacyMasks(props) {
  * @returns {import('./ptz-config').PtzConfig}
  */
 function resolvePropsPtzConfig(props, camCfg) {
-  if (camCfg.rtsp_url || (camCfg.timers && camCfg.timers.rtspDirect)) {
+  const isDirect = Boolean(camCfg.rtsp_url || (camCfg.timers && camCfg.timers.rtspDirect));
+  if (isDirect && !camCfg.explicitSerial) {
     return DISABLED_DIRECT_PTZ_CONFIG;
   }
   return resolvePtzConfig(props);
@@ -655,16 +644,6 @@ class CameraConfig {
       return Object.freeze([primaryLegacy, LEGACY_CACHE_PREFIX + name + NAME_SERIAL_SEP + serial + CACHE_JPEG_EXT]);
     }
     return Object.freeze([primaryLegacy]);
-  }
-
-  /**
-   * Returns true when serial belongs to a P2P-only Eufy Video Doorbell (T8214*).
-   *
-   * @param {unknown} serial - Candidate hardware serial number.
-   * @returns {boolean}
-   */
-  static isDoorbellSerial(serial) {
-    return isDoorbellSerial(serial);
   }
 
   /**

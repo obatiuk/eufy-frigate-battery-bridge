@@ -151,7 +151,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       assert.equal(activeLines[3].indexOf('| INIT:'), idleLines[3].indexOf('| INIT:'));
       // Verify vertical column alignment across all 4 HUD rows (with 2-column spans for ST, EV, WIFI, and BFQ)
       assert.ok(activeLines[0].includes('ST:BF_HSHK -> BF_PLAY'));
-      assert.ok(activeLines[0].includes('WS:OK HB:OK FRG:OK RTC:OK'));
+      assert.ok(activeLines[0].includes('EF:OK HB:OK FRG:OK RTC:OK'));
       assert.ok(activeLines[2].includes('  Q:00/00'));
       assert.equal(activeLines[0].indexOf('s | DEC:'), activeLines[0].indexOf('| DEC:') - 2);
       assert.equal(activeLines[1].indexOf('| BAT:'), activeLines[2].indexOf('| HOLD:'));
@@ -162,9 +162,9 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       assert.equal(activeLines[0].indexOf('| FPS:'), activeLines[1].indexOf('| TMP:'));
       assert.equal(activeLines[0].indexOf('| FPS:'), activeLines[2].indexOf('| VW:'));
       assert.equal(activeLines[0].indexOf('| FPS:'), activeLines[3].indexOf('| CONT:'));
-      assert.equal(activeLines[0].indexOf('| WS:'), activeLines[1].indexOf('| HW:'));
-      assert.equal(activeLines[0].indexOf('| WS:'), activeLines[2].indexOf('| TRIG:'));
-      assert.equal(activeLines[0].indexOf('| WS:'), activeLines[3].indexOf('| CLIP:'));
+      assert.equal(activeLines[0].indexOf('| EF:'), activeLines[1].indexOf('| HW:'));
+      assert.equal(activeLines[0].indexOf('| EF:'), activeLines[2].indexOf('| TRIG:'));
+      assert.equal(activeLines[0].indexOf('| EF:'), activeLines[3].indexOf('| CLIP:'));
       assert.equal(activeLines[0].indexOf('| DROP:'), activeLines[1].indexOf('| SEEN:'));
       assert.equal(activeLines[0].indexOf('| DROP:'), activeLines[2].indexOf('| STOP:'));
       assert.equal(activeLines[0].indexOf('| DROP:'), activeLines[3].indexOf('| INIT:'));
@@ -180,7 +180,7 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       );
       assert.equal(debugCam.hasServiceDisruption(), true);
       const downLines = debugCam.buildDebugHudLines(tClip1 + 11000);
-      assert.ok(downLines[0].includes('WS:DN HB:OK FRG:DN RTC:DN'));
+      assert.ok(downLines[0].includes('EF:DN HB:OK FRG:DN RTC:DN'));
       assert.equal(downLines[0].length, activeLines[0].length);
       debugCam.getTelemetry().updateServiceHealth({wsConnected: true, frigateConnected: true, go2rtcConnected: true});
       assert.equal(debugCam.hasServiceDisruption(), false);
@@ -258,15 +258,16 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
         'Frame marker is FRAME_STAGE_MARKERS.LIVE (L) once RTSP video frame arrives'
       );
 
-      // Doorbell (T8214) in backfill mode must never enable RTSP, must recover from unexpected
+      // Non-RTSP doorbell (use_rtsp: false) in backfill mode must never enable RTSP, must recover from unexpected
       // RTSP start during P2P wake, and must not be marked offline on watchdog timeout when
       // device telemetry/events arrived in session
       const doorbellBf = new Camera({
         serial: 'T8214T5555555555',
         name: 'doorbell_bf',
         mode: 'backfill',
+        use_rtsp: false,
       });
-      assert.equal(doorbellBf.isDoorbell(), true);
+      assert.equal(doorbellBf.supportsRtspPull(), false);
       assert.equal(doorbellBf.isRtspCapable(), false);
       assert.equal(doorbellBf.shouldEnableRtspProperty(false), false);
       assert.equal(doorbellBf.shouldDisableRtspProperty(true), true);
@@ -381,7 +382,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       .cell('DEC:DECODE')
       .cell('BF:IDLE')
       .cell('FPS:15/15')
-      .cell('WS:OK HB:OK FRG:OK RTC:OK')
+      .cell('EF:OK HB:OK FRG:OK RTC:OK')
       .cell('DROP:0 RST:0')
       .build();
     const rowB = new HudRowBuilder()
@@ -397,7 +398,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     assert.equal(rowB.length, DEBUG_HUD_ROW_CHARS);
     assert.equal(rowA.indexOf('| DEC:'), rowB.indexOf('| WIFI:'));
     assert.equal(rowA.indexOf('| FPS:'), rowB.indexOf('| TMP:'));
-    assert.equal(rowA.indexOf('| WS:'), rowB.indexOf('| TRIG:'));
+    assert.equal(rowA.indexOf('| EF:'), rowB.indexOf('| TRIG:'));
     assert.equal(rowA.indexOf('| DROP:'), rowB.indexOf('| SEEN:'));
     assert.equal(rowB.includes('Q:03/12 | SEEN:'), true, 'splitCell must preserve right suffix when left overflows');
 

@@ -154,7 +154,7 @@ targetAt)`) once the `1.38 MB` raw `YUV420p` pipe drains.
   viewer, event, backfill, trigger, and sensor telemetry state), and `GET/HEAD /health` + `/healthz` (dependency-free
   container `HEALTHCHECK` liveness fast-path bound
   immediately on startup and returning fixed-length `200` `{"ok":true}` while running or `503` `{"ok":false}` only on
-  shutdown, with zero external service checks or camera scans; upstream `ws_connected` and `uptime_secs` live on
+  shutdown, with zero external service checks or camera scans; upstream `eufy_connected` and `uptime_secs` live on
   `GET /api/status`).
 - **HomeBase Reboot & Wi-Fi Outage Self-Healing:** On initial `start_listening`, the bridge verifies `driver` and
   `station` connectivity (`driver.is_connected`, `station.is_connected`) and dispatches `driver.connect` and

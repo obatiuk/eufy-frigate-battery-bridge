@@ -111,7 +111,7 @@ describe('REST PTZ Route Handler (src/api/routes/ptz.js)', () => {
       },
       gotoHome: async () => {
         logCalls.push('home');
-        return {ok: false, code: 'WS_DISCONNECTED', detail: 'offline'};
+        return {ok: false, code: 'EUFY_DISCONNECTED', detail: 'offline'};
       },
       setHomePosition: async () => ({ok: true, code: 'OK'}),
     };
@@ -182,10 +182,14 @@ describe('REST PTZ Route Handler (src/api/routes/ptz.js)', () => {
         .status,
       422
     );
-    assert.equal(
-      (await invokePtzRest({pathname: '/api/ptz/patio_ptz', body: {action: 'home'}, cams: [cam], ptzHandlers})).status,
-      503
-    );
+    const homeRes = await invokePtzRest({
+      pathname: '/api/ptz/patio_ptz',
+      body: {action: 'home'},
+      cams: [cam],
+      ptzHandlers,
+    });
+    assert.equal(homeRes.status, 503);
+    assert.equal(homeRes.json.error_code, 'EUFY_DISCONNECTED');
     assert.equal(
       (await invokePtzRest({pathname: '/api/ptz/patio_ptz', body: {action: 'unknown'}, cams: [cam], ptzHandlers}))
         .status,

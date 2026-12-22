@@ -155,13 +155,15 @@ function freezePresetMaskSnapshot(snapshot) {
 class PtzState {
   /**
    * @param {PtzConfig|Record<string, unknown>|null|undefined} ptzConfig - Resolved or raw camera PTZ configuration.
-   * @param {{ isRtspDirect?: boolean }} [opts={}] - Camera transport options.
+   * @param {{ isRtspDirect?: boolean, hasHybridSerial?: boolean }} [opts={}] - Camera transport options.
    */
   constructor(ptzConfig, opts = {}) {
     /** @type {PtzConfig} */
     this._cfg = ptzConfig ? resolveRootPtzConfig({ptz: ptzConfig}) : DEFAULT_PTZ_CONFIG;
     /** @type {boolean} */
     this._isRtspDirect = Boolean(opts.isRtspDirect);
+    /** @type {boolean} */
+    this._hasHybridSerial = Boolean(opts.hasHybridSerial);
     /** @type {boolean|null} */
     this._discoveredSupported = null;
     /** @type {boolean} */
@@ -204,8 +206,13 @@ class PtzState {
   }
 
   /** @returns {boolean} */
+  isPtzControlBlocked() {
+    return this._isRtspDirect ? !this._hasHybridSerial : false;
+  }
+
+  /** @returns {boolean} */
   isSupported() {
-    if (this._isRtspDirect || this._cfg.enabled === false) {
+    if (this.isPtzControlBlocked() || this._cfg.enabled === false) {
       return false;
     }
     if (this._cfg.enabled === true) {
@@ -216,12 +223,12 @@ class PtzState {
 
   /** @returns {boolean} */
   canCalibrate() {
-    return !this._isRtspDirect && (this._canCalibrate || this._cfg.enabled === true);
+    return !this.isPtzControlBlocked() && (this._canCalibrate || this._cfg.enabled === true);
   }
 
   /** @returns {boolean} */
   canSavePresets() {
-    return !this._isRtspDirect && (this._canSavePresets || this.isSupported());
+    return !this.isPtzControlBlocked() && (this._canSavePresets || this.isSupported());
   }
 
   /** @returns {boolean} */

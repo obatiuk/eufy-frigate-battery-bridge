@@ -355,12 +355,21 @@ describe('EufyWsPlatform Adapter (src/adapters/eufy/eufy-ws/index.js)', () => {
         }
         return {success: true, result: {}};
       };
+      /** @type {string[]} */
+      const staleWarns = [];
+      const origWarn = log.warn;
+      log.warn = (_scope, ...args) => staleWarns.push(args.join(' '));
       cam.beginSession('p2p', 10_000, false);
       const restartPromise = platform.startLiveStream(cam, cam.captureSessionAttempt());
       await flushAsync(4);
       t.mock.timers.tick(1000);
       const restartRes = await restartPromise;
+      log.warn = origWarn;
       assert.deepEqual(restartRes, {ok: true});
+      assert.equal(
+        staleWarns.some((m) => m.includes('initiator=bridge/stale-stream')),
+        true
+      );
       assert.deepEqual(
         ScriptedWs.sent.map((m) => m.command),
         ['device.start_livestream', 'device.stop_livestream', 'device.start_livestream']

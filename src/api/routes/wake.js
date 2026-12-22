@@ -29,7 +29,7 @@ const JSON_BODY_READ_TIMEOUT_MS = 5000;
 const MIN_WAKE_DURATION_SECS = 5;
 const MS_PER_SECOND = 1000;
 const DEFAULT_WAKE_REASON = 'external api wake';
-const WS_DISCONNECTED_ERROR = 'eufy-security-ws not connected';
+const EUFY_DISCONNECTED_ERROR = 'Eufy backend not connected';
 const SHUTTING_DOWN_ERROR = 'Bridge is shutting down';
 const NON_ALPHANUMERIC_SLUG_REGEX = /[^a-z0-9]+/g;
 const LEADING_SLASHES_REGEX = /^\/+/;
@@ -426,7 +426,7 @@ function dispatchWakeTargets(targets, {rawDuration, reason, createEvent, wsConne
       return cam.toApiWakeErrorResponse(API_WAKE_STATUSES.UNSUPPORTED);
     }
     if (!wsConnected) {
-      return cam.toApiWakeErrorResponse(API_WAKE_STATUSES.UNAVAILABLE, WS_DISCONNECTED_ERROR);
+      return cam.toApiWakeErrorResponse(API_WAKE_STATUSES.UNAVAILABLE, EUFY_DISCONNECTED_ERROR);
     }
     const durationSecs = cam.resolveApiWakeDurationSecs(rawDuration, MIN_WAKE_DURATION_SECS);
     const durationMs = durationSecs * MS_PER_SECOND;
@@ -555,8 +555,8 @@ async function handleWakeHttpRequest(req, res, ctx) {
   if (!canServeWakeRequest(selection.targets, wsConnected)) {
     sendJson(res, HTTP_STATUS_SERVICE_UNAVAILABLE, {
       ok: false,
-      error_code: ERROR_CODES.WS_DISCONNECTED,
-      error: WS_DISCONNECTED_ERROR,
+      error_code: ERROR_CODES.EUFY_DISCONNECTED,
+      error: EUFY_DISCONNECTED_ERROR,
     });
     return;
   }

@@ -10,11 +10,11 @@
 'use strict';
 
 const {CAMERA_MODES, LIVE_FPS, STREAM_MODES, clampNum} = require('../../infra/config');
+const {log} = require('../../infra/logger');
 const {ERROR_RTSP_WAKE_TIMEOUT_INITIATOR, ERROR_WATCHDOG_TIMEOUT_INITIATOR} = require('./states');
 const {shouldProbeStartupSnapshot} = require('./camera-config-summary');
 
 const MS_PER_SECOND = 1000;
-const HOMEBASE_3_SERIAL_PREFIX = 'T8030';
 const DEFAULT_MIN_CLEAN_VIDEO_MS = 3000;
 const DEFAULT_MID_STREAM_GRACE_MS = 3000;
 const DEFAULT_MIN_EXTEND_MS = 5000;
@@ -423,7 +423,6 @@ function evaluateUnexpectedRtspStartPolicy(spec) {
  *   currentStationSerial: string,
  *   currentRtspUrl: string,
  *   currentRtspSupported: boolean,
- *   doorbell: boolean,
  *   supportsRtspPull: boolean,
  *   usesEufyWs: boolean,
  *   stationSn: unknown,
@@ -435,12 +434,11 @@ function evaluateUnexpectedRtspStartPolicy(spec) {
 function evaluateDiscoveredRtspConfig(spec) {
   const nextStationSerial =
     spec.stationSn && typeof spec.stationSn === 'string' ? spec.stationSn : spec.currentStationSerial;
-  if (spec.doorbell) {
+  if (!spec.supportsRtspPull) {
     return {nextStationSerial, nextRtspUrl: spec.currentRtspUrl, nextRtspSupported: false, urlChanged: false};
   }
   const nextRtspSupported = typeof spec.rtspStreamProp === 'boolean' ? true : spec.currentRtspSupported;
   if (
-    spec.supportsRtspPull &&
     spec.usesEufyWs &&
     spec.rtspUrlProp &&
     typeof spec.rtspUrlProp === 'string' &&
@@ -475,9 +473,106 @@ function shouldCancelBackfillForLive(spec) {
   return Boolean(spec.runtimeExtended || spec.sawObject || hasSustainedLiveVideo);
 }
 
+/** @type {WeakMap<object, string>} */
+const cameraExplicitModes = new WeakMap();
+/** @type {WeakMap<object, string>} */
+const cameraUnsupportedModeReasons = new WeakMap();
+/** @type {WeakMap<object, Set<string>>} */
+const cameraWarnedUnsupportedTuning = new WeakMap();
+
+/**
+ * Records the explicitly configured `mode` from `rawCamCfg` (or `''` when omitted) for D5 capability validation.
+ *
+ * @param {object} cam - Owning Camera instance.
+ * @param {Record<string, unknown>|null|undefined} rawCamCfg - Raw camera configuration object.
+ */
+function registerCameraExplicitMode(cam, rawCamCfg) {
+  const rawMode = rawCamCfg && typeof rawCamCfg.mode === 'string' ? rawCamCfg.mode.trim().toLowerCase() : '';
+  if (rawMode === CAMERA_MODES.RTSP || rawMode === CAMERA_MODES.BACKFILL) {
+    cameraExplicitModes.set(cam, rawMode);
+  }
+}
+
+/**
+ * Returns the active D5 unsupported explicit-mode reason for `cam`, or `''` when supported.
+ *
+ * @param {object} cam - Owning Camera instance.
+ * @returns {string}
+ */
+function getUnsupportedModeReason(cam) {
+  return cameraUnsupportedModeReasons.get(cam) || '';
+}
+
+/**
+ * Evaluates explicit `mode: "rtsp"` / `"backfill"` against adapter and optional device capabilities (D5).
+ * Marks only this camera `Disconnected` via its reason string and logs one loud `[ERROR]` when unsupported.
+ *
+ * @param {{ isRtspDirect: () => boolean, getScopeName: () => string } &
+ *   import('../../infra/logger').LogScopeInput} cam - Owning Camera instance.
+ * @param {{ supportsBackfillQuery?: boolean, supportsRtsp?: boolean }|null|undefined} adapterCaps - Adapter caps.
+ * @param {{ supportsBackfill?: boolean, supportsRtsp?: boolean }|null} [deviceCaps=null] - Optional device caps.
+ * @returns {string}
+ */
+function evaluateAdapterModeSupport(cam, adapterCaps, deviceCaps = null) {
+  const explicitMode = cameraExplicitModes.get(cam) || '';
+  let nextReason = '';
+  let missingCap = '';
+  if (explicitMode === CAMERA_MODES.BACKFILL) {
+    const adapterMissing = Boolean(adapterCaps && adapterCaps.supportsBackfillQuery === false);
+    const deviceMissing = Boolean(deviceCaps && deviceCaps.supportsBackfill === false);
+    if (adapterMissing || deviceMissing) {
+      missingCap = 'supportsBackfillQuery';
+      nextReason = 'mode="backfill" requires adapter/device capability ' + missingCap;
+    }
+  } else if (explicitMode === CAMERA_MODES.RTSP && !cam.isRtspDirect()) {
+    const adapterMissing = Boolean(adapterCaps && adapterCaps.supportsRtsp === false);
+    const deviceMissing = Boolean(deviceCaps && deviceCaps.supportsRtsp === false);
+    if (adapterMissing || deviceMissing) {
+      missingCap = 'supportsRtsp';
+      nextReason = 'mode="rtsp" requires adapter/device capability ' + missingCap;
+    }
+  }
+  const prevReason = cameraUnsupportedModeReasons.get(cam) || '';
+  if (nextReason) {
+    cameraUnsupportedModeReasons.set(cam, nextReason);
+    if (prevReason !== nextReason) {
+      log.error(cam, 'unsupported camera config: ' + nextReason + ' (marking only this camera Disconnected)');
+    }
+  } else {
+    cameraUnsupportedModeReasons.delete(cam);
+  }
+  return nextReason;
+}
+
+/**
+ * Logs a loud one-time `[WARN]` for an unsupported opted-in tuning setting (D7) while keeping the camera streaming.
+ *
+ * @param {object} cam - Owning Camera instance.
+ * @param {string} settingKey - `config.yaml` setting key (e.g. `power_mode`, `streaming_quality`).
+ * @param {string} missingCap - Missing runtime adapter or device capability.
+ */
+function warnUnsupportedTuningOnce(cam, settingKey, missingCap) {
+  let warned = cameraWarnedUnsupportedTuning.get(cam);
+  if (!warned) {
+    warned = new Set();
+    cameraWarnedUnsupportedTuning.set(cam, warned);
+  }
+  if (warned.has(settingKey)) {
+    return;
+  }
+  warned.add(settingKey);
+  log.warn(
+    cam,
+    'skipping unsupported opted-in setting "' +
+      settingKey +
+      '" (missing capability: ' +
+      missingCap +
+      '); camera will keep streaming'
+  );
+}
+
 const CameraPolicies = Object.freeze({
   MS_PER_SECOND,
-  HOMEBASE_3_SERIAL_PREFIX,
   DEFAULT_MIN_CLEAN_VIDEO_MS,
   DEFAULT_MID_STREAM_GRACE_MS,
   DEFAULT_MIN_EXTEND_MS,
@@ -488,6 +583,10 @@ const CameraPolicies = Object.freeze({
   DEFAULT_MIN_EVENT_VIDEO_MS,
   DEFAULT_WAKE_INITIATOR,
   EXTERNAL_WAKE_INITIATOR,
+  registerCameraExplicitMode,
+  getUnsupportedModeReason,
+  evaluateAdapterModeSupport,
+  warnUnsupportedTuningOnce,
   resolveSessionStartReason,
   resolveLiveEndIdleReason,
   resolveExternalWakeReason,

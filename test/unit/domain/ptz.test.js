@@ -47,6 +47,16 @@ describe('PtzState domain model', () => {
     forcedDirectRtsp.applyDiscoveredCapabilities({supported: true});
     assert.equal(forcedDirectRtsp.isSupported(), false);
     assert.equal(forcedDirectRtsp.canCalibrate(), false);
+
+    // Verify: hybrid direct rtsp_url + explicit serial enables PTZ capability while keeping isRtspDirect() true.
+    const hybridPtz = new PtzState(resolvePtzConfig({ptz: {enabled: true}}), {
+      isRtspDirect: true,
+      hasHybridSerial: true,
+    });
+    assert.equal(hybridPtz.isRtspDirect(), true);
+    assert.equal(hybridPtz.isSupported(), true);
+    assert.equal(hybridPtz.canCalibrate(), true);
+    assert.equal(hybridPtz.canSavePresets(), true);
   });
 
   it('builds effective presets with discovered names, saved/removed overrides, and virtual calibrate/rotate360', () => {

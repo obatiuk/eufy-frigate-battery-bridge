@@ -86,7 +86,7 @@ describe('Locked Acceptance Criterion AT-08 (docs/acceptance/AT-08.md)', () => {
       assert.equal(driver.sentCommands.includes('device.cancel_download'), false);
 
       // 4. Service disruption resilience: ws_closed terminates active sessions, keeps /healthz strictly {ok: true}
-      //    (omitting ws_connected and all external service fields) during external outages, returns {ok: false} only
+      //    (omitting eufy_connected and all external service fields) during external outages, returns {ok: false} only
       //    on shutdown, and marks camera serviceDisrupted until reconnected
       driver.emitDeviceEvent(cam, 'motion detected', {state: true});
       await driver.flush();
@@ -96,6 +96,7 @@ describe('Locked Acceptance Criterion AT-08 (docs/acceptance/AT-08.md)', () => {
       assert.equal(cam.isSessionActive(), false);
       const healthResp = await driver.requestHttp('GET', '/healthz');
       assert.deepEqual(healthResp.json, {ok: true});
+      assert.equal('eufy_connected' in healthResp.json, false);
       assert.equal('ws_connected' in healthResp.json, false);
       assert.deepEqual(buildHealthPayload(true), {ok: false});
       assert.equal(cam.hasServiceDisruption(), true);

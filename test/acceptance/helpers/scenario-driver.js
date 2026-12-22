@@ -789,9 +789,9 @@ async function createScenarioDriver(t, cams, opts = {}) {
     isShuttingDown,
     onEvent,
     onWsClosedStop: (cam) =>
-      stop(cam, 'bridge lost eufy-security-ws connection', {
+      stop(cam, 'bridge lost Eufy backend connection', {
         preemptedByViewer: false,
-        initiator: 'error/ws-disconnect',
+        initiator: 'error/eufy-disconnect',
       }),
     onDeviceOfflineStop: (cam) =>
       stop(cam, 'camera reported offline', {

@@ -695,7 +695,7 @@ automation:
 | `413`         | `PAYLOAD_TOO_LARGE`       | `POST` request body exceeds `16384` bytes; rejected immediately and closes the connection           |
 | `415`         | `UNSUPPORTED_MEDIA_TYPE`  | `POST` request includes a body without `Content-Type: application/json`                             |
 | `422`         | `UNSUPPORTED_OPERATION`   | Targeted exclusively at direct `rtsp_url` cameras; results report `status: "unsupported"`           |
-| `503`         | `WS_DISCONNECTED`         | `eufy-security-ws` is disconnected while targeting Eufy cameras                                     |
+| `503`         | `EUFY_DISCONNECTED`       | `eufy-security-ws` is disconnected while targeting Eufy cameras                                     |
 | `503`         | `BRIDGE_SHUTTING_DOWN`    | Bridge is shutting down                                                                             |
 | `503`         | `CAMERA_OFFLINE`          | All wakeable targets are offline; still triggers an immediate `HomeBase` telemetry refresh          |
 

@@ -339,7 +339,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(built.shutting_down, false);
     assert.equal(built.uptime_secs, 30);
     assert.deepEqual(built.services, {
-      ws_connected: false,
+      eufy_connected: false,
       initial_telemetry_loaded: false,
       frigate_connected: true,
       go2rtc_connected: false,
@@ -381,7 +381,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(directShutdown.ok, false);
     assert.equal(directShutdown.shutting_down, true);
     assert.equal(directShutdown.uptime_secs, 0);
-    assert.equal(directShutdown.services.ws_connected, null);
+    assert.equal(directShutdown.services.eufy_connected, null);
     assert.equal(directShutdown.services.initial_telemetry_loaded, null);
     assert.deepEqual(directShutdown.stations, []);
 
@@ -392,7 +392,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       wsConnected: false,
       initialTelemetryLoaded: false,
     });
-    assert.equal(viaStatusFacade.services.ws_connected, false);
+    assert.equal(viaStatusFacade.services.eufy_connected, false);
     assert.equal(viaStatusFacade.uptime_secs, 5);
   });
 
@@ -458,7 +458,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       ],
     });
     assert.deepEqual(initialStatus.services, {
-      ws_connected: null,
+      eufy_connected: null,
       initial_telemetry_loaded: null,
       frigate_connected: false,
       go2rtc_connected: false,
@@ -840,7 +840,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
 
       const defaultStatus = buildStatusPayload([], {now: 40_000, startMs: 10_000});
       assert.deepEqual(defaultStatus.services, {
-        ws_connected: false,
+        eufy_connected: false,
         initial_telemetry_loaded: false,
         frigate_connected: false,
         go2rtc_connected: false,
@@ -881,7 +881,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         statusSources: statusSourcesA,
       });
       assert.deepEqual(statusA.services, {
-        ws_connected: true,
+        eufy_connected: true,
         initial_telemetry_loaded: false,
         frigate_connected: true,
         go2rtc_connected: false,
@@ -920,7 +920,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         statusSources: statusSourcesB,
       });
       assert.deepEqual(statusB.services, {
-        ws_connected: false,
+        eufy_connected: false,
         initial_telemetry_loaded: true,
         frigate_connected: false,
         go2rtc_connected: true,
@@ -946,7 +946,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         frigateConnected: false,
         go2rtcConnected: true,
       });
-      assert.equal(overriddenStatus.services.ws_connected, false);
+      assert.equal(overriddenStatus.services.eufy_connected, false);
       assert.equal(overriddenStatus.services.initial_telemetry_loaded, true);
       assert.equal(overriddenStatus.services.frigate_connected, false);
       assert.equal(overriddenStatus.services.go2rtc_connected, true);

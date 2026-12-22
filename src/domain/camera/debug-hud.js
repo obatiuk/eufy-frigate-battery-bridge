@@ -673,7 +673,7 @@ class DebugHudBuilder {
   }
 
   /**
-   * Applies upstream service connectivity flags (`WS`, `HB`, `FRG`, `RTC`).
+   * Applies upstream service connectivity flags (`EF`, `HB`, `FRG`, `RTC`).
    *
    * @param {{
    *   wsOk?: boolean,

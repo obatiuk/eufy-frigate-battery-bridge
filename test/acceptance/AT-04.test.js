@@ -19,20 +19,22 @@ const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-04 (docs/acceptance/AT-04.md)', () => {
   it(
-    'AT-04: "backfill" mode on P2P doorbell (T8214) blocks Live View and keeps backfill-only on /api/wake ' +
-      'while BackfillJob is active, wakes live P2P on /api/wake or Live View when no BackfillJob is active, ' +
-      'and recovers once from stray HomeBase RTSP start',
+    'AT-04: "backfill" mode on non-RTSP doorbell (use_rtsp: false) blocks Live View and keeps backfill-only on ' +
+      '/api/wake while BackfillJob is active, wakes live P2P on /api/wake or Live View when no BackfillJob is ' +
+      'active, and recovers once from stray HomeBase RTSP start',
     async (t) => {
       const doorbellBf = new Camera({
         serial: 'T8214T0000000004',
         name: 'doorbell',
         mode: 'backfill',
+        use_rtsp: false,
         station_serial: 'T8030P0000000001',
       });
       const doorbellIdleWakeBf = new Camera({
         serial: 'T8214T0000000041',
         name: 'doorbell_idle_wake',
         mode: 'backfill',
+        use_rtsp: false,
         station_serial: 'T8030P0000000041',
       });
       const driver = await createScenarioDriver(t, [doorbellBf, doorbellIdleWakeBf], {now: 100000});

@@ -936,7 +936,7 @@ async function handleOnvifSoapRequest(req, res, ctx) {
   }
   const outcome = mutRes.outcome;
   const statusCode =
-    outcome && outcome.code === 'WS_DISCONNECTED' ? HTTP_STATUS_SERVICE_UNAVAILABLE : HTTP_STATUS_BAD_REQUEST;
+    outcome && outcome.code === 'EUFY_DISCONNECTED' ? HTTP_STATUS_SERVICE_UNAVAILABLE : HTTP_STATUS_BAD_REQUEST;
   sendSoapFault(res, {
     statusCode,
     subcode: outcome && outcome.code === 'INVALID_ARGUMENT' ? 'ter:InvalidArgVal' : 'ter:Action',

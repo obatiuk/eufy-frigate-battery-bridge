@@ -34,6 +34,7 @@ describe('Locked Acceptance Criterion AT-10 (docs/acceptance/AT-10.md)', () => {
         serial: 'T8214T0000000011',
         name: 'keep_bf',
         mode: 'backfill',
+        use_rtsp: false,
         station_serial: 'T8030P0000000001',
       });
       const batteryCam = new Camera({

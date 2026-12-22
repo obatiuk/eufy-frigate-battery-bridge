@@ -164,7 +164,7 @@ const SERVICE_STATUS_STRINGS = Object.freeze(
     const hb = (mask & SERVICE_MASK_HB) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
     const frg = (mask & SERVICE_MASK_FRG) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
     const rtc = (mask & 1) !== 0 ? HUD_SERVICE_OK_LABEL : HUD_SERVICE_DOWN_LABEL;
-    return 'WS:' + ws + ' HB:' + hb + ' FRG:' + frg + ' RTC:' + rtc;
+    return 'EF:' + ws + ' HB:' + hb + ' FRG:' + frg + ' RTC:' + rtc;
   })
 );
 const HUD_CLIP_M0 = THREE_DIGIT_STRINGS[OPTIMAL_BATTERY_MAX_CLIP_SECS] + 's';

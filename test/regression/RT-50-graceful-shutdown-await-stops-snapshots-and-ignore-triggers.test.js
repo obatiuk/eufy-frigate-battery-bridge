@@ -76,9 +76,9 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
         bySerial,
         isShuttingDown: () => false,
         onWsClosedStop: (c) =>
-          stop(c, 'bridge lost eufy-security-ws connection', {
+          stop(c, 'bridge lost Eufy backend connection', {
             preemptedByViewer: false,
-            initiator: 'error/ws-disconnect',
+            initiator: 'error/eufy-disconnect',
           }),
         onDeviceOnlineResume: () => {},
         WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
