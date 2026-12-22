@@ -11,3 +11,4 @@ cameras:
     title: Front Doorbell
     serial: SN0000000002
     mode: backfill
+    use_rtsp: false # Set false for P2P-only doorbells (such as T8214); true for RTSP-capable cameras

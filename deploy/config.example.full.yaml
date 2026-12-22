@@ -114,7 +114,9 @@ cameras:
   - name: front_doorbell
     title: Front Doorbell
     serial: SN0000000002
+    station_serial: SN0000000000 # Explicit HomeBase 3 serial for multi-station setups
     mode: backfill
+    use_rtsp: false # Set false for P2P-only doorbells (such as T8214); true for RTSP-capable cameras
     hold_secs: 20
     frigate_event_secs: 20
     end_early: true

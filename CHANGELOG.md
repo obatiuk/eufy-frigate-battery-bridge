@@ -2,13 +2,28 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
-## dev
+## v0.0.7
 
+- **BREAKING:** Remove `T8214` doorbell and `T8030` `HomeBase 3` serial-prefix detection so streaming decisions rely on
+  configuration and runtime capabilities; on the `eufy-security-ws` backend, set `use_rtsp: false` explicitly for
+  `P2P`-only `T8214` doorbells in `mode: "backfill"`, `"auto"`, or `"custom"`, and set `station_serial` explicitly on
+  multi-station setups where fallback discovery now picks the first sibling camera with any station serial
+  ([UG-01](docs/upgrading.md#ug-01-remove-t8214-and-t8030-serial-prefix-detection))
+- **BREAKING:** Rename API status health field `ws_connected` to `eufy_connected`, disconnect error code
+  `WS_DISCONNECTED` to `EUFY_DISCONNECTED`, diagnostic HUD service prefix `WS:` to `EF:`, and backend disconnect wording
+  to `Eufy backend` ([UG-02](docs/upgrading.md#ug-02-rename-websocket-specific-api-hud-and-error-names))
+- Rename log-only stale livestream restart initiator `bridge/eufy-ws` to `bridge/stale-stream` and backend disconnect
+  stop initiator `error/ws-disconnect` to `error/eufy-disconnect`
+  ([UG-02](docs/upgrading.md#ug-02-rename-websocket-specific-api-hud-and-error-names))
 - Add native pan-and-tilt camera control for Frigate and Home Assistant over a single-port multi-camera ONVIF Profile S
   service and companion REST endpoint, with automatic capability discovery, wake-on-pan for sleeping cameras,
   acknowledgment-paced hold-to-move stepping with instant stop, preset recall and saving, optional motor calibration and
   home auto-park before sleep, critical-battery protection, post-pan snapshot blur shielding, and immediate dynamic
-  privacy-mask re-probing and per-preset mask caching
+  privacy-mask re-probing and per-preset mask caching; hybrid direct `RTSP` cameras with an explicit serial and
+  `ptz.enabled: true` dispatch pan-and-tilt commands without waking video or toggling `RTSP` streams, while property
+  discovery stays scoped to full Eufy cameras
+- Add vendor-neutral per-camera adapter capability validation and one-time warnings when opted-in power, streaming
+  quality, or experimental spotlight settings are unsupported by the camera or active Eufy backend
 - Organize source code into clear top-down layers so dependencies flow in one direction, decouple HTTP status routes and
   stream sessions from external service clients, keep domain and overlay drawing free of file or network I/O, and
   enforce import, file-size, and global-state limits in automated checks

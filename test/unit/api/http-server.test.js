@@ -65,7 +65,7 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/api/http-server.js
 
     cam1.updateDiscoveredRtspConfig('T8030P0000000000', 'rtsp://admin:secret@192.168.1.50/live0');
     const cfgPayload = buildConfigPayload(cams);
-    assert.equal(cfgPayload.version, '0.0.6');
+    assert.equal(cfgPayload.version, '0.0.7');
     assert.equal(cfgPayload.commit, 'dev');
     assert.equal(cfgPayload.log_level, 'error');
     assert.equal(cfgPayload.live_fps, 15);
@@ -193,7 +193,7 @@ describe('HTTP Wake Target Resolution & Server Endpoints (src/api/http-server.js
       const status = buildStatusPayload(cams, {shuttingDown: false, startMs: t0 - 60000, now: t0});
       assert.equal(status.ok, true);
       assert.equal(status.shutting_down, false);
-      assert.equal(status.version, '0.0.6');
+      assert.equal(status.version, '0.0.7');
       assert.equal(status.commit, 'dev');
       assert.equal(status.uptime_secs, 60);
       assert.equal(status.services.eufy_connected, false);

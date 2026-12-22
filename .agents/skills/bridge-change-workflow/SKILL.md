@@ -54,5 +54,7 @@ Follow `tdd-workflow` (only when the user asks or approves; literal expected val
 
 ## 4. Docs only
 
+- Upgrade guide entry: use [upgrade-entry-template.md](references/upgrade-entry-template.md) (`UG-NN`, `Index`,
+  `CHANGELOG.md` link).
 - Run `make format-docs` then `make docs-check`; wrap long lines instead of ignoring the check, and keep `AGENTS.md`
   under 8 KB without copying text across docs.

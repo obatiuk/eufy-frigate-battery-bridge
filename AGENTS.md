@@ -28,6 +28,7 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | [`docs/media-pipeline.md`](docs/media-pipeline.md)                 | `src/media/*`, `audio-queue.js`, `snapshot-cache.js`, FFmpeg args, `hwaccel`, hot buffers |
 | [`docs/upstream-integrations.md`](docs/upstream-integrations.md)   | `src/adapters/*`, Frigate, `go2rtc`, `HA_WEBHOOK_URL`, `service-versions.js`              |
 | [`docs/config-modes.md`](docs/config-modes.md)                     | `src/infra/config/*`, `deploy/config.*.yaml` schema/examples, modes, timers, Power Sync   |
+| [`docs/upgrading.md`](docs/upgrading.md)                           | version upgrade guides, breaking changes, migration rationale, and before/after examples  |
 | [`docs/status-card-and-hud.md`](docs/status-card-and-hud.md)       | `src/domain/status-card.js`, `src/overlay/*`, Frigate mask sync, `hud` theme              |
 | [`docs/privacy-masks.md`](docs/privacy-masks.md)                   | `mask_tracking`, `privacy_masks`, `src/detection/*`, `/ui/masks`                          |
 | [`docs/architecture.md`](docs/architecture.md)                     | module layout, layer rules, state machines, immutable builders                            |
