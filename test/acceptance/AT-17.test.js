@@ -16,10 +16,10 @@ require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
-const {syncFrigateMotionMasks} = require('../../src/services/frigate-client');
-const {notifyHA} = require('../../src/services/ha-notifier');
-const {resolveTargetCameras} = require('../../src/services/http-server');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {syncFrigateMotionMasks} = require('../../src/adapters/frigate');
+const {notifyHA} = require('../../src/adapters/notifier/ha-webhook');
+const {resolveTargetCameras} = require('../../src/api/http-server');
+const {stop} = require('../../src/session');
 
 /**
  * @typedef {{

@@ -14,10 +14,10 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
-const {BridgeConfigBuilder} = require('../../src/config');
+const {BridgeConfigBuilder} = require('../../src/infra/config');
 const {BackfillJob} = require('../../src/domain/backfill-job');
 const {Camera} = require('../../src/domain/camera');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-15 (docs/acceptance/AT-15.md)', () => {
   it(

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Integration test IT-04: real child-process startup, Dockerfile HEALTHCHECK, and SIGTERM probe abort
- * (src/app.js, src/services/service-versions.js).
+ * (src/app.js, src/infra/service-versions.js).
  */
 'use strict';
 
@@ -18,6 +18,34 @@ const assert = require('node:assert/strict');
 const {WebSocketServer} = require('ws');
 
 const {REPO_ROOT, TEST_TMP_DIR} = require('../helpers/test-env');
+
+const LOOPBACK_TIMEOUT_MS = 5000;
+const CONDITION_TIMEOUT_MS = 10_000;
+
+/**
+ * Awaits a promise with a bounded timeout so stalled child shutdowns fail fast instead of hanging.
+ *
+ * @template T
+ * @param {Promise<T>} promise - Promise to settle.
+ * @param {string} description - Failure context label.
+ * @param {number} [timeoutMs=CONDITION_TIMEOUT_MS] - Maximum wait in milliseconds.
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, description, timeoutMs = CONDITION_TIMEOUT_MS) {
+  /** @type {ReturnType<typeof setTimeout>|null} */
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Timed out after ' + String(timeoutMs) + 'ms waiting for ' + description));
+    }, timeoutMs);
+    timer.unref();
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  });
+}
 
 /**
  * Issues a real loopback HTTP request against 127.0.0.1:<port> and returns status, headers, and body.
@@ -35,6 +63,7 @@ function sendLoopbackRequest(port, method, reqPath) {
         port,
         method,
         path: reqPath,
+        timeout: LOOPBACK_TIMEOUT_MS,
       },
       (res) => {
         let raw = '';
@@ -47,6 +76,9 @@ function sendLoopbackRequest(port, method, reqPath) {
         });
       }
     );
+    req.once('timeout', () => {
+      req.destroy(new Error('Loopback request timed out: ' + method + ' ' + reqPath));
+    });
     req.once('error', reject);
     req.end();
   });
@@ -93,6 +125,7 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
 
     let frigateRequestArrived = false;
     let frigateRequestAborted = false;
+    let abortedAt = 0;
     let notifyMockState = () => {};
 
     const upstreamServer = http.createServer((req, res) => {
@@ -101,6 +134,7 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
         notifyMockState();
         req.once('close', () => {
           if (!res.writableEnded) {
+            abortedAt = Date.now();
             frigateRequestAborted = true;
             notifyMockState();
           }
@@ -172,22 +206,57 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
       };
       notifyMockState = wakeWaiters;
 
-      const waitForCondition = (/** @type {() => boolean} */ predicate, /** @type {string} */ description) =>
+      const waitForCondition = (
+        /** @type {() => boolean} */ predicate,
+        /** @type {string} */ description,
+        timeoutMs = CONDITION_TIMEOUT_MS
+      ) =>
         /** @type {Promise<void>} */ (
           new Promise((resolve, reject) => {
+            let settled = false;
+            /** @type {ReturnType<typeof setTimeout>|null} */
+            let timer = null;
+            const cleanup = () => {
+              settled = true;
+              if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+              }
+              const idx = state.waiters.indexOf(check);
+              if (idx !== -1) {
+                state.waiters.splice(idx, 1);
+              }
+            };
             const check = () => {
+              if (settled) {
+                return;
+              }
               if (predicate()) {
+                cleanup();
                 resolve();
                 return;
               }
               if (child && child.exitCode !== null) {
+                cleanup();
                 reject(
                   new Error('Bridge exited early (' + child.exitCode + ') before ' + description + '\n' + state.logs)
                 );
                 return;
               }
-              state.waiters.push(check);
+              if (!state.waiters.includes(check)) {
+                state.waiters.push(check);
+              }
             };
+            timer = setTimeout(() => {
+              if (settled) {
+                return;
+              }
+              cleanup();
+              reject(
+                new Error('Timed out after ' + String(timeoutMs) + 'ms waiting for ' + description + '\n' + state.logs)
+              );
+            }, timeoutMs);
+            timer.unref();
             check();
           })
         );
@@ -234,7 +303,7 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
         'HTTP server + hanging Frigate probe + go2rtc/eufy-ws soft warnings'
       );
 
-      execFileSync('/bin/sh', ['-c', healthCmd], {env: childEnv, stdio: 'pipe'});
+      execFileSync('/bin/sh', ['-c', healthCmd], {env: childEnv, stdio: 'pipe', timeout: LOOPBACK_TIMEOUT_MS});
       const healthProbe = await sendLoopbackRequest(bridgePort, 'GET', '/healthz');
       assert.equal(healthProbe.status, 200);
       assert.equal(healthProbe.body, '{"ok":true}');
@@ -242,10 +311,17 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
       assert.equal(state.logs.includes('[ERROR]'), false, 'Unexpected [ERROR] during startup:\n' + state.logs);
 
       const exitPromise = new Promise((resolve) => spawnedBridge.once('exit', (code) => resolve(code)));
+      const sigtermAt = Date.now();
       spawnedBridge.kill('SIGTERM');
       await waitForCondition(() => frigateRequestAborted, 'hanging Frigate version probe abort on SIGTERM');
-      assert.equal(spawnedBridge.exitCode, null, 'Hanging probe must abort immediately before 1500ms process.exit');
-      const exitCode = await exitPromise;
+      assert.equal(
+        abortedAt - sigtermAt < 1500,
+        true,
+        'Hanging probe must abort immediately before 1500ms process.exit (delta=' +
+          String(abortedAt - sigtermAt) +
+          'ms)'
+      );
+      const exitCode = await withTimeout(exitPromise, 'bridge SIGTERM exit');
       assert.equal(exitCode, 0);
       assert.equal(fs.existsSync(path.join(caseTmp, 'eufy-bridge-ready.pid')), false);
       assert.equal(state.logs.includes('[ERROR]'), false, 'Unexpected [ERROR] on shutdown:\n' + state.logs);
@@ -274,12 +350,13 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
       });
       portZeroChild = spawnedPortZero;
       assert.ok(spawnedPortZero.stdout && spawnedPortZero.stderr);
-      await /** @type {Promise<void>} */ (
+      const portZeroExitPromise = new Promise((resolve) => spawnedPortZero.once('exit', (code) => resolve(code)));
+      await withTimeout(
         new Promise((resolve, reject) => {
           const onChunk = (/** @type {Buffer} */ chunk) => {
             portZeroLogs += chunk.toString('utf8');
             if (portZeroLogs.includes('eufy-frigate-battery-bridge starting:')) {
-              resolve();
+              resolve(undefined);
             }
           };
           spawnedPortZero.stdout.on('data', onChunk);
@@ -287,18 +364,28 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
           spawnedPortZero.once('exit', (code) =>
             reject(new Error('BRIDGE_HTTP_PORT=0 exited early (' + code + '):\n' + portZeroLogs))
           );
-        })
+        }),
+        'BRIDGE_HTTP_PORT=0 startup'
       );
 
-      execFileSync('/bin/sh', ['-c', healthCmd], {env: portZeroEnv, stdio: 'pipe'});
+      execFileSync('/bin/sh', ['-c', healthCmd], {env: portZeroEnv, stdio: 'pipe', timeout: LOOPBACK_TIMEOUT_MS});
       assert.equal(portZeroLogs.includes('unhandled promise rejection'), false);
       assert.equal(portZeroLogs.includes('uncaught exception'), false);
+
+      spawnedPortZero.kill('SIGTERM');
+      const portZeroExitCode = await withTimeout(portZeroExitPromise, 'BRIDGE_HTTP_PORT=0 SIGTERM exit');
+      assert.equal(portZeroExitCode, 0);
     } finally {
-      if (child && child.exitCode === null) {
-        child.kill('SIGKILL');
+      /** @type {Array<Promise<unknown>>} */
+      const pendingKills = [];
+      for (const proc of [child, portZeroChild]) {
+        if (proc && proc.exitCode === null && proc.signalCode === null) {
+          pendingKills.push(new Promise((resolve) => proc.once('exit', () => resolve(undefined))));
+          proc.kill('SIGKILL');
+        }
       }
-      if (portZeroChild && portZeroChild.exitCode === null) {
-        portZeroChild.kill('SIGKILL');
+      if (pendingKills.length > 0) {
+        await withTimeout(Promise.all(pendingKills), 'fallback SIGKILL exit', 2000).catch(() => {});
       }
       wss.close();
       upstreamServer.closeAllConnections();

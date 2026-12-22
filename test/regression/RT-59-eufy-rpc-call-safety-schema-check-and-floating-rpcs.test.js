@@ -8,31 +8,39 @@
  */
 'use strict';
 
-const {describe, it, afterEach} = require('node:test');
+const {describe, it, beforeEach, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {Camera} = require('../../src/domain/camera');
 const {stations} = require('../../src/domain/station');
-const {log} = require('../../src/logger');
+const {configureUpstreamHealthHooks, resetUpstreamHealthHooks} = require('../../src/infra/upstream-health');
+const {log} = require('../../src/infra/logger');
+const {defaultEufyWsPlatform} = require('../../src/adapters/eufy/eufy-ws');
 const {
-  registerEufySubsystems,
+  eufySession,
   configureEufyClientHooks,
   isWsReady,
   call,
   connectWs,
   stopWsClient,
-} = require('../../src/services/eufy/ws-transport');
-const {initOrchestrator, wakeCameraExternal, stop} = require('../../src/services/stream-orchestrator');
+} = require('../../src/adapters/eufy/eufy-ws/ws-transport');
+const {configureOrchestratorPorts, initOrchestrator, wakeCameraExternal, stop} = require('../../src/session');
 
 describe('RT-59: Harden Eufy RPC call(), Check set_api_schema & Guard Floating Background RPCs', () => {
+  beforeEach(() => {
+    configureUpstreamHealthHooks({onRenderCards: () => {}, onPushFrame: () => {}});
+  });
+
   afterEach(() => {
     stopWsClient();
-    registerEufySubsystems({onRecoverDriverAndStations: async () => {}});
+    resetUpstreamHealthHooks();
+    eufySession.registerSubsystems({onRecoverDriverAndStations: async () => {}});
     configureEufyClientHooks({cams: [], bySerial: new Map(), isShuttingDown: () => false});
-    initOrchestrator([], new Map(), () => false);
+    initOrchestrator([], new Map(), () => false, buildRealSessionPorts());
     stations.resetRecovery();
     stations.resetOrchestration();
   });
@@ -222,7 +230,8 @@ describe('RT-59: Harden Eufy RPC call(), Check set_api_schema & Guard Floating B
       const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
 
       try {
-        initOrchestrator(cams, bySerial, () => false);
+        initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams,
           bySerial,
@@ -243,7 +252,7 @@ describe('RT-59: Harden Eufy RPC call(), Check set_api_schema & Guard Floating B
         await flushAsync(6);
 
         offlineCam.applyTelemetryProperties({state: 3, battery: 1, chargingStatus: 2, wifiRssi: -100}, false);
-        registerEufySubsystems({
+        eufySession.registerSubsystems({
           onRecoverDriverAndStations: async () => {
             throw new Error('offline wake recovery boom');
           },

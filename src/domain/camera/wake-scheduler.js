@@ -9,8 +9,8 @@
  */
 'use strict';
 
-const {DEFAULT_EVENT_PRIORITY} = require('../../config');
-const {ManagedTimer} = require('../timers');
+const {DEFAULT_EVENT_PRIORITY} = require('../../infra/config');
+const {ManagedTimer} = require('../../infra/timers');
 
 const DEFAULT_DEFERRED_INITIATOR = 'api-wake';
 const DEFAULT_WAKE_INITIATOR = 'bridge';

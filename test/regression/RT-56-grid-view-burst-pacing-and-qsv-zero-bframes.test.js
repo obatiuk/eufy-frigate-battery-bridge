@@ -13,12 +13,12 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {handleDecodedRtspFrame} = require('../../src/media/decoder');
 const {buildVideoCodecArgs, pushFrameToEncoder, shouldWriteEncoderFrame} = require('../../src/media/encoder');
-const {pollViewers} = require('../../src/services/go2rtc-viewers');
+const {pollViewers} = require('../../src/adapters/go2rtc/viewers');
 
 installDefaultFetchStub();
 
@@ -172,6 +172,8 @@ describe('RT-56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-B-Frame 
             fetchAllCameraTelemetry: async () => {},
             stopCam: () => {},
             triggerCam: () => {},
+            onPushFrame: pushFrameToEncoder,
+            onSeedOfflineSnapshots: () => {},
           }
         );
         assert.deepEqual(
@@ -206,6 +208,8 @@ describe('RT-56: Smooth Multi-Camera Grid View Attaches & h264_qsv Zero-B-Frame 
           fetchAllCameraTelemetry: async () => {},
           stopCam: () => {},
           triggerCam: () => {},
+          onPushFrame: pushFrameToEncoder,
+          onSeedOfflineSnapshots: () => {},
         });
         assert.equal(single.getWrites(), 1);
       } finally {

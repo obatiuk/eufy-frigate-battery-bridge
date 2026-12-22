@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {BackfillJob, BACKFILL_STATES} = require('../../src/domain/backfill-job');
 const {Camera} = require('../../src/domain/camera');
 
@@ -69,7 +69,6 @@ describe('RT-09: Truncated `"backfill"` Clips on Battery Doorbells & Multi-Clip 
           personName: '',
           reason: 'person',
         },
-        false,
         30000
       );
       cam.recordDecodedFrame(frame, frame, {now: 35000, lastSeenHm: '12:05'});

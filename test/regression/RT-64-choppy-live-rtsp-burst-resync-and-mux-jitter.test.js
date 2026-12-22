@@ -14,7 +14,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {AUDIO_CHUNK, AUDIO_TICK, FRAME, LIVE_FPS, SILENCE} = require('../../src/config');
+const {AUDIO_CHUNK, AUDIO_TICK, FRAME, LIVE_FPS, SILENCE} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {MAX_LIVE_BURST_FRAMES} = require('../../src/domain/camera/frame-pipeline');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
@@ -484,7 +484,7 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
       ];
       const tSpawn = performance.now();
       const dec = spawn('ffmpeg', decArgs, {stdio: ['ignore', 'pipe', 'pipe', 'ignore', 'pipe']});
-      liveCam.getSession().attachDecoder(dec, Date.now());
+      liveCam.getSession().getDecoder().attach(dec, Date.now());
 
       let decodedCount = 0;
       let firstFrameMs = -1;
@@ -1029,7 +1029,7 @@ describe('RT-64: Choppy Live RTSP Burst Drops, Sub-2s RTCP Resync Drops & AAC Mu
           'process.env.BRIDGE_CACHE_DIR = ".tmp/cache";',
           'process.env.TMPDIR = ".tmp";',
           '(async () => {',
-          '  const {FRAME, LIVE_FPS} = require("./src/config");',
+          '  const {FRAME, LIVE_FPS} = require("./src/infra/config");',
           '  const {Camera} = require("./src/domain/camera");',
           '  const {renderCameraCards} = require("./src/overlay/card-renderer");',
           '  const {handleDecodedRtspFrame} = require("./src/media/decoder");',

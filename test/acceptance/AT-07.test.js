@@ -15,8 +15,8 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
-const {fetchAllCameraTelemetry} = require('../../src/services/eufy-client');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {fetchAllCameraTelemetry} = require('../../src/adapters/eufy/eufy-ws');
+const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-07 (docs/acceptance/AT-07.md)', () => {
   it(

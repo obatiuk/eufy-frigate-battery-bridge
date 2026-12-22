@@ -13,8 +13,9 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
-const {createHttpRequestHandler, resolveTargetSelection} = require('../../src/services/http-server');
+const {configureEufyClientHooks, connectWs, isWsReady} = require('../../src/adapters/eufy/eufy-ws');
+const {DISCONNECTED_STATUS_SOURCES} = require('../../src/api/payloads');
+const {createHttpRequestHandler, resolveTargetSelection} = require('../../src/api/http-server');
 
 installDefaultFetchStub();
 
@@ -62,6 +63,10 @@ describe('RT-28: Invalid `/api/wake` Targets, Malformed Payloads & Direct `rtsp_
           return cam.toApiWakeResponse('waking', wakeReq.durationMs, 0);
         },
         isShuttingDown: () => shuttingDown,
+        statusSources: Object.freeze({
+          ...DISCONNECTED_STATUS_SOURCES,
+          isEufyReady: isWsReady,
+        }),
       });
 
       const invokeHttp = async (
@@ -186,7 +191,7 @@ describe('RT-28: Invalid `/api/wake` Targets, Malformed Payloads & Direct `rtsp_
         cams,
         bySerial: new Map(),
         isShuttingDown: () => false,
-        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
           /** @type {unknown} */ (
             function ReadyMockWs() {
               const sock = {

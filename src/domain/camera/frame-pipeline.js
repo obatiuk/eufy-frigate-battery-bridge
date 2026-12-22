@@ -20,7 +20,7 @@ const {
   SHORT_KEYFRAME_BURST_MS,
   ACTIVE_HWACCEL,
   PROCESS_SIGNALS,
-} = require('../../config');
+} = require('../../infra/config');
 const {
   TRACE_ENABLED,
   TRACE_EVENTS,
@@ -28,9 +28,9 @@ const {
   hashYuvFrame64,
   traceEmit,
   triggerTraceWindow,
-} = require('../../trace');
+} = require('../../infra/trace');
 const {DOWNLOAD_FRAME_HIGH_WATERMARK} = require('./backfill-state');
-const {ManagedTimer} = require('../timers');
+const {ManagedTimer} = require('../../infra/timers');
 
 const MS_PER_SECOND = 1000;
 const MIN_TRACE_CAM_ID = 0;
@@ -55,7 +55,11 @@ const DEFAULT_LIVE_FRAME_PACE_MS = Math.max(1, Math.floor(MS_PER_SECOND / LIVE_F
 const MIN_RAWVIDEO_THREAD_QUEUE_SIZE = 2;
 const RAWVIDEO_QUEUE_CATCHUP_FACTOR = 2;
 const DEFAULT_ENCODER_WEDGED_TIMEOUT_MS = 10000;
+const GO2RTC_ENCODER_MIN_UPTIME_MS = 15000;
+const GO2RTC_PRODUCER_MISSING_STALL_MS = 15000;
+const GO2RTC_BYTES_FROZEN_STALL_MS = 30000;
 const ENCODER_SIGKILL_DELAY_MS = 2000;
+const ENCODER_REAP_GRACE_MS = 200;
 const DEFAULT_LIVE_HEARTBEAT_WRITE_MS = 200;
 const ENCODER_AUDIO_PIPE_INDEX = 3;
 const SOFTWARE_VIDEO_CODEC = 'libx264';
@@ -130,6 +134,20 @@ function computeRawvideoThreadQueueSize(liveFps = LIVE_FPS, audioTickMs = AUDIO_
  */
 
 /**
+ * @typedef {{
+ *   failures: number,
+ *   retryTimer: ManagedTimer,
+ *   drainTimer: ManagedTimer,
+ *   spawnMonoMs: number,
+ *   lastWriteMonoMs: number,
+ *   backpressureSinceMonoMs: number,
+ *   audioBytesWritten: number,
+ *   drainExpectedMonoMs: number,
+ *   drainWaitMs: number,
+ * }} EncoderRetryState
+ */
+
+/**
  * Owns one camera's persistent FFmpeg encoder handle, burst pacing, FPS counters, and zero-allocation frame pools.
  */
 class FramePipeline {
@@ -146,10 +164,24 @@ class FramePipeline {
     this.traceCamId = normalizeTraceCamId(opts.traceCamId);
     this.traceSessionId = 0;
     this.useHwaccel = Boolean(opts.useHwaccel ?? ACTIVE_HWACCEL);
+    this.vaapiCqpFallback = false;
+    this.hwaccelFallbackReason = '';
+    this.encoderRestarts = 0;
+    this.encoderStartedAt = 0;
+    this.go2rtcProducerActive = false;
+    this.go2rtcLastRecvBytes = 0;
+    this.go2rtcLastRecvAdvanceAt = 0;
+    this.go2rtcMissingSinceAt = 0;
     /** @type {EncoderProcessLike|null} */
     this.enc = null;
     /** @type {ManagedTimer} */
     this.encKillTimer = new ManagedTimer();
+    /** @type {ManagedTimer} */
+    this.encReapTimer = new ManagedTimer();
+    /** @type {EncoderProcessLike|null} */
+    this.stoppingEnc = null;
+    /** @type {Promise<void>|null} */
+    this.stoppingEncPromise = null;
     this.encoderConsumerConnected = false;
     this.burstUntil = startNow + INITIAL_KEYFRAME_BURST_MS;
     /** @type {Uint8Array|null} */
@@ -179,6 +211,18 @@ class FramePipeline {
     this.decoderReadBuf = null;
     /** @type {Buffer[]} */
     this.downloadFramePool = [];
+    /** @type {EncoderRetryState} */
+    this.encoderRetryState = {
+      failures: 0,
+      retryTimer: new ManagedTimer(),
+      drainTimer: new ManagedTimer(),
+      spawnMonoMs: 0,
+      lastWriteMonoMs: 0,
+      backpressureSinceMonoMs: 0,
+      audioBytesWritten: 0,
+      drainExpectedMonoMs: 0,
+      drainWaitMs: 0,
+    };
   }
 
   /**
@@ -222,6 +266,74 @@ class FramePipeline {
       (candidate.exitCode !== null && candidate.exitCode !== undefined) ||
       (candidate.signalCode !== null && candidate.signalCode !== undefined)
     );
+  }
+
+  /**
+   * Terminates a spawned ChildProcess with SIGTERM, escalates to SIGKILL after ENCODER_SIGKILL_DELAY_MS, and
+   * resolves once the child emits exit/close or after ENCODER_REAP_GRACE_MS past SIGKILL.
+   *
+   * @param {unknown} proc - Candidate ChildProcess or test double.
+   * @param {ManagedTimer} killTimer - Timer governing the SIGKILL escalation window.
+   * @param {ManagedTimer} [reapTimer] - Timer governing the post-SIGKILL reap grace window.
+   * @returns {Promise<void>}
+   */
+  static terminateProcessWithGrace(proc, killTimer, reapTimer = new ManagedTimer()) {
+    killTimer.clear();
+    reapTimer.clear();
+    if (!FramePipeline.canSignalProcess(proc) || FramePipeline.hasProcessExited(proc)) {
+      return Promise.resolve();
+    }
+    const target = proc;
+    let settled = false;
+    /** @type {() => void} */
+    let resolveStop = () => {};
+    /** @type {Promise<void>} */
+    const stopPromise = new Promise((resolve) => {
+      resolveStop = () => resolve(undefined);
+    });
+    function settle() {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      killTimer.clear();
+      reapTimer.clear();
+      if (typeof target.removeListener === 'function') {
+        target.removeListener('exit', settle);
+        target.removeListener('close', settle);
+      }
+      resolveStop();
+    }
+    if (typeof target.once === 'function') {
+      target.once('exit', settle);
+      target.once('close', settle);
+    }
+    try {
+      target.kill(PROCESS_SIGNALS.SIGTERM);
+    } catch (err) {
+      // Ignore errors when stopping child process.
+    }
+    if (settled || FramePipeline.hasProcessExited(target)) {
+      settle();
+      return stopPromise;
+    }
+    killTimer.after(ENCODER_SIGKILL_DELAY_MS, () => {
+      if (settled || !FramePipeline.canSignalProcess(target) || FramePipeline.hasProcessExited(target)) {
+        settle();
+        return;
+      }
+      try {
+        target.kill(PROCESS_SIGNALS.SIGKILL);
+      } catch (err) {
+        // Ignore errors if child process already exited before SIGKILL.
+      }
+      if (settled || FramePipeline.hasProcessExited(target)) {
+        settle();
+        return;
+      }
+      reapTimer.after(ENCODER_REAP_GRACE_MS, settle);
+    });
+    return stopPromise;
   }
 
   /**
@@ -383,6 +495,40 @@ class FramePipeline {
    */
   isEncoderWedged(now = Date.now(), timeoutMs = DEFAULT_ENCODER_WEDGED_TIMEOUT_MS) {
     return Boolean(now - this.lastWrite > timeoutMs);
+  }
+
+  /**
+   * Returns true once VA-API rate-control rejection has latched Constant QP (`-qp 24`) fallback.
+   *
+   * @returns {boolean}
+   */
+  isVaapiCqpFallback() {
+    return this.vaapiCqpFallback;
+  }
+
+  /**
+   * Returns true when the latest go2rtc poll observed at least one active producer for this camera.
+   *
+   * @returns {boolean}
+   */
+  isGo2rtcProducerActive() {
+    return this.go2rtcProducerActive;
+  }
+
+  /**
+   * Returns true when the encoder is running online past the startup grace window for go2rtc stall checks.
+   *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {boolean} [isOffline=false] - Whether the camera is currently offline or paused for offline.
+   * @returns {boolean}
+   */
+  isEncoderOnlineForStallCheck(now, isOffline = false) {
+    return Boolean(
+      !isOffline &&
+      this.hasEncoderProcess() &&
+      this.encoderStartedAt > 0 &&
+      now - this.encoderStartedAt >= GO2RTC_ENCODER_MIN_UPTIME_MS
+    );
   }
 
   /**
@@ -846,6 +992,8 @@ class FramePipeline {
     this.clearEncoderKillTimer();
     this.enc = enc;
     this.encoderConsumerConnected = false;
+    this.encoderStartedAt = enc ? now : 0;
+    this.resetGo2rtcProducerState();
     this.lastSent = null;
     this.lastWrite = now;
     this.burstUntil = now + KEYFRAME_BURST_MS;
@@ -862,6 +1010,8 @@ class FramePipeline {
       this.clearEncoderKillTimer();
       this.enc = null;
       this.encoderConsumerConnected = false;
+      this.encoderStartedAt = 0;
+      this.resetGo2rtcProducerState();
       return true;
     }
     return false;
@@ -875,6 +1025,8 @@ class FramePipeline {
   killForOffline() {
     this.clearEncoderKillTimer();
     this.encoderConsumerConnected = false;
+    this.encoderStartedAt = 0;
+    this.resetGo2rtcProducerState();
     if (!this.enc) {
       return false;
     }
@@ -898,44 +1050,30 @@ class FramePipeline {
   }
 
   /**
-   * Terminates the persistent FFmpeg encoder process on shutdown, escalating to SIGKILL after ENCODER_SIGKILL_DELAY_MS.
+   * Terminates the persistent FFmpeg encoder process on shutdown, escalating to SIGKILL after ENCODER_SIGKILL_DELAY_MS,
+   * and resolves once the child emits exit/close or the post-SIGKILL reap grace expires.
+   *
+   * @returns {Promise<void>}
    */
   stopEncoderProcess() {
-    this.clearEncoderKillTimer();
     const targetEnc = this.enc;
-    if (!FramePipeline.canSignalProcess(targetEnc)) {
-      return;
-    }
-    let exited = FramePipeline.hasProcessExited(targetEnc);
-    const onExit = () => {
-      exited = true;
+    if (!FramePipeline.canSignalProcess(targetEnc) || FramePipeline.hasProcessExited(targetEnc)) {
       this.clearEncoderKillTimer();
-    };
-    if (typeof targetEnc.once === 'function') {
-      targetEnc.once('exit', onExit);
+      return Promise.resolve();
     }
-    try {
-      targetEnc.kill(PROCESS_SIGNALS.SIGTERM);
-    } catch (err) {
-      // Ignore errors when stopping encoder on shutdown.
+    if (this.stoppingEnc === targetEnc && this.stoppingEncPromise) {
+      return this.stoppingEncPromise;
     }
-    if (exited || FramePipeline.hasProcessExited(targetEnc)) {
-      this.clearEncoderKillTimer();
-      return;
-    }
-    this.encKillTimer.after(ENCODER_SIGKILL_DELAY_MS, () => {
-      if (typeof targetEnc.removeListener === 'function') {
-        targetEnc.removeListener('exit', onExit);
-      }
-      if (exited || !FramePipeline.canSignalProcess(targetEnc) || FramePipeline.hasProcessExited(targetEnc)) {
-        return;
-      }
-      try {
-        targetEnc.kill(PROCESS_SIGNALS.SIGKILL);
-      } catch (err) {
-        // Ignore errors if encoder already exited before SIGKILL.
+    const stopPromise = FramePipeline.terminateProcessWithGrace(targetEnc, this.encKillTimer, this.encReapTimer);
+    this.stoppingEnc = targetEnc;
+    this.stoppingEncPromise = stopPromise;
+    void stopPromise.finally(() => {
+      if (this.stoppingEnc === targetEnc) {
+        this.stoppingEnc = null;
+        this.stoppingEncPromise = null;
       }
     });
+    return stopPromise;
   }
 
   /**
@@ -1035,10 +1173,162 @@ class FramePipeline {
   }
 
   /**
-   * Disables hardware acceleration on this camera so subsequent spawns fall back to software libx264.
+   * Latches VA-API Constant QP (`-qp 24`) fallback and records the concise trigger reason.
+   *
+   * @param {string} [reason=''] - Concise literal fallback reason.
    */
-  disableHwaccel() {
+  enableVaapiCqpFallback(reason = '') {
+    this.vaapiCqpFallback = true;
+    if (reason) {
+      this.hwaccelFallbackReason = reason;
+    }
+  }
+
+  /**
+   * Disables hardware acceleration on this camera so subsequent spawns fall back to software libx264.
+   *
+   * @param {string} [reason=''] - Concise literal fallback reason.
+   */
+  disableHwaccel(reason = '') {
     this.useHwaccel = false;
+    if (reason) {
+      this.hwaccelFallbackReason = reason;
+    }
+  }
+
+  /**
+   * Returns the concise literal reason for the latest hwaccel fallback (empty when none).
+   *
+   * @returns {string}
+   */
+  getHwaccelFallbackReason() {
+    return this.hwaccelFallbackReason;
+  }
+
+  /**
+   * Returns the number of unexpected encoder respawns since startup.
+   *
+   * @returns {number}
+   */
+  getEncoderRestarts() {
+    return this.encoderRestarts;
+  }
+
+  /**
+   * Increments the since-startup unexpected encoder respawn counter.
+   */
+  recordEncoderRestart() {
+    this.encoderRestarts += 1;
+  }
+
+  /**
+   * Returns the per-camera encoder retry, post-drain timer, and flight-recorder timing state object.
+   *
+   * @returns {EncoderRetryState}
+   */
+  getEncoderRetryState() {
+    return this.encoderRetryState;
+  }
+
+  /**
+   * Clears pending encoder spawn retry and post-drain flush timers, returning the drain timer for active-set cleanup.
+   *
+   * @returns {ManagedTimer}
+   */
+  clearEncoderRetryTimers() {
+    this.encoderRetryState.retryTimer.clear();
+    this.encoderRetryState.drainTimer.clear();
+    return this.encoderRetryState.drainTimer;
+  }
+
+  /**
+   * Clears any pending post-drain flush timer and backpressure start timestamp on encoder exit.
+   *
+   * @returns {ManagedTimer}
+   */
+  clearEncoderDrainState() {
+    this.encoderRetryState.drainTimer.clear();
+    this.encoderRetryState.backpressureSinceMonoMs = 0;
+    return this.encoderRetryState.drainTimer;
+  }
+
+  /**
+   * Resets encoder backoff failure count and flight-recorder timing counters when stopping for offline state.
+   */
+  resetEncoderLifecycleState() {
+    this.encoderRetryState.failures = 0;
+    this.encoderRetryState.spawnMonoMs = 0;
+    this.encoderRetryState.lastWriteMonoMs = 0;
+    this.encoderRetryState.backpressureSinceMonoMs = 0;
+    this.encoderRetryState.audioBytesWritten = 0;
+  }
+
+  /**
+   * Resets per-spawn flight-recorder timing counters when a new encoder process attaches.
+   *
+   * @param {number} spawnMonoMs - Monotonic spawn timestamp from `performance.now()`.
+   */
+  resetEncoderSpawnTraceState(spawnMonoMs) {
+    this.encoderRetryState.spawnMonoMs = spawnMonoMs;
+    this.encoderRetryState.lastWriteMonoMs = 0;
+    this.encoderRetryState.backpressureSinceMonoMs = 0;
+    this.encoderRetryState.audioBytesWritten = 0;
+  }
+
+  /**
+   * Clears observe-only go2rtc producer tracking fields and stall timers.
+   */
+  resetGo2rtcProducerState() {
+    this.go2rtcProducerActive = false;
+    this.go2rtcLastRecvBytes = 0;
+    this.go2rtcLastRecvAdvanceAt = 0;
+    this.go2rtcMissingSinceAt = 0;
+  }
+
+  /**
+   * Records one go2rtc producer poll sample (producer count and aggregate bytes_recv) on this camera.
+   *
+   * @param {{ producerCount: number, totalRecvBytes: number }} sample - Aggregated go2rtc producer snapshot.
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   */
+  recordGo2rtcProducerSample(sample, now = Date.now()) {
+    const producerCount = sample && sample.producerCount > 0 ? sample.producerCount : 0;
+    if (producerCount === 0) {
+      this.go2rtcProducerActive = false;
+      this.go2rtcLastRecvBytes = 0;
+      this.go2rtcLastRecvAdvanceAt = 0;
+      if (this.go2rtcMissingSinceAt <= 0) {
+        this.go2rtcMissingSinceAt = now;
+      }
+      return;
+    }
+    const rawRecv = sample.totalRecvBytes;
+    const recvBytes = Number.isFinite(rawRecv) && rawRecv > 0 ? rawRecv : 0;
+    if (!this.go2rtcProducerActive || this.go2rtcLastRecvAdvanceAt <= 0 || recvBytes !== this.go2rtcLastRecvBytes) {
+      this.go2rtcLastRecvBytes = recvBytes;
+      this.go2rtcLastRecvAdvanceAt = now;
+    }
+    this.go2rtcProducerActive = true;
+    this.go2rtcMissingSinceAt = 0;
+  }
+
+  /**
+   * Returns derived go2rtc producer stall duration in seconds (0 when healthy, offline, or below thresholds).
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {boolean} [isOffline=false] - Whether the camera is currently offline or paused for offline.
+   * @returns {number}
+   */
+  getGo2rtcStalledSecs(now = Date.now(), isOffline = false) {
+    if (!this.isEncoderOnlineForStallCheck(now, isOffline)) {
+      return 0;
+    }
+    if (!this.go2rtcProducerActive) {
+      const missingMs = this.go2rtcMissingSinceAt > 0 ? now - this.go2rtcMissingSinceAt : 0;
+      return missingMs >= GO2RTC_PRODUCER_MISSING_STALL_MS ? roundTenths(missingMs / MS_PER_SECOND) : 0;
+    }
+    const frozenMs = this.go2rtcLastRecvAdvanceAt > 0 ? now - this.go2rtcLastRecvAdvanceAt : 0;
+    return frozenMs >= GO2RTC_BYTES_FROZEN_STALL_MS ? roundTenths(frozenMs / MS_PER_SECOND) : 0;
   }
 
   /**
@@ -1064,6 +1354,10 @@ class FramePipeline {
    *   paused_for_offline: boolean,
    *   codec: string,
    *   hwaccel_fallback: boolean,
+   *   vaapi_cqp_fallback: boolean,
+   *   hwaccel_fallback_reason: string,
+   *   encoder_restarts: number,
+   *   stalled_secs: number,
    *   consumer_connected: boolean,
    *   stdin_backpressured: boolean,
    *   target_fps: number,
@@ -1074,11 +1368,16 @@ class FramePipeline {
    */
   toEncoderStatusSummary(now, opts = DEFAULT_ENCODER_STATUS_OPTS) {
     const globalHwaccel = opts.globalHwaccel ?? ACTIVE_HWACCEL;
+    const pausedForOffline = Boolean(opts.pausedForOffline);
     return Object.freeze({
       running: this.hasEncoderProcess(),
-      paused_for_offline: Boolean(opts.pausedForOffline),
+      paused_for_offline: pausedForOffline,
       codec: this.resolveEncoderCodec(globalHwaccel),
       hwaccel_fallback: Boolean(globalHwaccel && !this.useHwaccel),
+      vaapi_cqp_fallback: this.vaapiCqpFallback,
+      hwaccel_fallback_reason: this.hwaccelFallbackReason,
+      encoder_restarts: this.encoderRestarts,
+      stalled_secs: this.getGo2rtcStalledSecs(now, pausedForOffline),
       consumer_connected: Boolean(this.encoderConsumerConnected),
       stdin_backpressured: this.isEncoderStdinBackpressured(),
       target_fps: opts.sessionActive || this.isInKeyframeBurst(now) ? LIVE_FPS : IDLE_FPS,

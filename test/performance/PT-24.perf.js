@@ -20,10 +20,11 @@ const SCENARIO = Object.freeze({
   warmup: 400,
   iterations: 300,
   setup: () => {
-    const {initOrchestrator, resetOrchestratorContext} = require('../../src/services/stream-orchestrator');
-    const {runHousekeepingTick, resetHousekeepingErrorState} = require('../../src/services/orchestrator/housekeeping');
+    const {buildRealSessionPorts} = require('../helpers/session-ports');
+    const {initOrchestrator, resetOrchestratorContext} = require('../../src/session');
+    const {runHousekeepingTick, resetHousekeepingErrorState} = require('../../src/session/housekeeping');
     const {cams, bySerial, statusOpts} = createSixCameraTopology({postWake: false});
-    initOrchestrator(cams, bySerial, () => false);
+    initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
     return {
       cams,
       startNow: statusOpts.now,
@@ -36,7 +37,7 @@ const SCENARIO = Object.freeze({
     /**
      * @type {{
      *   startNow: number,
-     *   runHousekeepingTick: typeof import('../../src/services/orchestrator/housekeeping').runHousekeepingTick,
+     *   runHousekeepingTick: typeof import('../../src/session/housekeeping').runHousekeepingTick,
      * }}
      */ ctx,
     /** @type {number} */ i
@@ -46,9 +47,9 @@ const SCENARIO = Object.freeze({
   teardown: (
     /**
      * @type {{
-     *   resetOrchestratorContext: typeof import('../../src/services/stream-orchestrator').resetOrchestratorContext,
+     *   resetOrchestratorContext: typeof import('../../src/session').resetOrchestratorContext,
      *   resetHousekeepingErrorState:
-     *     typeof import('../../src/services/orchestrator/housekeeping').resetHousekeepingErrorState,
+     *     typeof import('../../src/session/housekeeping').resetHousekeepingErrorState,
      * }}
      */ ctx
   ) => {

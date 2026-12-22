@@ -11,17 +11,25 @@ const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs, fetchAllCameraTelemetry} = require('../../src/services/eufy-client');
+const {configureUpstreamHealthHooks, resetUpstreamHealthHooks} = require('../../src/infra/upstream-health');
 const {
+  defaultEufyWsPlatform,
+  configureEufyClientHooks,
+  connectWs,
+  fetchAllCameraTelemetry,
+} = require('../../src/adapters/eufy/eufy-ws');
+const {
+  configureOrchestratorPorts,
   initOrchestrator,
   onEvent,
   trigger,
   runHousekeepingTick,
   stop,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -66,6 +74,7 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
       });
       const cams = [rtspBfCam, doorbellP2p];
       const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
+      configureUpstreamHealthHooks({onRenderCards: () => {}, onPushFrame: () => {}});
 
       /** @type {string[]} */
       const sentCommands = [];
@@ -206,14 +215,15 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
       }
 
       try {
-        initOrchestrator(cams, bySerial, () => false);
+        initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams,
           bySerial,
           isShuttingDown: () => false,
           onEvent,
           onDeviceOnlineResume: () => {},
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockOutageWs() {
                 wsInstance = new OutageRecoveryWs();
@@ -478,13 +488,14 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
         }
         /** @type {RestartWs|null} */
         let restartWsInst = null;
-        initOrchestrator(restartCams, restartBySerial, () => false);
+        initOrchestrator(restartCams, restartBySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams: restartCams,
           bySerial: restartBySerial,
           isShuttingDown: () => false,
           onDeviceOnlineResume: (cam) => resumedRestartCams.push(cam.getName()),
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockRestartWs() {
                 restartWsInst = new RestartWs();
@@ -510,7 +521,12 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
         resumedRestartCams.length = 0;
 
         // Simulate eufy-security-ws coming back up with state=0 and unpopulated battery
-        const onRestartMsg = rws1.handlers.get('message');
+        configureEufyClientHooks({isShuttingDown: () => false});
+        connectWs();
+        configureEufyClientHooks({isShuttingDown: () => true});
+        const rws2 = /** @type {RestartWs|null} */ (restartWsInst);
+        assert.ok(rws2);
+        const onRestartMsg = rws2.handlers.get('message');
         assert.ok(onRestartMsg);
         await onRestartMsg(JSON.stringify({type: 'version', maxSchemaVersion: 21}));
         await flushAsync();
@@ -535,6 +551,7 @@ describe('RT-22: Wedged HomeBase Station P2P Session & Missing `rtspStreamUrl` A
           'Failed driver.poll_refresh during service restart must still ensure non-offline camera encoder is started'
         );
       } finally {
+        resetUpstreamHealthHooks();
         stop(rtspBfCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});
         stop(rtspEmptyUrlCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});
         stop(doorbellP2p, 'cleanup', {preemptedByViewer: false, initiator: 'bridge'});

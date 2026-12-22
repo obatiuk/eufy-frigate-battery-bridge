@@ -11,11 +11,12 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
-const {pollViewers} = require('../../src/services/frigate-client');
-const {initOrchestrator, onEvent, stop} = require('../../src/services/stream-orchestrator');
+const {configureEufyClientHooks, connectWs, stopWsClient} = require('../../src/adapters/eufy/eufy-ws');
+const {pollViewers} = require('../../src/adapters/go2rtc/viewers');
+const {initOrchestrator, onEvent, stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -50,6 +51,8 @@ describe('RT-14: Overnight Doorbell Battery Drain from Post-Sleep `P2P` Re-Wake 
           },
           stopCam: () => {},
           triggerCam: () => {},
+          onPushFrame: () => {},
+          onSeedOfflineSnapshots: () => {},
         });
       } finally {
         global.fetch = origFetch;
@@ -106,12 +109,12 @@ describe('RT-14: Overnight Doorbell Battery Drain from Post-Sleep `P2P` Re-Wake 
     }
     /** @type {GuardWs|null} */
     let wsInst = null;
-    initOrchestrator(testCams, testBySerial, () => false);
+    initOrchestrator(testCams, testBySerial, () => false, buildRealSessionPorts());
     configureEufyClientHooks({
       cams: testCams,
       bySerial: testBySerial,
       isShuttingDown: () => false,
-      WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+      WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
         /** @type {unknown} */ (
           function MockGuardWs() {
             wsInst = new GuardWs();
@@ -173,7 +176,6 @@ describe('RT-14: Overnight Doorbell Battery Drain from Post-Sleep `P2P` Re-Wake 
           personName: '',
           reason: 'motion detected',
         },
-        false,
         fakeNow
       );
       onEvent({event: 'rtsp livestream started', serialNumber: bfRtspCam.getSerial()});
@@ -188,6 +190,7 @@ describe('RT-14: Overnight Doorbell Battery Drain from Post-Sleep `P2P` Re-Wake 
       bfP2pCam.clearPendingBackfill();
       stop(bfRtspCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
       stop(bfP2pCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+      stopWsClient();
     }
   });
 });

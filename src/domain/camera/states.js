@@ -16,7 +16,7 @@ const {
   traceEmit,
   internTraceString,
   triggerTraceWindow,
-} = require('../../trace');
+} = require('../../infra/trace');
 
 const TRACE_EMIT_VEC_LEN = 7;
 const MIN_TRACE_CAM_ID = 0;
@@ -99,8 +99,10 @@ const ALLOWED_SESSION_TRANSITIONS = Object.freeze({
  * @returns {boolean}
  */
 function canTransitionSession(fromState, toState) {
-  const allowed = ALLOWED_SESSION_TRANSITIONS[fromState];
-  return Boolean(allowed && allowed.has(toState));
+  if (!Object.hasOwn(ALLOWED_SESSION_TRANSITIONS, fromState)) {
+    return false;
+  }
+  return ALLOWED_SESSION_TRANSITIONS[fromState].has(toState);
 }
 
 /**

@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {ManagedTimer} = require('./timers');
+const {ManagedTimer} = require('../infra/timers');
 
 /**
  * Represents one HomeBase (or standalone device) station and its P2P channel coordination and recovery state.

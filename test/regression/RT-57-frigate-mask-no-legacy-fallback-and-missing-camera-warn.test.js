@@ -14,12 +14,12 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {log} = require('../../src/logger');
+const {log} = require('../../src/infra/logger');
 const {
   resetFrigateMaskSyncState,
   syncSingleFrigateMaskSection,
   syncFrigateMotionMasks,
-} = require('../../src/services/frigate-masks');
+} = require('../../src/adapters/frigate/masks');
 
 installDefaultFetchStub();
 

@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {syncFrigateMotionMasks} = require('../../src/services/frigate-client');
+const {syncFrigateMotionMasks} = require('../../src/adapters/frigate');
 
 installDefaultFetchStub();
 

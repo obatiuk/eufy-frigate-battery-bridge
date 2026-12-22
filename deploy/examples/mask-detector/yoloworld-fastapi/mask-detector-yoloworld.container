@@ -1,0 +1,24 @@
+# Experimental Layer 2 YOLO-World sidecar Podman Quadlet example.
+# Build locally first: podman build -t localhost/mask-detector-yoloworld:latest .
+# Install under ~/.config/containers/systemd/ (rootless) or /etc/containers/systemd/ (rootful).
+
+[Unit]
+Description=Experimental YOLO-World Privacy Mask Detector Sidecar
+After=network-online.target
+
+[Container]
+ContainerName=mask-detector-yoloworld
+Image=localhost/mask-detector-yoloworld:latest
+Network=frigate.network
+PublishPort=127.0.0.1:8090:8090
+Environment=YOLOWORLD_MODEL=/models/yolov8s-worldv2.pt
+Environment=YOLOWORLD_DEVICE=cpu
+Environment=MASK_DETECTOR_TOKEN=changeme
+Volume=%h/mask-detector-models:/models:Z
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

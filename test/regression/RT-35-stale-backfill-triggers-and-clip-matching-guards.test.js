@@ -23,7 +23,7 @@ describe('RT-35: Stale Backfill Trigger Expiry, Timestamp-Less Clip Rejection & 
       // and subsequent BackfillJob.activeEvents indefinitely.
       const cam = new Camera({serial: 'SN0000000072', name: 'doorbell_stale_trig', mode: 'backfill'});
       const t0 = 1000000;
-      cam.getSession().setLastMotionAt(t0);
+      cam.getSession().getHold().recordMotionTrigger(t0);
       cam.queueEventBackfill(t0, {
         eventName: 'person detected',
         personName: '',
@@ -43,7 +43,7 @@ describe('RT-35: Stale Backfill Trigger Expiry, Timestamp-Less Clip Rejection & 
       });
       const lostClearClip = cam.getBackfill().getNextClip();
       assert.ok(lostClearClip);
-      cam.beginBackfillDownload(lostClearClip, false, t0 + 41000);
+      cam.beginBackfillDownload(lostClearClip, t0 + 41000);
       cam.endSession(t0 + 55000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
 
       // Within max clip window (120s), un-cleared trigger is still considered active
@@ -69,7 +69,7 @@ describe('RT-35: Stale Backfill Trigger Expiry, Timestamp-Less Clip Rejection & 
 
       // A fresh motion event at t0 + 200s must not inherit the expired 'person detected' in activeEvents
       const tFresh = t0 + 200000;
-      cam.getSession().setLastMotionAt(tFresh);
+      cam.getSession().getHold().recordMotionTrigger(tFresh);
       cam.queueEventBackfill(tFresh, {
         eventName: 'motion detected',
         personName: '',
@@ -87,7 +87,7 @@ describe('RT-35: Stale Backfill Trigger Expiry, Timestamp-Less Clip Rejection & 
 
       // Station / WebSocket disconnect clears active hardware triggers immediately
       const tDisc = t0 + 300000;
-      cam.getSession().setLastMotionAt(tDisc);
+      cam.getSession().getHold().recordMotionTrigger(tDisc);
       cam.queueEventBackfill(tDisc, {
         eventName: 'rings',
         personName: '',
@@ -106,7 +106,7 @@ describe('RT-35: Stale Backfill Trigger Expiry, Timestamp-Less Clip Rejection & 
 
       // Camera going offline clears active hardware triggers immediately
       const tOff = t0 + 400000;
-      cam.getSession().setLastMotionAt(tOff);
+      cam.getSession().getHold().recordMotionTrigger(tOff);
       cam.queueEventBackfill(tOff, {
         eventName: 'motion detected',
         personName: '',

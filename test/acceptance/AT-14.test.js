@@ -16,8 +16,8 @@ require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
-const {classifyViewerAction} = require('../../src/services/frigate-client');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {classifyViewerAction} = require('../../src/adapters/go2rtc/viewers');
+const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-14 (docs/acceptance/AT-14.md)', () => {
   it(

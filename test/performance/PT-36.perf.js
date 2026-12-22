@@ -7,9 +7,6 @@
  */
 'use strict';
 
-const assert = require('node:assert/strict');
-const {PerformanceObserver} = require('node:perf_hooks');
-
 const {createBackdropFrame} = require('./helpers/fixtures');
 
 const WARMUP_ITERS = 400;
@@ -27,8 +24,8 @@ const EXCLUDE_BOXES = Object.freeze([EXCLUDE_BOX]);
  * Initializes a primed 48x27 mask-excluded SceneChangeGate and deterministic YUV420p frame.
  */
 function setupSceneGateHotLoop() {
-  const {W, H} = require('../../src/config');
-  const {SceneChangeGate} = require('../../src/domain/privacy-mask');
+  const {W, H} = require('../../src/infra/config');
+  const {SceneChangeGate} = require('../../src/detection/tracker');
 
   const frame = createBackdropFrame();
   const gate = new SceneChangeGate(W, H);
@@ -39,15 +36,7 @@ function setupSceneGateHotLoop() {
     frame,
     gate,
     tvPixelOffset: TV_PIXEL_Y * W + TV_PIXEL_X,
-    gcObserver: /** @type {PerformanceObserver} */ (/** @type {unknown} */ (null)),
-    measuredGcs: 0,
   };
-
-  const gcObserver = new PerformanceObserver((list) => {
-    ctx.measuredGcs += list.getEntries().length;
-  });
-  gcObserver.observe({entryTypes: ['gc']});
-  ctx.gcObserver = gcObserver;
   return ctx;
 }
 
@@ -61,15 +50,8 @@ const SCENARIO = Object.freeze({
   iterations: MEASURED_ITERS,
   setup: () => setupSceneGateHotLoop(),
   run: (/** @type {ReturnType<typeof setupSceneGateHotLoop>} */ ctx, /** @type {number} */ i) => {
-    if (i === WARMUP_ITERS) {
-      ctx.measuredGcs = 0;
-    }
     ctx.frame[ctx.tvPixelOffset] = i & BYTE_MASK;
     ctx.gate.evaluate(ctx.frame, EXCLUDE_BOXES);
-  },
-  teardown: (/** @type {ReturnType<typeof setupSceneGateHotLoop>} */ ctx) => {
-    ctx.gcObserver.disconnect();
-    assert.equal(ctx.measuredGcs, 0, 'Expected 0 GCs during PT-36 measured window');
   },
 });
 

@@ -7,17 +7,31 @@
  */
 'use strict';
 
-const {describe, it} = require('node:test');
+const {beforeEach, afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {createOfflineRecoveryHarness} = require('./helpers/offline-recovery');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks} = require('../../src/services/eufy-client');
-const {initOrchestrator, wakeCameraExternal, stop, trigger} = require('../../src/services/stream-orchestrator');
+const {defaultEufyWsPlatform, configureEufyClientHooks} = require('../../src/adapters/eufy/eufy-ws');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
+const {configureOrchestratorPorts, initOrchestrator, wakeCameraExternal, stop, trigger} = require('../../src/session');
 
 installDefaultFetchStub();
+
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+});
+
+afterEach(() => {
+  resetFrigateClientHooks();
+});
 
 describe('RT-17: Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Window', () => {
   it(
@@ -26,7 +40,7 @@ describe('RT-17: Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Wi
     async () => {
       // Regression: back-to-back switching skips pacing only right after a P2P/download slot
       // stops, never leaking across RTSP wakes or preemptions
-      await createOfflineRecoveryHarness();
+      const harness = await createOfflineRecoveryHarness();
       const {WakeRequest} = require('../../src/domain/camera');
       const camA = new Camera({
         serial: 'T8161T7000000001',
@@ -64,8 +78,10 @@ describe('RT-17: Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Wi
           [camC.getSerial(), camC],
           [rtspCam.getSerial(), rtspCam],
         ]),
-        () => false
+        () => false,
+        buildRealSessionPorts()
       );
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       const reqA = WakeRequest.motion('gate motion', 30000).withInitiator('api-wake').withCreateEvent(true).build();
       const reqB = WakeRequest.motion('driveway motion', 30000).withInitiator('api-wake').withCreateEvent(true).build();
       const reqC = WakeRequest.motion('yard motion', 30000).withInitiator('api-wake').withCreateEvent(true).build();
@@ -124,10 +140,15 @@ describe('RT-17: Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Wi
             [camC.getSerial(), camC],
             [rtspCam.getSerial(), rtspCam],
           ]),
-          () => false
+          () => false,
+          buildRealSessionPorts()
         );
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         camA.beginSession('p2p', Date.now() - 10000, true);
-        camA.getSession().setMotionUntil(Date.now() + 20000);
+        camA
+          .getSession()
+          .getHold()
+          .setMotionUntil(Date.now() + 20000);
         trigger(camB, {
           reason: 'driveway person',
           ms: 30000,
@@ -156,8 +177,9 @@ describe('RT-17: Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Wi
         stop(camB, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         stop(camC, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         stop(rtspCam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
+        configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+        harness.dispose();
       }
-      configureEufyClientHooks({onDeviceOnlineResume: () => {}});
     }
   );
 });

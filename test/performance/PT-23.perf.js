@@ -45,7 +45,7 @@ const SCENARIO = Object.freeze({
   iterations: 200,
   isAsync: true,
   setup: () => {
-    const {pollViewers} = require('../../src/services/go2rtc-viewers');
+    const {pollViewers} = require('../../src/adapters/go2rtc/viewers');
     const {cams} = createSixCameraTopology({postWake: false});
 
     /** @type {Record<string, unknown>} */
@@ -90,6 +90,8 @@ const SCENARIO = Object.freeze({
         triggerCam() {
           ctx.triggerCalls++;
         },
+        onPushFrame() {},
+        onSeedOfflineSnapshots() {},
       },
     };
     return ctx;
@@ -98,8 +100,8 @@ const SCENARIO = Object.freeze({
     /**
      * @type {{
      *   cams: import('../../src/domain/camera').Camera[],
-     *   pollViewers: typeof import('../../src/services/go2rtc-viewers').pollViewers,
-     *   hooks: import('../../src/services/go2rtc-viewers').PollViewersHooks,
+     *   pollViewers: typeof import('../../src/adapters/go2rtc/viewers').pollViewers,
+     *   hooks: import('../../src/adapters/go2rtc/viewers').PollViewersHooks,
      * }}
      */ ctx
   ) => ctx.pollViewers(ctx.cams, ctx.hooks),

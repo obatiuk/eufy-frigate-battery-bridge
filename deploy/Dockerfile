@@ -43,15 +43,19 @@ RUN mkdir -p /app/.tmp/cache \
            $(find /app/test/acceptance -type f -name '*.test.js' | sort) \
     && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
          node --test --test-reporter=/app/scripts/test-reporter.js \
-           $(for f in /app/test/regression/*.test.js; do grep -qE 'execFileSync|spawnSync' "$f" || echo "$f"; done) \
+           $(for f in /app/test/regression/*.test.js; do \
+               grep -qE 'execFileSync|spawnSync|realSpawn|childProcess\.fork' "$f" || echo "$f"; \
+             done) \
     && TMPDIR=/app/.tmp BRIDGE_CACHE_DIR=/app/.tmp/cache \
          node --test --test-concurrency=1 --test-reporter=/app/scripts/test-reporter.js \
-           $(grep -lE 'execFileSync|spawnSync' /app/test/regression/*.test.js | sort) \
-    && node -e "const {OnnxWorkerSession}=require('/app/src/services/mask-detector/onnx-worker'); (async()=>{const s=new OnnxWorkerSession(); await s.init(); await s.infer({width:64,height:64,frame:new Uint8Array(64*64*3/2),targets:[{target:'tv',minConfidence:0.4}]}); await s.shutdown();})().catch((e)=>{console.error(e); process.exit(1);})" \
+           $(grep -lE 'execFileSync|spawnSync|realSpawn|childProcess\.fork' /app/test/regression/*.test.js | sort) \
+    && node -e "const {OnnxWorkerSession}=require('/app/src/detection/locators/onnx-worker'); (async()=>{const s=new OnnxWorkerSession(); await s.init(); await s.infer({width:64,height:64,frame:new Uint8Array(64*64*3/2),targets:[{target:'tv',minConfidence:0.4}]}); await s.shutdown();})().catch((e)=>{console.error(e); process.exit(1);})" \
     && rm -rf /app/.tmp
 
 FROM docker.io/library/alpine:3.23
-LABEL org.opencontainers.image.source="https://github.com/obatiuk/eufy-frigate-battery-bridge"
+LABEL org.opencontainers.image.source="https://github.com/obatiuk/eufy-frigate-battery-bridge" \
+      org.opencontainers.image.description="Event-driven Eufy battery camera and doorbell RTSP/P2P/backfill bridge for Frigate and go2rtc" \
+      org.opencontainers.image.licenses="MIT"
 
 ENV NODE_ENV=production \
     NODE_OPTIONS="--max-old-space-size=128" \

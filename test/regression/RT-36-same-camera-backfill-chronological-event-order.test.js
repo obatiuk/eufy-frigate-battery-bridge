@@ -7,24 +7,39 @@
  */
 'use strict';
 
-const {describe, it} = require('node:test');
+const {beforeEach, afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {log} = require('../../src/logger');
+const {log} = require('../../src/infra/logger');
 const {Camera, WakeRequest} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
+const {defaultEufyWsPlatform, configureEufyClientHooks, connectWs} = require('../../src/adapters/eufy/eufy-ws');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
 const {
+  configureOrchestratorPorts,
   initOrchestrator,
   onEvent,
   wakeCameraExternal,
   stop,
   processBackfillQueue,
   arbitrate,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
+
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+});
+
+afterEach(() => {
+  resetFrigateClientHooks();
+});
 
 describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Live Wakes', () => {
   it(
@@ -52,7 +67,6 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
           personName: '',
           reason: 'event 1 clip',
         },
-        false,
         t0
       );
 
@@ -88,7 +102,7 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
 
       // Case 2: /api/wake at t+1s followed by Eufy PIR at t+3s during DOWNLOAD -> absorbed into Job 2 BackfillJob
       const t2 = 300000;
-      cam.getSession().setMotionUntil(0);
+      cam.getSession().getHold().setMotionUntil(0);
       cam.beginBackfillDownload(
         {
           storagePath: '/zx/ev1_b.zxvideo',
@@ -98,7 +112,6 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
           personName: '',
           reason: 'ev1_b',
         },
-        false,
         t2
       );
       cam.schedulePostBackfillWake(
@@ -150,7 +163,7 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
       );
       const ev2Clip = cam.getBackfill().getNextClip();
       assert.ok(ev2Clip);
-      cam.beginBackfillDownload(ev2Clip, false, t2 + 22000);
+      cam.beginBackfillDownload(ev2Clip, t2 + 22000);
       cam.endSession(t2 + 30000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
       assert.equal(
         cam.wantsRtspWake(t2 + 30000),
@@ -160,7 +173,7 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
       assert.equal(cam.getMotionUntil(), t2 + 50000);
 
       // Station disconnect, offline transition, and shutdown clear any pending deferred wake
-      cam.getSession().setMotionUntil(0);
+      cam.getSession().getHold().setMotionUntil(0);
       cam.beginBackfillDownload(
         {
           storagePath: '/zx/ev1_c.zxvideo',
@@ -170,7 +183,6 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
           personName: '',
           reason: 'ev1_c',
         },
-        false,
         t2 + 70000
       );
       cam.schedulePostBackfillWake(
@@ -246,12 +258,13 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
         let wsInst = null;
         const cams = [p2pNoBf, autoCam];
         const bySn = new Map(cams.map((c) => [c.getSerial(), c]));
-        initOrchestrator(cams, bySn, () => false);
+        initOrchestrator(cams, bySn, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams,
           bySerial: bySn,
           isShuttingDown: () => false,
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function SeqWs() {
                 wsInst = new MockSeqWs();
@@ -280,7 +293,6 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
             personName: '',
             reason: 'ev1 clip',
           },
-          false,
           now
         );
         infos.length = 0;
@@ -346,7 +358,6 @@ describe('RT-36: Same-Camera Backfill Chronological Event Ordering & Deferred Li
             personName: '',
             reason: 'sigusr1 test clip',
           },
-          true,
           tNoBf
         );
         onEvent({

@@ -415,15 +415,29 @@
         },
         "detector": {
           "type": "string",
-          "enum": ["static", "scene_shift", "onnx", "hybrid"],
-          "description": "Default Layer 1 privacy-mask locator backend (when omitted, infers \"onnx\" for semantic targets and \"static\" for target \"region\")."
+          "enum": ["static", "scene_shift", "onnx", "hybrid", "http"],
+          "description": "Default privacy-mask locator backend (\"static\", \"scene_shift\", \"onnx\", \"hybrid\", or experimental Layer 2 \"http\"; when omitted, infers \"onnx\" for semantic targets and \"static\" for target \"region\")."
+        },
+        "fallback_detector": {
+          "type": "string",
+          "enum": ["none", "onnx", "scene_shift"],
+          "default": "none",
+          "description": "Experimental: optional fallback locator used when Layer 2 detector \"http\" experiences an outage (\"none\" strictly holds existing masks)."
         },
         "probe_interval_secs": {
-          "type": "number",
-          "minimum": 1,
-          "maximum": 3600,
+          "oneOf": [
+            {
+              "type": "number",
+              "const": 0
+            },
+            {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 3600
+            }
+          ],
           "default": 5,
-          "description": "Seconds between lightweight mask-excluded scene-change gate checks."
+          "description": "Seconds between periodic steady-state privacy-mask probes (1-3600; 0 disables periodic polling when stable and probes only on startup, scene change/drift, recovery, or manual API calls)."
         },
         "settle_secs": {
           "type": "number",
@@ -492,8 +506,8 @@
         },
         "detector": {
           "type": "string",
-          "enum": ["static", "scene_shift", "onnx", "hybrid"],
-          "description": "Per-mask locator backend override (defaults to camera/root mask_tracking.detector, or \"static\" for \"region\" and \"onnx\" otherwise)."
+          "enum": ["static", "scene_shift", "onnx", "hybrid", "http"],
+          "description": "Per-mask locator backend override (\"static\", \"scene_shift\", \"onnx\", \"hybrid\", or experimental Layer 2 \"http\"; defaults to camera/root mask_tracking.detector, or \"static\" for \"region\" and \"onnx\" otherwise)."
         },
         "approx_box": {
           "type": "array",
@@ -572,14 +586,14 @@
           "minimum": 0,
           "maximum": 10,
           "default": 1.8,
-          "description": "Max symmetric aspect-ratio drift ratio vs configured approx_box/polygon for ONNX/hybrid matches (0 disables)."
+          "description": "Max symmetric aspect-ratio drift ratio vs configured approx_box/polygon for ONNX/hybrid/HTTP matches (0 disables)."
         },
         "max_area_ratio_drift": {
           "type": "number",
           "minimum": 0,
           "maximum": 20,
           "default": 2.8,
-          "description": "Max symmetric area ratio drift vs configured approx_box/polygon for ONNX/hybrid matches (0 disables)."
+          "description": "Max symmetric area ratio drift vs configured approx_box/polygon for ONNX/hybrid/HTTP matches (0 disables)."
         }
       }
     },

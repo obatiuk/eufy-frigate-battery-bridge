@@ -13,10 +13,10 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {MASK_DETECTORS, MASK_IR_MODES, resolveCameraConfig} = require('../../src/config');
-const {PrivacyMaskTracker, MASK_BOX_STATUSES} = require('../../src/domain/privacy-mask');
-const {OnnxMaskLocator} = require('../../src/services/mask-detector/onnx-locator');
-const {log} = require('../../src/logger');
+const {MASK_DETECTORS, MASK_IR_MODES, resolveCameraConfig} = require('../../src/infra/config');
+const {PrivacyMaskTracker, MASK_BOX_STATUSES} = require('../../src/detection/tracker');
+const {OnnxMaskLocator} = require('../../src/detection/locators/onnx-locator');
+const {log} = require('../../src/infra/logger');
 
 /**
  * Builds a deterministic 64x36 YUV420p frame with optional monochrome IR chroma.
@@ -45,7 +45,7 @@ function makeSmallFrame(isIr) {
  */
 class FakeWorkerChild extends EventEmitter {
   /**
-   * @param {{ ignoreShutdown?: boolean, failInit?: boolean }} [opts={}]
+   * @param {{ ignoreShutdown?: boolean, failInit?: boolean, onShutdown?: () => void }} [opts={}]
    */
   constructor(opts = {}) {
     super();
@@ -55,6 +55,7 @@ class FakeWorkerChild extends EventEmitter {
     this.killedSignals = [];
     this._ignoreShutdown = Boolean(opts.ignoreShutdown);
     this._failInit = Boolean(opts.failInit);
+    this._onShutdown = opts.onShutdown || null;
   }
 
   /**
@@ -78,11 +79,16 @@ class FakeWorkerChild extends EventEmitter {
       queueMicrotask(() => {
         this.emit('message', {type: 'result', id: msg.id, detections: [], durationMs: 1});
       });
-    } else if (msg.type === 'shutdown' && !this._ignoreShutdown) {
-      queueMicrotask(() => {
-        this.connected = false;
-        this.emit('exit', 0, null);
-      });
+    } else if (msg.type === 'shutdown') {
+      if (this._onShutdown) {
+        this._onShutdown();
+      }
+      if (!this._ignoreShutdown) {
+        queueMicrotask(() => {
+          this.connected = false;
+          this.emit('exit', 0, null);
+        });
+      }
     }
     return true;
   }
@@ -119,7 +125,7 @@ describe('Regression RT-73: Scene-Shift Threshold Parity & ONNX Worker Prewarm/U
       ],
     });
 
-    /** @type {import('../../src/domain/privacy-mask').MaskLocatorBackend} */
+    /** @type {import('../../src/detection/locators/contract').MaskLocatorBackend} */
     const shiftBackend = {
       name: MASK_DETECTORS.SCENE_SHIFT,
       locate: async () =>
@@ -138,7 +144,7 @@ describe('Regression RT-73: Scene-Shift Threshold Parity & ONNX Worker Prewarm/U
           ok: true,
         }),
     };
-    /** @type {import('../../src/domain/privacy-mask').MaskLocatorBackend} */
+    /** @type {import('../../src/detection/locators/contract').MaskLocatorBackend} */
     const onnxBackend = {
       name: MASK_DETECTORS.ONNX,
       locate: async () =>
@@ -197,11 +203,23 @@ describe('Regression RT-73: Scene-Shift Threshold Parity & ONNX Worker Prewarm/U
     );
 
     // 2. A newer worker failing during init must not cancel the previous hung idle worker's SIGTERM grace timer
-    const hungOldChild = new FakeWorkerChild({ignoreShutdown: true});
+    /** @type {(() => void)|null} */
+    let markOldShutdownStarted = null;
+    const oldShutdownStarted = new Promise((resolve) => {
+      markOldShutdownStarted = () => resolve(undefined);
+    });
+    const hungOldChild = new FakeWorkerChild({
+      ignoreShutdown: true,
+      onShutdown: () => {
+        if (markOldShutdownStarted) {
+          markOldShutdownStarted();
+        }
+      },
+    });
     const failingNewChild = new FakeWorkerChild({failInit: true});
     let forkCalls = 0;
     const raceLocator = new OnnxMaskLocator({
-      idleUnloadMs: 0,
+      idleUnloadMs: 10,
       shutdownGraceMs: 40,
       forkFn: () => {
         forkCalls += 1;
@@ -235,16 +253,36 @@ describe('Regression RT-73: Scene-Shift Threshold Parity & ONNX Worker Prewarm/U
     assert.equal(firstRes.ok, true);
     assert.equal(raceLocator.isWorkerReady(), true);
 
-    // Start idle unload on hungOldChild, then concurrently trigger a new locate() whose child fails init
-    const unloadPromise = raceLocator._unloadIdleWorker();
+    // Wait for the public idleUnloadMs timer to start shutting down hungOldChild, then trigger a failing locate()
+    const oldExitPromise = new Promise((resolve) => hungOldChild.once('exit', resolve));
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let shutdownStartTimer;
+    try {
+      await Promise.race([
+        oldShutdownStarted,
+        new Promise((_, reject) => {
+          shutdownStartTimer = setTimeout(() => reject(new Error('idle unload timer did not fire')), 500);
+        }),
+      ]);
+    } finally {
+      clearTimeout(shutdownStartTimer);
+    }
     const secondRes = await raceLocator.locate(req);
     assert.equal(secondRes.ok, false);
 
-    // hungOldChild's own 40ms shutdown grace timer must still fire SIGTERM and resolve unloadPromise promptly
-    await Promise.race([
-      unloadPromise,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('old worker shutdown timer was cancelled')), 500)),
-    ]);
+    // hungOldChild's own 40ms shutdown grace timer must still fire SIGTERM and exit promptly
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let unloadTimer;
+    try {
+      await Promise.race([
+        oldExitPromise,
+        new Promise((_, reject) => {
+          unloadTimer = setTimeout(() => reject(new Error('old worker shutdown timer was cancelled')), 500);
+        }),
+      ]);
+    } finally {
+      clearTimeout(unloadTimer);
+    }
     assert.deepEqual(hungOldChild.killedSignals, ['SIGTERM']);
 
     // 3. Calling prewarm() on an already-ready quiet worker must keep idle unload armed when no locate() follows

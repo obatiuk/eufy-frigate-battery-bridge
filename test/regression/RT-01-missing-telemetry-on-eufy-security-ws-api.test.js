@@ -14,7 +14,7 @@ require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
+const {configureEufyClientHooks, connectWs} = require('../../src/adapters/eufy/eufy-ws');
 
 installDefaultFetchStub();
 
@@ -78,7 +78,7 @@ describe('RT-01: Missing Telemetry on `eufy-security-ws` API Schema 13-21', () =
         cams,
         bySerial,
         isShuttingDown: () => false,
-        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
           /** @type {unknown} */ (
             function MockSchema21Ws() {
               wsInstance = new Schema21Ws();

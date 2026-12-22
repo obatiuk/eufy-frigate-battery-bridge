@@ -7,26 +7,54 @@
  */
 'use strict';
 
-const {describe, it} = require('node:test');
+const {beforeEach, afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {createFakeFfmpegProcess, finishFakeFfmpegProcess} = require('../helpers/media-mocks');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
-const {log} = require('../../src/logger');
+const {FRAME} = require('../../src/infra/config');
+const {log} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
-const {getCacheFilePath, loadCachedFrame, saveCachedFrame} = require('../../src/overlay/snapshot-cache');
+const {getCacheFilePath, loadCachedFrame, saveCachedFrame} = require('../../src/infra/snapshot-cache');
 const {configureDecoderHooks, setRtspDropHandler, startRtspDecoder} = require('../../src/media/decoder');
-const {FfmpegArgsBuilder} = require('../../src/media/ffmpeg-args');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
-const {syncSingleFrigateMaskSection, pollViewers} = require('../../src/services/frigate-client');
-const {notifyHA} = require('../../src/services/ha-notifier');
-const {initOrchestrator, onEvent, processBackfillQueue} = require('../../src/services/stream-orchestrator');
+const {FfmpegArgsBuilder} = require('../../src/infra/ffmpeg-args');
+const {
+  defaultEufyWsPlatform,
+  configureEufyClientHooks,
+  connectWs,
+  stopWsClient,
+} = require('../../src/adapters/eufy/eufy-ws');
+const {syncSingleFrigateMaskSection} = require('../../src/adapters/frigate');
+const {configureUpstreamHealthHooks, resetUpstreamHealthHooks} = require('../../src/infra/upstream-health');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
+const {configureGo2rtcViewerHooks, resetGo2rtcViewerHooks, pollViewers} = require('../../src/adapters/go2rtc/viewers');
+const {notifyHA} = require('../../src/adapters/notifier/ha-webhook');
+const {configureOrchestratorPorts, initOrchestrator, onEvent, processBackfillQueue} = require('../../src/session');
 
 installDefaultFetchStub();
+
+beforeEach(() => {
+  configureUpstreamHealthHooks({onRenderCards: () => {}, onPushFrame: () => {}});
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+  configureGo2rtcViewerHooks({
+    onPushFrame: () => {},
+    onSeedOfflineSnapshots: () => {},
+  });
+});
+
+afterEach(() => {
+  resetGo2rtcViewerHooks();
+  resetFrigateClientHooks();
+  resetUpstreamHealthHooks();
+});
 
 describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diagnostics', () => {
   it(
@@ -100,11 +128,10 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
       'across service logs',
     async () => {
       // Regression: Node 22 fetch TypeError("fetch failed", {cause}) and dual-stack AggregateError("") hid real
-      // socket errors, syncSingleFrigateMaskSection truncated >200-char errors and let legacy fallback exceptions
-      // override PUT validation errors, pollViewers/notifyHA dropped HTTP failure details, and Eufy RPC failures
-      // omitted res.message and overrode start_download stop reasons.
+      // socket errors, syncSingleFrigateMaskSection truncated >200-char errors, pollViewers/notifyHA dropped HTTP
+      // failure details, and Eufy RPC failures omitted res.message and overrode start_download stop reasons.
       const EventEmitter = require('node:events');
-      const loggerMod = require('../../src/logger');
+      const loggerMod = require('../../src/infra/logger');
       assert.equal(typeof loggerMod.formatErrorMessage, 'function', 'logger.js must export formatErrorMessage');
 
       // 1. formatErrorMessage unwraps fetch cause + dual-stack AggregateError("") with sub-errors
@@ -156,7 +183,7 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
       });
 
       try {
-        // 2. syncSingleFrigateMaskSection preserves >200-char PUT error body even if legacy fallback throws
+        // 2. syncSingleFrigateMaskSection preserves >200-char PUT error body without issuing a legacy fallback PUT
         const longValidationMsg =
           '{"detail":[{"loc":["body","config_data","cameras","diag_error_cam","motion","mask"],' +
           '"padding":"' +
@@ -165,18 +192,15 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
         let maskCallIdx = 0;
         global.fetch = async () => {
           maskCallIdx++;
-          if (maskCallIdx === 1) {
-            return /** @type {Response} */ (
-              /** @type {unknown} */ ({
-                ok: false,
-                status: 422,
-                async text() {
-                  return longValidationMsg;
-                },
-              })
-            );
-          }
-          throw new Error('The operation was aborted due to timeout');
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: false,
+              status: 422,
+              async text() {
+                return longValidationMsg;
+              },
+            })
+          );
         };
         const maskRes = await syncSingleFrigateMaskSection(
           diagCam,
@@ -188,12 +212,13 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
           }
         );
         assert.equal(maskRes, 'failed');
+        assert.equal(maskCallIdx, 1, 'syncSingleFrigateMaskSection must not issue a legacy fallback PUT after RT-57');
         assert.equal(
           warnings.some(
             (w) => w.includes('HTTP 422') && w.includes('Invalid polygon coordinate count in mask definition')
           ),
           true,
-          'syncSingleFrigateMaskSection must preserve full >200-char PUT HTTP 422 body even when legacy fallback throws'
+          'syncSingleFrigateMaskSection must preserve full >200-char PUT HTTP 422 body'
         );
 
         // 3. pollViewers surfaces go2rtc HTTP/network failure reason and notifyHA surfaces non-2xx body + fetch cause
@@ -309,13 +334,14 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
         }
 
         const camMap = new Map([[diagCam.getSerial(), diagCam]]);
-        initOrchestrator([diagCam], camMap, () => false);
+        initOrchestrator([diagCam], camMap, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams: [diagCam],
           bySerial: camMap,
           isShuttingDown: () => false,
           onEvent,
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (MockDiagWs)
           ),
         });
@@ -378,6 +404,7 @@ describe('RT-44: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diag
         global.fetch = origFetch;
         diagCam.clearPendingBackfill();
         configureEufyClientHooks({isShuttingDown: () => true});
+        stopWsClient();
       }
     }
   );

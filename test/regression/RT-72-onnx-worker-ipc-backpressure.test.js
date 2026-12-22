@@ -17,9 +17,9 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {W, H, FRAME, resolveCameraConfig} = require('../../src/config');
-const {log} = require('../../src/logger');
-const {OnnxMaskLocator} = require('../../src/services/mask-detector/onnx-locator');
+const {W, H, FRAME, resolveCameraConfig} = require('../../src/infra/config');
+const {log} = require('../../src/infra/logger');
+const {OnnxMaskLocator} = require('../../src/detection/locators/onnx-locator');
 
 const FULL_FRAME_BYTES = 1382400;
 const STDERR_BURST_BYTES = 131072;

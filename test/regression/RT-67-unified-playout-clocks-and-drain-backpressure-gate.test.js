@@ -16,8 +16,9 @@ const {afterEach, describe, it, mock} = require('node:test');
 const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
 
-const {REPO_ROOT, TEST_TMP_DIR} = require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
+const {TEST_TMP_DIR} = require('../helpers/test-env');
+const {withFreshSrcModules} = require('../helpers/fresh-modules');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {MAX_LIVE_BURST_FRAMES} = require('../../src/domain/camera/frame-pipeline');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
@@ -279,7 +280,7 @@ describe('RT-67: Unified Playout Clocks, 45-Frame FIFO, Detach Guard & 50 ms Dra
         );
 
         const poolBeforeDetach = cam.getFrames().getDownloadFramePoolCount();
-        cam.getSession().attachDecoder({pid: 0, stdin: null, stdout: null});
+        cam.getSession().getDecoder().attach({pid: 0, stdin: null, stdout: null});
         stopDecoder(cam);
 
         assert.equal(cam.getFrames().getBufferedLiveFrameCount(), 0);
@@ -357,255 +358,243 @@ describe('RT-67: Unified Playout Clocks, 45-Frame FIFO, Detach Guard & 50 ms Dra
       // Regression RT-67: emitEncStdinWriteTrace triggered adaptive trace windows on routine 1-5ms 1.38 MB pipe:0
       // backpressure, and handleBackpressuredEncoderTick emitted ENC_FRAME_SKIP without a >=50ms drain gate.
       const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'rt67-adaptive-gate-'));
-      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
-      /** @type {Array<[string, NodeModule]>} */
-      const savedCache = [];
-      for (const [key, mod] of Object.entries(require.cache)) {
-        if (key.startsWith(srcPrefix) && mod) {
-          savedCache.push([key, mod]);
-          delete require.cache[key];
-        }
-      }
-      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
-      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
-      process.env.BRIDGE_TRACE_DIR = traceDir;
-      process.env.BRIDGE_TRACE_MODE = 'adaptive';
-
-      /** @type {typeof import('../../src/trace')|null} */
-      let isolatedTrace = null;
-      /** @type {typeof import('../../src/media/encoder')|null} */
-      let isolatedEncoder = null;
-      /** @type {import('node:child_process').ChildProcess|null} */
-      let realEncProc = null;
-      let stoppedProc = false;
-
       try {
-        isolatedTrace = /** @type {typeof import('../../src/trace')} */ (require('../../src/trace'));
-        const {Camera: IsolatedCamera} = /** @type {typeof import('../../src/domain/camera')} */ (
-          require('../../src/domain/camera')
-        );
-        const {renderCameraCards: isolatedRenderCards} =
-          /** @type {typeof import('../../src/overlay/card-renderer')} */ (require('../../src/overlay/card-renderer'));
-        isolatedEncoder = /** @type {typeof import('../../src/media/encoder')} */ (require('../../src/media/encoder'));
-        const {TRACE_EVENTS, TRACE_FLAGS} = isolatedTrace;
+        await withFreshSrcModules({BRIDGE_TRACE_DIR: traceDir, BRIDGE_TRACE_MODE: 'adaptive'}, async () => {
+          /** @type {typeof import('../../src/infra/trace')|null} */
+          let isolatedTrace = null;
+          /** @type {typeof import('../../src/media/encoder')|null} */
+          let isolatedEncoder = null;
+          /** @type {import('node:child_process').ChildProcess|null} */
+          let realEncProc = null;
+          let stoppedProc = false;
 
-        const cam = new IsolatedCamera(
-          {serial: 'SN0000000672', name: 'rt67_trace_gate_cam', mode: 'rtsp', card_show_on_live: false},
-          {frame: Buffer.alloc(FRAME, 0x25), lastSeen: '12:00'},
-          isolatedRenderCards
-        );
-        cam.getFrames().setTraceCamId(1);
+          try {
+            isolatedTrace = /** @type {typeof import('../../src/infra/trace')} */ (require('../../src/infra/trace'));
+            const {Camera: IsolatedCamera} = /** @type {typeof import('../../src/domain/camera')} */ (
+              require('../../src/domain/camera')
+            );
+            const {renderCameraCards: isolatedRenderCards} =
+              /** @type {typeof import('../../src/overlay/card-renderer')} */ (
+                require('../../src/overlay/card-renderer')
+              );
+            isolatedEncoder = /** @type {typeof import('../../src/media/encoder')} */ (
+              require('../../src/media/encoder')
+            );
+            const {TRACE_EVENTS, TRACE_FLAGS} = isolatedTrace;
 
-        let shuttingDown = false;
-        let outBytes = 0;
-        isolatedEncoder.configureEncoderHooks({
-          isShuttingDown: () => shuttingDown,
-          spawn: /** @type {typeof import('node:child_process').spawn} */ (
-            /** @type {unknown} */ (
-              (/** @type {string} */ cmd, /** @type {readonly string[]} */ args) => {
-                const patched = [...args];
-                const rtspIdx = patched.indexOf('rtsp');
-                if (rtspIdx > 0 && patched[rtspIdx - 1] === '-f') {
-                  patched.splice(rtspIdx - 1, 5, '-f', 'mpegts', 'pipe:1');
-                }
-                const proc = realSpawn(cmd, patched, {stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe']});
-                if (proc.stdout) {
-                  proc.stdout.on('data', (chunk) => {
-                    outBytes += chunk.length;
-                  });
-                }
-                realEncProc = proc;
-                return proc;
+            const cam = new IsolatedCamera(
+              {serial: 'SN0000000672', name: 'rt67_trace_gate_cam', mode: 'rtsp', card_show_on_live: false},
+              {frame: Buffer.alloc(FRAME, 0x25), lastSeen: '12:00'},
+              isolatedRenderCards
+            );
+            cam.getFrames().setTraceCamId(1);
+
+            let shuttingDown = false;
+            let outBytes = 0;
+            isolatedEncoder.configureEncoderHooks({
+              isShuttingDown: () => shuttingDown,
+              spawn: /** @type {typeof import('node:child_process').spawn} */ (
+                /** @type {unknown} */ (
+                  (/** @type {string} */ cmd, /** @type {readonly string[]} */ args) => {
+                    const patched = [...args];
+                    const rtspIdx = patched.indexOf('rtsp');
+                    if (rtspIdx > 0 && patched[rtspIdx - 1] === '-f') {
+                      patched.splice(rtspIdx - 1, 5, '-f', 'mpegts', 'pipe:1');
+                    }
+                    const proc = realSpawn(cmd, patched, {stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe']});
+                    if (proc.stdout) {
+                      proc.stdout.on('data', (chunk) => {
+                        outBytes += chunk.length;
+                      });
+                    }
+                    realEncProc = proc;
+                    return proc;
+                  }
+                )
+              ),
+            });
+
+            // Warm up real FFmpeg encoder with startMediaTickers and complete WAKING_RTSP -> STREAMING_LIVE BEFORE
+            // starting adaptive trace capture so neither cold mux probing nor SESSION_WAKE_TRACE_HOLD_MS pre-opens
+            // window.
+            isolatedEncoder.startEncoder(cam);
+            isolatedEncoder.startMediaTickers([cam]);
+            const readyDeadline = Date.now() + 2500;
+            while (outBytes === 0 && Date.now() < readyDeadline) {
+              await delay(20);
+            }
+            assert.equal(outBytes > 0, true, 'Expected real FFmpeg mpegts stdout bytes after warmup');
+            const wakeNow = Date.now();
+            cam.beginRtspWakeSession(wakeNow);
+            cam.applyMotionTrigger(wakeNow, {reason: 'motion detected', ms: 60_000});
+            cam.markRtspFrameReceived(wakeNow + 5);
+            const liveBuf = Buffer.alloc(FRAME, 0x50);
+            cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now(), lastSeenHm: '12:06'});
+            await delay(90);
+
+            await isolatedTrace.initTraceSession([cam], {
+              traceDir,
+              mode: 'adaptive',
+              maxMb: 4,
+              redact: 'default',
+              autoProbes: false,
+            });
+            const initSum = isolatedTrace.getTraceSummary();
+            assert.equal(initSum.enabled && initSum.window_active, false);
+
+            // 1. Routine 1.38 MB real pipe:0 writes (<50ms drain) + sub-50ms backpressured tick must NOT open adaptive
+            //    trace window or emit ENC_FRAME_SKIP.
+            for (let i = 0; i < 5; i++) {
+              await delay(67);
+              liveBuf[0] = 0x52 + i;
+              cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now(), lastSeenHm: '12:06'});
+              isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+              if (cam.getFrames().isEncoderStdinBackpressured()) {
+                // Immediate sub-50ms tick while 1.38 MB frame is still draining into FFmpeg
+                isolatedEncoder.pushFrameToEncoder(cam, Date.now() + 2);
               }
-            )
-          ),
-        });
+            }
+            await delay(30);
+            const routineSum = isolatedTrace.getTraceSummary();
+            assert.equal(
+              routineSum.enabled && routineSum.window_active,
+              false,
+              'Routine <50ms 1.38 MB pipe:0 backpressure must NOT trigger adaptive trace window'
+            );
 
-        // Warm up real FFmpeg encoder with startMediaTickers and complete WAKING_RTSP -> STREAMING_LIVE BEFORE
-        // starting adaptive trace capture so neither cold mux probing nor SESSION_WAKE_TRACE_HOLD_MS pre-opens window.
-        isolatedEncoder.startEncoder(cam);
-        isolatedEncoder.startMediaTickers([cam]);
-        const readyDeadline = Date.now() + 2500;
-        while (outBytes === 0 && Date.now() < readyDeadline) {
-          await delay(20);
-        }
-        assert.equal(outBytes > 0, true, 'Expected real FFmpeg mpegts stdout bytes after warmup');
-        const wakeNow = Date.now();
-        cam.beginRtspWakeSession(wakeNow);
-        cam.applyMotionTrigger(wakeNow, {reason: 'motion detected', ms: 60_000});
-        cam.markRtspFrameReceived(wakeNow + 5);
-        const liveBuf = Buffer.alloc(FRAME, 0x50);
-        cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now(), lastSeenHm: '12:06'});
-        await delay(90);
+            // 2. Freeze real FFmpeg with SIGSTOP so pipe:0 genuinely stalls >=50ms, tick encoder, then resume SIGCONT
+            const encProc = /** @type {import('node:child_process').ChildProcess|null} */ (realEncProc);
+            assert.ok(encProc && encProc.stdin);
+            encProc.kill('SIGSTOP');
+            stoppedProc = true;
 
-        await isolatedTrace.initTraceSession([cam], {
-          traceDir,
-          mode: 'adaptive',
-          maxMb: 4,
-          redact: 'default',
-          autoProbes: false,
-        });
-        const initSum = isolatedTrace.getTraceSummary();
-        assert.equal(initSum.enabled && initSum.window_active, false);
+            for (let fill = 0; fill < 6 && !cam.getFrames().isEncoderStdinBackpressured(); fill++) {
+              liveBuf[0] = 0x80 + fill;
+              cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now() + fill, lastSeenHm: '12:06'});
+              isolatedEncoder.pushFrameToEncoder(cam, Date.now() + fill);
+            }
+            assert.equal(
+              cam.getFrames().isEncoderStdinBackpressured(),
+              true,
+              'SIGSTOPped FFmpeg pipe:0 must backpressure'
+            );
+            const preGateSum = isolatedTrace.getTraceSummary();
+            assert.equal(
+              preGateSum.enabled && preGateSum.window_active,
+              false,
+              'emitEncStdinWriteTrace must record backpressureSinceMonoMs without opening adaptive window at 0ms'
+            );
 
-        // 1. Routine 1.38 MB real pipe:0 writes (<50ms drain) + sub-50ms backpressured tick must NOT open adaptive
-        //    trace window or emit ENC_FRAME_SKIP.
-        for (let i = 0; i < 5; i++) {
-          await delay(67);
-          liveBuf[0] = 0x52 + i;
-          cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now(), lastSeenHm: '12:06'});
-          isolatedEncoder.pushFrameToEncoder(cam, Date.now());
-          if (cam.getFrames().isEncoderStdinBackpressured()) {
-            // Immediate sub-50ms tick while 1.38 MB frame is still draining into FFmpeg
-            isolatedEncoder.pushFrameToEncoder(cam, Date.now() + 2);
+            await delay(65);
+            isolatedEncoder.pushFrameToEncoder(cam, Date.now());
+            const postGateSum = isolatedTrace.getTraceSummary();
+            assert.equal(
+              postGateSum.enabled && postGateSum.window_active,
+              true,
+              '>=50ms pipe:0 drain stall must open adaptive trace window in handleBackpressuredEncoderTick'
+            );
+
+            encProc.kill('SIGCONT');
+            stoppedProc = false;
+            await delay(80);
+
+            // 3. Verify >10s wedged-pipe SIGKILL watchdog remains intact
+            /** @type {string[]} */
+            const wedgedSignals = [];
+            const wedgedCam = new IsolatedCamera(
+              {serial: 'SN0000000673', name: 'rt67_wedged_cam', mode: 'rtsp'},
+              {frame: Buffer.alloc(FRAME, 0x30), lastSeen: '12:00'},
+              isolatedRenderCards
+            );
+            wedgedCam.attachEncoder(
+              {
+                pid: 9991,
+                stdin: {writable: true, writableNeedDrain: true, write: () => false},
+                kill(sig) {
+                  wedgedSignals.push(String(sig || ''));
+                  return true;
+                },
+              },
+              10_000
+            );
+            isolatedEncoder.pushFrameToEncoder(wedgedCam, 15_000);
+            assert.deepEqual(wedgedSignals, []);
+            isolatedEncoder.pushFrameToEncoder(wedgedCam, 20_500);
+            assert.deepEqual(wedgedSignals, ['SIGKILL'], '>10s wedged stdin must still SIGKILL encoder process');
+
+            shuttingDown = true;
+            isolatedEncoder.stopMediaTickers();
+            await new Promise((resolve) => {
+              encProc.once('close', () => resolve(null));
+              if (encProc.stdin) {
+                encProc.stdin.end();
+              }
+              const aud = encProc.stdio ? encProc.stdio[3] : null;
+              if (aud && 'end' in aud && typeof aud.end === 'function') {
+                aud.end();
+              }
+            });
+
+            await isolatedTrace.closeTraceSession();
+            isolatedTrace = null;
+
+            const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+            const headerLen = ebtrBuf.readUInt32LE(8);
+            /** @type {Array<{ eventId: number, camId: number, flags: number, v0: number, v3: number }>} */
+            const records = [];
+            for (let off = 12 + headerLen; off < ebtrBuf.length; off += 32) {
+              records.push({
+                eventId: ebtrBuf.readUInt16LE(off + 8),
+                camId: ebtrBuf.readUInt8(off + 10),
+                flags: ebtrBuf.readUInt8(off + 11),
+                v0: ebtrBuf.readInt32LE(off + 16),
+                v3: ebtrBuf.readInt32LE(off + 28),
+              });
+            }
+
+            const bpSkips = records.filter(
+              (r) =>
+                r.eventId === TRACE_EVENTS.ENC_FRAME_SKIP &&
+                r.camId === 1 &&
+                (r.flags & TRACE_FLAGS.BACKPRESSURED) !== 0
+            );
+            assert.equal(
+              bpSkips.length >= 1,
+              true,
+              'Expected >=1 backpressured ENC_FRAME_SKIP on >=50ms SIGSTOP stall'
+            );
+            for (const sk of bpSkips) {
+              assert.equal(sk.v3, 1, 'Expected SKIP_REASON_BACKPRESSURE (1)');
+              assert.equal(
+                sk.flags,
+                TRACE_FLAGS.BACKPRESSURED | TRACE_FLAGS.ANOMALY,
+                'Every backpressured ENC_FRAME_SKIP must pass the >=50ms gate and carry BACKPRESSURED | ANOMALY'
+              );
+            }
+            const camDrains = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_DRAIN && r.camId === 1);
+            assert.equal(
+              camDrains.some((d) => d.v0 >= 50_000 && (d.flags & TRACE_FLAGS.ANOMALY) !== 0),
+              true,
+              'Expected ENC_STDIN_DRAIN with blockedUs >= 50000 and ANOMALY after SIGCONT'
+            );
+          } finally {
+            const proc = /** @type {import('node:child_process').ChildProcess|null} */ (realEncProc);
+            if (proc && proc.exitCode === null) {
+              if (stoppedProc) {
+                proc.kill('SIGCONT');
+              }
+              proc.kill('SIGKILL');
+            }
+            if (isolatedEncoder) {
+              isolatedEncoder.stopMediaTickers();
+              isolatedEncoder.configureEncoderHooks({spawn: null, isShuttingDown: () => false});
+            }
+            if (isolatedTrace) {
+              await isolatedTrace.closeTraceSession();
+            }
           }
-        }
-        await delay(30);
-        const routineSum = isolatedTrace.getTraceSummary();
-        assert.equal(
-          routineSum.enabled && routineSum.window_active,
-          false,
-          'Routine <50ms 1.38 MB pipe:0 backpressure must NOT trigger adaptive trace window'
-        );
-
-        // 2. Freeze real FFmpeg with SIGSTOP so pipe:0 genuinely stalls >=50ms, tick encoder, then resume with SIGCONT
-        const encProc = /** @type {import('node:child_process').ChildProcess|null} */ (realEncProc);
-        assert.ok(encProc && encProc.stdin);
-        encProc.kill('SIGSTOP');
-        stoppedProc = true;
-
-        for (let fill = 0; fill < 6 && !cam.getFrames().isEncoderStdinBackpressured(); fill++) {
-          liveBuf[0] = 0x80 + fill;
-          cam.recordDecodedFrame(liveBuf, liveBuf, {now: Date.now() + fill, lastSeenHm: '12:06'});
-          isolatedEncoder.pushFrameToEncoder(cam, Date.now() + fill);
-        }
-        assert.equal(cam.getFrames().isEncoderStdinBackpressured(), true, 'SIGSTOPped FFmpeg pipe:0 must backpressure');
-        const preGateSum = isolatedTrace.getTraceSummary();
-        assert.equal(
-          preGateSum.enabled && preGateSum.window_active,
-          false,
-          'emitEncStdinWriteTrace must record backpressureSinceMonoMs without opening adaptive window at 0ms'
-        );
-
-        await delay(65);
-        isolatedEncoder.pushFrameToEncoder(cam, Date.now());
-        const postGateSum = isolatedTrace.getTraceSummary();
-        assert.equal(
-          postGateSum.enabled && postGateSum.window_active,
-          true,
-          '>=50ms pipe:0 drain stall must open adaptive trace window in handleBackpressuredEncoderTick'
-        );
-
-        encProc.kill('SIGCONT');
-        stoppedProc = false;
-        await delay(80);
-
-        // 3. Verify >10s wedged-pipe SIGKILL watchdog remains intact
-        /** @type {string[]} */
-        const wedgedSignals = [];
-        const wedgedCam = new IsolatedCamera(
-          {serial: 'SN0000000673', name: 'rt67_wedged_cam', mode: 'rtsp'},
-          {frame: Buffer.alloc(FRAME, 0x30), lastSeen: '12:00'},
-          isolatedRenderCards
-        );
-        wedgedCam.attachEncoder(
-          {
-            pid: 9991,
-            stdin: {writable: true, writableNeedDrain: true, write: () => false},
-            kill(sig) {
-              wedgedSignals.push(String(sig || ''));
-              return true;
-            },
-          },
-          10_000
-        );
-        isolatedEncoder.pushFrameToEncoder(wedgedCam, 15_000);
-        assert.deepEqual(wedgedSignals, []);
-        isolatedEncoder.pushFrameToEncoder(wedgedCam, 20_500);
-        assert.deepEqual(wedgedSignals, ['SIGKILL'], '>10s wedged stdin must still SIGKILL encoder process');
-
-        shuttingDown = true;
-        isolatedEncoder.stopMediaTickers();
-        await new Promise((resolve) => {
-          encProc.once('close', () => resolve(null));
-          if (encProc.stdin) {
-            encProc.stdin.end();
-          }
-          const aud = encProc.stdio ? encProc.stdio[3] : null;
-          if (aud && 'end' in aud && typeof aud.end === 'function') {
-            aud.end();
-          }
         });
-
-        await isolatedTrace.closeTraceSession();
-        isolatedTrace = null;
-
-        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
-        const headerLen = ebtrBuf.readUInt32LE(8);
-        /** @type {Array<{ eventId: number, camId: number, flags: number, v0: number, v3: number }>} */
-        const records = [];
-        for (let off = 12 + headerLen; off < ebtrBuf.length; off += 32) {
-          records.push({
-            eventId: ebtrBuf.readUInt16LE(off + 8),
-            camId: ebtrBuf.readUInt8(off + 10),
-            flags: ebtrBuf.readUInt8(off + 11),
-            v0: ebtrBuf.readInt32LE(off + 16),
-            v3: ebtrBuf.readInt32LE(off + 28),
-          });
-        }
-
-        const bpSkips = records.filter(
-          (r) =>
-            r.eventId === TRACE_EVENTS.ENC_FRAME_SKIP && r.camId === 1 && (r.flags & TRACE_FLAGS.BACKPRESSURED) !== 0
-        );
-        assert.equal(bpSkips.length >= 1, true, 'Expected >=1 backpressured ENC_FRAME_SKIP on >=50ms SIGSTOP stall');
-        for (const sk of bpSkips) {
-          assert.equal(sk.v3, 1, 'Expected SKIP_REASON_BACKPRESSURE (1)');
-          assert.equal(
-            sk.flags,
-            TRACE_FLAGS.BACKPRESSURED | TRACE_FLAGS.ANOMALY,
-            'Every backpressured ENC_FRAME_SKIP must pass the >=50ms gate and carry BACKPRESSURED | ANOMALY'
-          );
-        }
-        const camDrains = records.filter((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_DRAIN && r.camId === 1);
-        assert.equal(
-          camDrains.some((d) => d.v0 >= 50_000 && (d.flags & TRACE_FLAGS.ANOMALY) !== 0),
-          true,
-          'Expected ENC_STDIN_DRAIN with blockedUs >= 50000 and ANOMALY after SIGCONT'
-        );
       } finally {
-        const proc = /** @type {import('node:child_process').ChildProcess|null} */ (realEncProc);
-        if (proc && proc.exitCode === null) {
-          if (stoppedProc) {
-            proc.kill('SIGCONT');
-          }
-          proc.kill('SIGKILL');
-        }
-        if (isolatedEncoder) {
-          isolatedEncoder.stopMediaTickers();
-          isolatedEncoder.configureEncoderHooks({spawn: null, isShuttingDown: () => false});
-        }
-        if (isolatedTrace) {
-          await isolatedTrace.closeTraceSession();
-        }
-        for (const key of Object.keys(require.cache)) {
-          if (key.startsWith(srcPrefix)) {
-            delete require.cache[key];
-          }
-        }
-        for (const [key, mod] of savedCache) {
-          require.cache[key] = mod;
-        }
-        if (prevTraceDir === undefined) {
-          delete process.env.BRIDGE_TRACE_DIR;
-        } else {
-          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
-        }
-        if (prevTraceMode === undefined) {
-          delete process.env.BRIDGE_TRACE_MODE;
-        } else {
-          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
-        }
         fs.rmSync(traceDir, {recursive: true, force: true});
       }
     }

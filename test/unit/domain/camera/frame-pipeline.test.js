@@ -13,10 +13,11 @@ const {EventEmitter} = require('node:events');
 const {describe, it, mock, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 
-const {REPO_ROOT, TEST_TMP_DIR} = require('../../../helpers/test-env');
+const {TEST_TMP_DIR} = require('../../../helpers/test-env');
+const {withFreshSrcModules} = require('../../../helpers/fresh-modules');
 
-const {W, H, FRAME} = require('../../../../src/config');
-const {TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64} = require('../../../../src/trace');
+const {W, H, FRAME} = require('../../../../src/infra/config');
+const {TRACE_EVENTS, TRACE_FLAGS, hashYuvFrame64} = require('../../../../src/infra/trace');
 const {
   DEFAULT_LIVE_FRAME_PACE_MS,
   MAX_LIVE_BURST_FRAMES,
@@ -266,164 +267,139 @@ describe('FramePipeline hot-path buffers and frame state', () => {
       // window on burst overflow (> 45 frames), and emits BF_FRAME_COMMIT in commitDownloadFrame; both events carry
       // the session ID set via setTraceSessionId() in corrId (0 before any session and after it is cleared).
       const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'fp-trace-overflow-'));
-      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
-      /** @type {Array<[string, NodeModule]>} */
-      const savedCache = [];
-      for (const [key, mod] of Object.entries(require.cache)) {
-        if (key.startsWith(srcPrefix) && mod) {
-          savedCache.push([key, mod]);
-          delete require.cache[key];
-        }
-      }
-      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
-      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
-      process.env.BRIDGE_TRACE_DIR = traceDir;
-      process.env.BRIDGE_TRACE_MODE = 'adaptive';
-
-      /** @type {typeof import('../../../../src/trace')|null} */
-      let isolatedTrace = null;
       try {
-        isolatedTrace = /** @type {typeof import('../../../../src/trace')} */ (require('../../../../src/trace'));
-        const {FramePipeline: IsolatedFramePipeline, MAX_LIVE_BURST_FRAMES: IsolatedMaxBurst} =
-          /** @type {typeof import('../../../../src/domain/camera/frame-pipeline')} */ (
-            require('../../../../src/domain/camera/frame-pipeline')
-          );
-        assert.equal(IsolatedMaxBurst, 45);
+        await withFreshSrcModules({BRIDGE_TRACE_DIR: traceDir, BRIDGE_TRACE_MODE: 'adaptive'}, async () => {
+          /** @type {typeof import('../../../../src/infra/trace')|null} */
+          let isolatedTrace = null;
+          try {
+            isolatedTrace = /** @type {typeof import('../../../../src/infra/trace')} */ (
+              require('../../../../src/infra/trace')
+            );
+            const {FramePipeline: IsolatedFramePipeline, MAX_LIVE_BURST_FRAMES: IsolatedMaxBurst} =
+              /** @type {typeof import('../../../../src/domain/camera/frame-pipeline')} */ (
+                require('../../../../src/domain/camera/frame-pipeline')
+              );
+            assert.equal(IsolatedMaxBurst, 45);
 
-        assert.equal(isolatedTrace.TRACE_ENABLED, true);
-        await isolatedTrace.initTraceSession([{name: 'burst_cam', mode: 'rtsp'}], {
-          traceDir,
-          mode: 'adaptive',
-          maxMb: 4,
-          redact: 'default',
-          autoProbes: false,
-        });
+            assert.equal(isolatedTrace.TRACE_ENABLED, true);
+            await isolatedTrace.initTraceSession([{name: 'burst_cam', mode: 'rtsp'}], {
+              traceDir,
+              mode: 'adaptive',
+              maxMb: 4,
+              redact: 'default',
+              autoProbes: false,
+            });
 
-        const fp = new IsolatedFramePipeline({now: 1000});
-        assert.equal(fp.getTraceCamId(), 255);
-        assert.equal(fp.setTraceCamId(-1), false);
-        assert.equal(fp.setTraceCamId(255), false);
-        assert.equal(fp.setTraceCamId(2), true);
-        assert.equal(fp.getTraceCamId(), 2);
-        assert.equal(fp.setTraceCamId(4), false, 'traceCamId must be settable at most once per Camera');
-        assert.equal(fp.getTraceCamId(), 2);
+            const fp = new IsolatedFramePipeline({now: 1000});
+            assert.equal(fp.getTraceCamId(), 255);
+            assert.equal(fp.setTraceCamId(-1), false);
+            assert.equal(fp.setTraceCamId(255), false);
+            assert.equal(fp.setTraceCamId(2), true);
+            assert.equal(fp.getTraceCamId(), 2);
+            assert.equal(fp.setTraceCamId(4), false, 'traceCamId must be settable at most once per Camera');
+            assert.equal(fp.getTraceCamId(), 2);
 
-        const enc = makeFakeEncoder();
-        fp.attachEncoder(enc, 1000);
-        const baseSlot = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 1));
-        fp.commitDecodedFrame(baseSlot, baseSlot, 1000);
-        const preSessionDl = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 170));
-        fp.commitDownloadFrame(preSessionDl, 1005);
-        fp.setTraceSessionId(7);
+            const enc = makeFakeEncoder();
+            fp.attachEncoder(enc, 1000);
+            const baseSlot = fp.acquireNextLiveFrameSlot(Buffer.alloc(FRAME, 1));
+            fp.commitDecodedFrame(baseSlot, baseSlot, 1000);
+            const preSessionDl = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 170));
+            fp.commitDownloadFrame(preSessionDl, 1005);
+            fp.setTraceSessionId(7);
 
-        // Buffer 45 burst frames: adaptive window stays closed while <= MAX_LIVE_BURST_FRAMES (45)
-        for (let i = 0; i < IsolatedMaxBurst; i++) {
-          const res = fp.bufferLiveFrame(Buffer.alloc(FRAME, 10 + i), 1010 + i);
-          assert.equal(res.buffered, true);
-          assert.equal(res.dropped, false);
-        }
-        const preOverflowSummary = isolatedTrace.getTraceSummary();
-        assert.equal(preOverflowSummary.enabled, true);
-        assert.equal(preOverflowSummary.window_active, false);
+            // Buffer 45 burst frames: adaptive window stays closed while <= MAX_LIVE_BURST_FRAMES (45)
+            for (let i = 0; i < IsolatedMaxBurst; i++) {
+              const res = fp.bufferLiveFrame(Buffer.alloc(FRAME, 10 + i), 1010 + i);
+              assert.equal(res.buffered, true);
+              assert.equal(res.dropped, false);
+            }
+            const preOverflowSummary = isolatedTrace.getTraceSummary();
+            assert.equal(preOverflowSummary.enabled, true);
+            assert.equal(preOverflowSummary.window_active, false);
 
-        // Frame 46 overflows liveFrames (> 45): evicts oldest, sets dropped=true, and opens adaptive trace window!
-        const overflowRes = fp.bufferLiveFrame(Buffer.alloc(FRAME, 99), 1060);
-        assert.equal(overflowRes.buffered, true);
-        assert.equal(overflowRes.dropped, true);
-        const postOverflowSummary = isolatedTrace.getTraceSummary();
-        assert.equal(postOverflowSummary.enabled, true);
-        assert.equal(postOverflowSummary.window_active, true);
+            // Frame 46 overflows liveFrames (> 45): evicts oldest, sets dropped=true, and opens adaptive trace window!
+            const overflowRes = fp.bufferLiveFrame(Buffer.alloc(FRAME, 99), 1060);
+            assert.equal(overflowRes.buffered, true);
+            assert.equal(overflowRes.dropped, true);
+            const postOverflowSummary = isolatedTrace.getTraceSummary();
+            assert.equal(postOverflowSummary.enabled, true);
+            assert.equal(postOverflowSummary.window_active, true);
 
-        // While adaptive window is open, commitDownloadFrame records BF_FRAME_COMMIT with YUV hash
-        const dlBuf = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 180));
-        fp.commitDownloadFrame(dlBuf, 1200);
-        fp.setTraceSessionId(0);
-        const postSessionDl = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 190));
-        fp.commitDownloadFrame(postSessionDl, 1300);
+            // While adaptive window is open, commitDownloadFrame records BF_FRAME_COMMIT with YUV hash
+            const dlBuf = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 180));
+            fp.commitDownloadFrame(dlBuf, 1200);
+            fp.setTraceSessionId(0);
+            const postSessionDl = fp.acquireDownloadFrameBuffer(Buffer.alloc(FRAME, 190));
+            fp.commitDownloadFrame(postSessionDl, 1300);
 
-        await isolatedTrace.closeTraceSession();
-        isolatedTrace = null;
+            await isolatedTrace.closeTraceSession();
+            isolatedTrace = null;
 
-        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
-        const headerLen = ebtrBuf.readUInt32LE(8);
-        const recordsOffset = 12 + headerLen;
-        /**
-         * @type {Array<{
-         *   eventId: number,
-         *   camId: number,
-         *   flags: number,
-         *   corrId: number,
-         *   v0: number,
-         *   v1: number,
-         *   v2: number,
-         *   v3: number,
-         * }>}
-         */
-        const records = [];
-        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
-          records.push({
-            eventId: ebtrBuf.readUInt16LE(off + 8),
-            camId: ebtrBuf.readUInt8(off + 10),
-            flags: ebtrBuf.readUInt8(off + 11),
-            corrId: ebtrBuf.readUInt32LE(off + 12),
-            v0: ebtrBuf.readInt32LE(off + 16),
-            v1: ebtrBuf.readInt32LE(off + 20),
-            v2: ebtrBuf.readInt32LE(off + 24),
-            v3: ebtrBuf.readInt32LE(off + 28),
-          });
-        }
+            const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+            const headerLen = ebtrBuf.readUInt32LE(8);
+            const recordsOffset = 12 + headerLen;
+            /**
+             * @type {Array<{
+             *   eventId: number,
+             *   camId: number,
+             *   flags: number,
+             *   corrId: number,
+             *   v0: number,
+             *   v1: number,
+             *   v2: number,
+             *   v3: number,
+             * }>}
+             */
+            const records = [];
+            for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+              records.push({
+                eventId: ebtrBuf.readUInt16LE(off + 8),
+                camId: ebtrBuf.readUInt8(off + 10),
+                flags: ebtrBuf.readUInt8(off + 11),
+                corrId: ebtrBuf.readUInt32LE(off + 12),
+                v0: ebtrBuf.readInt32LE(off + 16),
+                v1: ebtrBuf.readInt32LE(off + 20),
+                v2: ebtrBuf.readInt32LE(off + 24),
+                v3: ebtrBuf.readInt32LE(off + 28),
+              });
+            }
 
-        const queueRecs = records.filter((r) => r.eventId === TRACE_EVENTS.LIVE_QUEUE_BUF);
-        assert.equal(queueRecs.length, IsolatedMaxBurst + 1);
-        assert.equal(queueRecs[0].camId, 2);
-        assert.equal(queueRecs[0].v0, 1);
-        assert.equal(queueRecs[0].v2, 0);
-        assert.deepEqual(
-          queueRecs.map((r) => r.corrId),
-          new Array(IsolatedMaxBurst + 1).fill(7),
-          'every LIVE_QUEUE_BUF during session 7 carries corrId 7'
-        );
+            const queueRecs = records.filter((r) => r.eventId === TRACE_EVENTS.LIVE_QUEUE_BUF);
+            assert.equal(queueRecs.length, IsolatedMaxBurst + 1);
+            assert.equal(queueRecs[0].camId, 2);
+            assert.equal(queueRecs[0].v0, 1);
+            assert.equal(queueRecs[0].v2, 0);
+            assert.deepEqual(
+              queueRecs.map((r) => r.corrId),
+              new Array(IsolatedMaxBurst + 1).fill(7),
+              'every LIVE_QUEUE_BUF during session 7 carries corrId 7'
+            );
 
-        const overflowRec = queueRecs[IsolatedMaxBurst];
-        assert.equal(overflowRec.camId, 2);
-        assert.equal(overflowRec.v0, IsolatedMaxBurst);
-        assert.equal(overflowRec.v1, 0);
-        assert.equal(overflowRec.v2, 1);
-        assert.ok((overflowRec.flags & TRACE_FLAGS.DROPPED) !== 0);
+            const overflowRec = queueRecs[IsolatedMaxBurst];
+            assert.equal(overflowRec.camId, 2);
+            assert.equal(overflowRec.v0, IsolatedMaxBurst);
+            assert.equal(overflowRec.v1, 0);
+            assert.equal(overflowRec.v2, 1);
+            assert.ok((overflowRec.flags & TRACE_FLAGS.DROPPED) !== 0);
 
-        const bfRecs = records.filter((r) => r.eventId === TRACE_EVENTS.BF_FRAME_COMMIT);
-        assert.equal(bfRecs.length, 3);
-        const expectedHash = hashYuvFrame64(dlBuf, W * H, new Int32Array(2));
-        assert.equal(bfRecs[1].camId, 2);
-        assert.equal(bfRecs[1].v0, expectedHash[0]);
-        assert.equal(bfRecs[1].v1, expectedHash[1]);
-        assert.deepEqual(
-          bfRecs.map((r) => r.corrId),
-          [0, 7, 0],
-          'BF_FRAME_COMMIT corrId is 0 before the session, 7 during it, and 0 after it is cleared'
-        );
-      } finally {
-        if (isolatedTrace) {
-          await isolatedTrace.closeTraceSession();
-        }
-        for (const key of Object.keys(require.cache)) {
-          if (key.startsWith(srcPrefix)) {
-            delete require.cache[key];
+            const bfRecs = records.filter((r) => r.eventId === TRACE_EVENTS.BF_FRAME_COMMIT);
+            assert.equal(bfRecs.length, 3);
+            const expectedHash = hashYuvFrame64(dlBuf, W * H, new Int32Array(2));
+            assert.equal(bfRecs[1].camId, 2);
+            assert.equal(bfRecs[1].v0, expectedHash[0]);
+            assert.equal(bfRecs[1].v1, expectedHash[1]);
+            assert.deepEqual(
+              bfRecs.map((r) => r.corrId),
+              [0, 7, 0],
+              'BF_FRAME_COMMIT corrId is 0 before the session, 7 during it, and 0 after it is cleared'
+            );
+          } finally {
+            if (isolatedTrace) {
+              await isolatedTrace.closeTraceSession();
+            }
           }
-        }
-        for (const [key, mod] of savedCache) {
-          require.cache[key] = mod;
-        }
-        if (prevTraceDir === undefined) {
-          delete process.env.BRIDGE_TRACE_DIR;
-        } else {
-          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
-        }
-        if (prevTraceMode === undefined) {
-          delete process.env.BRIDGE_TRACE_MODE;
-        } else {
-          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
-        }
+        });
+      } finally {
         fs.rmSync(traceDir, {recursive: true, force: true});
       }
     }
@@ -447,6 +423,7 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
     assert.equal(fp.hasEncoderProcess(), true);
     assert.equal(fp.hasWritableEncoderStdin(), true);
     assert.equal(fp.isEncoderStdinBackpressured(), false);
+    assert.equal(fp.isEncoderWedged(11000, 10000), false);
     assert.equal(fp.isEncoderWedged(11001, 10000), true);
 
     fp.killWedgedEncoder();
@@ -548,6 +525,62 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
     );
     assert.equal(consumed, 1, 'backpressured audio pipe must not consume queued audio chunks');
 
+    // Missing or unwritable stdio[3] returns false without calling produceChunk
+    audioOut.writableNeedDrain = false;
+    audioOut.writable = false;
+    assert.equal(
+      fp.writeAudioTick(() => {
+        consumed++;
+        return pcm;
+      }),
+      false
+    );
+    enc.stdio[3] = null;
+    assert.equal(
+      fp.writeAudioTick(() => {
+        consumed++;
+        return pcm;
+      }),
+      false
+    );
+    const noStdioEnc = makeFakeEncoder({stdio: undefined});
+    fp.attachEncoder(noStdioEnc, 5000);
+    assert.equal(
+      fp.writeAudioTick(() => {
+        consumed++;
+        return pcm;
+      }),
+      false
+    );
+    assert.equal(consumed, 1);
+
+    // opts.isBackfill=true uses 15 fps live cadence minus 4ms lead (62ms) without explicit 3rd parameter
+    assert.equal(
+      fp.shouldWriteEncoderFrame(5061, {
+        isLive: true,
+        isBackfill: true,
+        stateChanged: false,
+        inBurst: false,
+        liveFps: 15,
+        idleFps: 5,
+      }),
+      false
+    );
+    assert.equal(
+      fp.shouldWriteEncoderFrame(5062, {
+        isLive: true,
+        isBackfill: true,
+        stateChanged: false,
+        inBurst: false,
+        liveFps: 15,
+        idleFps: 5,
+      }),
+      true
+    );
+    fp.attachEncoder(enc, 1000);
+    fp.markConsumerConnected(4200, true);
+    fp.writeVideoFrame(frame, frame, 7000);
+
     assert.equal(fp.resolveActiveHwaccel('vaapi'), 'vaapi');
     assert.equal(fp.resolveEncoderCodec('vaapi'), 'h264_vaapi');
     fp.disableHwaccel();
@@ -642,14 +675,13 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
         fp.markFrameEncoded(consumed, now);
       }
       assert.equal(
-        fp.getBufferedLiveFrameCount() <= 7,
-        true,
-        'Sustained standing backlog must recover down to low-latency target (<=7), got ' +
-          fp.getBufferedLiveFrameCount()
+        fp.getBufferedLiveFrameCount(),
+        5,
+        'Sustained standing backlog must recover down to 5 frames after thinning clears target=6'
       );
       assert.equal(
-        fp.getDownloadFramePoolCount() >= 14,
-        true,
+        fp.getDownloadFramePoolCount(),
+        16,
         'Thinned liveFrames must be recycled back into downloadFramePool'
       );
 
@@ -675,11 +707,277 @@ describe('FramePipeline encoder lifecycle, pacing, FPS, and hwaccel fallback', (
         fp.markFrameEncoded(consumed, now);
       }
       assert.equal(
-        fp.getBufferedLiveFrameCount() <= MAX_LIVE_BURST_FRAMES - 2,
-        true,
-        'Overflow must prime immediate thinning to restore headroom within 12 ticks, got ' +
-          fp.getBufferedLiveFrameCount()
+        fp.getBufferedLiveFrameCount(),
+        41,
+        'Overflow must prime immediate thinning (1 shift on t=1 + 3 thins at stride=4 across 12 ticks)'
       );
     }
   );
+
+  it(
+    'returns a bounded Promise from stopEncoderProcess covering idle, exit, close, SIGKILL grace, ' +
+      'and duplicate calls',
+    async () => {
+      // Verify: stopEncoderProcess() sends SIGTERM synchronously, returns a Promise that resolves immediately when
+      // unspawned/absent/exited, resolves on exit or close, waits for 2s SIGKILL + 200ms reap grace when wedged,
+      // and coalesces duplicate calls on the same attached encoder without sending a second SIGTERM.
+      mock.timers.enable({apis: ['setTimeout']});
+      const fp = new FramePipeline({useHwaccel: false, now: 1000});
+
+      const idleStop = fp.stopEncoderProcess();
+      assert.equal(idleStop instanceof Promise, true);
+      await idleStop;
+
+      fp.attachEncoder(makeFakeEncoder({pid: 0}), 1000);
+      const unspawnedStop = fp.stopEncoderProcess();
+      assert.equal(unspawnedStop instanceof Promise, true);
+      await unspawnedStop;
+
+      const exitedEnc = makeFakeEncoder({exitCode: 0});
+      fp.attachEncoder(exitedEnc, 1000);
+      await fp.stopEncoderProcess();
+      assert.deepEqual(exitedEnc.signals, []);
+
+      // Normal exit resolves immediately and cancels the 2s SIGKILL timer.
+      const exitEnc = makeFakeEncoder();
+      fp.attachEncoder(exitEnc, 1000);
+      let exitResolved = false;
+      const exitPromise = fp.stopEncoderProcess();
+      const dupPromise = fp.stopEncoderProcess();
+      assert.equal(dupPromise, exitPromise, 'Duplicate stopEncoderProcess must coalesce onto the same Promise');
+      assert.deepEqual(exitEnc.signals, ['SIGTERM']);
+      void exitPromise.then(() => {
+        exitResolved = true;
+      });
+      await Promise.resolve();
+      assert.equal(exitResolved, false);
+      exitEnc.exitCode = 0;
+      exitEnc.emit('exit', 0, null);
+      await exitPromise;
+      assert.equal(exitResolved, true);
+      mock.timers.tick(2500);
+      assert.deepEqual(exitEnc.signals, ['SIGTERM']);
+
+      // Close-only fake resolves on close and cancels the 2s SIGKILL timer.
+      const closeEnc = makeFakeEncoder();
+      fp.attachEncoder(closeEnc, 2000);
+      let closeResolved = false;
+      const closePromise = fp.stopEncoderProcess();
+      void closePromise.then(() => {
+        closeResolved = true;
+      });
+      await Promise.resolve();
+      assert.equal(closeResolved, false);
+      closeEnc.emit('close', 0, null);
+      await closePromise;
+      assert.equal(closeResolved, true);
+      mock.timers.tick(2500);
+      assert.deepEqual(closeEnc.signals, ['SIGTERM']);
+
+      // Wedged encoder escalates to SIGKILL at 2000ms and resolves when exit fires before 200ms reap grace.
+      const killExitEnc = makeFakeEncoder();
+      fp.attachEncoder(killExitEnc, 3000);
+      let killExitResolved = false;
+      const killExitPromise = fp.stopEncoderProcess();
+      void killExitPromise.then(() => {
+        killExitResolved = true;
+      });
+      mock.timers.tick(2000);
+      assert.deepEqual(killExitEnc.signals, ['SIGTERM', 'SIGKILL']);
+      await Promise.resolve();
+      assert.equal(killExitResolved, false);
+      killExitEnc.signalCode = 'SIGKILL';
+      killExitEnc.emit('exit', null, 'SIGKILL');
+      await killExitPromise;
+      assert.equal(killExitResolved, true);
+
+      // Completely unresponsive encoder resolves after 2000ms SIGKILL + 200ms reap grace.
+      const stuckEnc = makeFakeEncoder();
+      fp.attachEncoder(stuckEnc, 4000);
+      let stuckResolved = false;
+      const stuckPromise = fp.stopEncoderProcess();
+      void stuckPromise.then(() => {
+        stuckResolved = true;
+      });
+      mock.timers.tick(2000);
+      assert.deepEqual(stuckEnc.signals, ['SIGTERM', 'SIGKILL']);
+      mock.timers.tick(199);
+      await Promise.resolve();
+      assert.equal(stuckResolved, false);
+      mock.timers.tick(1);
+      await stuckPromise;
+      assert.equal(stuckResolved, true);
+    }
+  );
+
+  it(
+    'tracks go2rtc producer stall scalars, derived stalled_secs, hwaccel fallback reasons, ' +
+      'and encoder restart counts',
+    () => {
+      // Verify: FramePipeline owns observe-only go2rtc producer scalars, derives stalled_secs only when encoder is
+      // running online for >= 15s (missing >= 15s or bytes frozen >= 30s), resets on detach/offline/unreachable,
+      // and tracks vaapiCqpFallback, hwaccelFallbackReason, and encoderRestarts.
+      const fp = new FramePipeline({useHwaccel: true, now: 1000});
+      assert.equal(fp.go2rtcProducerActive, false);
+      assert.equal(fp.go2rtcLastRecvBytes, 0);
+      assert.equal(fp.go2rtcLastRecvAdvanceAt, 0);
+      assert.equal(fp.go2rtcMissingSinceAt, 0);
+      assert.equal(fp.getGo2rtcStalledSecs(20000), 0);
+      assert.equal(fp.isVaapiCqpFallback(), false);
+      assert.equal(fp.getHwaccelFallbackReason(), '');
+      assert.equal(fp.getEncoderRestarts(), 0);
+
+      // Healthy climbing bytes_recv while encoder is attached
+      const enc = makeFakeEncoder();
+      fp.attachEncoder(enc, 1000);
+      fp.recordGo2rtcProducerSample({producerCount: 1, totalRecvBytes: 1000}, 2000);
+      assert.equal(fp.go2rtcProducerActive, true);
+      assert.equal(fp.go2rtcLastRecvBytes, 1000);
+      assert.equal(fp.go2rtcLastRecvAdvanceAt, 2000);
+      assert.equal(fp.go2rtcMissingSinceAt, 0);
+      assert.equal(fp.getGo2rtcStalledSecs(2000), 0);
+
+      fp.recordGo2rtcProducerSample({producerCount: 1, totalRecvBytes: 4096}, 20000);
+      assert.equal(fp.go2rtcLastRecvBytes, 4096);
+      assert.equal(fp.go2rtcLastRecvAdvanceAt, 20000);
+      assert.equal(fp.getGo2rtcStalledSecs(20000), 0);
+
+      // Frozen bytes_recv stalls at >= 30s, suppressed if offline, resets on counter wrap/reset
+      fp.recordGo2rtcProducerSample({producerCount: 1, totalRecvBytes: 4096}, 49999);
+      assert.equal(fp.getGo2rtcStalledSecs(49999), 0);
+      fp.recordGo2rtcProducerSample({producerCount: 1, totalRecvBytes: 4096}, 50000);
+      assert.equal(fp.getGo2rtcStalledSecs(50000), 30);
+      assert.equal(fp.getGo2rtcStalledSecs(50000, true), 0);
+      assert.equal(fp.toEncoderStatusSummary(50000, {pausedForOffline: false, sessionActive: false}).stalled_secs, 30);
+      assert.equal(fp.toEncoderStatusSummary(50000, {pausedForOffline: true, sessionActive: false}).stalled_secs, 0);
+
+      // Producer counter decrease (reconnect) resets baseline cleanly
+      fp.recordGo2rtcProducerSample({producerCount: 1, totalRecvBytes: 512}, 52000);
+      assert.equal(fp.go2rtcLastRecvBytes, 512);
+      assert.equal(fp.go2rtcLastRecvAdvanceAt, 52000);
+      assert.equal(fp.getGo2rtcStalledSecs(52000), 0);
+
+      // Missing producer stalls at >= 15s once encoder uptime >= 15s
+      fp.recordGo2rtcProducerSample({producerCount: 0, totalRecvBytes: 0}, 55000);
+      assert.equal(fp.go2rtcProducerActive, false);
+      assert.equal(fp.go2rtcLastRecvBytes, 0);
+      assert.equal(fp.go2rtcLastRecvAdvanceAt, 0);
+      assert.equal(fp.go2rtcMissingSinceAt, 55000);
+      assert.equal(fp.getGo2rtcStalledSecs(69999), 0);
+      assert.equal(fp.getGo2rtcStalledSecs(70000), 15);
+
+      // resetGo2rtcProducerState clears all go2rtc producer fields
+      fp.resetGo2rtcProducerState();
+      assert.equal(fp.go2rtcProducerActive, false);
+      assert.equal(fp.go2rtcLastRecvBytes, 0);
+      assert.equal(fp.go2rtcLastRecvAdvanceAt, 0);
+      assert.equal(fp.go2rtcMissingSinceAt, 0);
+      assert.equal(fp.getGo2rtcStalledSecs(70000), 0);
+
+      // Encoder uptime < 15s suppresses missing-producer stall
+      fp.attachEncoder(enc, 80000);
+      fp.recordGo2rtcProducerSample({producerCount: 0, totalRecvBytes: 0}, 80000);
+      assert.equal(fp.getGo2rtcStalledSecs(94999), 0);
+      assert.equal(fp.getGo2rtcStalledSecs(95000), 15);
+
+      // Detach clears producer state and uptime
+      assert.equal(fp.detachEncoderIfMatch(enc), true);
+      assert.equal(fp.go2rtcMissingSinceAt, 0);
+      assert.equal(fp.getGo2rtcStalledSecs(120000), 0);
+
+      // hwaccel fallback flags and encoder restart counter
+      fp.enableVaapiCqpFallback('vaapi_vbr_unsupported');
+      assert.equal(fp.isVaapiCqpFallback(), true);
+      assert.equal(fp.getHwaccelFallbackReason(), 'vaapi_vbr_unsupported');
+
+      fp.disableHwaccel('vaapi_cqp_failed');
+      assert.equal(fp.isVaapiCqpFallback(), true);
+      assert.equal(fp.getHwaccelFallbackReason(), 'vaapi_cqp_failed');
+      assert.equal(fp.resolveActiveHwaccel('vaapi'), '');
+
+      fp.disableHwaccel();
+      assert.equal(fp.getHwaccelFallbackReason(), 'vaapi_cqp_failed');
+
+      fp.recordEncoderRestart();
+      fp.recordEncoderRestart();
+      assert.equal(fp.getEncoderRestarts(), 2);
+
+      const summary = fp.toEncoderStatusSummary(120000, {
+        pausedForOffline: false,
+        sessionActive: false,
+        globalHwaccel: 'vaapi',
+      });
+      assert.equal(summary.vaapi_cqp_fallback, true);
+      assert.equal(summary.hwaccel_fallback_reason, 'vaapi_cqp_failed');
+      assert.equal(summary.encoder_restarts, 2);
+      assert.equal(summary.stalled_secs, 0);
+    }
+  );
+
+  it('owns encoder retry, drain, backpressure, and trace timing state on the pipeline instance', () => {
+    // Verify: retry/drain/backpressure timers and trace timing scalars live directly on FramePipeline with clean
+    // clear/reset helpers instead of an external WeakMap.
+    mock.timers.enable({apis: ['setTimeout']});
+    const fp = new FramePipeline({now: 1000});
+    const retryState = fp.getEncoderRetryState();
+
+    assert.equal(fp.getEncoderRetryState(), retryState, 'Returns stable per-instance object without reallocating');
+    assert.equal(retryState.failures, 0);
+    assert.equal(retryState.spawnMonoMs, 0);
+    assert.equal(retryState.lastWriteMonoMs, 0);
+    assert.equal(retryState.backpressureSinceMonoMs, 0);
+    assert.equal(retryState.audioBytesWritten, 0);
+    assert.equal(retryState.drainExpectedMonoMs, 0);
+    assert.equal(retryState.drainWaitMs, 0);
+
+    let retryFired = 0;
+    let drainFired = 0;
+    retryState.failures = 3;
+    retryState.spawnMonoMs = 1234;
+    retryState.lastWriteMonoMs = 1500;
+    retryState.backpressureSinceMonoMs = 1600;
+    retryState.audioBytesWritten = 4096;
+    retryState.drainExpectedMonoMs = 1700;
+    retryState.drainWaitMs = 65;
+
+    retryState.drainTimer.after(50, () => {
+      drainFired += 1;
+    });
+    const clearedDrainTimer = fp.clearEncoderDrainState();
+    assert.equal(clearedDrainTimer, retryState.drainTimer);
+    assert.equal(retryState.backpressureSinceMonoMs, 0);
+    assert.equal(retryState.failures, 3);
+    mock.timers.tick(60);
+    assert.equal(drainFired, 0);
+
+    retryState.retryTimer.after(50, () => {
+      retryFired += 1;
+    });
+    retryState.drainTimer.after(50, () => {
+      drainFired += 1;
+    });
+    const clearedBothDrainTimer = fp.clearEncoderRetryTimers();
+    assert.equal(clearedBothDrainTimer, retryState.drainTimer);
+    mock.timers.tick(60);
+    assert.equal(retryFired, 0);
+    assert.equal(drainFired, 0);
+
+    retryState.backpressureSinceMonoMs = 2000;
+    fp.resetEncoderSpawnTraceState(2500);
+    assert.equal(retryState.spawnMonoMs, 2500);
+    assert.equal(retryState.lastWriteMonoMs, 0);
+    assert.equal(retryState.backpressureSinceMonoMs, 0);
+    assert.equal(retryState.audioBytesWritten, 0);
+    assert.equal(retryState.failures, 3);
+
+    retryState.lastWriteMonoMs = 2600;
+    retryState.backpressureSinceMonoMs = 2700;
+    retryState.audioBytesWritten = 2048;
+    fp.resetEncoderLifecycleState();
+    assert.equal(retryState.failures, 0);
+    assert.equal(retryState.spawnMonoMs, 0);
+    assert.equal(retryState.lastWriteMonoMs, 0);
+    assert.equal(retryState.backpressureSinceMonoMs, 0);
+    assert.equal(retryState.audioBytesWritten, 0);
+  });
 });

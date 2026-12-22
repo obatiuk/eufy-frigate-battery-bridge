@@ -57,6 +57,15 @@ class AudioQueue {
   }
 
   /**
+   * Returns the total queued PCM byte count across all buffered chunks.
+   *
+   * @returns {number}
+   */
+  getQueuedBytes() {
+    return this.bytes;
+  }
+
+  /**
    * Appends a PCM chunk and drops the oldest chunks while the queue exceeds byteCapacity, always keeping the newest.
    *
    * @param {Uint8Array} chunk - Decoded s16le PCM chunk.

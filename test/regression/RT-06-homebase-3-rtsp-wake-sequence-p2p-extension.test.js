@@ -14,10 +14,10 @@ require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {createOfflineRecoveryHarness} = require('./helpers/offline-recovery');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks} = require('../../src/services/eufy-client');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {configureEufyClientHooks} = require('../../src/adapters/eufy/eufy-ws');
+const {stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -28,13 +28,18 @@ describe('RT-06: HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Burst Down
     async () => {
       // Regression: calling device.stop_rtsp_livestream disabled the HomeBase NAS toggle, P2P event streams stayed
       // open until hard limits, and HomeBase 3 burst .zxvideo frames at ~10x real-time speed.
-      const {onlineCam1, sentCommands} = await createOfflineRecoveryHarness();
-      onlineCam1.beginSession('rtsp', 10000, true);
-      sentCommands.length = 0;
-      stop(onlineCam1, 'hold expired', {preemptedByViewer: false, initiator: 'bridge-timer'});
-      await flushAsync();
-      assert.equal(sentCommands.includes('device.stop_rtsp_livestream'), false);
-      configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+      const harness = await createOfflineRecoveryHarness();
+      const {onlineCam1, sentCommands} = harness;
+      try {
+        onlineCam1.beginSession('rtsp', 10000, true);
+        sentCommands.length = 0;
+        stop(onlineCam1, 'hold expired', {preemptedByViewer: false, initiator: 'bridge-timer'});
+        await flushAsync();
+        assert.equal(sentCommands.includes('device.stop_rtsp_livestream'), false);
+        configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+      } finally {
+        harness.dispose();
+      }
 
       const p2pCam = new Camera({
         serial: 'T8214T0000060001',
@@ -61,12 +66,12 @@ describe('RT-06: HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Burst Down
         initiator: 'eufy/motion',
         evPriority: 10,
       });
-      assert.equal(p2pCam.getSession().wantUntil(), 75000);
+      assert.equal(p2pCam.getSession().getHold().wantUntil(), 75000);
       assert.equal(
         p2pCam.recordMotionCleared(16000, {settleMs: 5000, minVideoMs: 10000, eventName: 'motion detected'}),
         5
       );
-      assert.equal(p2pCam.getSession().wantUntil(), 21000);
+      assert.equal(p2pCam.getSession().getHold().wantUntil(), 21000);
 
       const bfCam = new Camera({serial: 'T8214T0000060002', name: 'pace_dl', mode: 'backfill'});
       bfCam.beginBackfillDownload(
@@ -78,7 +83,6 @@ describe('RT-06: HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Burst Down
           personName: '',
           reason: 'person',
         },
-        false,
         20000
       );
       bfCam.attachEncoder({stdin: {writable: true, writableNeedDrain: false, write() {}}}, 19000);

@@ -14,7 +14,7 @@ const {EventEmitter} = require('node:events');
 require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs, stopWsClient, isWsReady} = require('../../src/services/eufy-client');
+const {configureEufyClientHooks, connectWs, stopWsClient, isWsReady} = require('../../src/adapters/eufy/eufy-ws');
 
 describe('RT-51: Eufy WebSocket Keepalive Pings, Handshake Timeout & Jittered Reconnect Backoff', () => {
   it(

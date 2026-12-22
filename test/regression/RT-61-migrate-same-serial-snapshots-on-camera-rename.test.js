@@ -17,9 +17,9 @@ const path = require('node:path');
 require('../helpers/test-env');
 const {waitUntil} = require('../helpers/async');
 const {createFakeFfmpegProcess, finishFakeFfmpegProcess} = require('../helpers/media-mocks');
-const {CACHE_DIR, FRAME} = require('../../src/config');
+const {CACHE_DIR, FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {getCacheFilePath, migrateLegacyCacheFile, loadCachedFrame} = require('../../src/overlay/snapshot-cache');
+const {getCacheFilePath, migrateLegacyCacheFile, loadCachedFrame} = require('../../src/infra/snapshot-cache');
 
 afterEach(() => {
   mock.timers.reset();

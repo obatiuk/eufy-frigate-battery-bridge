@@ -25,7 +25,7 @@ const SCENARIO = Object.freeze({
   warmup: 400,
   iterations: 500,
   setup: () => {
-    const {RATE, AUDIO_CHUNK, SILENCE} = require('../../src/config');
+    const {RATE, AUDIO_CHUNK, SILENCE} = require('../../src/infra/config');
     const live = createLiveP2pCamera({theme: 'minimal', withFirstFrame: true});
     const pcmPool = Buffer.alloc(AUDIO_CHUNK * PCM_POOL_MULTIPLIER, PCM_SAMPLE_FILL_BYTE);
     return {

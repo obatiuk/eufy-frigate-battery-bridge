@@ -18,7 +18,7 @@ const SCENARIO = Object.freeze({
   warmup: 400,
   iterations: 500,
   setup: () => {
-    const {buildStatusPayload, buildConfigPayload} = require('../../src/services/api-payloads');
+    const {buildStatusPayload, buildConfigPayload} = require('../../src/api/payloads');
     const {cams, statusOpts} = createSixCameraTopology({postWake: true});
     return {cams, buildStatusPayload, buildConfigPayload, statusOpts};
   },
@@ -26,8 +26,8 @@ const SCENARIO = Object.freeze({
     /**
      * @type {{
      *   cams: import('../../src/domain/camera').Camera[],
-     *   buildStatusPayload: typeof import('../../src/services/api-payloads').buildStatusPayload,
-     *   buildConfigPayload: typeof import('../../src/services/api-payloads').buildConfigPayload,
+     *   buildStatusPayload: typeof import('../../src/api/payloads').buildStatusPayload,
+     *   buildConfigPayload: typeof import('../../src/api/payloads').buildConfigPayload,
      *   statusOpts: ReturnType<typeof createSixCameraTopology>['statusOpts'],
      * }}
      */ ctx

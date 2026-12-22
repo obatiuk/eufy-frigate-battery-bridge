@@ -16,21 +16,28 @@ const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera, SESSION_STATES} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {configureEncoderHooks} = require('../../src/media/encoder');
 const {configureDecoderHooks, setRtspDropHandler, startRtspDecoder, stopDecoder} = require('../../src/media/decoder');
-const {configureEufyClientHooks, connectWs, stopWsClient} = require('../../src/services/eufy-client');
 const {
+  defaultEufyWsPlatform,
+  configureEufyClientHooks,
+  connectWs,
+  stopWsClient,
+} = require('../../src/adapters/eufy/eufy-ws');
+const {
+  configureOrchestratorPorts,
   initOrchestrator,
   trigger,
   runHousekeepingTick,
   stop,
   handleRtspStreamDropped,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -448,12 +455,13 @@ describe('RT-66: Fast 3s HomeBase RTSP Re-Wake & Video-Only RTSP Fallback', () =
       const wsInstances = [];
       const cams = [cam];
       const bySerial = new Map([[cam.getSerial(), cam]]);
-      initOrchestrator(cams, bySerial, () => false);
+      initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       configureEufyClientHooks({
         cams,
         bySerial,
         isShuttingDown: () => false,
-        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
           /** @type {unknown} */ (
             function MockRt66Ws() {
               const ws = new FakeEufyWs();
@@ -510,7 +518,10 @@ describe('RT-66: Fast 3s HomeBase RTSP Re-Wake & Video-Only RTSP Fallback', () =
 
         // Advance past 2s dedup window, wedge HomeBase /live0 back to 404, and close active RTP clip socket!
         advanceClock(2500);
-        cam.getSession().extendViewUntil(fakeNow + 45_000);
+        cam
+          .getSession()
+          .getHold()
+          .extendViewUntil(fakeNow + 45_000);
         serverMode = '404';
         rewakePhase = true;
         propToggles.length = 0;

@@ -13,6 +13,7 @@ const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
@@ -23,8 +24,8 @@ const {
   applyDeviceProperties,
   fetchAllCameraTelemetry,
   isTrackedPropertyEvent,
-} = require('../../src/services/eufy-client');
-const {initOrchestrator, onEvent} = require('../../src/services/stream-orchestrator');
+} = require('../../src/adapters/eufy/eufy-ws');
+const {initOrchestrator, onEvent} = require('../../src/session');
 const {stations} = require('../../src/domain/station');
 
 installDefaultFetchStub();
@@ -79,7 +80,7 @@ Reg60Ws.onSend = null;
  */
 async function setupReg60Ws(cams, rpcHandler) {
   const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
-  initOrchestrator(cams, bySerial, () => false);
+  initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
   Reg60Ws.onSend = (sock, msg) => {
     if (msg.command === 'set_api_schema') {
       queueMicrotask(() => {
@@ -216,7 +217,7 @@ describe('RT-60: Non-Invasive power_mode & streaming_quality Profiles, ' + 'Reje
           videoStreamingQuality: {value: 10},
           battery: {value: 92},
         },
-        false
+        {allowCardRebuild: false, fullSync: true}
       );
       await flushAsync(6);
       assert.equal(sock.sent.filter((m) => m.command === 'device.set_property').length, 0);
@@ -224,7 +225,7 @@ describe('RT-60: Non-Invasive power_mode & streaming_quality Profiles, ' + 'Reje
 
       // 2. survCam: power_mode="surveillance" -> 60s hold + powerWorkingMode=1, "ultra" falls back to max 3 ("High")
       //    and emits WARN logs printing existing settings before overriding
-      const {log} = require('../../src/logger');
+      const {log} = require('../../src/infra/logger');
       /** @type {string[]} */
       const survWarns = [];
       const origWarn = log.warn;
@@ -245,7 +246,7 @@ describe('RT-60: Non-Invasive power_mode & streaming_quality Profiles, ' + 'Reje
             videoStreamingQuality: {value: 1},
             battery: {value: 80},
           },
-          false
+          {allowCardRebuild: false, fullSync: true}
         );
         await flushAsync(8);
       } finally {
@@ -301,12 +302,12 @@ describe('RT-60: Non-Invasive power_mode & streaming_quality Profiles, ' + 'Reje
         recordingRetriggerInterval: {value: 5},
         battery: {value: 75},
       };
-      applyDeviceProperties(customRejectCam, customProps, false);
+      applyDeviceProperties(customRejectCam, customProps, {allowCardRebuild: false, fullSync: true});
       await flushAsync(8);
       assert.deepEqual(customRejectCam.getTelemetry().evaluateRecordingModeChanges(customProps), []);
 
       sock.sent.length = 0;
-      applyDeviceProperties(customRejectCam, customProps, false);
+      applyDeviceProperties(customRejectCam, customProps, {allowCardRebuild: false, fullSync: true});
       await flushAsync(6);
       assert.equal(
         sock.sent.filter((m) => m.command === 'device.set_property').length,

@@ -49,6 +49,7 @@ class FrigateActivityTracker {
     this.extendCheckInFlight = false;
     this.frigateSawObject = false;
     this.lastFrigateObjectAt = 0;
+    this.lastInProgressObjectAt = 0;
   }
 
   /**
@@ -69,6 +70,17 @@ class FrigateActivityTracker {
    */
   hasRecentObjectActivity(now = Date.now(), windowMs = DEFAULT_RECENT_FRIGATE_OBJECT_MS) {
     return Boolean(this.lastFrigateObjectAt > 0 && now - this.lastFrigateObjectAt <= windowMs);
+  }
+
+  /**
+   * Returns true when Frigate reported an in-progress non-synthetic object detection within windowMs.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [windowMs=DEFAULT_RECENT_FRIGATE_OBJECT_MS] - Freshness window for in-progress poll state in ms.
+   * @returns {boolean}
+   */
+  hasInProgressObject(now = Date.now(), windowMs = DEFAULT_RECENT_FRIGATE_OBJECT_MS) {
+    return this.lastInProgressObjectAt > 0 ? now - this.lastInProgressObjectAt <= windowMs : false;
   }
 
   /**
@@ -105,6 +117,7 @@ class FrigateActivityTracker {
   resetForSession() {
     this.frigateSawObject = false;
     this.lastFrigateObjectAt = 0;
+    this.lastInProgressObjectAt = 0;
     this.lastExtendCheckAt = 0;
     this.extendCheckInFlight = false;
   }
@@ -120,6 +133,16 @@ class FrigateActivityTracker {
   }
 
   /**
+   * Updates whether Frigate currently has an in-progress non-synthetic object detection at now.
+   *
+   * @param {boolean} hasInProgress - True when a non-synthetic Frigate event currently has no end_time.
+   * @param {number} [now=Date.now()] - Poll evaluation timestamp in milliseconds.
+   */
+  recordInProgressObjectState(hasInProgress, now = Date.now()) {
+    this.lastInProgressObjectAt = hasInProgress ? now : 0;
+  }
+
+  /**
    * Pure evaluation of a Frigate /api/events list for in-progress or recently-ended real object detections.
    *
    * @param {ReadonlyArray<Record<string, unknown>>} events - Frigate events array from /api/events.
@@ -130,15 +153,16 @@ class FrigateActivityTracker {
    *   person?: string,
    *   recentTailMs?: number,
    * }} [ctx={}] - Session start, filing context, and occlusion tail window.
-   * @returns {Readonly<{ active: boolean, latestEventMs: number }>}
+   * @returns {Readonly<{ active: boolean, hasInProgressObject: boolean, latestEventMs: number }>}
    */
   evaluateEventsActivity(events, now = Date.now(), ctx = {}) {
     if (!Array.isArray(events)) {
-      return Object.freeze({active: false, latestEventMs: now});
+      return Object.freeze({active: false, hasInProgressObject: false, latestEventMs: now});
     }
     const recentTailMs = ctx.recentTailMs ?? DEFAULT_RECENT_FRIGATE_OBJECT_MS;
     const minEndMs = Math.max(ctx.startedAt || 0, now - recentTailMs);
     let sawActiveOrRecent = false;
+    let sawInProgress = false;
     let latestEventMs = 0;
 
     for (const ev of events) {
@@ -148,6 +172,7 @@ class FrigateActivityTracker {
       const endSec = ev.end_time;
       if (endSec === null || endSec === undefined) {
         sawActiveOrRecent = true;
+        sawInProgress = true;
         latestEventMs = Math.max(latestEventMs, now);
         continue;
       }
@@ -157,7 +182,11 @@ class FrigateActivityTracker {
         latestEventMs = Math.max(latestEventMs, Math.min(now, Math.round(endMs)));
       }
     }
-    return Object.freeze({active: sawActiveOrRecent, latestEventMs: latestEventMs || now});
+    return Object.freeze({
+      active: sawActiveOrRecent,
+      hasInProgressObject: sawInProgress,
+      latestEventMs: latestEventMs || now,
+    });
   }
 
   /**

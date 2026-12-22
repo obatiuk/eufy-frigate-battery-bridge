@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {createScenarioDriver, spyCardDraw, spyHudBackdropDraw} = require('./helpers/scenario-driver');
-const {resolveCardConfig} = require('../../src/config');
+const {resolveCardConfig} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {StatusCard} = require('../../src/domain/status-card');
 const {evaluateTelemetryState} = require('../../src/domain/telemetry');
@@ -26,8 +26,8 @@ const {
   startMediaTickers,
   stopMediaTickers,
 } = require('../../src/media/encoder');
-const {syncFrigateMotionMasks} = require('../../src/services/frigate-client');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {syncFrigateMotionMasks} = require('../../src/adapters/frigate');
+const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-18 (docs/acceptance/AT-18.md)', () => {
   it(

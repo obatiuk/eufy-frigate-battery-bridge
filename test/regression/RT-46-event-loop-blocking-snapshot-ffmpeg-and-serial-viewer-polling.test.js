@@ -14,9 +14,9 @@ const fs = require('node:fs');
 require('../helpers/test-env');
 const {waitUntil} = require('../helpers/async');
 const {createFakeFfmpegProcess, finishFakeFfmpegProcess} = require('../helpers/media-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {getCacheFilePath, saveCachedFrame} = require('../../src/overlay/snapshot-cache');
+const {getCacheFilePath, saveCachedFrame} = require('../../src/infra/snapshot-cache');
 
 describe('RT-46: Event-Loop-Blocking Snapshot FFmpeg Calls & Serial go2rtc Viewer Polling', () => {
   it('RT-46: keeps the previous snapshot and removes the temp file when an async save fails', async (t) => {

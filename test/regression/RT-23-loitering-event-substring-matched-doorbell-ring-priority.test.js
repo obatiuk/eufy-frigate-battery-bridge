@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {resolveCameraTriggers, getEventPriority} = require('../../src/config');
+const {resolveCameraTriggers, getEventPriority} = require('../../src/infra/config');
 
 describe('RT-23: Loitering Event Substring Matched Doorbell Ring Priority Tier', () => {
   it(

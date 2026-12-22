@@ -3,17 +3,17 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Integration test IT-02: real FFmpeg persistent YUV420p + PCM audio pipe encoding (src/media/encoder.js).
+ * Integration test IT-02: real FFmpeg persistent YUV420p + PCM audio pipe encoding (src/media/encoder/).
  */
 'use strict';
 
-const {spawn} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const {afterEach, describe, it} = require('node:test');
 const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {AUDIO, AUDIO_CHUNK, FRAME, RATE, SILENCE} = require('../../src/config');
+const {AUDIO, AUDIO_CHUNK, FRAME, RATE, SILENCE} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {configureEncoderHooks, pushFrameToEncoder, startEncoder} = require('../../src/media/encoder');
@@ -22,12 +22,16 @@ afterEach(() => {
   configureEncoderHooks({spawn: null, isShuttingDown: () => false});
 });
 
-describe('Real FFmpeg Encoder Integration (src/media/encoder.js)', () => {
-  it('IT-02: Real FFmpeg Persistent YUV420p & PCM Audio Pipe Encoding (src/media/encoder.js)', async () => {
-    // Verify: startEncoder spawns real ffmpeg with raw YUV420p pipe:0 and s16le pipe:3 inputs, encodes bursty P2P
-    // frames and sparse audio ticks without pipe stalls, and reaps the ffmpeg child cleanly on stopEncoderProcess.
+describe('Real FFmpeg Encoder Integration (src/media/encoder/)', () => {
+  it('IT-02: Real FFmpeg Persistent YUV420p & PCM Audio Pipe Encoding (src/media/encoder/)', async () => {
+    // Verify: startEncoder spawns real ffmpeg with raw YUV420p pipe:0 and s16le pipe:3 inputs, muxes both H.264
+    // video and real AAC audio from bursty video and sparse audio ticks without pipe stalls, and reaps cleanly.
+    // The trailing `-f rtsp -rtsp_transport tcp <url>` target is asserted and replaced with `-f mpegts pipe:1`
+    // so the test stays hermetic without requiring an external go2rtc RTSP server.
     /** @type {import('node:child_process').ChildProcess[]} */
     const spawnedChildren = [];
+    /** @type {Buffer[]} */
+    const muxedChunks = [];
     let muxedBytes = 0;
     /** @type {number} */
     let firstMuxByte = -1;
@@ -65,6 +69,7 @@ describe('Real FFmpeg Encoder Integration (src/media/encoder.js)', () => {
                 if (firstMuxByte === -1 && chunk.length > 0) {
                   firstMuxByte = chunk[0];
                 }
+                muxedChunks.push(chunk);
                 muxedBytes += chunk.length;
               });
             }
@@ -101,12 +106,16 @@ describe('Real FFmpeg Encoder Integration (src/media/encoder.js)', () => {
     try {
       const frameA = Buffer.alloc(FRAME, 0x42);
       const frameB = Buffer.alloc(FRAME, 0x5c);
-      const pcmTone = Buffer.alloc(AUDIO_CHUNK, 0x12);
+      const pcmTone = Buffer.alloc(AUDIO_CHUNK);
+      for (let i = 0; i + 1 < pcmTone.length; i += 2) {
+        const sample = Math.round(Math.sin((i / 2) * ((2 * Math.PI * 440) / RATE)) * 12000);
+        pcmTone.writeInt16LE(sample, i);
+      }
       let simNow = t0 + 100;
       let tickIdx = 0;
       const pumpDeadline = Date.now() + 6000;
 
-      while (muxedBytes < 752 && Date.now() < pumpDeadline) {
+      while ((muxedBytes < 752 || tickIdx < 25) && Date.now() < pumpDeadline) {
         simNow += 70;
         const srcFrame = (tickIdx & 1) === 0 ? frameA : frameB;
         if (tickIdx % 4 === 0) {
@@ -141,5 +150,69 @@ describe('Real FFmpeg Encoder Integration (src/media/encoder.js)', () => {
       spawnedChildren.every((proc) => proc.exitCode !== null || proc.signalCode !== null)
     );
     assert.equal(exitedCleanly, true, 'Real ffmpeg encoder child must terminate cleanly on stopEncoderProcess');
+
+    const muxedBuffer = Buffer.concat(muxedChunks);
+    const streamProbeArgs = ['-hide_banner', '-f', 'mpegts', '-i', 'pipe:0', '-map', '0:v:0'];
+    if (AUDIO) {
+      streamProbeArgs.push('-map', '0:a:0');
+    }
+    streamProbeArgs.push('-c', 'copy', '-f', 'null', '-');
+    const streamProbe = spawnSync('ffmpeg', streamProbeArgs, {input: muxedBuffer, maxBuffer: 4 * 1024 * 1024});
+    const probeStderr = streamProbe.stderr ? streamProbe.stderr.toString('utf8') : '';
+    assert.equal(streamProbe.status, 0, 'ffmpeg must probe muxed MPEG-TS streams cleanly:\n' + probeStderr);
+    assert.match(probeStderr, /Video:\s*h264/i, 'Muxed MPEG-TS must contain an H.264 video stream');
+
+    const videoDecode = spawnSync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'mpegts',
+        '-i',
+        'pipe:0',
+        '-map',
+        '0:v:0',
+        '-frames:v',
+        '1',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'yuv420p',
+        'pipe:1',
+      ],
+      {input: muxedBuffer, maxBuffer: FRAME + 1024}
+    );
+    assert.equal(videoDecode.status, 0, 'Muxed MPEG-TS video stream must decode cleanly');
+    assert.equal(videoDecode.stdout.length, FRAME, 'Decoded MPEG-TS video frame must match FRAME bytes');
+
+    if (AUDIO) {
+      assert.match(probeStderr, /Audio:\s*aac/i, 'Muxed MPEG-TS must contain an AAC audio stream');
+      const audioDecode = spawnSync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'mpegts',
+          '-i',
+          'pipe:0',
+          '-map',
+          '0:a:0',
+          '-ar',
+          String(RATE),
+          '-ac',
+          '1',
+          '-f',
+          's16le',
+          'pipe:1',
+        ],
+        {input: muxedBuffer, maxBuffer: 4 * 1024 * 1024}
+      );
+      assert.equal(audioDecode.status, 0, 'Muxed MPEG-TS AAC audio stream must decode cleanly');
+      assert.ok(audioDecode.stdout.length > 0, 'Muxed MPEG-TS must contain decodable AAC audio packets');
+    }
   });
 });

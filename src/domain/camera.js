@@ -11,7 +11,6 @@
 
 const {
   AUDIO_CHUNK,
-  LIVE_FPS,
   COOLDOWN_MS,
   PREEMPT_EVENT_STREAMS,
   INSTANT_EVENT_SNAPSHOT,
@@ -20,29 +19,23 @@ const {
   SHORT_KEYFRAME_BURST_MS,
   ACTIVE_HWACCEL,
   CARD_STATUS_TITLES,
-  CAMERA_MODES,
   SLEEP_SCREENS,
   STREAM_MODES,
   FRAME_STAGE_MARKERS,
   CameraConfig,
-  clampNum,
   resolveCameraConfig,
-} = require('../config');
-const {log, maskSecrets, formatLocalHm} = require('../logger');
+} = require('../infra/config');
+const {log, maskSecrets, formatLocalHm} = require('../infra/logger');
 const {Telemetry} = require('./telemetry');
 const {StatusCard} = require('./status-card');
-const {PrivacyMaskTracker} = require('./privacy-mask');
+
+/** @typedef {import('./mask-states').PrivacyMaskTrackerPort} PrivacyMaskTracker */
 const {ViewerSet} = require('./camera/viewer-set');
 const {AudioQueue} = require('./camera/audio-queue');
 const {SessionLifecycle} = require('./camera/session-lifecycle');
 const {FrigateEventFiling} = require('./camera/frigate-event-filing');
 const {OfflineState} = require('./camera/offline-state');
-const {
-  SESSION_STATES,
-  FRIGATE_EVENT_STATES,
-  ERROR_RTSP_WAKE_TIMEOUT_INITIATOR,
-  ERROR_WATCHDOG_TIMEOUT_INITIATOR,
-} = require('./camera/states');
+const {SESSION_STATES, FRIGATE_EVENT_STATES} = require('./camera/states');
 const {WAKE_KINDS, WakeRequest, WakeScheduler, WakeAdapters} = require('./camera/wake-scheduler');
 const {
   DOWNLOAD_COMPLETED_INITIATOR,
@@ -65,106 +58,31 @@ const {COMPANION_EVENT_BURST_MS, HardwareTriggerLedger} = require('./camera/hard
 const {StreamSession} = require('./camera/stream-session');
 const {
   FIRST_BACKFILL_PLAYED_FRAME_COUNT,
-  API_WAKE_STATUSES,
   CAMERA_RUNTIME_STATUSES,
-  shouldProbeStartupSnapshot,
   buildCameraStatusSummary,
-  createCameraConfigSummaryMemo,
   createCameraStatusSummaryContext,
   createCameraDebugHudContext,
   buildCameraDebugHud,
   prepareCardRenderContext,
-  buildApiWakeResponse,
-  buildApiWakeErrorResponse,
-  resolveApiWakeMode,
   createFsmTransitionLoggers,
-  formatStartupSummary,
-  resolveApiWakeDurationSecs,
   resolveFrameMarker,
   CameraSummaries,
 } = require('./camera/camera-summaries');
+const {CameraConfigSummary} = require('./camera/camera-config-summary');
+const {CameraPolicies} = require('./camera/camera-policies');
+const {API_WAKE_STATUSES, CameraWakeResponses} = require('./camera/camera-wake-responses');
 
-const MS_PER_SECOND = 1000;
 const MIN_WAKE_DELAY_MS = 1;
-const HOMEBASE_3_SERIAL_PREFIX = 'T8030';
-const DEFAULT_MIN_CLEAN_VIDEO_MS = 3000;
-const DEFAULT_MID_STREAM_GRACE_MS = 3000;
-const DEFAULT_MIN_EXTEND_MS = 5000;
-const DEFAULT_EVENT_EXTEND_MARGIN_MS = 5000;
-const DEFAULT_TRIGGER_LOG_DEBOUNCE_MS = 3000;
-const DEFAULT_CANCEL_BACKFILL_VIDEO_MS = 5000;
-const SUSTAINED_LIVE_VIDEO_CUTOFF_RATIO = 0.2;
-const MIN_SUSTAINED_LIVE_VIDEO_CUTOFF_MS = 3000;
-const MAX_SUSTAINED_LIVE_VIDEO_CUTOFF_MS = 15000;
-const DEFAULT_MOTION_CLEAR_SETTLE_MS = 5000;
-const DEFAULT_MIN_EVENT_VIDEO_MS = 10000;
-const DEFAULT_WAKE_INITIATOR = 'bridge';
-const EXTERNAL_P2P_WAKE_REASON = 'external P2P wake - eufy-security-ws';
-const EXTERNAL_RTSP_WAKE_REASON = 'external RTSP wake - eufy-security-ws';
-const EXTERNAL_WAKE_INITIATOR = 'eufy-ws';
-const ARBITRATOR_INITIATOR_PREFIX = 'bridge-arbitrator/';
-
-/**
- * Resolves the transition reason logged when a camera session starts.
- *
- * @param {string} mode - Active stream mode.
- * @returns {string}
- */
-function resolveSessionStartReason(mode) {
-  if (mode === STREAM_MODES.RTSP) {
-    return 'session start: rtsp';
-  }
-  return mode === STREAM_MODES.DOWNLOAD ? 'session start: backfill download' : 'session start: p2p';
-}
-
-/**
- * Resolves the IDLE transition reason logged when a live session ends without entering COOLDOWN.
- *
- * @param {boolean|undefined} hadVideo - Whether the session decoded video.
- * @param {boolean} preemptedByViewer - Whether stopped by a viewer switching cameras.
- * @returns {string}
- */
-function resolveLiveEndIdleReason(hadVideo, preemptedByViewer) {
-  if (preemptedByViewer) {
-    return 'preempted by viewer';
-  }
-  return hadVideo ? 'direct rtsp session ended' : 'session ended without video';
-}
-
-/**
- * Resolves initial RTSP-support and startup-snapshot probe flags from frozen camera configuration.
- *
- * @param {import('../config/camera-config').ResolvedCameraConfig} resolvedCfg - Normalized frozen CameraConfig.
- * @param {{
- *   rawCamCfg: CameraConfig|Record<string, unknown>,
- *   sleepScreen: string,
- *   cachedFrame: Uint8Array|null,
- * }} boot - Raw input config, resolved card sleep_screen, and initial cached snapshot buffer.
- * @returns {{ rtspSupported: boolean, needsStartupSnapshot: boolean }}
- */
-function resolveInitialCoordinatorFlags(resolvedCfg, boot) {
-  const caps = resolvedCfg.getCapabilities();
-  const explicitUseRtsp = Boolean(boot.rawCamCfg && boot.rawCamCfg.use_rtsp === true);
-  const rtspSupported = Boolean(
-    !caps.usesEufyWs ||
-    (caps.supportsRtspPull &&
-      (resolvedCfg.timers.mode === CAMERA_MODES.RTSP || resolvedCfg.use_rtsp === true || explicitUseRtsp))
-  );
-  const needsStartupSnapshot = caps.usesEufyWs
-    ? shouldProbeStartupSnapshot(boot.sleepScreen, resolvedCfg.startupSnapshot, boot.cachedFrame)
-    : false;
-  return {rtspSupported, needsStartupSnapshot};
-}
 
 /**
  * Constructs the 15 encapsulated domain sub-models owned by a single Camera aggregate.
  *
  * @param {Camera} cam - Owning Camera aggregate scope.
- * @param {import('../config/camera-config').ResolvedCameraConfig} resolvedCfg - Normalized frozen CameraConfig.
+ * @param {import('../infra/config/camera-config').ResolvedCameraConfig} resolvedCfg - Normalized frozen CameraConfig.
  * @param {{
  *   frame: Uint8Array|null,
  *   lastSeen: string,
- *   maskLocators?: import('./privacy-mask').MaskLocatorLookup|null,
+ *   privacyMasks?: PrivacyMaskTracker|null,
  *   deferInitialCardRender?: boolean,
  * }} cachedSnapshot - Initial disk snapshot and optional privacy-mask bootstrap options.
  * @returns {{
@@ -213,10 +131,7 @@ function createCameraSubmodels(cam, resolvedCfg, cachedSnapshot) {
   const frames = new FramePipeline({initialSnapshot: cachedSnapshot.frame, useHwaccel: Boolean(ACTIVE_HWACCEL)});
   const audioQueue = new AudioQueue(AUDIO_CHUNK);
   const viewerSet = new ViewerSet();
-  const maskLocators = cachedSnapshot && cachedSnapshot.maskLocators ? cachedSnapshot.maskLocators : null;
-  const privacyMasks = caps.supportsPrivacyMasks
-    ? new PrivacyMaskTracker(resolvedCfg, maskLocators ? {locators: maskLocators} : undefined)
-    : null;
+  const privacyMasks = cachedSnapshot && cachedSnapshot.privacyMasks ? cachedSnapshot.privacyMasks : null;
   return {
     card,
     telemetry,
@@ -245,14 +160,14 @@ class Camera {
    * @param {{
    *   frame: Uint8Array|null,
    *   lastSeen: string,
-   *   maskLocators?: import('./privacy-mask').MaskLocatorLookup|null,
+   *   privacyMasks?: PrivacyMaskTracker|null,
    *   deferInitialCardRender?: boolean,
    * }} [cachedSnapshot] - Initial cached frame from disk and optional privacy-mask bootstrap options.
    * @param {((cam: Camera) => void)|null} [renderCardsFn] - Optional callback to pre-render initial status cards.
    */
   constructor(rawCamCfg, cachedSnapshot = {frame: null, lastSeen: ''}, renderCardsFn = null) {
     const resolvedCfg = resolveCameraConfig(rawCamCfg);
-    /** @type {import('../config/camera-config').CameraCapabilities} */
+    /** @type {import('../infra/config/camera-config').CameraCapabilities} */
     this.capabilities = resolvedCfg.getCapabilities();
     /** @type {string} */
     this.serial = resolvedCfg.serial;
@@ -300,7 +215,7 @@ class Camera {
     this.lastApiTriggerLogAt = 0;
 
     const models = createCameraSubmodels(this, resolvedCfg, cachedSnapshot);
-    const initFlags = resolveInitialCoordinatorFlags(resolvedCfg, {
+    const initFlags = CameraPolicies.resolveInitialCoordinatorFlags(resolvedCfg, {
       rawCamCfg,
       sleepScreen: models.card.getSleepScreen(),
       cachedFrame: cachedSnapshot.frame ?? null,
@@ -339,7 +254,7 @@ class Camera {
     /** @type {PrivacyMaskTracker|null} */
     this.privacyMasks = models.privacyMasks;
 
-    this._configSummaryMemo = createCameraConfigSummaryMemo(resolvedCfg, models);
+    this._configSummaryMemo = CameraConfigSummary.createCameraConfigSummaryMemo(resolvedCfg, models);
     this._statusSummaryCtx = createCameraStatusSummaryContext(resolvedCfg, models);
     this._debugHudCtx = createCameraDebugHudContext(resolvedCfg, models);
 
@@ -403,9 +318,9 @@ class Camera {
     }
     if (aMotion) {
       const prioDiff = b.getEffectivePriority(now) - a.getEffectivePriority(now);
-      return prioDiff !== 0 ? prioDiff : b.session.getLastMotionAt() - a.session.getLastMotionAt();
+      return prioDiff !== 0 ? prioDiff : b.session.getHold().getLastMotionAt() - a.session.getHold().getLastMotionAt();
     }
-    return b.session.getViewSince() - a.session.getViewSince();
+    return b.session.getHold().getViewSince() - a.session.getHold().getViewSince();
   }
 
   /**
@@ -464,7 +379,7 @@ class Camera {
    * @returns {boolean}
    */
   isMaskSectionAlreadySynced(section, poly) {
-    return Boolean(section === 'objects' && this.card.matchesSyncedMaskPolygon(poly));
+    return CameraPolicies.isObjectsMaskSectionSynced(section, this.card.matchesSyncedMaskPolygon(poly));
   }
 
   /** @returns {boolean} */
@@ -488,7 +403,7 @@ class Camera {
    */
   canSpawnRtspDecoder(sessionId = this.session.getId()) {
     return Boolean(
-      this.session.isCurrent(sessionId, STREAM_MODES.RTSP) && this.rtspUrl && !this.session.hasDecoderProcess()
+      this.session.isCurrent(sessionId, STREAM_MODES.RTSP) && this.rtspUrl && !this.session.getDecoder().hasProcess()
     );
   }
 
@@ -521,7 +436,7 @@ class Camera {
 
   /** @returns {boolean} */
   hasBufferedBackfillFrames() {
-    return this.session.isBackfillPlayback() ? this.backfill.hasBufferedFrames() : false;
+    return this.session.isBackfillPlayback() ? this.backfill.getPlayback().hasBufferedFrames() : false;
   }
 
   /** @returns {boolean} */
@@ -572,16 +487,9 @@ class Camera {
 
   /** @returns {boolean} */
   shouldLetEufyDecideEnd() {
-    if (this.directRtsp) {
-      return false;
-    }
-    if (!this.timers.hasExplicitEndEarly) {
-      const mirrored = this.telemetry.resolveMirroredEndEarly();
-      if (mirrored !== null) {
-        return mirrored;
-      }
-    }
-    return Boolean(this.timers.letEufyDecideEnd);
+    const mirrored =
+      !this.directRtsp && !this.timers.hasExplicitEndEarly ? this.telemetry.resolveMirroredEndEarly() : null;
+    return CameraPolicies.resolveMirroredEndEarly(this.timers, this.directRtsp, mirrored);
   }
 
   /** @returns {boolean} */
@@ -631,9 +539,8 @@ class Camera {
    * @returns {boolean}
    */
   isWaitingForSlotOrBackfill(now = Date.now(), freshFrameMaxAgeMs = CameraSummaries.DEFAULT_FRESH_FRAME_MAX_AGE_MS) {
-    return (
-      !this.directRtsp && Boolean(now < this.session.wantUntil() || this.isWaitingForBackfill(now, freshFrameMaxAgeMs))
-    );
+    const waiting = now < this.session.getHold().wantUntil() || this.isWaitingForBackfill(now, freshFrameMaxAgeMs);
+    return !this.directRtsp && waiting;
   }
 
   /**
@@ -647,7 +554,7 @@ class Camera {
       return false;
     }
     const wantsWake = Boolean(
-      !this.session.isActive() && !this.telemetry.isDeviceOffline() && now < this.session.wantUntil()
+      !this.session.isActive() && !this.telemetry.isDeviceOffline() && now < this.session.getHold().wantUntil()
     );
     const sleepingWithinDelay =
       !this.session.isActive() && !opts.urgentTest && now - (this.sessionLifecycle.getSleptAt() || 0) < opts.delayMs;
@@ -675,7 +582,7 @@ class Camera {
 
   /** @returns {boolean} */
   hasPendingViewerWake() {
-    return Boolean(this.session.getViewUntil() > 0 || this.hasWakingViewer());
+    return Boolean(this.session.getHold().getViewUntil() > 0 || this.hasWakingViewer());
   }
 
   /** @returns {boolean} */
@@ -777,10 +684,10 @@ class Camera {
    * @param {number} [minEventVideoMs=DEFAULT_MIN_EVENT_VIDEO_MS] - Minimum event video duration in ms.
    * @returns {boolean}
    */
-  canSleepEarlyOnIdle(now = Date.now(), minEventVideoMs = DEFAULT_MIN_EVENT_VIDEO_MS) {
+  canSleepEarlyOnIdle(now = Date.now(), minEventVideoMs = CameraPolicies.DEFAULT_MIN_EVENT_VIDEO_MS) {
     return WakeAdapters.canSleepCameraEarlyOnIdle(this, {
       earlySleepMs: this.timers.earlySleepMs,
-      lastMotionAt: this.session.getLastMotionAt(),
+      lastMotionAt: this.session.getHold().getLastMotionAt(),
       now,
       minEventVideoMs,
     });
@@ -854,11 +761,13 @@ class Camera {
    * @returns {boolean}
    */
   canAdvanceDownloadFrame(now, frameIntervalMs = undefined) {
-    const hasBuffered = Boolean(this.isBackfillPlayback() && this.backfill.hasBufferedFrames());
-    const useClipClock =
+    const pb = this.backfill.getPlayback();
+    const hasBuffered = Boolean(this.isBackfillPlayback() && pb.hasBufferedFrames());
+    const effectiveIntervalMs =
       frameIntervalMs === undefined ||
-      (frameIntervalMs === DEFAULT_LIVE_FRAME_PACE_MS && this.backfill.getPlaybackFps() < LIVE_FPS);
-    const effectiveIntervalMs = useClipClock ? this.backfill.getFramePaceMs() : frameIntervalMs;
+      CameraPolicies.shouldUseBackfillClipClock(frameIntervalMs, pb.getPlaybackFps(), DEFAULT_LIVE_FRAME_PACE_MS)
+        ? pb.getFramePaceMs()
+        : frameIntervalMs;
     return this.frames.canAdvanceDownloadFrame(now, effectiveIntervalMs, hasBuffered);
   }
 
@@ -898,8 +807,8 @@ class Camera {
     const lastActiveAt = Math.max(
       this.sessionLifecycle.getSleptAt() || 0,
       this.session.getLastStoppedAt() || 0,
-      this.session.getMotionClearedAt() || 0,
-      this.session.getLastMotionAt() || 0,
+      this.session.getHold().getMotionClearedAt() || 0,
+      this.session.getHold().getLastMotionAt() || 0,
       this.telemetry.getLightOnAt()
     );
     const isIdle =
@@ -944,7 +853,7 @@ class Camera {
    * @returns {boolean}
    */
   matchesTargetToken(lowerToken, slugToken, slugifyFn) {
-    return CameraSummaries.matchesCameraToken(
+    return CameraWakeResponses.matchesCameraToken(
       {name: this.name, serial: this.serial, title: this.title},
       {lowerToken, slugToken, slugifyFn}
     );
@@ -1049,7 +958,7 @@ class Camera {
   hasDecodedFrame() {
     const firstFrameDecoded = this.session.getFirstFrameAt() > 0;
     return this.session.isBackfillPlayback()
-      ? this.backfill.hasDecodedAnyFrame() || firstFrameDecoded
+      ? this.backfill.getPlayback().hasDecodedAnyFrame() || firstFrameDecoded
       : firstFrameDecoded;
   }
 
@@ -1088,12 +997,12 @@ class Camera {
    */
   isDownloadComplete(now, opts = {}) {
     const hasUnencodedFrame = Boolean(this.frames.isFrameNew() && this.frames.hasWritableEncoderStdin());
-    const allPipesDrained = !hasUnencodedFrame && this.session.isDecoderPipeDrained();
+    const allPipesDrained = !hasUnencodedFrame && this.session.getDecoder().isPipeDrained();
     return this.backfill.isDownloadComplete(now, {
       hasDecodedFrame: this.hasDecodedFrame(),
       gotVideo: this.session.hasGotVideo(),
       allPipesDrained,
-      hasDec: this.session.hasDecoderProcess(),
+      hasDec: this.session.getDecoder().hasProcess(),
       startedAt: this.session.getStartedAt(),
       lastVideoAt: this.session.getLastVideoAt(),
       idleCompleteMs: opts.idleCompleteMs,
@@ -1138,10 +1047,10 @@ class Camera {
       (!curSession.hasGotVideo() && now - curSession.getStartedAt() >= opts.stallPreemptMs);
     const samePriorityCanPreempt =
       pickScore === curScore &&
-      this.session.getLastMotionAt() > curSession.getLastMotionAt() &&
+      this.session.getHold().getLastMotionAt() > curSession.getHold().getLastMotionAt() &&
       Boolean(preemptEnabled || curFinishedOrStalled);
     return !this.session.isInMotion(now)
-      ? !curInMotion && this.session.getViewSince() > curSession.getViewSince()
+      ? !curInMotion && this.session.getHold().getViewSince() > curSession.getHold().getViewSince()
       : !curInMotion || pickScore > curScore || samePriorityCanPreempt || Boolean(curFinishedOrStalled);
   }
 
@@ -1160,7 +1069,7 @@ class Camera {
    * @returns {boolean}
    */
   shouldWriteEncoderFrame(now, opts) {
-    const backfillFps = this.isBackfillPlayback() ? this.backfill.getPlaybackFps() : 0;
+    const backfillFps = this.isBackfillPlayback() ? this.backfill.getPlayback().getPlaybackFps() : 0;
     return this.frames.shouldWriteEncoderFrame(now, opts, backfillFps);
   }
 
@@ -1180,7 +1089,7 @@ class Camera {
 
   /** @returns {boolean} */
   shouldResumePausedDecoderOnExit() {
-    return Boolean(this.session.isDecoderStdoutPaused() && this.backfill.isBelowLowWatermark());
+    return Boolean(this.session.getDecoder().isStdoutPaused() && this.backfill.getPlayback().isBelowLowWatermark());
   }
 
   /**
@@ -1189,7 +1098,11 @@ class Camera {
    * @param {number} [marginMs] - Minimum extension margin in milliseconds.
    * @returns {boolean}
    */
-  shouldExtendFrigateEvent(now = Date.now(), liveFps = undefined, marginMs = DEFAULT_EVENT_EXTEND_MARGIN_MS) {
+  shouldExtendFrigateEvent(
+    now = Date.now(),
+    liveFps = undefined,
+    marginMs = CameraPolicies.DEFAULT_EVENT_EXTEND_MARGIN_MS
+  ) {
     if (
       !this.session.isActive() ||
       this.eventFiling.hasPendingDispatch() ||
@@ -1198,11 +1111,34 @@ class Camera {
       return false;
     }
     const targetUntil = this.session.isBackfillPlayback()
-      ? now + this.getEffectiveEventDurationSecs(liveFps, now) * MS_PER_SECOND
-      : this.session.wantUntil();
+      ? now + this.getEffectiveEventDurationSecs(liveFps, now) * CameraPolicies.MS_PER_SECOND
+      : this.session.getHold().wantUntil();
     const activeUntil =
       this.eventFiling.peekEffectiveState(now) === FRIGATE_EVENT_STATES.IDLE ? 0 : this.eventFiling.getUntil() || 0;
     return targetUntil > Math.max(now, activeUntil) + marginMs;
+  }
+
+  /**
+   * Returns true when no active Frigate event window remains or the filed event ends within leadMs.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @param {number} [leadMs=DEFAULT_EVENT_EXTEND_MARGIN_MS] - Renewal lead window before evUntil in ms.
+   * @returns {boolean}
+   */
+  isFrigateEventRenewalDue(now = Date.now(), leadMs = CameraPolicies.DEFAULT_EVENT_EXTEND_MARGIN_MS) {
+    const activeUntil =
+      this.eventFiling.peekEffectiveState(now) === FRIGATE_EVENT_STATES.IDLE ? 0 : this.eventFiling.getUntil() || 0;
+    return activeUntil === 0 || activeUntil - now <= leadMs;
+  }
+
+  /**
+   * Returns true when Frigate recently reported an in-progress non-synthetic object detection.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {boolean}
+   */
+  hasInProgressFrigateObject(now = Date.now()) {
+    return this.frigateActivity.hasInProgressObject(now);
   }
 
   /**
@@ -1235,16 +1171,17 @@ class Camera {
     const recentObj = this.frigateActivity.hasRecentObjectActivity(now, DEFAULT_RECENT_FRIGATE_OBJECT_MS);
     const frigateActive = recentObj && !maxReached;
     const viewerActive = this.viewerSet.hasWaking() && !this.session.hasReachedViewMaxDuration(now);
+    const apiWakeMotionActive = this.session.hasActiveApiWakeMotionHold(now) && !maxReached;
     const motionFinished =
       this.session.didMotionStreamFinishCleanly(now, {
         holdMs: this.getEventHoldMs(),
-        settleMs: DEFAULT_MOTION_CLEAR_SETTLE_MS,
-        minVideoMs: DEFAULT_MIN_EVENT_VIDEO_MS,
+        settleMs: CameraPolicies.DEFAULT_MOTION_CLEAR_SETTLE_MS,
+        minVideoMs: CameraPolicies.DEFAULT_MIN_EVENT_VIDEO_MS,
       }) && !recentObj;
     const activeMotionNeedsRewake = !this.shouldLetEufyDecideEnd() && this.session.isInMotion(now) && !motionFinished;
     return Boolean(
-      (now < this.session.wantUntil() || hwActive || frigateActive) &&
-      (activeMotionNeedsRewake || hwActive || frigateActive || viewerActive)
+      (now < this.session.getHold().wantUntil() || hwActive || frigateActive) &&
+      (activeMotionNeedsRewake || apiWakeMotionActive || hwActive || frigateActive || viewerActive)
     );
   }
 
@@ -1397,6 +1334,11 @@ class Camera {
     return this.privacyMasks;
   }
 
+  /** @returns {AudioQueue} */
+  getAudioQueue() {
+    return this.audioQueue;
+  }
+
   /** @returns {Readonly<{ name: string, state: string }>} */
   getLogScope() {
     return Object.freeze({name: this.getScopeName(), state: this.sessionLifecycle.getState()});
@@ -1528,13 +1470,13 @@ class Camera {
     this.unexpectedRtspActive = false;
     const nextState = this.session.begin(mode, now, p2pReady);
     this.frames.setTraceSessionId(this.session.getId());
-    this.sessionLifecycle.transitionTo(nextState, now, resolveSessionStartReason(mode));
+    this.sessionLifecycle.transitionTo(nextState, now, CameraPolicies.resolveSessionStartReason(mode));
     if (mode !== STREAM_MODES.DOWNLOAD) {
       this.backfill.clearActiveForLiveSession();
       this.wake.clearDeferred();
     }
     this.frigateActivity.resetForSession();
-    this.session.resetDecoderPipeState();
+    this.session.getDecoder().resetPipeState();
     this.frames.resetActiveFrames();
     this.audioQueue.clear();
     this.frames.configureSessionBurst(mode === STREAM_MODES.DOWNLOAD, now);
@@ -1552,7 +1494,7 @@ class Camera {
     this.radioGuard.resetIdleRssiWindow();
     this.backfill.resetTransferState();
     this.frames.clearDownloadFramePool();
-    this.session.resetDecoderPipeState();
+    this.session.getDecoder().resetPipeState();
     this.frames.resetActiveFrames();
     this.audioQueue.clear();
     this.session.end(now, hadVideo);
@@ -1575,12 +1517,12 @@ class Camera {
         this.sessionLifecycle.markSlept(now);
         this.sessionLifecycle.transitionTo(SESSION_STATES.COOLDOWN, now, 'live session ended, entering cooldown');
       } else {
-        const idleReason = resolveLiveEndIdleReason(hadVideo, preemptedByViewer);
+        const idleReason = CameraPolicies.resolveLiveEndIdleReason(hadVideo, preemptedByViewer);
         this.sessionLifecycle.transitionTo(SESSION_STATES.IDLE, now, idleReason);
       }
     }
     this.frames.configureSessionBurst(false, now);
-    this.session.clearViewerHold();
+    this.session.getHold().clearViewerHold();
     this.viewerSet.clearWaking();
     if (closedMode === STREAM_MODES.DOWNLOAD) {
       if (preemptedByViewer) {
@@ -1607,7 +1549,7 @@ class Camera {
    */
   terminateSession(now, why, opts = {}) {
     const preemptedByViewer = Boolean(opts.preemptedByViewer);
-    const initiator = opts.initiator || DEFAULT_WAKE_INITIATOR;
+    const initiator = opts.initiator || CameraPolicies.DEFAULT_WAKE_INITIATOR;
     const effectiveNow = Math.max(now, this.session.getLastStartAt() || 0, this.session.getStartedAt() || 0);
     const inFlightStart = this.session.getStartPromise();
     const hadVideo = this.session.isBackfillPlayback() ? this.hasDecodedFrame() : this.session.hasGotVideo();
@@ -1616,7 +1558,7 @@ class Camera {
     const hadUnexpectedRtsp = Boolean(this.unexpectedRtspActive);
     const hadHeardFromDevice = this.session.hasHeardFromDevice();
     const wasEventActive = this.eventActive;
-    const prevMotionUntil = this.session.getMotionUntil();
+    const prevMotionUntil = this.session.getHold().getMotionUntil();
     const closedMode = this.session.getMode() || STREAM_MODES.P2P;
     const isDownload = closedMode === STREAM_MODES.DOWNLOAD;
     const backfillSummary = isDownload
@@ -1636,14 +1578,13 @@ class Camera {
       initiator,
       prevMotionUntil,
     });
-    const isWakeTimeout =
-      initiator === ERROR_WATCHDOG_TIMEOUT_INITIATOR || initiator === ERROR_RTSP_WAKE_TIMEOUT_INITIATOR;
+    const isWakeTimeout = CameraPolicies.isWakeTimeoutInitiator(initiator);
     const wokeWithoutDeviceReply = Boolean(!this.directRtsp && !hadVideo && !hadHeardFromDevice && isWakeTimeout);
     if (wokeWithoutDeviceReply && !wasEventActive) {
       this.telemetry.markWakeTimedOut();
     }
     if (this.telemetry.isDeviceOffline()) {
-      this.session.setMotionUntil(0);
+      this.session.getHold().setMotionUntil(0);
       this.hardwareTriggers.clearAll();
       this.wake.clearDeferred();
       this.clearViewerQueue('device_offline');
@@ -1672,7 +1613,7 @@ class Camera {
    * @returns {boolean}
    */
   wantsWake(now = Date.now()) {
-    return Boolean(!this.session.isActive() && !this.isDeviceOffline() && now < this.session.wantUntil());
+    return Boolean(!this.session.isActive() && !this.isDeviceOffline() && now < this.session.getHold().wantUntil());
   }
 
   /**
@@ -1781,7 +1722,7 @@ class Camera {
     if (this.isSessionActive()) {
       return '';
     }
-    return now < this.session.wantUntil()
+    return now < this.session.getHold().wantUntil()
       ? this.beginRtspWakeSession(now)
       : (this.beginRtspDirectProbeSession(now), '');
   }
@@ -1841,7 +1782,7 @@ class Camera {
   /** @param {string} [clearReason=''] - Optional diagnostic context for why the viewer queue was cleared. */
   clearViewerQueue(clearReason = '') {
     const hadViewers = this.hasPendingViewerWake();
-    this.session.clearViewerHold();
+    this.session.getHold().clearViewerHold();
     this.viewerSet.clearWaking();
     if (hadViewers && clearReason) log.debug(this, 'cleared pending viewer wake queue (' + clearReason + ')');
   }
@@ -1854,13 +1795,9 @@ class Camera {
 
   /** @returns {number} */
   getSustainedLiveVideoCutoffMs() {
-    const clipSecs = this.telemetry.getHardwareRecordingConfig().recordingClipLength;
-    const baseMs = typeof clipSecs === 'number' && clipSecs > 0 ? clipSecs * MS_PER_SECOND : this.getBaseHoldMs();
-    return clampNum(
-      Math.round(baseMs * SUSTAINED_LIVE_VIDEO_CUTOFF_RATIO),
-      MIN_SUSTAINED_LIVE_VIDEO_CUTOFF_MS,
-      MAX_SUSTAINED_LIVE_VIDEO_CUTOFF_MS,
-      DEFAULT_CANCEL_BACKFILL_VIDEO_MS
+    return CameraPolicies.computeSustainedLiveVideoCutoffMs(
+      this.telemetry.getHardwareRecordingConfig().recordingClipLength,
+      this.getBaseHoldMs()
     );
   }
 
@@ -1870,24 +1807,23 @@ class Camera {
    * @returns {boolean}
    */
   cancelBackfillIfLiveConfirmed(now, minVideoMs = this.getSustainedLiveVideoCutoffMs()) {
-    if (
-      !this.backfill.getPendingJob() ||
-      this.backfill.hasUrgentTest() ||
-      this.session.getMode() === STREAM_MODES.DOWNLOAD
-    ) {
-      return false;
-    }
-    const videoStartRef = this.session.getVideoStartRef();
-    const effectiveVideoEnd = this.session.isRtspRewaking() ? this.session.getLastVideoAt() : now;
-    const hasSustainedLiveVideo = videoStartRef > 0 && effectiveVideoEnd - videoStartRef >= minVideoMs;
-    if (this.session.isRuntimeExtended() || this.frigateActivity.hasSawObject() || hasSustainedLiveVideo) {
-      this.backfill.clearPending();
-      if (!this.session.isActive()) {
-        this.hardwareTriggers.clearAll();
-      }
-      return true;
-    }
-    return false;
+    if (!this.backfill.getPendingJob() || this.backfill.hasUrgentTest()) return false;
+    const activeMode = this.session.getMode();
+    if (activeMode === STREAM_MODES.DOWNLOAD) return false;
+    const shouldCancel = CameraPolicies.shouldCancelBackfillForLive({
+      hasPendingJob: true,
+      urgentTest: false,
+      activeMode,
+      videoStartRef: this.session.getVideoStartRef(),
+      effectiveVideoEnd: this.session.isRtspRewaking() ? this.session.getLastVideoAt() : now,
+      minVideoMs,
+      runtimeExtended: this.session.isRuntimeExtended(),
+      sawObject: this.frigateActivity.hasSawObject(),
+    });
+    if (!shouldCancel) return false;
+    this.backfill.clearPending();
+    if (!this.session.isActive()) this.hardwareTriggers.clearAll();
+    return true;
   }
 
   /**
@@ -1951,7 +1887,7 @@ class Camera {
       canEvaluate,
       startedAt: this.session.getStartedAt(),
       maxMs: this.timers.maxMs,
-      holdUntil: this.session.wantUntil(),
+      holdUntil: this.session.getHold().wantUntil(),
       eventActive: this.eventActive,
       hasPendingDispatch,
       eventUntil,
@@ -1983,8 +1919,8 @@ class Camera {
       earlySleepMs: this.timers.earlySleepMs,
       gotVideo: this.session.hasGotVideo(),
       firstVideoAt: this.session.getFirstVideoAt(),
-      lastMotionAt: this.session.getLastMotionAt(),
-      motionClearedAt: this.session.getMotionClearedAt(),
+      lastMotionAt: this.session.getHold().getLastMotionAt(),
+      motionClearedAt: this.session.getHold().getMotionClearedAt(),
       pollIntervalMs: resolvedPollMs,
       settleMs: resolvedSettleMs,
     });
@@ -2006,7 +1942,7 @@ class Camera {
       this.eventActive &&
       this.shouldLetEufyDecideEnd() &&
       this.session.hasGotVideo() &&
-      now >= this.session.getViewUntil() &&
+      now >= this.session.getHold().getViewUntil() &&
       (this.session.hasMotionClearedSinceLast() || now - this.session.getFirstVideoAt() >= minCleanVideoMs)
     );
   }
@@ -2046,11 +1982,40 @@ class Camera {
   }
 
   /**
+   * Returns a sibling camera on the same HomeBase station occupying the P2P live or in-transfer
+   * backfill slot, or null when the station P2P slot is free.
+   *
+   * @param {ReadonlyArray<Camera>} [allCams=[]] - All configured Camera instances.
+   * @returns {Camera|null}
+   */
+  findStationP2pOccupant(allCams = []) {
+    if (!this.usesEufyWs() || !Array.isArray(allCams) || allCams.length === 0) {
+      return null;
+    }
+    const stationKey = this.getStationKey();
+    for (const other of allCams) {
+      if (
+        other !== this &&
+        other.usesEufyWs() &&
+        other.getStationKey() === stationKey &&
+        other.isOccupyingStationP2pChannel()
+      ) {
+        return other;
+      }
+    }
+    return null;
+  }
+
+  /**
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {number} [guardMs=DEFAULT_UNSOLICITED_VIDEO_DELAY_MS] - Post-stop guard window in milliseconds.
+   * @param {ReadonlyArray<Camera>} [allCams=[]] - Optional camera list to enforce sibling P2P slot exclusivity.
    * @returns {boolean}
    */
-  adoptExternalP2pWake(now, guardMs = DEFAULT_UNSOLICITED_VIDEO_DELAY_MS) {
+  adoptExternalP2pWake(now, guardMs = DEFAULT_UNSOLICITED_VIDEO_DELAY_MS, allCams = []) {
+    if (this.findStationP2pOccupant(allCams)) {
+      return false;
+    }
     return this.adoptExternalWake(this.canAdoptExternalWake(now, guardMs), STREAM_MODES.P2P, now);
   }
 
@@ -2119,21 +2084,16 @@ class Camera {
   /** @returns {Readonly<{ shouldStopRtsp: boolean, shouldDisableRtspProp: boolean, shouldRestartP2p: boolean }>} */
   evaluateUnexpectedRtspStart() {
     const sid = this.session.getId();
-    const isP2p = this.session.isCurrent(sid, STREAM_MODES.P2P);
-    if (
-      this.unexpectedRtspActive ||
-      this.session.isBackfillPlayback() ||
-      this.session.isCurrent(sid, STREAM_MODES.RTSP) ||
-      (isP2p && this.session.hasGotVideo()) ||
-      (this.capabilities.supportsRtspPull && !isP2p)
-    ) {
-      return Object.freeze({shouldStopRtsp: false, shouldDisableRtspProp: false, shouldRestartP2p: false});
-    }
-    const shouldDisableRtspProp = Boolean(
-      this.capabilities.usesEufyWs && (!this.capabilities.supportsRtspPull || !this.rtspUrl)
-    );
-    const shouldRestartP2p = Boolean(isP2p && !this.session.hasGotVideo());
-    return Object.freeze({shouldStopRtsp: true, shouldDisableRtspProp, shouldRestartP2p});
+    return CameraPolicies.evaluateUnexpectedRtspStartPolicy({
+      unexpectedRtspActive: this.unexpectedRtspActive,
+      isBackfillPlayback: this.session.isBackfillPlayback(),
+      isRtspCurrent: this.session.isCurrent(sid, STREAM_MODES.RTSP),
+      isP2pCurrent: this.session.isCurrent(sid, STREAM_MODES.P2P),
+      hasGotVideo: this.session.hasGotVideo(),
+      supportsRtspPull: this.capabilities.supportsRtspPull,
+      usesEufyWs: this.capabilities.usesEufyWs,
+      rtspUrl: this.rtspUrl,
+    });
   }
 
   /** Marks an unexpected hardware RTSP start as handled for the current window. */
@@ -2157,7 +2117,7 @@ class Camera {
 
   /** @returns {string} */
   formatStartupSummary() {
-    return formatStartupSummary(this.name, {
+    return CameraConfigSummary.formatStartupSummary(this.name, {
       directRtsp: this.directRtsp,
       mode: this.mode,
       baseHoldMs: this.getBaseHoldMs(),
@@ -2172,7 +2132,7 @@ class Camera {
     if (this.stationSerial) {
       return this.stationSerial;
     }
-    const hb3 = allCams.find((c) => c.getStationSerial().startsWith(HOMEBASE_3_SERIAL_PREFIX));
+    const hb3 = allCams.find((c) => c.getStationSerial().startsWith(CameraPolicies.HOMEBASE_3_SERIAL_PREFIX));
     if (hb3) {
       return hb3.getStationSerial();
     }
@@ -2211,6 +2171,7 @@ class Camera {
       person: this.eventFiling.getPerson(),
       recentTailMs,
     });
+    this.frigateActivity.recordInProgressObjectState(res.hasInProgressObject, now);
     if (res.active) {
       this.frigateActivity.confirmObjectDetected(res.latestEventMs);
       this.cancelBackfillIfLiveConfirmed(res.latestEventMs, this.getSustainedLiveVideoCutoffMs());
@@ -2224,7 +2185,7 @@ class Camera {
    * @returns {number}
    */
   resolveApiWakeDurationSecs(rawDuration, minSecs = undefined) {
-    return resolveApiWakeDurationSecs(rawDuration, {
+    return CameraWakeResponses.resolveApiWakeDurationSecs(rawDuration, {
       maxMs: this.timers.maxMs,
       baseHoldMs: this.getBaseHoldMs(),
       minSecs,
@@ -2244,17 +2205,10 @@ class Camera {
       }
     }
     this.beginSession(STREAM_MODES.RTSP, now, true);
-    return (
-      'WAKE [RTSP] (initiator=' +
-      (this.session.getInitiator() || 'bridge') +
-      ', reason="' +
-      this.session.getReason() +
-      '", priority=' +
-      this.getEffectivePriority(now) +
-      ', session=' +
-      this.session.getId() +
-      ')'
-    );
+    return CameraPolicies.formatRtspWakeLog(this.session.getInitiator(), this.session.getReason(), {
+      priority: this.getEffectivePriority(now),
+      sessionId: this.session.getId(),
+    });
   }
 
   /**
@@ -2265,20 +2219,12 @@ class Camera {
   beginP2pWakeSession(now = Date.now(), stationKey = this.getStationKey()) {
     this.eventActive = this.session.isInMotion(now);
     this.beginSession(STREAM_MODES.P2P, now, false);
-    const ecoTag = this.telemetry.isLowBattery() ? ' [low-battery economy mode]' : '';
-    const wakeLog =
-      'WAKE (initiator=' +
-      (this.session.getInitiator() || 'bridge') +
-      ', reason="' +
-      this.session.getReason() +
-      '", station=' +
-      stationKey +
-      ', priority=' +
-      this.getEffectivePriority(now) +
-      ', session=' +
-      this.session.getId() +
-      ')' +
-      ecoTag;
+    const wakeLog = CameraPolicies.formatP2pWakeLog(this.session.getInitiator(), this.session.getReason(), {
+      stationKey,
+      priority: this.getEffectivePriority(now),
+      sessionId: this.session.getId(),
+      lowBattery: this.telemetry.isLowBattery(),
+    });
     return Object.freeze({
       shouldFileEvent: Boolean(this.eventActive),
       eventReason: this.session.getReason(),
@@ -2292,8 +2238,8 @@ class Camera {
    * @param {boolean} [preemptEnabled=PREEMPT_EVENT_STREAMS] - Whether event stream preemption is enabled.
    */
   expireBlockedMotionHold(activeCam, preemptEnabled = PREEMPT_EVENT_STREAMS) {
-    if (!preemptEnabled && this.session.getLastMotionAt() > activeCam.session.getLastMotionAt()) {
-      this.session.setMotionUntil(0);
+    if (!preemptEnabled && this.session.getHold().getLastMotionAt() > activeCam.session.getHold().getLastMotionAt()) {
+      this.session.getHold().setMotionUntil(0);
       this.eventPriority = 0;
     }
   }
@@ -2306,7 +2252,7 @@ class Camera {
 
   /** @param {boolean} [createEvent=false] - Whether a synthetic Frigate event is being created. */
   recordApiWakeTriggered(createEvent = false) {
-    if (createEvent) this.session.setMotionClearedAt(0);
+    if (createEvent) this.session.getHold().recordMotionCleared(0);
   }
 
   /** @returns {number} */
@@ -2333,11 +2279,9 @@ class Camera {
 
   /**
    * @param {import('./camera/backfill-state').MatchedBackfillClip} clip - Matched HomeBase clip descriptor.
-   * @param {boolean|number} isTestOrNow - Legacy `_isTest` boolean or `now` epoch ms.
-   * @param {number} [maybeNow] - Current epoch timestamp in milliseconds.
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
    */
-  beginBackfillDownload(clip, isTestOrNow, maybeNow = undefined) {
-    const now = typeof isTestOrNow === 'number' ? isTestOrNow : (maybeNow ?? Date.now());
+  beginBackfillDownload(clip, now = Date.now()) {
     this.backfill.prepareDownload(clip, now);
     this.eventActive = false;
     this.session.setWakeMeta('backfill: ' + clip.reason, 'bridge-backfill');
@@ -2360,14 +2304,7 @@ class Camera {
     }
     this.beginBackfillDownload(clip, now);
     const sessionId = this.session.getId();
-    const wakeLog =
-      'WAKE [BACKFILL DOWNLOAD] (initiator=bridge-backfill, reason="' +
-      clip.reason +
-      '", path="' +
-      clip.storagePath +
-      '", session=' +
-      sessionId +
-      ')';
+    const wakeLog = CameraPolicies.formatBackfillDownloadWakeLog(clip, sessionId);
     return Object.freeze({clip, sessionId, wakeLog});
   }
 
@@ -2377,7 +2314,7 @@ class Camera {
    * @returns {string}
    */
   formatBackfillQueryAttemptLog(stationSn, queryState) {
-    return CameraSummaries.formatBackfillQueryAttemptLog(stationSn, queryState);
+    return CameraConfigSummary.formatBackfillQueryAttemptLog(stationSn, queryState);
   }
 
   /**
@@ -2409,7 +2346,7 @@ class Camera {
     if (this.directRtsp) {
       return false;
     }
-    this.session.setMotionUntil(0);
+    this.session.getHold().setMotionUntil(0);
     this.hardwareTriggers.clearAll();
     this.wake.clearDeferred();
     this.clearViewerQueue(clearReason);
@@ -2423,12 +2360,14 @@ class Camera {
    * @param {number} [minCleanVideoMs=DEFAULT_MIN_CLEAN_VIDEO_MS] - Minimum clean event video duration in ms.
    * @returns {Readonly<{ action: 'clean_end'|'interrupted'|'expired'|'inactive', warnMsg: string }>}
    */
-  evaluateExternalLivestreamStop(now = Date.now(), minCleanVideoMs = DEFAULT_MIN_CLEAN_VIDEO_MS) {
-    const isPiggybackedExternal = Boolean(
-      this.session.isActive() &&
-      this.alwaysBackfill &&
-      this.session.getInitiator() === EXTERNAL_WAKE_INITIATOR &&
-      !this.viewerSet.hasWaking()
+  evaluateExternalLivestreamStop(now = Date.now(), minCleanVideoMs = CameraPolicies.DEFAULT_MIN_CLEAN_VIDEO_MS) {
+    const isPiggybackedExternal = CameraPolicies.isPiggybackedExternalSession(
+      this.session.isActive(),
+      this.alwaysBackfill,
+      {
+        initiator: this.session.getInitiator(),
+        hasWakingViewer: this.viewerSet.hasWaking(),
+      }
     );
     return this.session.evaluateExternalStop(now, {
       stoppingP2p: this.radioGuard.isStoppingP2p(),
@@ -2440,14 +2379,14 @@ class Camera {
 
   /** Resets motionClearedAt and cancels any startup snapshot probe when a new motion trigger arrives. */
   prepareForMotionTrigger() {
-    this.session.setMotionClearedAt(0);
+    this.session.getHold().recordMotionCleared(0);
     this.cancelStartupProbe();
   }
 
   /** Resets motion and viewer hold timers plus pending wake queues prior to graceful bridge shutdown. */
   prepareForShutdown() {
-    this.session.setMotionUntil(0);
-    this.session.setViewUntil(0);
+    this.session.getHold().setMotionUntil(0);
+    this.session.getHold().setViewUntil(0);
     this.wake.clearApiTimer();
     this.wake.clearDeferred();
   }
@@ -2534,18 +2473,20 @@ class Camera {
    * @returns {{ camera: string, title: string, status: string, mode: string, hold_secs: number, delay_ms: number }}
    */
   toApiWakeResponse(status, durationMs, delayMs) {
-    const mode = resolveApiWakeMode(this.session.getMode(), this.isRtspCapable());
-    return buildApiWakeResponse({name: this.name, title: this.getDisplayTitle(), mode}, status, {durationMs, delayMs});
+    const mode = CameraWakeResponses.resolveApiWakeMode(this.session.getMode(), this.isRtspCapable());
+    const meta = {name: this.name, title: this.getDisplayTitle(), mode};
+    return CameraWakeResponses.buildApiWakeResponse(meta, status, {durationMs, delayMs});
   }
 
   /**
    * @param {'offline'|'unavailable'|'unsupported'} status - Non-wake status code.
    * @param {string} [error] - Human-readable reason explaining why wake did not proceed.
-   * @returns {ReturnType<typeof buildApiWakeErrorResponse>}
+   * @returns {ReturnType<typeof CameraWakeResponses.buildApiWakeErrorResponse>}
    */
   toApiWakeErrorResponse(status, error = undefined) {
-    const mode = resolveApiWakeMode(this.session.getMode(), this.isRtspCapable());
-    return buildApiWakeErrorResponse({name: this.name, title: this.getDisplayTitle(), mode}, status, error);
+    const mode = CameraWakeResponses.resolveApiWakeMode(this.session.getMode(), this.isRtspCapable());
+    const meta = {name: this.name, title: this.getDisplayTitle(), mode};
+    return CameraWakeResponses.buildApiWakeErrorResponse(meta, status, error);
   }
 
   /**
@@ -2553,7 +2494,7 @@ class Camera {
    * @returns {number}
    */
   markDownloadFinished(now) {
-    const remaining = this.backfill.markTransferFinished(now, this.session.getPendingVideoPacketCount());
+    const remaining = this.backfill.markTransferFinished(now, this.session.getDecoder().getPendingVideoPacketCount());
     if (this.session.isBackfillPlayback() && this.hasDecodedFrame()) {
       this.sessionLifecycle.transitionTo(SESSION_STATES.DRAINING_BACKFILL_TAIL, now, 'download transfer finished');
     }
@@ -2566,9 +2507,9 @@ class Camera {
    * @returns {string}
    */
   formatBackfillTransferCompleteLog(bufferedCount, fps = undefined) {
-    const clipFps = this.backfill.getPlaybackFps();
-    const resolvedFps = fps === undefined || (fps === LIVE_FPS && clipFps < LIVE_FPS) ? clipFps : fps;
-    return this.backfill.formatTransferCompleteLog(bufferedCount, this.session.getPendingVideoPacketCount(), {
+    const resolvedFps = CameraPolicies.resolveEffectiveBackfillFps(this.backfill.getPlayback().getPlaybackFps(), fps);
+    const pendingPkts = this.session.getDecoder().getPendingVideoPacketCount();
+    return this.backfill.formatTransferCompleteLog(bufferedCount, pendingPkts, {
       fps: resolvedFps,
       sessionId: this.session.getId(),
     });
@@ -2580,7 +2521,7 @@ class Camera {
    * @returns {string}
    */
   resolvePreemptInitiator(cur, now = Date.now()) {
-    return CameraSummaries.resolveCameraPreemptInitiator(this, cur, now);
+    return CameraWakeResponses.resolveCameraPreemptInitiator(this, cur, now);
   }
 
   /**
@@ -2614,14 +2555,14 @@ class Camera {
     const now = opts.now ?? Date.now();
     const lastSeenHm = String(opts.lastSeenHm || '');
     const cancelBackfillMs = opts.cancelBackfillMs ?? this.getSustainedLiveVideoCutoffMs();
-    this.session.markDecoderDecoding();
+    this.session.getDecoder().markDecoding();
     const isBackfill = this.session.isBackfillPlayback();
     if (this.session.markFirstDecodedFrame(now, isBackfill) && isBackfill) {
-      this.backfill.markPlaybackStarted(now);
+      this.backfill.getPlayback().markPlaybackStarted(now);
     }
     if (this.session.isActive()) {
       if (isBackfill) {
-        this.backfill.recordFirstActiveFrame();
+        this.backfill.getPlayback().recordFirstActiveFrame();
         const finished = this.backfill.isFinished();
         this.sessionLifecycle.transitionTo(
           finished ? SESSION_STATES.DRAINING_BACKFILL_TAIL : SESSION_STATES.PLAYING_BACKFILL,
@@ -2646,8 +2587,7 @@ class Camera {
    * @returns {boolean}
    */
   acceptBackfillDecodedFrame() {
-    const hasCurrent = this.frames.hasCurrentFrame();
-    return this.backfill.acceptDecodedFrame(hasCurrent);
+    return this.backfill.getPlayback().acceptDecodedFrame(this.frames.hasCurrentFrame());
   }
 
   /**
@@ -2656,15 +2596,15 @@ class Camera {
    * @returns {boolean}
    */
   bufferDownloadFrame(frameCopy, maxBufferFrames) {
-    const res = this.backfill.bufferFrame(this.frames.hasCurrentFrame(), frameCopy, maxBufferFrames);
+    const res = this.backfill.getPlayback().bufferFrame(this.frames.hasCurrentFrame(), frameCopy, maxBufferFrames);
     if (!res.buffered) {
       return false;
     }
     if (res.dropped) {
       this.session.recordDroppedFrame();
     }
-    if (!this.session.isDecoderStdoutPaused() && res.shouldPauseDecoder) {
-      this.session.pauseDecoderStdout();
+    if (!this.session.getDecoder().isStdoutPaused() && res.shouldPauseDecoder) {
+      this.session.getDecoder().pauseStdout();
     }
     return true;
   }
@@ -2679,7 +2619,7 @@ class Camera {
     if (!this.canAdvanceDownloadFrame(now, frameIntervalMs)) {
       return null;
     }
-    const nextBuf = this.backfill.consumeBufferedFrame(now);
+    const nextBuf = this.backfill.getPlayback().consumeBufferedFrame(now);
     if (!nextBuf) {
       return null;
     }
@@ -2689,8 +2629,8 @@ class Camera {
     if (resolvedHm) {
       this.telemetry.updateLastSeen(resolvedHm);
     }
-    if (this.session.isDecoderStdoutPaused() && this.backfill.isBelowLowWatermark()) {
-      this.session.resumeDecoderStdout();
+    if (this.session.getDecoder().isStdoutPaused() && this.backfill.getPlayback().isBelowLowWatermark()) {
+      this.session.getDecoder().resumeStdout();
     }
     return nextBuf;
   }
@@ -2704,10 +2644,14 @@ class Camera {
     this.offline.markEncoderStarted();
   }
 
-  /** Terminates the persistent FFmpeg encoder process on bridge shutdown. */
+  /**
+   * Terminates the persistent FFmpeg encoder process on bridge shutdown.
+   *
+   * @returns {Promise<void>}
+   */
   stopEncoderProcess() {
     this.offline.clearSeedTimer();
-    this.frames.stopEncoderProcess();
+    return this.frames.stopEncoderProcess();
   }
 
   /**
@@ -2727,10 +2671,8 @@ class Camera {
     if (this.card.isLiveCardSuppressed() && Buffer.isBuffer(lastFrame)) {
       return {frame: lastFrame, isLive: false};
     }
-    if (this.frames.needsCardSnapshotRefresh()) {
-      if (this.renderCardsFn) {
-        this.renderCardsFn(this);
-      }
+    if (this.frames.needsCardSnapshotRefresh() && this.renderCardsFn) {
+      this.renderCardsFn(this);
     }
     if (this.session.isActive() && !this.session.isBackfillPlayback() && !this.directRtsp) {
       return {frame: this.card.getWakingBuffer(), isLive: false};
@@ -2761,8 +2703,9 @@ class Camera {
       return MIN_WAKE_DELAY_MS;
     }
     if (this.hasBufferedBackfillFrames()) {
-      const paceWaitMs = Math.max(0, this.backfill.getFramePaceMs() - (now - this.frames.getLastWriteAt()));
-      const targetWaitMs = Math.max(0, this.backfill.resolveNextFrameAt(now) - now);
+      const pb = this.backfill.getPlayback();
+      const paceWaitMs = Math.max(0, pb.getFramePaceMs() - (now - this.frames.getLastWriteAt()));
+      const targetWaitMs = Math.max(0, pb.resolveNextFrameAt(now) - now);
       return Math.max(MIN_WAKE_DELAY_MS, paceWaitMs, targetWaitMs);
     }
     return 0;
@@ -2774,7 +2717,7 @@ class Camera {
       active: this.session.isActive(),
       backfillPlayback: this.session.isBackfillPlayback(),
       continuationWithPending: this.backfill.hasContinuation() && this.backfill.hasPending(),
-      playedPastFirst: this.backfill.hasPlayedPastFirstFrame(FIRST_BACKFILL_PLAYED_FRAME_COUNT),
+      playedPastFirst: this.backfill.getPlayback().hasPlayedPastFirstFrame(FIRST_BACKFILL_PLAYED_FRAME_COUNT),
     });
   }
 
@@ -2857,13 +2800,11 @@ class Camera {
     if (!this.directRtsp) {
       this.telemetry.markDeviceOnline();
     } else {
-      if (this.telemetry.updateServiceHealth({stationConnected: true}, now)) {
-        if (this.renderCardsFn) {
-          this.renderCardsFn(this);
-        }
+      if (this.telemetry.updateServiceHealth({stationConnected: true}, now) && this.renderCardsFn) {
+        this.renderCardsFn(this);
       }
-      this.session.extendMotionUntil(now + this.getEventHoldMs());
-      this.session.setLastMotionAt(now);
+      this.session.getHold().extendMotionUntil(now + this.getEventHoldMs());
+      this.session.getHold().recordMotionTrigger(now);
     }
     const wasRewaking = this.session.isRtspRewaking();
     const result = this.session.markRtspFrameReceived(now);
@@ -2887,7 +2828,7 @@ class Camera {
    */
   markP2pVideoPacketReceived(now, sourceFps = 0) {
     if (this.session.isBackfillPlayback()) {
-      this.backfill.recordVideoPacket(sourceFps);
+      this.backfill.getPlayback().recordVideoPacket(sourceFps);
     } else {
       this.telemetry.markDeviceOnline();
     }
@@ -2896,7 +2837,7 @@ class Camera {
 
   /** @returns {import('./camera/stream-session').DecoderProcessLike|null} */
   detachDecoder() {
-    const dec = this.session.detachDecoder();
+    const dec = this.session.getDecoder().detach();
     this.frames.resetActiveFrames();
     this.audioQueue.clear();
     return dec;
@@ -2909,29 +2850,24 @@ class Camera {
    * @returns {boolean}
    */
   updateDiscoveredRtspConfig(stationSn, rtspUrlProp, rtspStreamProp = undefined) {
-    if (stationSn && typeof stationSn === 'string') {
-      this.stationSerial = stationSn;
-    }
-    if (this.doorbell) {
-      this.rtspSupported = false;
-      return false;
-    }
-    if (typeof rtspStreamProp === 'boolean') {
-      this.rtspSupported = true;
-    }
-    if (
-      this.capabilities.supportsRtspPull &&
-      this.capabilities.usesEufyWs &&
-      rtspUrlProp &&
-      typeof rtspUrlProp === 'string' &&
-      this.rtspUrl !== rtspUrlProp
-    ) {
-      this.rtspUrl = rtspUrlProp;
+    const res = CameraPolicies.evaluateDiscoveredRtspConfig({
+      currentStationSerial: this.stationSerial,
+      currentRtspUrl: this.rtspUrl,
+      currentRtspSupported: this.rtspSupported,
+      doorbell: this.doorbell,
+      supportsRtspPull: this.capabilities.supportsRtspPull,
+      usesEufyWs: this.capabilities.usesEufyWs,
+      stationSn,
+      rtspUrlProp,
+      rtspStreamProp,
+    });
+    this.stationSerial = res.nextStationSerial;
+    this.rtspSupported = res.nextRtspSupported;
+    if (res.urlChanged) {
+      this.rtspUrl = res.nextRtspUrl;
       this.maskedRtspUrl = maskSecrets(this.rtspUrl);
-      this.rtspSupported = true;
-      return true;
     }
-    return false;
+    return res.urlChanged;
   }
 
   /**
@@ -2941,7 +2877,30 @@ class Camera {
    * @returns {ReturnType<import('./camera/frigate-event-filing').FrigateEventFiling['request']>}
    */
   tryUpgradeOrQueueFrigateEvent(label, personName = '', now = Date.now()) {
-    return this.eventFiling.request({label, personName, now, shouldExtend: () => this.shouldExtendFrigateEvent(now)});
+    const shouldSuppress = CameraPolicies.shouldSuppressFrigateEventUpgrade({
+      isActiveLive: this.session.isActiveLive(),
+      dispatchedAt: this.eventFiling.hasDispatched() ? this.eventFiling.dispatchedAt : 0,
+      sessionStartedAt: this.session.getStartedAt(),
+      isInFlight: this.eventFiling.isInFlight(),
+      hasInProgressObject: this.hasInProgressFrigateObject(now),
+      currentLabel: this.eventFiling.getLabel(),
+      nextLabel: CameraPolicies.normalizeFrigateEventLabel(label),
+      currentPerson: this.eventFiling.getPerson(),
+      personName,
+    });
+    if (shouldSuppress) {
+      this.eventFiling.refresh(now);
+      return CameraPolicies.SUPPRESSED_FRIGATE_EVENT_RESULT;
+    }
+    return this.eventFiling.request({
+      label,
+      personName,
+      now,
+      shouldExtend: () =>
+        this.shouldExtendFrigateEvent(now) &&
+        (this.session.isBackfillPlayback() ||
+          (this.isFrigateEventRenewalDue(now) && !this.hasInProgressFrigateObject(now))),
+    });
   }
 
   /**
@@ -2950,20 +2909,19 @@ class Camera {
    * @returns {number}
    */
   getEffectiveEventDurationSecs(liveFps = undefined, now = Date.now()) {
-    const configuredEventSecs = this.getConfiguredEventSecs();
-    if (this.session.isBackfillPlayback()) {
-      const clipFps = this.backfill.getPlaybackFps();
-      const backfillFps = liveFps === undefined || (liveFps === LIVE_FPS && clipFps < LIVE_FPS) ? clipFps : liveFps;
-      const remainingFrames = this.backfill.computeRemainingFrames(this.session.getPendingVideoPacketCount());
-      return (
-        Math.max(configuredEventSecs, Math.ceil(remainingFrames / Math.max(1, backfillFps))) +
-        DOWNLOAD_EVENT_DURATION_MARGIN_SECS
-      );
-    }
-    const remainingHoldSecs = this.session.isActive()
-      ? Math.ceil(Math.max(0, this.session.wantUntil() - now) / MS_PER_SECOND)
-      : 0;
-    return Math.max(configuredEventSecs, remainingHoldSecs);
+    const isBackfill = this.session.isBackfillPlayback();
+    const pendingPkts = isBackfill ? this.session.getDecoder().getPendingVideoPacketCount() : 0;
+    return CameraPolicies.computeEffectiveEventDurationSecs({
+      configuredEventSecs: this.getConfiguredEventSecs(),
+      isBackfillPlayback: isBackfill,
+      clipFps: isBackfill ? this.backfill.getPlayback().getPlaybackFps() : 0,
+      liveFps,
+      remainingFrames: isBackfill ? this.backfill.getPlayback().computeRemainingFrames(pendingPkts) : 0,
+      marginSecs: DOWNLOAD_EVENT_DURATION_MARGIN_SECS,
+      isActive: this.session.isActive(),
+      wantUntil: this.session.getHold().wantUntil(),
+      now,
+    });
   }
 
   /**
@@ -3007,8 +2965,8 @@ class Camera {
    * @param {boolean} [capAtFullHold=true] - Whether to cap the new hold at now + baseHoldMs.
    * @returns {Readonly<{ extended: boolean, extendMs: number, holdSecs: number }>}
    */
-  extendActiveHold(now, minExtendMs = DEFAULT_MIN_EXTEND_MS, capAtFullHold = true) {
-    const res = this.session.extendActiveHold(now, {
+  extendActiveHold(now, minExtendMs = CameraPolicies.DEFAULT_MIN_EXTEND_MS, capAtFullHold = true) {
+    const res = this.session.getHold().extendActiveHold(now, {
       baseHoldMs: this.getEventHoldMs(),
       minExtendMs,
       capAtFullHold,
@@ -3047,15 +3005,15 @@ class Camera {
    * @returns {{ shouldLog: boolean, isDebug: boolean, message: string }}
    */
   applyMotionTrigger(now, spec) {
-    const out = this.session.applyMotionHold(now, {
+    const out = this.session.getHold().applyMotionHold(now, {
       reason: spec.reason,
       ms: spec.ms,
       initiator: spec.initiator ?? 'eufy-event',
       evPriority: spec.evPriority ?? DEFAULT_EVENT_PRIORITY,
       prevPriority: this.eventPriority || 0,
-      midStreamGraceMs: spec.midStreamGraceMs ?? DEFAULT_MID_STREAM_GRACE_MS,
+      midStreamGraceMs: spec.midStreamGraceMs ?? CameraPolicies.DEFAULT_MID_STREAM_GRACE_MS,
       minExtendMs: spec.minExtendMs ?? this.getSustainedLiveVideoCutoffMs(),
-      debounceMs: spec.debounceMs ?? DEFAULT_TRIGGER_LOG_DEBOUNCE_MS,
+      debounceMs: spec.debounceMs ?? CameraPolicies.DEFAULT_TRIGGER_LOG_DEBOUNCE_MS,
       companionBurstMs: COMPANION_EVENT_BURST_MS,
       lowBattery: this.telemetry.isLowBattery(),
       effectivePriorityFn: () => this.getEffectivePriority(now),
@@ -3082,7 +3040,7 @@ class Camera {
    * @returns {{ shouldLog: boolean, isDebug: boolean, message: string }}
    */
   applyViewTrigger(now, spec) {
-    const prevViewUntil = this.session.getViewUntil();
+    const prevViewUntil = this.session.getHold().getViewUntil();
     if (!this.isRtspCapable() && now >= prevViewUntil) {
       const stationKey = this.getStationKey();
       for (const other of spec.allCams || []) {
@@ -3091,13 +3049,13 @@ class Camera {
         }
       }
     }
-    const out = this.session.applyViewHold(now, {
+    const out = this.session.getHold().applyViewHold(now, {
       reason: spec.reason,
       ms: spec.ms,
       initiator: spec.initiator || 'frigate-viewer',
-      midStreamGraceMs: spec.midStreamGraceMs ?? DEFAULT_MID_STREAM_GRACE_MS,
-      minExtendMs: spec.minExtendMs ?? DEFAULT_MIN_EXTEND_MS,
-      debounceMs: spec.debounceMs ?? DEFAULT_TRIGGER_LOG_DEBOUNCE_MS,
+      midStreamGraceMs: spec.midStreamGraceMs ?? CameraPolicies.DEFAULT_MID_STREAM_GRACE_MS,
+      minExtendMs: spec.minExtendMs ?? CameraPolicies.DEFAULT_MIN_EXTEND_MS,
+      debounceMs: spec.debounceMs ?? CameraPolicies.DEFAULT_TRIGGER_LOG_DEBOUNCE_MS,
       lastApiLogAt: this.lastApiTriggerLogAt || 0,
     });
     this.lastApiTriggerLogAt = out.nextApiLogAt;
@@ -3138,11 +3096,13 @@ class Camera {
    */
   evaluateP2pHealth(now, opts = {}) {
     const norm = typeof opts === 'number' ? {quietSince: opts} : opts || {};
-    const isPiggybackedExternal = Boolean(
-      this.session.isActive() &&
-      this.alwaysBackfill &&
-      this.session.getInitiator() === EXTERNAL_WAKE_INITIATOR &&
-      !this.viewerSet.hasWaking()
+    const isPiggybackedExternal = CameraPolicies.isPiggybackedExternalSession(
+      this.session.isActive(),
+      this.alwaysBackfill,
+      {
+        initiator: this.session.getInitiator(),
+        hasWakingViewer: this.viewerSet.hasWaking(),
+      }
     );
     return this.session.evaluateP2pHealth(now, {
       ...norm,
@@ -3157,8 +3117,8 @@ class Camera {
    * @returns {number|null}
    */
   recordMotionCleared(now, opts = {}) {
-    const settleMs = opts.settleMs ?? DEFAULT_MOTION_CLEAR_SETTLE_MS;
-    const minVideoMs = opts.minVideoMs ?? DEFAULT_MIN_EVENT_VIDEO_MS;
+    const settleMs = opts.settleMs ?? CameraPolicies.DEFAULT_MOTION_CLEAR_SETTLE_MS;
+    const minVideoMs = opts.minVideoMs ?? CameraPolicies.DEFAULT_MIN_EVENT_VIDEO_MS;
     const eventName = opts.eventName || '';
     this.hardwareTriggers.expireStale(now);
     if (eventName) {
@@ -3170,7 +3130,7 @@ class Camera {
       initiallyCleared: this.hardwareTriggers.isEmpty(),
       activeEvents: this.hardwareTriggers.activeEvents(),
     });
-    return allCleared ? this.session.shortenHoldOnMotionClear(now, settleMs, minVideoMs) : null;
+    return allCleared ? this.session.getHold().shortenHoldOnMotionClear(now, settleMs, minVideoMs) : null;
   }
 
   /**
@@ -3211,7 +3171,7 @@ class Camera {
     const recordingActive = spec.recordingActive === undefined ? true : Boolean(spec.recordingActive);
     this.hardwareTriggers.expireStale(now);
     if (recordingActive && eventName) {
-      this.session.setMotionClearedAt(0);
+      this.session.getHold().recordMotionCleared(0);
       this.hardwareTriggers.start(eventName, now);
     }
     const absorb = recordingActive && this.wake.hasDeferred() && this.backfillDownloads;
@@ -3270,29 +3230,21 @@ class Camera {
 
   /** @returns {number} */
   getMotionUntil() {
-    return this.session.getMotionUntil();
+    return this.session.getHold().getMotionUntil();
   }
 
   /** @returns {number} */
   getBaseHoldMs() {
-    if (!this.directRtsp && !this.timers.hasExplicitHoldSecs) {
-      const mirroredSecs = this.telemetry.resolveMirroredHoldSecs();
-      if (mirroredSecs !== null) {
-        return mirroredSecs * MS_PER_SECOND;
-      }
-    }
-    return this.timers.holdMs;
+    const mirrored =
+      !this.directRtsp && !this.timers.hasExplicitHoldSecs ? this.telemetry.resolveMirroredHoldSecs() : null;
+    return CameraPolicies.resolveMirroredHoldMs(this.timers, this.directRtsp, mirrored);
   }
 
   /** @returns {number} */
   getConfiguredEventSecs() {
-    if (!this.directRtsp && !this.timers.hasExplicitEventSecs && !this.timers.hasExplicitHoldSecs) {
-      const mirroredSecs = this.telemetry.resolveMirroredHoldSecs();
-      if (mirroredSecs !== null) {
-        return mirroredSecs;
-      }
-    }
-    return this.timers.eventSecs;
+    const canMirror = !this.directRtsp && !this.timers.hasExplicitEventSecs && !this.timers.hasExplicitHoldSecs;
+    const mirrored = canMirror ? this.telemetry.resolveMirroredHoldSecs() : null;
+    return CameraPolicies.resolveMirroredEventSecs(this.timers, this.directRtsp, mirrored);
   }
 
   /**
@@ -3307,8 +3259,8 @@ class Camera {
     }
     this.cancelStartupProbe();
     this.session.prepareExternalWake(now, {
-      reason: mode === STREAM_MODES.RTSP ? EXTERNAL_RTSP_WAKE_REASON : EXTERNAL_P2P_WAKE_REASON,
-      initiator: EXTERNAL_WAKE_INITIATOR,
+      reason: CameraPolicies.resolveExternalWakeReason(mode),
+      initiator: CameraPolicies.EXTERNAL_WAKE_INITIATOR,
       eventHoldMs: this.getEventHoldMs(),
       baseHoldMs: this.getBaseHoldMs(),
     });
@@ -3330,7 +3282,7 @@ class Camera {
       return false;
     }
     if (deferred.createEvent) {
-      this.session.setMotionClearedAt(0);
+      this.session.getHold().recordMotionCleared(0);
     }
     this.applyWakeRequest(deferred, now);
     return true;
@@ -3341,7 +3293,7 @@ class Camera {
     this.eventActive = false;
     this.session.markRtspDirectProbeMeta();
     this.beginSession(STREAM_MODES.RTSP, now, true);
-    this.session.extendMotionUntil(now + this.getEventHoldMs());
+    this.session.getHold().extendMotionUntil(now + this.getEventHoldMs());
   }
 
   /**
@@ -3355,14 +3307,13 @@ class Camera {
    * }} snap - Pre-end session snapshot.
    */
   _requeuePreemptedEventIfNeeded(effectiveNow, snap) {
-    const isPreemptInitiator = snap.preemptedByViewer || String(snap.initiator).startsWith(ARBITRATOR_INITIATOR_PREFIX);
-    if (!snap.wasEventActive || snap.isDownload || !isPreemptInitiator || snap.prevMotionUntil <= effectiveNow) {
+    if (!CameraPolicies.shouldRequeuePreemptedEvent(snap, effectiveNow)) {
       return;
     }
     this.backfill.requeuePreemptedEvent({
       name: this.name,
       at: this.session.getStartedAt() || effectiveNow,
-      lastActivityAt: this.session.getLastMotionAt() || effectiveNow,
+      lastActivityAt: this.session.getHold().getLastMotionAt() || effectiveNow,
       event: this.eventFiling.getLabel() || 'motion detected',
       personName: this.eventFiling.getPerson(),
       reason: this.session.getReason() || 'motion detected',

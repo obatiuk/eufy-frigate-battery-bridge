@@ -1,6 +1,7 @@
 # Status card themes, mask sync, and diagnostic HUD
 
-Read when: changing `src/domain/status-card.js`, `src/overlay/*`, Frigate mask sync, or the `hud` theme.
+Read when: changing `src/domain/status-card.js`, `src/domain/camera/debug-hud*.js`, `src/overlay/*`, Frigate mask sync,
+or the `hud` theme.
 Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal.png](images/status-card-minimal.png),
 [status-card-glance.png](images/status-card-glance.png), [status-card-pebbles.png](images/status-card-pebbles.png),
 [status-card-hud.png](images/status-card-hud.png).
@@ -9,7 +10,10 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
 
 - **Theme Renderer Contract:** `buildCardLayout` (domain) builds one frozen `CardLayout` per camera at startup and
   stamps it with theme capability flags (`isVisible`, `isDynamic`, `hasExtendedTelemetry`), so no caller compares theme
-  names. `rendererFor(layout)` (`src/overlay/themes/index.js`) returns the renderer bound once to that layout
+  names. `src/overlay/card-renderer.js` composites active privacy covers (`privacy-painter.js`, `privacy-frost.js`
+  `FrostTemporalCache`, `privacy-geometry.js`) and optional calibration chrome (`privacy-debug.js`) onto scratch buffers
+  ahead of `StatusCard`, then delegates to `rendererFor(layout)` (`src/overlay/themes/index.js`, backed by
+  `card-glyphs.js`, `ui-glyphs.js`, and `yuv-canvas.js`), which returns the renderer bound once to that layout
   (`MinimalCardRenderer`, `GlanceCardRenderer`, `PebblesCardRenderer`, `HudCardRenderer`, or the null-object
   `NoneCardRenderer`), cached in a `WeakMap`. A renderer paints from only its layout plus a `CardStatus`
   (`{visual, backdrop, hud}`) via `draw(canvas, status)`; `needsHud` tells the caller when to build the diagnostic
@@ -30,7 +34,8 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-17`, `AT-18`), [status-card-minimal
     behind status icons), 4-tier Wi-Fi arcs, `30x20` battery shells with pre-baked `15x15` top-right power badges
     (`solar`, `plugged`, `bolt`, and `unknown` `?` when battery percentage is unavailable) and `1.65px` crystal cutouts,
     and a 5x9 bitmap monospace font for the diagnostic `"hud"` theme.
-  - By default (`resolveTelemetryConfig` in `src/config/resolvers.js`), `battery`, `power_source`, `wifi`, and `rssi`
+  - By default (`resolveTelemetryConfig` in `src/infra/config/resolvers.js`), `battery`, `power_source`, `wifi`, and
+    `rssi`
     default to `true`, `temperature` and `last_seen` default to `false` (hidden unless explicitly enabled in
     `telemetry`), and `telemetry` is completely disabled (`enabled: false`) whenever direct `rtsp_url` is configured on
     a camera.
@@ -101,8 +106,10 @@ Click any preview below to inspect the `1:1` native rendering across dark slate 
 ## Troubleshooting & Visual Diagnostics (`card_theme: "hud"`)
 
 Setting `"card_theme": "hud"` (globally or per camera) renders a diagnostic HUD (`832x76`, positioned according to
-`card_position`) over both sleeping and live frames so you can visually inspect every state transition, frame stage,
-hardware property, and backfill clip directly inside Frigate Live View or recorded clips.
+`card_position`) over both sleeping and live frames via `src/domain/camera/debug-hud.js` (`DebugHudBuilder`,
+`HudRowBuilder`) and `src/domain/camera/debug-hud-format.js` (frozen digit/label tables and fixed-width cell formatters)
+so you can visually inspect every state transition, frame stage, hardware property, and backfill clip directly inside
+Frigate Live View or recorded clips.
 
 ### Left Status Column (Frame Stage Square, Camera Mode & Session Counter)
 
@@ -159,7 +166,7 @@ hardware property, and backfill clip directly inside Frigate Live View or record
    - `VW:<waking>/<total>`: Active single-camera waking viewers vs total `go2rtc` viewers.
    - `TRIG:ACTIVE <age>  Q:<live>/<dl>` / `TRIG:CLEAR  <age>  Q:<live>/<dl>`: Whether Eufy hardware trigger state
      (`HardwareTriggerLedger`) is currently active or cleared, for how long, and queued frames in `liveFrames` /
-     `downloadFrames` RAM buffers.
+     `BackfillPlayback.frames` (`downloadFrames`) RAM buffers.
    - `STOP:<N|P2P>`: Whether an in-flight `device.stop_livestream` (`P2P`) is currently active.
 4. **Row 4 - Frigate Event Lifecycle & Backfill Clip Progress:**
    - `EV:<state> <rem>/<id>`: Frigate event state (`IDLE`, `QUEUED`, `WAIT_S`, `RECORD`), remaining event window seconds

@@ -24,7 +24,7 @@ const {
   resolveCameraTriggers,
   resolveTelemetryConfig,
   resolveHardwareRecordingConfig,
-} = require('../config');
+} = require('../infra/config');
 const {
   STATUS_KINDS,
   POWER_LABELS,
@@ -37,7 +37,7 @@ const {
   resolveTempVisual,
   evaluateTelemetryState,
 } = require('./telemetry-visuals');
-const {LinkOutageTracker} = require('./camera/offline-state');
+const {LinkOutageTracker} = require('./link-outage');
 
 const DEFAULT_BATTERY_POWER_SOURCE = 'battery';
 
@@ -793,7 +793,7 @@ class Telemetry {
   /**
    * @param {Record<string, unknown>} [rawCamCfg={}] - Camera entry from config.yaml.
    * @param {string} [initialLastSeen=''] - Initial lastSeen 'HH:MM' string from snapshot cache.
-   * @param {ReturnType<typeof import("../config").resolveCameraTimers>|null} [resolvedTimers=null] - Camera timers.
+   * @param {ReturnType<typeof import("../infra/config").resolveCameraTimers>|null} [resolvedTimers=null] - Timers.
    */
   constructor(rawCamCfg = {}, initialLastSeen = '', resolvedTimers = null) {
     const timers = resolvedTimers || resolveCameraTimers(rawCamCfg);
@@ -803,13 +803,13 @@ class Telemetry {
     this.lowBatThreshold = timers.lowBatThreshold;
     this.criticalBatThreshold = timers.criticalBatThreshold;
     this.lowBatWakeOnView = Boolean(timers.lowBatWakeOnView);
-    /** @type {import('../config/camera-config').CameraCapabilities} */
+    /** @type {import('../infra/config/camera-config').CameraCapabilities} */
     this.capabilities =
       rawCamCfg &&
       rawCamCfg.capabilities &&
       typeof rawCamCfg.capabilities === 'object' &&
       Object.isFrozen(rawCamCfg.capabilities)
-        ? /** @type {import('../config/camera-config').CameraCapabilities} */ (rawCamCfg.capabilities)
+        ? /** @type {import('../infra/config/camera-config').CameraCapabilities} */ (rawCamCfg.capabilities)
         : resolveCameraCapabilities({
             rtspDirect: Boolean(timers.rtspDirect || (rawCamCfg && rawCamCfg.rtsp_url)),
             serial: this.serial,
@@ -1151,7 +1151,7 @@ class Telemetry {
   /**
    * Returns the resolved Eufy Power Manager hardware recording configuration.
    *
-   * @returns {import('../config/camera-config').HardwareRecordingConfig}
+   * @returns {import('../infra/config/camera-config').HardwareRecordingConfig}
    */
   getHardwareRecordingConfig() {
     return this.hwRecordingCfg;

@@ -11,14 +11,16 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME, FRAME_STAGE_MARKERS} = require('../../src/config');
+const {FRAME, FRAME_STAGE_MARKERS} = require('../../src/infra/config');
 const {BACKFILL_STATES} = require('../../src/domain/backfill-job');
 const {Camera} = require('../../src/domain/camera');
 const {DOWNLOAD_EVENT_DURATION_MARGIN_SECS} = require('../../src/domain/camera/backfill-state');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {attachDecoderStreams, handleDecodedP2pFrame, handleP2pDecoderExit} = require('../../src/media/decoder');
-const {initOrchestrator, onEvent} = require('../../src/services/stream-orchestrator');
+const {defaultEufyWsPlatform} = require('../../src/adapters/eufy/eufy-ws');
+const {configureOrchestratorPorts, initOrchestrator, onEvent} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -96,7 +98,7 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
       // Starting Clip 1 promotes Job 1 to activeBackfillJob and shifts Job 2 into pendingBackfill
       const matchedClip1 = cam.getBackfill().getNextClip();
       assert.ok(matchedClip1);
-      cam.beginBackfillDownload(matchedClip1, false, t0 + 17000);
+      cam.beginBackfillDownload(matchedClip1, t0 + 17000);
       assert.equal(cam.getBackfill().getPendingJob()?.at, t0 + 16000);
       assert.equal(cam.getBackfill().getPendingJob()?.recordingActive, true);
 
@@ -127,15 +129,21 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
 
       // While pendingVideoPackets remain un-decoded, isDownloadComplete must never complete via idleCompleteMs
       const drainSink = {writable: true, writableNeedDrain: false, write() {}, end() {}};
-      cam.getSession().attachDecoder({stdin: drainSink, stdout: {pause() {}, resume() {}}});
-      cam.getSession().pauseDecoderStdout();
-      cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([1, 2, 3]));
+      cam
+        .getSession()
+        .getDecoder()
+        .attach({stdin: drainSink, stdout: {pause() {}, resume() {}}});
+      cam.getSession().getDecoder().pauseStdout();
+      cam
+        .getSession()
+        .getDecoder()
+        .enqueueOrWriteVideoPacket(Buffer.from([1, 2, 3]));
       assert.equal(
         cam.isDownloadComplete(t0 + 29500, {idleCompleteMs: 3000, postPlaybackHoldMs: 2500, minPlaybackMs: 4500}),
         false,
         'Must not complete download while pendingVideoPackets remain queued'
       );
-      cam.getSession().resumeDecoderStdout();
+      cam.getSession().getDecoder().resumeStdout();
       cam.detachDecoder();
       assert.equal(
         cam.isDownloadComplete(t0 + 29500, {idleCompleteMs: 3000, postPlaybackHoldMs: 2500, minPlaybackMs: 4500}),
@@ -183,7 +191,7 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
       });
       const splitClip1 = splitCam.getBackfill().getNextClip();
       assert.ok(splitClip1);
-      splitCam.beginBackfillDownload(splitClip1, false, t0 + 51000);
+      splitCam.beginBackfillDownload(splitClip1, t0 + 51000);
       splitCam.endSession(t0 + 60000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
       assert.equal(splitCam.getBackfill().getPendingJob()?.followUpQueried, true);
       assert.equal(
@@ -207,7 +215,7 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
       );
       const splitClip2 = splitCam.getBackfill().getNextClip();
       assert.ok(splitClip2);
-      splitCam.beginBackfillDownload(splitClip2, false, t0 + 61000);
+      splitCam.beginBackfillDownload(splitClip2, t0 + 61000);
       splitCam.endSession(t0 + 70000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
       assert.equal(
         splitCam.getBackfill().getPendingJob()?.followUpQueried,
@@ -235,7 +243,6 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
           personName: '',
           reason: 'motion detected',
         },
-        false,
         t0
       );
       for (let i = 0; i < 600; i++) {
@@ -292,7 +299,6 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
           personName: '',
           reason: 'motion detected',
         },
-        false,
         20000
       );
       const sid = cam.getSession().getId();
@@ -309,7 +315,7 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
         stderr: new EventEmitter(),
         stdio: [null, stdoutEmitter, null, null, null],
       };
-      cam.getSession().attachDecoder(mockDec);
+      cam.getSession().getDecoder().attach(mockDec);
       /** @type {number[]} */
       const decodedCount = [];
       attachDecoderStreams(
@@ -344,7 +350,7 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
         2,
         'Tail frame arriving after process exit but before stdout close must decode'
       );
-      assert.equal(cam.getBackfill().getBufferedFrames().length, 1);
+      assert.equal(cam.getBackfill().getPlayback().getBufferedFrames().length, 1);
 
       stdoutEmitter.closed = true;
       stdoutEmitter.emit('close');
@@ -397,8 +403,10 @@ describe('RT-34: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries 
           [camReady.getSerial(), camReady],
           [camRecording.getSerial(), camRecording],
         ]),
-        () => false
+        () => false,
+        buildRealSessionPorts()
       );
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
 
       onEvent({
         source: 'station',

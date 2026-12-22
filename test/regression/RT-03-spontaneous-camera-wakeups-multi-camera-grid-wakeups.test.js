@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
-const {pollViewers} = require('../../src/services/frigate-client');
+const {pollViewers} = require('../../src/adapters/go2rtc/viewers');
 
 installDefaultFetchStub();
 
@@ -55,6 +55,8 @@ describe('RT-03: Spontaneous Camera Wakeups, Multi-Camera Grid Wakeups & Decoder
           fetchAllCameraTelemetry: () => {},
           stopCam: () => {},
           triggerCam: (c) => woken.push(c.getName()),
+          onPushFrame: () => {},
+          onSeedOfflineSnapshots: () => {},
         });
       } finally {
         global.fetch = origFetch;
@@ -62,7 +64,7 @@ describe('RT-03: Spontaneous Camera Wakeups, Multi-Camera Grid Wakeups & Decoder
       assert.deepEqual(woken, []);
 
       camA.beginSession('p2p', 10000, false);
-      camA.getSession().attachDecoder({pid: 101});
+      camA.getSession().getDecoder().attach({pid: 101});
       camA.getSession().updateStreamFormat('H264', 3840, 2160);
       assert.equal(camA.getSession().hasResolutionChanged(2304, 1296), true);
       assert.equal(camA.getSession().hasCodecChanged('H264'), false);

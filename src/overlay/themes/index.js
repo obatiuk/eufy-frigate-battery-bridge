@@ -8,7 +8,7 @@
  */
 'use strict';
 
-const {CARD_THEMES} = require('../../config');
+const {CARD_THEMES} = require('../../infra/config');
 const {GlanceCardRenderer} = require('./glance');
 const {HudCardRenderer} = require('./hud');
 const {MinimalCardRenderer} = require('./minimal');

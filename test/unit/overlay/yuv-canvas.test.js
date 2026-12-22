@@ -23,7 +23,7 @@ const {
   COLOR_BLUE,
   COLOR_YELLOW,
   COLOR_PURPLE,
-} = require('../../../src/config');
+} = require('../../../src/infra/config');
 const {Camera} = require('../../../src/domain/camera');
 const {
   blendYuvPixel,
@@ -228,4 +228,116 @@ describe('YUV420p Canvas, Blur & Crystal/HUD Surfaces (src/overlay/yuv-canvas.js
       }
     }
   });
+
+  it(
+    'verifies unblurred jewel crystal and HUD scrim pixels, clipping/alpha clamp, monospace ' +
+      'syntax luminance, blur smoothing and scratch growth, and snapshot fallback canvas',
+    () => {
+      // Verify: real pixel outputs for unblurred crystal/HUD surfaces, bottom-right fillYuvRect clipping and alpha>1
+      // clamp, monospace right-edge clipping/unknown glyphs/pipe-key-value luminance, extractBlurredRegion smoothing
+      // and scratch buffer growth, and prepareBackgroundCanvas fallback for null/wrong-length snapshots.
+      const stepFrame = Buffer.alloc(FRAME, 0x20);
+      stepFrame.fill(0x80, W * H);
+      for (let y = 0; y < H; y++) {
+        for (let x = 62; x < W; x++) {
+          stepFrame[y * W + x] = 0xc0;
+        }
+      }
+
+      // 1. Unblurred jewel crystal with whiteFrostAlpha=0 keeps a crisp step edge and equal top/bottom luma.
+      const crystalBuf = Buffer.from(stepFrame);
+      drawCrystalSurface(
+        crystalBuf,
+        {boxX: 40, boxY: 40, boxW: 44, boxH: 44},
+        {blurBackdrop: false, jewelRgb: [239, 68, 68], jewelAlpha: 0.6, whiteFrostAlpha: 0}
+      );
+      assert.equal(crystalBuf[62 * W + 60], 76);
+      assert.equal(crystalBuf[62 * W + 64], 140);
+      assert.equal(
+        crystalBuf[48 * W + 64],
+        crystalBuf[76 * W + 64],
+        'whiteFrostAlpha=0 must remove top-lit frost gradient'
+      );
+      const crystalVIdx = W * H + (W >> 1) * (H >> 1) + (62 >> 1) * (W >> 1) + (64 >> 1);
+      assert.ok(crystalBuf[crystalVIdx] > 155, 'Red jewel tint must elevate V chroma');
+
+      // 2. Unblurred HUD scrim preserves crisp step edge at y=boxY+12 (outside row bands and divider).
+      const hudStepFrame = Buffer.alloc(FRAME, 0x20);
+      hudStepFrame.fill(0x80, W * H);
+      for (let y = 0; y < H; y++) {
+        for (let x = 120; x < W; x++) {
+          hudStepFrame[y * W + x] = 0xc0;
+        }
+      }
+      drawHudSurface(hudStepFrame, {boxX: 40, boxY: 120, boxW: 200, boxH: 76}, false);
+      assert.equal(hudStepFrame[132 * W + 118], 28);
+      assert.equal(hudStepFrame[132 * W + 122], 50);
+      assert.equal(hudStepFrame[132 * W + 38], 0x20, 'Pixels outside HUD box must stay untouched');
+
+      // 3. fillYuvRect bottom-right clipping, out-of-rect untouched, and alpha > 1 clamp to BT.709 white (235).
+      const clipBuf = Buffer.alloc(FRAME, 0x20);
+      clipBuf.fill(0x80, W * H);
+      fillYuvRect(clipBuf, W - 4, H - 4, 20, 20, 255, 255, 255, 2.5);
+      assert.equal(clipBuf[(H - 1) * W + (W - 1)], 235);
+      assert.equal(clipBuf[(H - 1) * W + (W - 5)], 0x20);
+      assert.equal(clipBuf[(H - 5) * W + (W - 1)], 0x20);
+      const beforeOob = Buffer.from(clipBuf);
+      fillYuvRect(clipBuf, W + 10, H + 10, 20, 20, 255, 255, 255, 1);
+      assert.equal(clipBuf.equals(beforeOob), true);
+
+      // 4. drawMonospaceText right-edge clipping, unknown/non-ASCII glyphs, and pipe < key < value luminance.
+      const textBase = Buffer.alloc(FRAME, 0x20);
+      textBase.fill(0x80, W * H);
+      const textClip = Buffer.from(textBase);
+      drawMonospaceText(textClip, {x: W - 5, y: 20}, 'AAA');
+      assert.equal(textClip.equals(textBase), true, 'Glyph touching right edge must clip cleanly');
+      drawMonospaceText(textClip, {x: 40, y: 40}, '~©?');
+      assert.equal(textClip.equals(textBase), true, 'Unknown and non-ASCII glyphs must be ignored cleanly');
+
+      const syntaxBuf = Buffer.from(textBase);
+      drawMonospaceText(syntaxBuf, {x: 40, y: 40, syntaxHighlight: true}, 'K:V |');
+      const keyY = syntaxBuf[40 * W + 40];
+      const valY = syntaxBuf[40 * W + 54];
+      const pipeY = syntaxBuf[40 * W + 70];
+      assert.equal(pipeY, 110);
+      assert.equal(keyY, 172);
+      assert.equal(valY, 235);
+      assert.ok(pipeY < keyY && keyY < valY);
+
+      // 5. extractBlurredRegion smooths sharp luma/chroma edges and grows reusable scratch buffers.
+      const blurSrc = Buffer.alloc(FRAME, 16);
+      blurSrc.fill(60, W * H, W * H + (W >> 1) * (H >> 1));
+      blurSrc.fill(0x80, W * H + (W >> 1) * (H >> 1));
+      for (let y = 0; y < H; y++) {
+        for (let x = 140; x < W; x++) {
+          blurSrc[y * W + x] = 235;
+        }
+      }
+      for (let cy = 0; cy < H >> 1; cy++) {
+        for (let cx = 70; cx < W >> 1; cx++) {
+          blurSrc[W * H + cy * (W >> 1) + cx] = 200;
+        }
+      }
+      const smallBlur = extractBlurredRegion(blurSrc, 100, 100, 80, 40);
+      assert.ok(smallBlur.buf[20 * 80 + 38] > 30 && smallBlur.buf[20 * 80 + 41] < 220);
+      assert.ok(
+        smallBlur.buf[smallBlur.lumaSize + 10 * 40 + 18] > 70 && smallBlur.buf[smallBlur.lumaSize + 10 * 40 + 21] < 190
+      );
+      const largeBlur = extractBlurredRegion(blurSrc, 0, 0, 640, 360);
+      assert.ok(largeBlur.buf.length >= 640 * 360 + 320 * 180 * 2);
+      const largeBufRef = largeBlur.buf;
+      assert.equal(extractBlurredRegion(blurSrc, 0, 0, 640, 360).buf, largeBufRef);
+
+      // 6. prepareBackgroundCanvas falls back to solid slate when snapshot frame is null or wrong length.
+      const snapCfg = {theme: 'glance', position: 'bottom-left', sleepScreen: 'snapshot'};
+      const nullSnapBg = prepareBackgroundCanvas(snapCfg, null);
+      assert.equal(nullSnapBg.hasBackground, false);
+      assert.equal(nullSnapBg.baseCanvas[0], 0x22);
+      assert.equal(nullSnapBg.baseCanvas[W * H], 0x80);
+
+      const shortSnapBg = prepareBackgroundCanvas(snapCfg, Buffer.alloc(FRAME - 1, 0x55));
+      assert.equal(shortSnapBg.hasBackground, false);
+      assert.equal(shortSnapBg.baseCanvas[0], 0x22);
+    }
+  );
 });

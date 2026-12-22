@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {buildEncodeJpegArgs, buildDecodeJpegArgs} = require('../../src/overlay/snapshot-cache');
+const {buildEncodeJpegArgs, buildDecodeJpegArgs} = require('../../src/infra/snapshot-cache');
 const {buildScaleFilter} = require('../../src/media/decoder');
 const {buildVideoCodecArgs} = require('../../src/media/encoder');
 

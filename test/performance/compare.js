@@ -34,9 +34,8 @@ const GROUP_TITLES = Object.freeze({
 });
 const BYTE_LOWER_BOUND_METRICS = new Set(['bytesPerIter', 'totalKB']);
 const MEDIA_SCENARIO_IDS = new Set(['PT-26', 'PT-27', 'PT-28', 'PT-30', 'PT-31', 'PT-32', 'PT-34']);
-const IN_MEMORY_SCENARIO_IDS = new Set(['PT-33', 'PT-35', 'PT-36']);
 
-const HIGHER_IS_BETTER_METRICS = new Set(['framesBeforeEof', 'framesOut']);
+const HIGHER_IS_BETTER_METRICS = new Set(['framesBeforeEof', 'framesOut', 'effectiveFps']);
 
 /**
  * @typedef {{
@@ -156,9 +155,6 @@ function resolveScenarioGroup(id, scenario) {
   }
   if (MEDIA_SCENARIO_IDS.has(id)) {
     return 'media';
-  }
-  if (IN_MEMORY_SCENARIO_IDS.has(id)) {
-    return 'in-memory';
   }
   return 'in-memory';
 }
@@ -848,11 +844,13 @@ function runCompareCli(argv) {
   };
 }
 
-const out = runCompareCli(process.argv.slice(2));
-if (out.stdout) {
-  process.stdout.write(out.stdout);
+if (require.main === module) {
+  const out = runCompareCli(process.argv.slice(2));
+  if (out.stdout) {
+    process.stdout.write(out.stdout);
+  }
+  if (out.stderr) {
+    process.stderr.write(out.stderr);
+  }
+  process.exit(out.exitCode);
 }
-if (out.stderr) {
-  process.stderr.write(out.stderr);
-}
-process.exit(out.exitCode);

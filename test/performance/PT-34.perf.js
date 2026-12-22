@@ -148,7 +148,7 @@ async function runTraceReplayBenchmark(opts = {}) {
     return Object.freeze({status: 'skipped', reason: 'ffmpeg not found'});
   }
 
-  const {LIVE_FPS, SILENCE} = require('../../src/config');
+  const {LIVE_FPS, SILENCE} = require('../../src/infra/config');
   const {
     appendAudioPcmChunk,
     configureDecoderHooks,
@@ -165,9 +165,9 @@ async function runTraceReplayBenchmark(opts = {}) {
     stopEncoder,
     stopMediaTickers,
   } = require('../../src/media/encoder');
-  const {buildConfigPayload, buildStatusPayload} = require('../../src/services/api-payloads');
-  const {parseGo2rtcStreamTable} = require('../../src/services/go2rtc-viewers');
-  const {parseInboundWsMessage} = require('../../src/services/eufy/ws-transport');
+  const {buildConfigPayload, buildStatusPayload} = require('../../src/api/payloads');
+  const {parseGo2rtcStreamTable} = require('../../src/adapters/go2rtc/viewers');
+  const {parseInboundWsMessage} = require('../../src/adapters/eufy/eufy-ws/ws-transport');
   const {loadReplayEnvelope} = require('../../scripts/trace-tool');
 
   const rawProfilePath =

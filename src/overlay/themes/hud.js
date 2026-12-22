@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {W, H, FRAME_STAGE_MARKERS} = require('../../config');
+const {W, H, FRAME_STAGE_MARKERS} = require('../../infra/config');
 const yuvCanvas = require('../yuv-canvas');
 
 /** @typedef {import("../../domain/status-card").CardLayout} CardLayout */

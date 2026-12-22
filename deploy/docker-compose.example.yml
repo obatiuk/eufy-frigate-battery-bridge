@@ -23,6 +23,13 @@ services:
       # BRIDGE_HWACCEL_DEVICE: /dev/dri/renderD128
       # Optional custom Layer 1 ONNX model overriding the built-in privacy-mask detector
       # BRIDGE_MASK_MODEL_PATH: /config/models/custom-nanodet.onnx
+      # Experimental Layer 2 external HTTP privacy-mask detector (used with detector: http)
+      # Set BRIDGE_MASK_DETECTOR_MODEL to call an OpenAI-compatible VLM (Ollama/oMLX/vLLM) directly without a sidecar,
+      # or omit BRIDGE_MASK_DETECTOR_MODEL to call a custom v1 POST /detect sidecar (e.g. http://mask-detector:8090/detect)
+      # BRIDGE_MASK_DETECTOR_URL: http://192.0.2.30:11434/v1
+      # BRIDGE_MASK_DETECTOR_MODEL: qwen3-vl:8b
+      # BRIDGE_MASK_DETECTOR_TOKEN: ${BRIDGE_MASK_DETECTOR_TOKEN}
+      # BRIDGE_MASK_DETECTOR_TIMEOUT_MS: 5000
       # Optional zero-overhead binary flight recorder (.ebtr); unset by default
       # BRIDGE_TRACE_DIR: /traces
       # BRIDGE_TRACE_MODE: adaptive

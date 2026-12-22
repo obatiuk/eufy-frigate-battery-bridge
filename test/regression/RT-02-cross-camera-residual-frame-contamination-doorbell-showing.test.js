@@ -13,11 +13,11 @@ const path = require('node:path');
 
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {CACHE_DIR, FRAME} = require('../../src/config');
+const {CACHE_DIR, FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {getCacheFilePath} = require('../../src/overlay/snapshot-cache');
+const {getCacheFilePath} = require('../../src/infra/snapshot-cache');
 const {selectEncoderFrame} = require('../../src/media/encoder');
-const {applyDeviceProperties} = require('../../src/services/eufy-client');
+const {applyDeviceProperties} = require('../../src/adapters/eufy/eufy-ws');
 
 installDefaultFetchStub();
 
@@ -48,7 +48,7 @@ describe("RT-02: Cross-Camera Residual Frame Contamination (Doorbell Showing Ano
           battery: {value: 92},
           picture: {value: {data: [0xff, 0xd8, 0xff, 0xd9], type: {ext: 'jpg'}}},
         },
-        false
+        {allowCardRebuild: false, fullSync: true}
       );
       assert.equal(doorbell.getFrames().getLastFrame(), null);
 

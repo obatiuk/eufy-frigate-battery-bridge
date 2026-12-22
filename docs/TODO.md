@@ -6,13 +6,9 @@ Work order inside each section is suggested priority. Follow strict TDD (`Red ->
 item and never weaken a locked `AT-*` test. Cite functions and classes, not line numbers (they drift); find them with
 `grep`.
 
-## Dynamic Privacy Masks & Auto Object Tracking (`R-24`)
+## Experimental Feature Re-Evaluation
 
-### Release 2 - Layer 2 External HTTP Detector
-
-- [ ] `L2-1` Add `detector: http` (`BRIDGE_MASK_DETECTOR_URL`, `BRIDGE_MASK_DETECTOR_TOKEN`,
-      `BRIDGE_MASK_DETECTOR_TIMEOUT_MS`) with fail-safe hold on outage and optional
-      `fallback_detector: none|onnx|scene_shift` (default `none`).
-- [ ] `L2-2` Add runnable example sidecars under `deploy/examples/mask-detector/` (`yoloworld-fastapi/` and
-      `openai-vlm/`) and complete Layer 2 tutorials in `docs/privacy-masks.md`.
-- [ ] `L2-3` Add loopback HTTP detector integration/acceptance coverage and verify `make check` and `make docs-check`.
+- [ ] Re-evaluate experimental stuck-spotlight (`light`) management (`track_stuck_spotlight`, default `false`;
+      `IdleRadioGuard.hasStuckLightPastGrace`, `housekeeping.js` stuck-spotlight watchdog, `AT-10`, `RT-20`): determine
+      whether Eufy telemetry can reliably distinguish wedged spotlights from manual or scheduled lighting toggles, and
+      decide whether to refine, graduate, or remove it.

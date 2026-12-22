@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 
 describe('RT-10: Backfill Slow-Motion Playback Under Backpressure & Low-Battery Poll Drain', () => {
@@ -32,7 +32,6 @@ describe('RT-10: Backfill Slow-Motion Playback Under Backpressure & Low-Battery 
           personName: '',
           reason: 'person',
         },
-        false,
         20000
       );
       cam.recordDecodedFrame(frame, frame, {now: 20500, lastSeenHm: '12:10'});
@@ -49,28 +48,37 @@ describe('RT-10: Backfill Slow-Motion Playback Under Backpressure & Low-Battery 
         },
         once() {},
       };
-      cam.getSession().attachDecoder({
-        stdin,
-        stdout: {
-          pause() {},
-          resume() {},
-        },
-      });
-      cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x65]));
-      cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x41]));
-      assert.equal(cam.getSession().hasPendingVideoPackets(), true);
+      cam
+        .getSession()
+        .getDecoder()
+        .attach({
+          stdin,
+          stdout: {
+            pause() {},
+            resume() {},
+          },
+        });
+      cam
+        .getSession()
+        .getDecoder()
+        .enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x65]));
+      cam
+        .getSession()
+        .getDecoder()
+        .enqueueOrWriteVideoPacket(Buffer.from([0, 0, 0, 1, 0x41]));
+      assert.equal(cam.getSession().getDecoder().hasPendingVideoPackets(), true);
 
-      cam.getSession().pauseDecoderStdout();
+      cam.getSession().getDecoder().pauseStdout();
       cam.markDownloadFinished(25000);
       assert.equal(cam.isDownloadComplete(30000), false);
 
       stdin.writableNeedDrain = false;
-      cam.getSession().drainPendingDecoderInput(true, true);
-      assert.equal(cam.getSession().hasPendingVideoPackets(), false);
+      cam.getSession().getDecoder().drainPendingInput(true, true);
+      assert.equal(cam.getSession().getDecoder().hasPendingVideoPackets(), false);
       assert.equal(written.length, 2);
       assert.equal(cam.isDownloadComplete(30000), false);
 
-      cam.getSession().resumeDecoderStdout();
+      cam.getSession().getDecoder().resumeStdout();
       assert.equal(cam.isDownloadComplete(30000), true);
 
       const onlineCam = new Camera({serial: 'T8161T0000100002', name: 'wifi_tier_cam', mode: 'rtsp'});

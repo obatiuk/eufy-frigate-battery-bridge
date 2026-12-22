@@ -14,9 +14,9 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 const {TEST_TMP_DIR} = require('../helpers/test-env');
-const {MASK_DETECTORS, MASK_IR_MODES, resolveCameraConfig} = require('../../src/config');
-const {PrivacyMaskTracker, MASK_BOX_STATUSES, MASK_TRACKER_STATES} = require('../../src/domain/privacy-mask');
-const {createDefaultMaskLocators} = require('../../src/services/mask-detector/locators');
+const {MASK_DETECTORS, MASK_IR_MODES, resolveCameraConfig} = require('../../src/infra/config');
+const {PrivacyMaskTracker, MASK_BOX_STATUSES, MASK_TRACKER_STATES} = require('../../src/detection/tracker');
+const {createDefaultMaskLocators} = require('../../src/detection/locators/locators');
 
 const W = 192;
 const H = 108;

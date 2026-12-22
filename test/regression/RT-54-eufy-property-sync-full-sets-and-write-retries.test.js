@@ -13,17 +13,19 @@ const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
 const {
+  defaultEufyWsPlatform,
   configureEufyClientHooks,
   connectWs,
   stopWsClient,
   applyDeviceProperties,
   setCameraProperty,
-} = require('../../src/services/eufy-client');
-const {initOrchestrator, onEvent, runHousekeepingTick} = require('../../src/services/stream-orchestrator');
+} = require('../../src/adapters/eufy/eufy-ws');
+const {configureOrchestratorPorts, initOrchestrator, onEvent, runHousekeepingTick} = require('../../src/session');
 const {stations} = require('../../src/domain/station');
 
 installDefaultFetchStub();
@@ -78,7 +80,8 @@ PropSyncFakeWs.onSend = null;
  */
 async function setupPropSyncWs(cams, rpcHandler) {
   const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
-  initOrchestrator(cams, bySerial, () => false);
+  initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+  configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
   PropSyncFakeWs.onSend = (sock, msg) => {
     if (msg.command === 'set_api_schema') {
       queueMicrotask(() => {
@@ -183,7 +186,11 @@ describe('RT-54: Sync Eufy Hardware Properties Only from Full Property Sets & Re
       assert.equal(cam.getRtspUrl(), 'rtsp://192.0.2.10/live0');
 
       // 3. Partial recording property bag in applyDeviceProperties (only 1 of 4 keys) must not latch or write n/a
-      applyDeviceProperties(cam, {recordingClipLength: {value: 60}, battery: {value: 77}}, false);
+      applyDeviceProperties(
+        cam,
+        {recordingClipLength: {value: 60}, battery: {value: 77}},
+        {allowCardRebuild: false, fullSync: true}
+      );
       await flushAsync(4);
       assert.equal(sock.sent.filter((m) => m.command === 'device.set_property').length, 0);
       assert.equal(checkRecordingUnlatched(), true);
@@ -257,8 +264,8 @@ describe('RT-54: Sync Eufy Hardware Properties Only from Full Property Sets & Re
       };
 
       // 1. First sync starts writes; duplicate applyDeviceProperties while writes are queued must not double-enqueue
-      applyDeviceProperties(cam, fullProps, false);
-      applyDeviceProperties(cam, fullProps, false);
+      applyDeviceProperties(cam, fullProps, {allowCardRebuild: false, fullSync: true});
+      applyDeviceProperties(cam, fullProps, {allowCardRebuild: false, fullSync: true});
       assert.equal(cam.getTelemetry().evaluateQualityChange(fullProps).shouldUpdate, true);
       assert.equal(cam.getTelemetry().evaluateRecordingModeChanges(fullProps).length, 2);
       assert.equal(cam.hasRtspPropertyChecked(), false);
@@ -301,7 +308,7 @@ describe('RT-54: Sync Eufy Hardware Properties Only from Full Property Sets & Re
       assert.equal(await setCameraProperty(cam, 'recordingRetriggerInterval', 5), true);
       sock.sent.length = 0;
 
-      applyDeviceProperties(cam, fullProps, false);
+      applyDeviceProperties(cam, fullProps, {allowCardRebuild: false, fullSync: true});
       await flushAsync(8);
 
       const retryWrites = sock.sent

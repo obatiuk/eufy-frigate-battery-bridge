@@ -8,15 +8,17 @@
  */
 'use strict';
 
-const {describe, it, afterEach} = require('node:test');
+const {describe, it, after, afterEach} = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 
 require('../helpers/test-env');
+const prevHwaccel = process.env.BRIDGE_HWACCEL;
+const prevHwaccelDevice = process.env.BRIDGE_HWACCEL_DEVICE;
 process.env.BRIDGE_HWACCEL = 'vaapi';
 process.env.BRIDGE_HWACCEL_DEVICE = __filename;
 
-const {ACTIVE_HWACCEL} = require('../../src/config');
+const {ACTIVE_HWACCEL} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {configureEncoderHooks, buildEncoderArgs, startEncoder} = require('../../src/media/encoder');
 
@@ -65,6 +67,19 @@ function createFakeEncoderProcess() {
 }
 
 describe('RT-55: Tighten Encoder hwaccel Fallback Regex, Safe {name} Replacer & Shutdown SIGKILL', () => {
+  after(() => {
+    if (prevHwaccel === undefined) {
+      delete process.env.BRIDGE_HWACCEL;
+    } else {
+      process.env.BRIDGE_HWACCEL = prevHwaccel;
+    }
+    if (prevHwaccelDevice === undefined) {
+      delete process.env.BRIDGE_HWACCEL_DEVICE;
+    } else {
+      process.env.BRIDGE_HWACCEL_DEVICE = prevHwaccelDevice;
+    }
+  });
+
   afterEach(() => {
     configureEncoderHooks({spawn: null, isShuttingDown: () => false});
   });

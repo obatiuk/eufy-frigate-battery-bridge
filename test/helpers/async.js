@@ -31,8 +31,14 @@ async function flushAsync(turns = DEFAULT_FLUSH_TURNS) {
  * @returns {Promise<void>}
  */
 async function waitUntil(predicate) {
-  for (let turn = 0; turn < DEFAULT_WAIT_TURNS && !predicate(); turn++) {
+  for (let turn = 0; turn < DEFAULT_WAIT_TURNS; turn++) {
+    if (predicate()) {
+      return;
+    }
     await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (!predicate()) {
+    throw new Error('waitUntil timed out after ' + DEFAULT_WAIT_TURNS + ' event-loop turns');
   }
 }
 

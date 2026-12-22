@@ -301,7 +301,7 @@ async function runRtspPullDecodeBenchmark(opts = {}) {
     return Object.freeze({status: 'skipped', reason: 'ffmpeg not found'});
   }
 
-  const {LIVE_FPS} = require('../../../src/config');
+  const {LIVE_FPS} = require('../../../src/infra/config');
   const {
     buildScaleFilter,
     buildRtspDecoderArgs,
@@ -556,7 +556,7 @@ async function runRtspPullDecodeBenchmark(opts = {}) {
   const decArgs = [...buildRtspDecoderArgs(rtspUrl, buildScaleFilter(false))];
   t0 = performance.now();
   const dec = spawn(ffmpegBin, decArgs, {stdio: ['ignore', 'pipe', 'pipe', 'ignore', 'pipe']});
-  cam.getSession().attachDecoder(dec, Date.now());
+  cam.getSession().getDecoder().attach(dec, Date.now());
 
   attachDecoderStreams(cam, dec, {
     sessionId,
@@ -655,7 +655,7 @@ async function runRtspEncoderPacingBenchmark(opts = {}) {
     return Object.freeze({status: 'skipped', reason: 'ffmpeg not found'});
   }
 
-  const {LIVE_FPS, AUDIO_CHUNK, SILENCE} = require('../../../src/config');
+  const {LIVE_FPS, AUDIO_CHUNK, SILENCE} = require('../../../src/infra/config');
   const {DEFAULT_LIVE_FRAME_PACE_MS} = require('../../../src/domain/camera/frame-pipeline');
   const {handleDecodedRtspFrame} = require('../../../src/media/decoder');
   const {

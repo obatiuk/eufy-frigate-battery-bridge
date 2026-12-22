@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 
 describe('RT-38: Backfill Clip Playback Exempt from `stream_max_secs` Live Duration Cap', () => {
@@ -35,7 +35,6 @@ describe('RT-38: Backfill Clip Playback Exempt from `stream_max_secs` Live Durat
         personName: '',
         reason: 'person detected',
       },
-      false,
       t0
     );
     const frame0 = Buffer.alloc(FRAME, 0x77);

@@ -20,7 +20,7 @@ const {
   connectWs,
   stopWsClient,
   fetchAllCameraTelemetry,
-} = require('../../src/services/eufy-client');
+} = require('../../src/adapters/eufy/eufy-ws');
 const {stations} = require('../../src/domain/station');
 
 /**

@@ -2,6 +2,38 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
+## dev
+
+- Organize source code into clear top-down layers so dependencies flow in one direction, decouple HTTP status routes and
+  stream sessions from external service clients, keep domain and overlay drawing free of file or network I/O, and
+  enforce import, file-size, and global-state limits in automated checks
+- Split large media, privacy-mask drawing, Eufy WebSocket parsing, stream session, backfill playback, debug HUD, and
+  camera helper files into smaller focused modules with dedicated unit tests
+- Load saved privacy masks and render initial sleeping status cards before exposing cameras on startup, avoid extra
+  memory allocations in frequent stream-health checks, accept zero timestamps when parsing recordings, and reject
+  inherited object property names in state transitions
+- Report since-startup wake, streaming, go2rtc producer stall, and hardware-encoding fallback counters in status
+  responses, and log one warning per stall and recovery without extra background polling
+- Stop running FFmpeg encoder and decoder processes cleanly within fixed shutdown timeouts, and keep the 250ms settle
+  pause after canceled downloads or stopped streams without delaying requests canceled before starting
+- Ignore outdated WebSocket messages and housekeeping poll replies after a reconnect, prevent an exiting FFmpeg encoder
+  from clearing its replacement's drain timer, and cap queued backfill clips at 64 by dropping already-matched clips
+  first
+- Prevent duplicate P2P stop requests during teardown, avoid taking over an external P2P stream when another camera on
+  the same HomeBase is already streaming, and track reconnect timers separately per station
+- Add experimental external HTTP privacy-mask detection supporting custom detection servers and OpenAI-compatible vision
+  models, drift and outage fallbacks, a YOLO-World example server with safe token comparison, per-prompt confidence
+  filtering, and pre-decode oversized-image rejection, and updated setup diagrams and guides
+- Allow disabling periodic privacy-mask checks by setting the probe interval to zero so masks re-check only on startup,
+  scene changes, or manual requests, while keeping retry backoff and existing mask positions during detector outages
+- Wait for HomeBase to confirm RTSP is re-enabled before opening a stream, avoid creating duplicate Frigate events while
+  Frigate is already tracking an object, automatically re-wake HomeBase RTSP streams that drop mid-hold during an
+  external API wake, and fall back to configured hold durations when API wake requests omit a valid numeric duration
+- Share a single module-reload helper across tests, include live upstream service status in privacy-mask probe
+  responses, improve test isolation for missing ONNX models, hardware device paths, parallel traces, and shutdown
+  cleanup, and expand test coverage for resolution changes, AAC audio muxing, privacy-mask routes, session wake and
+  livestream routing, and graceful shutdown
+
 ## v0.0.6
 
 - Serve the privacy mask box and polygon picker from dedicated static HTML, CSS, and JavaScript files through an

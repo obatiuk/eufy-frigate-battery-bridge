@@ -10,20 +10,23 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
-const {FRAME} = require('../../../src/config');
+const {FRAME} = require('../../../src/infra/config');
 const {
+  BACKFILL_STATES,
+  ALLOWED_BACKFILL_TRANSITIONS,
+  canTransitionBackfill,
   BACKFILL_RECORDING_WAIT_CAP_MS,
   BACKFILL_POST_CLEAR_SETTLE_MS,
   BackfillJob,
-  extractDatabaseRecordCandidate,
   BACKFILL_MAX_QUERY_ATTEMPTS,
   DEFAULT_BACKFILL_MAX_AGE_MS,
+  formatBackfillQueryDateRange,
 } = require('../../../src/domain/backfill-job');
 const {Camera} = require('../../../src/domain/camera');
 const {DOWNLOAD_EVENT_DURATION_MARGIN_SECS} = require('../../../src/domain/camera/backfill-state');
 const {renderCameraCards} = require('../../../src/overlay/card-renderer');
 const {pushFrameToEncoder} = require('../../../src/media/encoder');
-const {computeRequiredSnapshotDelay, BACKFILL_SNAP_DELAY_MS} = require('../../../src/services/frigate-client');
+const {computeRequiredSnapshotDelay, BACKFILL_SNAP_DELAY_MS} = require('../../../src/adapters/frigate/client');
 
 describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
   it('waits for all active trigger properties to report state=false + 4s settle (or scaled holdMs + 4s cap)', () => {
@@ -113,7 +116,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     assert.equal(firstClip.storagePath, olderClip.storagePath);
 
     // Starting download of Clip 1 shifts Clip 1 and keeps Clip 2 ready in backfillClipQueue
-    doorbellCam.beginBackfillDownload(firstClip, false, t0 + 30000);
+    doorbellCam.beginBackfillDownload(firstClip, t0 + 30000);
     assert.equal(doorbellCam.getBackfill().getNextClip()?.storagePath, newerClip.storagePath);
     assert.equal(doorbellCam.toStatusSummary(t0 + 30000).backfill?.state, 'downloading');
 
@@ -181,7 +184,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       assert.ok(matchLog.includes('sensorSpan=22.0s'));
       const matchedClip1 = doorbellCam.getBackfill().getNextClip();
       assert.ok(matchedClip1);
-      doorbellCam.beginBackfillDownload(matchedClip1, false, t0 + 27000);
+      doorbellCam.beginBackfillDownload(matchedClip1, t0 + 27000);
 
       // Burst-downloaded audio chunks are preserved up to maxDownloadBytes instead of being capped at 1s
       doorbellCam.appendAudioChunk(Buffer.alloc(32000, 1), 32000, 32000 * 120);
@@ -223,7 +226,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
 
       // Mark download finished while decoder process is still attached -> waits for EOF flush
       // settle and 2.5s post-playback hold
-      doorbellCam.getSession().attachDecoder({});
+      doorbellCam.getSession().getDecoder().attach({});
       assert.equal(doorbellCam.shouldLogUnexpectedDecoderExit(doorbellCam.getSession().getId(), 0), true);
       assert.equal(doorbellCam.markDownloadFinished(tNextTick + 500), 0);
       assert.equal(
@@ -338,7 +341,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       };
 
       // Phase 1: beginBackfillDownload (before Frame 0 is decoded)
-      doorbellCam.beginBackfillDownload(clip, false, tWake);
+      doorbellCam.beginBackfillDownload(clip, tWake);
       assert.equal(doorbellCam.hasDecodedFrame(), false);
       assert.equal(doorbellCam.isStreamingLive(tWake, 2000), false);
       assert.equal(
@@ -404,7 +407,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
       assert.equal(writtenFrames[0][0], 0x80, 'First encoded frame of backfill must be Frame 0');
       assert.equal(doorbellCam.getFrameMarker(), 'FB');
       assert.equal(
-        doorbellCam.getBackfill().getBufferedFrames().length,
+        doorbellCam.getBackfill().getPlayback().getBufferedFrames().length,
         2,
         'Frame 1 and Frame 2 are buffered behind Frame 0'
       );
@@ -472,188 +475,96 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     }
   );
 
-  it(
-    'extracts database record candidates from explicit storage_path or synthesized ' +
-      'crop_local_path and enforces time window and expiry',
-    () => {
-      // Verify: extracts database record candidates from explicit storage_path or synthesized crop_local_path and
-      // enforces time window and expiry.
-      assert.equal(extractDatabaseRecordCandidate(null), null);
-      assert.equal(extractDatabaseRecordCandidate({device_sn: 'T8214T2222222222'}), null);
+  it('enforces canonical RecordingRecord time window, query attempt cap, and expiry', () => {
+    // Verify: BackfillJob enforces pre-roll/lookahead time windows, query attempt cap, and expiry without vendor
+    // parsing exports.
+    const backfillJobExports = require('../../../src/domain/backfill-job');
+    assert.equal(Object.hasOwn(backfillJobExports, 'RECORD_KEY_SPECS'), false);
+    assert.equal(Object.hasOwn(backfillJobExports, 'extractDatabaseRecordCandidate'), false);
+    assert.equal(Object.hasOwn(backfillJobExports, 'parseDatabaseQueryEvent'), false);
 
-      const directCandidate = extractDatabaseRecordCandidate({
-        device_sn: 'T8214T2222222222',
-        storage_path: '/media/mmcblk0p1/video/20261105200709.zxvideo',
-        video_type: 1,
-        cipher_id: 7,
-        start_time: '2026-11-05T20:07:09Z',
-      });
-      assert.ok(directCandidate);
-      assert.equal(directCandidate.devSn, 'T8214T2222222222');
-      assert.equal(directCandidate.storagePath, '/media/mmcblk0p1/video/20261105200709.zxvideo');
-      assert.equal(directCandidate.cipherId, 7);
-      assert.equal(directCandidate.clipMs, Date.parse('2026-11-05T20:07:09Z'));
-
-      const cropCandidate = extractDatabaseRecordCandidate({
-        serialNumber: 'T8214T2222222222',
-        crop_local_path: '/zx/hdd_data0/Camera02/202611/20261105200709/pic20261105200709.jpg',
-        cipherId: 0,
-        create_time: '2026-11-05T20:07:09Z',
-      });
-      assert.ok(cropCandidate);
-      assert.equal(cropCandidate.storagePath, '/zx/hdd_data0/Camera02/202611/20261105200709/20261105200709.zxvideo');
-      assert.equal(cropCandidate.clipMs, Date.parse('2026-11-05T20:07:09Z'));
-
-      const tTrigger = 1793927229000;
-      const job = new BackfillJob({
-        at: tTrigger,
-        event: 'person detected',
-        personName: 'Alice',
-        reason: 'person detected (Alice)',
-        priority: 200,
-      });
-      const downloadedPaths = new Set();
-
-      assert.equal(
-        job.matchesCandidate(
-          {
-            devSn: 'T8214T2222222222',
-            storagePath: '/path/pre_roll.zxvideo',
-            clipMs: tTrigger - 40000,
-          },
-          downloadedPaths
-        ),
-        true,
-        'Matches clip within 45s pre-roll window before trigger'
-      );
-      assert.equal(
-        job.matchesCandidate(
-          {
-            devSn: 'T8214T2222222222',
-            storagePath: '/path/too_old.zxvideo',
-            clipMs: tTrigger - 46000,
-          },
-          downloadedPaths
-        ),
-        false,
-        'Rejects clip older than 45s before trigger'
-      );
-      assert.equal(
-        job.matchesCandidate(
-          {
-            devSn: 'T8214T2222222222',
-            storagePath: '/path/too_late.zxvideo',
-            clipMs: tTrigger + 185000,
-          },
-          downloadedPaths
-        ),
-        false,
-        'Rejects clip more than 180s after latest trigger'
-      );
-
-      for (let i = 1; i <= BACKFILL_MAX_QUERY_ATTEMPTS; i++) {
-        assert.equal(job.consumeQueryAttempt(), true);
-      }
-      assert.equal(
-        BACKFILL_MAX_QUERY_ATTEMPTS,
-        10,
-        'Allows 10 query attempts (~40s after sensor clear) so 30s hardware clips finish recording'
-      );
-      assert.equal(job.consumeQueryAttempt(), false, 'Returns false when max query attempts are exhausted');
-      assert.equal(job.isExpired(tTrigger + DEFAULT_BACKFILL_MAX_AGE_MS - 1), false);
-      assert.equal(job.isExpired(tTrigger + DEFAULT_BACKFILL_MAX_AGE_MS + 1), true);
-    }
-  );
-
-  it('rejects timestamp-less backfill candidates on normal jobs and parses clip timestamps across TZ values', () => {
-    // Verify normal BackfillJobs reject candidates with missing clipMs (0), synthetic SIGUSR1 test jobs still
-    // accept them, and extractDatabaseRecordCandidate handles ISO, epoch, and local-path timestamps across two TZs.
-    const tTrigger = Date.parse('2026-11-05T20:07:09Z');
-    const normalJob = new BackfillJob({
+    const tTrigger = 1793927229000;
+    const job = new BackfillJob({
       at: tTrigger,
-      event: 'motion detected',
-      reason: 'motion detected',
-      priority: 100,
+      event: 'person detected',
+      personName: 'Alice',
+      reason: 'person detected (Alice)',
+      priority: 200,
     });
-    const urgentJob = BackfillJob.createSigUsr1TestJob(tTrigger, 'doorbell');
-    const noTsCandidate = extractDatabaseRecordCandidate({
-      device_sn: 'SN0000000001',
-      storage_path: '/media/mmcblk0p1/video/corrupt_no_ts.zxvideo',
-      cipher_id: 3,
-    });
-    assert.ok(noTsCandidate);
-    assert.equal(noTsCandidate.clipMs, 0);
+    const downloadedPaths = new Set();
+
     assert.equal(
-      normalJob.matchesCandidate(noTsCandidate, new Set()),
+      job.matchesCandidate(
+        {
+          storagePath: '/path/pre_roll.zxvideo',
+          cipherId: 0,
+          clipMs: tTrigger - 40000,
+        },
+        downloadedPaths
+      ),
+      true,
+      'Matches clip within 45s pre-roll window before trigger'
+    );
+    assert.equal(
+      job.matchesCandidate(
+        {
+          storagePath: '/path/too_old.zxvideo',
+          cipherId: 0,
+          clipMs: tTrigger - 46000,
+        },
+        downloadedPaths
+      ),
+      false,
+      'Rejects clip older than 45s before trigger'
+    );
+    assert.equal(
+      job.matchesCandidate(
+        {
+          storagePath: '/path/too_late.zxvideo',
+          cipherId: 0,
+          clipMs: tTrigger + 185000,
+        },
+        downloadedPaths
+      ),
+      false,
+      'Rejects clip more than 180s after latest trigger'
+    );
+    assert.equal(
+      job.matchesCandidate(
+        {
+          storagePath: '/media/mmcblk0p1/video/corrupt_no_ts.zxvideo',
+          cipherId: 3,
+          clipMs: 0,
+        },
+        downloadedPaths
+      ),
       false,
       'Normal BackfillJob must reject timestamp-less candidates instead of matching arbitrary clips'
     );
     assert.equal(
-      urgentJob.matchesCandidate(noTsCandidate, new Set()),
+      BackfillJob.createSigUsr1TestJob(tTrigger, 'doorbell').matchesCandidate(
+        {
+          storagePath: '/media/mmcblk0p1/video/corrupt_no_ts.zxvideo',
+          cipherId: 3,
+          clipMs: 0,
+        },
+        downloadedPaths
+      ),
       true,
       'Synthetic SIGUSR1 urgent test job still accepts timestamp-less candidates'
     );
 
-    const prevTz = process.env.TZ;
-    try {
-      process.env.TZ = 'UTC';
-      const utcIsoCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/20261105200709.zxvideo',
-        start_time: '2026-11-05T20:07:09Z',
-      });
-      const utcEpochSecCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/epoch_sec.zxvideo',
-        start_time: Math.floor(tTrigger / 1000),
-      });
-      const utcPathOnlyCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/20261105200709.zxvideo',
-      });
-      assert.equal(utcIsoCand?.clipMs, tTrigger);
-      assert.equal(utcEpochSecCand?.clipMs, tTrigger);
-      assert.ok(utcPathOnlyCand);
-      assert.equal(utcPathOnlyCand.clipMs, tTrigger);
-      assert.equal(normalJob.matchesCandidate(utcPathOnlyCand, new Set()), true);
-
-      process.env.TZ = 'America/New_York';
-      const nyIsoCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/20261105150709.zxvideo',
-        start_time: '2026-11-05T15:07:09-05:00',
-      });
-      const nyEpochSecCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/epoch_sec.zxvideo',
-        start_time: String(Math.floor(tTrigger / 1000)),
-      });
-      const nyPathOnlyCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/20261105150709.zxvideo',
-      });
-      const nyMismatchedUtcPathCand = extractDatabaseRecordCandidate({
-        device_sn: 'SN0000000001',
-        storage_path: '/media/mmcblk0p1/video/20261105200709.zxvideo',
-      });
-      assert.equal(nyIsoCand?.clipMs, tTrigger);
-      assert.equal(nyEpochSecCand?.clipMs, tTrigger);
-      assert.ok(nyPathOnlyCand);
-      assert.ok(nyMismatchedUtcPathCand);
-      assert.equal(nyPathOnlyCand.clipMs, tTrigger);
-      assert.equal(normalJob.matchesCandidate(nyPathOnlyCand, new Set()), true);
-      assert.equal(
-        normalJob.matchesCandidate(nyMismatchedUtcPathCand, new Set()),
-        false,
-        'Path-only timestamp is interpreted in container TZ (5h offset in America/New_York)'
-      );
-    } finally {
-      if (prevTz === undefined) {
-        process.env.TZ = '';
-      } else {
-        process.env.TZ = prevTz;
-      }
+    for (let i = 1; i <= BACKFILL_MAX_QUERY_ATTEMPTS; i++) {
+      assert.equal(job.consumeQueryAttempt(), true);
     }
+    assert.equal(
+      BACKFILL_MAX_QUERY_ATTEMPTS,
+      10,
+      'Allows 10 query attempts (~40s after sensor clear) so 30s hardware clips finish recording'
+    );
+    assert.equal(job.consumeQueryAttempt(), false, 'Returns false when max query attempts are exhausted');
+    assert.equal(job.isExpired(tTrigger + DEFAULT_BACKFILL_MAX_AGE_MS - 1), false);
+    assert.equal(job.isExpired(tTrigger + DEFAULT_BACKFILL_MAX_AGE_MS + 1), true);
   });
 
   it('exposes intention-revealing query/clip accessors and beginDownloadFromQueue transitions', () => {
@@ -688,10 +599,7 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
 
     assert.equal(job.hasMatchedClips(), false);
     assert.equal(
-      job.enqueueMatchedCandidate(
-        {devSn: 'SN0000000001', storagePath: '/clip_a.zxvideo', cipherId: 7, clipMs: 5500},
-        new Set()
-      ),
+      job.enqueueMatchedCandidate({storagePath: '/clip_a.zxvideo', cipherId: 7, clipMs: 5500}, new Set()),
       true
     );
     assert.equal(job.hasMatchedClips(), true);
@@ -702,52 +610,6 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     job.beginDownloadFromQueue();
     assert.equal(job.getState(), 'downloading');
     assert.equal(job.hasMatchedClips(), false);
-  });
-
-  it('resolves all HomeBase record key-alias tuples and nested record wrappers via frozen RECORD_KEY_SPECS', () => {
-    // Verify: RECORD_KEY_SPECS extracts frozen key-alias tuples for HomeBase database rows and preserves every alias
-    // fallback.
-    const {RECORD_KEY_SPECS} = require('../../../src/domain/backfill-job');
-
-    assert.equal(typeof RECORD_KEY_SPECS, 'object');
-    assert.equal(Object.isFrozen(RECORD_KEY_SPECS), true);
-    assert.deepEqual(RECORD_KEY_SPECS, {
-      DEVICE_SN: ['device_sn', 'deviceSN', 'deviceSerial', 'serialNumber'],
-      STORAGE_PATH: ['storage_path', 'storagePath', 'local_path', 'localPath'],
-      CROP_PATH: ['crop_local_path', 'cropLocalPath', 'thumb_path'],
-      CIPHER_ID: ['cipher_id', 'cipherId'],
-      START_TIME: ['start_time', 'startTime', 'create_time', 'createTime'],
-    });
-    for (const tuple of Object.values(RECORD_KEY_SPECS)) {
-      assert.equal(Object.isFrozen(tuple), true);
-    }
-
-    const nestedLocal = extractDatabaseRecordCandidate({
-      record: {
-        deviceSerial: 'SN0000000520',
-        localPath: '/media/mmcblk0p1/video/20261105200709.zxvideo',
-        cipherId: 12,
-        createTime: '2026-11-05T20:07:09Z',
-      },
-    });
-    assert.deepEqual(nestedLocal, {
-      devSn: 'SN0000000520',
-      storagePath: '/media/mmcblk0p1/video/20261105200709.zxvideo',
-      cipherId: 12,
-      clipMs: Date.parse('2026-11-05T20:07:09Z'),
-    });
-
-    const thumbSynth = extractDatabaseRecordCandidate({
-      deviceSN: 'SN0000000521',
-      thumb_path: '/zx/hdd_data0/Camera01/202611/20261105211500/thumb.jpg',
-      startTime: '2026-11-05T21:15:00Z',
-    });
-    assert.deepEqual(thumbSynth, {
-      devSn: 'SN0000000521',
-      storagePath: '/zx/hdd_data0/Camera01/202611/20261105211500/20261105211500.zxvideo',
-      cipherId: 0,
-      clipMs: Date.parse('2026-11-05T21:15:00Z'),
-    });
   });
 
   it('claims newer queued event pre-roll clips while preserving prior job split clips', () => {
@@ -795,5 +657,111 @@ describe('BackfillJob Event-End Aware Settlement & Clip Matching', () => {
     const briefPrior = new BackfillJob({name: 'doorbell', at: t0, clearedAt: t0 + 1_000, recordingActive: false});
     const laterQueued = new BackfillJob({name: 'doorbell', at: t0 + 30_000, recordingActive: true});
     assert.equal(laterQueued.shouldClaimCandidateFrom(t0 + 2_000, briefPrior), false);
+  });
+
+  it('removes evicted matched clips by storagePath so drained jobs complete cleanly', () => {
+    // Regression: removing evicted clips from BackfillJob keeps matchedClips bounded and lets completeCurrentDownload
+    // transition drained jobs to completed instead of matched.
+    const t0 = 1_700_000_000_000;
+    const job = new BackfillJob({name: 'doorbell', at: t0, recordingActive: false});
+    const downloaded = new Set();
+    assert.equal(
+      job.enqueueMatchedCandidate({storagePath: '/evict_1.zxvideo', cipherId: 1, clipMs: t0}, downloaded),
+      true
+    );
+    assert.equal(
+      job.enqueueMatchedCandidate({storagePath: '/keep_1.zxvideo', cipherId: 2, clipMs: t0 + 1000}, downloaded),
+      true
+    );
+    assert.equal(job.removeMatchedClipByPath('/missing.zxvideo'), false);
+    assert.equal(job.removeMatchedClipByPath('/evict_1.zxvideo'), true);
+    assert.deepEqual(job.getMatchedClipPaths(), ['/keep_1.zxvideo']);
+    const shifted = job.shiftNextClipForDownload();
+    assert.equal(shifted?.storagePath, '/keep_1.zxvideo');
+    assert.equal(job.completeCurrentDownload(), 'completed');
+  });
+
+  it('covers pure BackfillJob helpers and exhaustive canTransitionBackfill matrix', () => {
+    // Verify: formatBackfillQueryDateRange builds a frozen +/-1 day local YYYYMMDD range, helper methods evaluate
+    // exact boundaries, and canTransitionBackfill matches the closed ALLOWED_BACKFILL_TRANSITIONS matrix.
+    const noonLocal = new Date(2026, 4, 15, 12, 0, 0).getTime();
+    const dateRange = formatBackfillQueryDateRange(noonLocal);
+    assert.equal(Object.isFrozen(dateRange), true);
+    assert.deepEqual(dateRange, {startDate: '20260514', endDate: '20260516'});
+
+    const urgent = BackfillJob.createSigUsr1TestJob(50_000, 'doorbell');
+    assert.equal(urgent.isUrgentTest(), true);
+    assert.equal(urgent.hasElapsedQuerySettleWindow(50_000, 8000, 35_000), true);
+
+    const normal = new BackfillJob({name: 'porch', at: 10_000, recordingActive: false, clearedAt: 0});
+    assert.equal(normal.isUrgentTest(), false);
+    assert.equal(normal.resolveMaxRecordingWaitMs(8000, 20_000), 20_000);
+    assert.equal(normal.resolveMaxRecordingWaitMs(12_000, undefined), 12_000);
+    assert.equal(normal.resolveMaxRecordingWaitMs(8000, undefined), 35_000);
+    assert.equal(normal.hasElapsedQuerySettleWindow(17_999, 8000, 35_000), false);
+    assert.equal(normal.hasElapsedQuerySettleWindow(18_000, 8000, 35_000), true);
+    assert.equal(normal.getActivityEndAt(), 10_000);
+
+    const recording = new BackfillJob({
+      name: 'porch',
+      at: 10_000,
+      lastActivityAt: 12_000,
+      recordingActive: true,
+    });
+    assert.equal(recording.hasElapsedQuerySettleWindow(44_999, 8000, 35_000), false);
+    assert.equal(recording.hasElapsedQuerySettleWindow(45_000, 8000, 35_000), true);
+    recording.lastActivityAt = 20_000;
+    assert.equal(recording.getActivityEndAt(), 20_000);
+    assert.equal(recording.hasElapsedQuerySettleWindow(54_999, 8000, 35_000), false);
+    assert.equal(recording.hasElapsedQuerySettleWindow(55_000, 8000, 35_000), true);
+    recording.lastActivityAt = 120_000;
+    assert.equal(recording.hasElapsedQuerySettleWindow(133_999, 8000, 35_000), false);
+    assert.equal(recording.hasElapsedQuerySettleWindow(134_000, 8000, 35_000), true);
+
+    const settling = new BackfillJob({
+      name: 'porch',
+      at: 10_000,
+      lastActivityAt: 15_000,
+      clearedAt: 25_000,
+      recordingActive: false,
+    });
+    assert.equal(settling.getActivityEndAt(), 25_000);
+    assert.equal(settling.hasElapsedQuerySettleWindow(28_999, 8000, 35_000), false);
+    assert.equal(settling.hasElapsedQuerySettleWindow(29_000, 8000, 35_000), true);
+
+    // requeueAfterFailedDownload moves DOWNLOADING -> MATCHED
+    assert.equal(
+      settling.enqueueMatchedCandidate({storagePath: '/retry.zxvideo', cipherId: 1, clipMs: 11_000}, new Set()),
+      true
+    );
+    settling.shiftNextClipForDownload();
+    assert.equal(settling.getState(), 'downloading');
+    settling.requeueAfterFailedDownload();
+    assert.equal(settling.getState(), 'matched');
+
+    // Exhaustive transition matrix verification
+    const expectedTransitions = {
+      recording: ['recording', 'settling', 'ready_to_query', 'matched', 'expired'],
+      settling: ['recording', 'settling', 'ready_to_query', 'matched', 'expired'],
+      ready_to_query: ['ready_to_query', 'matched', 'expired'],
+      matched: ['matched', 'downloading', 'expired'],
+      downloading: ['downloading', 'matched', 'ready_to_query', 'completed', 'expired'],
+      completed: ['completed'],
+      expired: ['expired'],
+    };
+    assert.equal(Object.isFrozen(BACKFILL_STATES), true);
+    assert.equal(Object.isFrozen(ALLOWED_BACKFILL_TRANSITIONS), true);
+    const allStates = Object.values(BACKFILL_STATES);
+    assert.deepEqual(Object.keys(ALLOWED_BACKFILL_TRANSITIONS).sort(), [...allStates].sort());
+    for (const fromState of allStates) {
+      const allowedSet = ALLOWED_BACKFILL_TRANSITIONS[fromState];
+      assert.equal(Object.isFrozen(allowedSet), true);
+      assert.deepEqual([...allowedSet].sort(), [...expectedTransitions[fromState]].sort());
+      for (const toState of allStates) {
+        assert.equal(canTransitionBackfill(fromState, toState), allowedSet.has(toState), fromState + ' -> ' + toState);
+      }
+      assert.equal(canTransitionBackfill(fromState, 'unknown_state'), false);
+    }
+    assert.equal(canTransitionBackfill('unknown_state', 'recording'), false);
   });
 });

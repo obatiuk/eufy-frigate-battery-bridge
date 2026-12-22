@@ -112,7 +112,7 @@ describe('RT-40: Queued Backfill & Active Download Preservation on Pending Job E
       );
       const job1Part1 = cam.getBackfill().getNextClip();
       assert.ok(job1Part1);
-      cam.beginBackfillDownload(job1Part1, false, tPlay + 10000);
+      cam.beginBackfillDownload(job1Part1, tPlay + 10000);
       assert.equal(cam.getBackfill().getNextClip()?.storagePath, '/zx/job1_part2.zxvideo');
 
       // Queue stale Job 2 into pendingBackfill, then fresh Job 3 behind it while Clip 1 is playing

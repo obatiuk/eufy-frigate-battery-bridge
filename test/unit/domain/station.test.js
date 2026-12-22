@@ -178,4 +178,110 @@ describe('Station recovery state, reconnect timer, and status summary', () => {
       },
     ]);
   });
+
+  it(
+    'catches backfill errors, waits for active transitions, collects serials, resets state, ' +
+      'and reflects disconnects',
+    async () => {
+      // Verify: scheduleBackfill routes thrown errors to onErrorFn and releases its lock, waitForTransitions awaits
+      // settled/rejected promises, collectKnownSerials/getKnownSerials enforce camera binding, resetRecovery and
+      // resetOrchestration clear state, and toStatusSummary marks connected=false on WS, station, or camera disconnect.
+      mock.timers.enable({apis: ['setTimeout']});
+      const {Camera} = require('../../../src/domain/camera');
+      const st = new Station('SN_ERR');
+      const boom = new Error('backfill failed');
+      /** @type {unknown[]} */
+      const errors = [];
+
+      await st.scheduleBackfill(
+        1000,
+        async () => {
+          throw boom;
+        },
+        (err) => {
+          errors.push(err);
+        }
+      );
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0], boom);
+      assert.equal(st.backfillPromise, null);
+
+      let retried = false;
+      await st.scheduleBackfill(
+        2000,
+        async () => {
+          retried = true;
+        },
+        (err) => {
+          errors.push(err);
+        }
+      );
+      assert.equal(retried, true);
+      assert.equal(errors.length, 1);
+
+      const reg = new StationRegistry();
+      await reg.waitForTransitions();
+      /** @type {(err: Error) => void} */
+      let rejectTx = () => {};
+      const failingTx = new Promise((_resolve, reject) => {
+        rejectTx = reject;
+      });
+      const txStation = reg.get('SN_HB1');
+      txStation.trackTransition(failingTx);
+      let waited = false;
+      const waitPromise = reg.waitForTransitions().then(() => {
+        waited = true;
+      });
+      assert.equal(waited, false);
+      rejectTx(new Error('tx fail'));
+      await waitPromise;
+      assert.equal(waited, true);
+      assert.equal(reg.activeTransitionCount(), 0);
+
+      const camA = new Camera({serial: 'T8161T0000000011', name: 'side', station_serial: 'SN_HB3'});
+      const camNoStation = new Camera({name: 'direct_only', rtsp_url: 'rtsp://127.0.0.1:8554/direct_only'});
+      assert.deepEqual(reg.collectKnownSerials([camA, camNoStation]), ['SN_HB3']);
+      assert.deepEqual(reg.getKnownSerials([camA]), [], 'unbound camera list returns frozen empty array');
+      reg.bindCameras([camA]);
+      assert.equal(Object.isFrozen(reg.getKnownSerials([camA])), true);
+      assert.deepEqual(reg.getKnownSerials([camA]), []);
+
+      const boundCams = [camA];
+      reg.bindCameras(boundCams);
+      assert.deepEqual(reg.getKnownSerials(boundCams), ['SN_HB3']);
+
+      // resetRecovery and resetOrchestration clear all flags, counters, locks, and timers
+      const s3 = reg.get('SN_HB3');
+      s3.markDisconnected(true);
+      s3.markRecycleStarted(5000);
+      s3.recordWakeTimeout();
+      s3.scheduleReconnect(10_000, () => {});
+      s3.trackTransition(new Promise(() => {}));
+      s3.paceDirectWake(5000, 2500);
+      s3.markBackfillQueried(5000);
+      reg.resetRecovery();
+      assert.equal(s3.isKnown(), false);
+      assert.equal(s3.disconnected, false);
+      assert.equal(s3.isRecycling(), false);
+      assert.equal(s3.unresponsiveTimeouts, 0);
+      assert.equal(s3.lastRecoveryAt, 0);
+      assert.equal(s3.isReconnecting(), false);
+      reg.resetOrchestration();
+      assert.equal(s3.hasActiveTransition(), false);
+      assert.equal(s3.nextWakeAt, 0);
+      assert.equal(s3.backfillPromise, null);
+      assert.equal(s3.backfillPendingAt, null);
+      assert.equal(s3.getLastBackfillQueryAt(), 0);
+
+      // toStatusSummary connected=false under wsConnected=false, disconnected=true, and !telemetry.isStationConnected()
+      const summaryCam = new Camera({serial: 'T8161T0000000012', name: 'gate', station_serial: 'SN_SUM'});
+      const sumStation = new Station('SN_SUM');
+      assert.equal(sumStation.toStatusSummary([summaryCam], false).connected, false);
+      sumStation.markDisconnected(true);
+      assert.equal(sumStation.toStatusSummary([summaryCam], true).connected, false);
+      sumStation.markDisconnected(false);
+      summaryCam.getTelemetry().updateServiceHealth({stationConnected: false});
+      assert.equal(sumStation.toStatusSummary([summaryCam], true).connected, false);
+    }
+  );
 });

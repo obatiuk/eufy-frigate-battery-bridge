@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {ManagedTimer} = require('../timers');
+const {ManagedTimer} = require('../../infra/timers');
 const {FRIGATE_EVENT_STATES, ALLOWED_FRIGATE_EVENT_TRANSITIONS} = require('./states');
 
 const MOTION_LABEL = 'motion';

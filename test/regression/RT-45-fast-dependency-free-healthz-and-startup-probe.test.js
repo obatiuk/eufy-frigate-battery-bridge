@@ -14,7 +14,7 @@ const path = require('node:path');
 
 const {REPO_ROOT, TEST_TMP_DIR} = require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {createHttpRequestHandler} = require('../../src/services/http-server');
+const {createHttpRequestHandler} = require('../../src/api/http-server');
 
 installDefaultFetchStub();
 
@@ -242,15 +242,18 @@ describe('RT-45: Fast Dependency-Free `/healthz` Liveness Response & Immediate S
       assert.equal(shutdownHeadProbe.body, '');
       assert.equal(shutdownHeadProbe.headers['content-length'], '12');
 
-      const appSource = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'app.js'), 'utf8');
-      const mainBodyMatch = appSource.match(/function main\(\)\s*\{([\s\S]*?)\n\}/);
-      assert.ok(mainBodyMatch, 'src/app.js must define main()');
-      const mainBody = mainBodyMatch[1];
-      const httpStartIdx = mainBody.indexOf('startHttpServer(');
-      const camInitIdx = mainBody.search(/initCameras\(|createCameras\(/);
+      const bootstrapSource = fs.readFileSync(
+        path.resolve(__dirname, '..', '..', 'src', 'app', 'bootstrap.js'),
+        'utf8'
+      );
+      const bootstrapBodyMatch = bootstrapSource.match(/function bootstrap\(\)\s*\{([\s\S]*?)\n\}/);
+      assert.ok(bootstrapBodyMatch, 'src/app/bootstrap.js must define bootstrap()');
+      const bootstrapBody = bootstrapBodyMatch[1];
+      const httpStartIdx = bootstrapBody.indexOf('startHttpServer(');
+      const camInitIdx = bootstrapBody.search(/initCameras\(|createCameras\(/);
       assert.ok(
         httpStartIdx !== -1 && camInitIdx !== -1 && httpStartIdx < camInitIdx,
-        'main() must bind startHttpServer() before synchronous camera snapshot decoding'
+        'bootstrap() must bind startHttpServer() before synchronous camera snapshot decoding'
       );
     }
   );

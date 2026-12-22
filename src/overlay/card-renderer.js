@@ -9,14 +9,16 @@
  */
 'use strict';
 
-const {FRAME, SHORT_KEYFRAME_BURST_MS, CARD_STATUS_TITLES, SLEEP_SCREENS} = require('../config');
+const {FRAME, SHORT_KEYFRAME_BURST_MS, CARD_STATUS_TITLES, SLEEP_SCREENS} = require('../infra/config');
 const {evaluateTelemetryState} = require('../domain/telemetry');
 const {prepareBackgroundCanvas} = require('./yuv-canvas');
-const {FrostTemporalCache, paintPrivacyCovers, paintPrivacyDebugOverlay} = require('./privacy-painter');
+const {FrostTemporalCache} = require('./privacy-frost');
+const {paintPrivacyCovers} = require('./privacy-painter');
+const {paintPrivacyDebugOverlay} = require('./privacy-debug');
 const {rendererFor} = require('./themes');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
-/** @typedef {import("../domain/privacy-mask").PrivacyMaskTracker} PrivacyMaskTracker */
+/** @typedef {ReturnType<Camera["getPrivacyMasks"]>} PrivacyMaskTracker */
 /** @typedef {import("../domain/telemetry-visuals").EvaluatedTelemetryVisualState} EvaluatedTelemetryVisualState */
 /** @typedef {import("../domain/camera/debug-hud").DebugHudModel} DebugHudModel */
 /** @typedef {import("./themes").CardStatus} CardStatus */

@@ -17,15 +17,15 @@ const NS_PER_MS = 1_000_000;
 const TWO_DECIMALS = 2;
 
 const CORE_STARTUP_MODULES = Object.freeze([
-  'config',
+  'infra/config',
   'domain/camera',
   'overlay/card-renderer',
   'media/encoder',
   'media/decoder',
-  'services/api-payloads',
-  'services/stream-orchestrator',
-  'services/http-server',
-  'services/eufy-client',
+  'api/payloads',
+  'session',
+  'api/http-server',
+  'adapters/eufy/eufy-ws',
 ]);
 
 /** @type {import('./helpers/fixtures').PerfScenarioSpec} */

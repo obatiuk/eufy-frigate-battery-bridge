@@ -12,28 +12,31 @@ const {afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {FakeWebSocket, installDefaultFetchStub, resetFakeWebSocket} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
 const {stations} = require('../../src/domain/station');
-const {log} = require('../../src/logger');
+const {log} = require('../../src/infra/logger');
 const {syncStartupFrigateMasks} = require('../../src/app');
-const {resetFrigateMaskSyncState, syncFrigateMotionMasks} = require('../../src/services/frigate-masks');
+const {resetFrigateMaskSyncState, syncFrigateMotionMasks} = require('../../src/adapters/frigate/masks');
 const {
   configureEufyClientHooks,
+  defaultEufyWsPlatform,
   connectWs,
   fetchAllCameraTelemetry,
   isInitialTelemetryLoaded,
   isWsReady,
   stopWsClient,
-} = require('../../src/services/eufy-client');
-const {eufySession} = require('../../src/services/eufy/ws-transport');
+} = require('../../src/adapters/eufy/eufy-ws');
+const {eufySession} = require('../../src/adapters/eufy/eufy-ws/ws-transport');
 const {
+  configureOrchestratorPorts,
   initOrchestrator,
   onEvent,
   resetOrchestratorContext,
   runHousekeepingTick,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -260,7 +263,12 @@ describe('RT-69: WAN-Outage Direct RTSP Continuity & HomeBase LAN Preservation',
         await syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown: false});
         assert.equal(putTopics.length, 4, 'Follow-up mask sync must not re-PUT applied masks');
 
-        initOrchestrator([hbRtspCam], new Map([[hbRtspCam.getSerial(), hbRtspCam]]), () => false);
+        initOrchestrator(
+          [hbRtspCam],
+          new Map([[hbRtspCam.getSerial(), hbRtspCam]]),
+          () => false,
+          buildRealSessionPorts()
+        );
         fetchLog.length = 0;
         fakeNow += 61_000;
         runHousekeepingTick(fakeNow);
@@ -272,7 +280,8 @@ describe('RT-69: WAN-Outage Direct RTSP Continuity & HomeBase LAN Preservation',
         );
 
         // 2. Direct rtsp_url camera remains isolated from HomeBase station outage events.
-        initOrchestrator(cams, bySerial, () => false);
+        initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         assert.equal(directCam.isOnStation('T8030P0000000090'), false);
         assert.equal(hbRtspCam.isOnStation('T8030P0000000090'), true);
 
@@ -289,14 +298,23 @@ describe('RT-69: WAN-Outage Direct RTSP Continuity & HomeBase LAN Preservation',
         });
         connectWs();
         assert.ok(FakeWebSocket.lastInstance);
-        const handshakeDone = await Promise.race([
-          Promise.resolve(
-            FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}))
-          )
-            .then(() => flushAsync(6))
-            .then(() => 'completed'),
-          new Promise((resolve) => setTimeout(() => resolve('timed_out'), 250)),
-        ]);
+        /** @type {ReturnType<typeof setTimeout>|undefined} */
+        let handshakeTimer;
+        let handshakeDone;
+        try {
+          handshakeDone = await Promise.race([
+            Promise.resolve(
+              FakeWebSocket.lastInstance.emit('message', JSON.stringify({type: 'version', maxSchemaVersion: 21}))
+            )
+              .then(() => flushAsync(6))
+              .then(() => 'completed'),
+            new Promise((resolve) => {
+              handshakeTimer = setTimeout(() => resolve('timed_out'), 250);
+            }),
+          ]);
+        } finally {
+          clearTimeout(handshakeTimer);
+        }
         assert.equal(handshakeDone, 'completed', 'Startup handshake must not stall on hung driver.connect');
         assert.equal(isInitialTelemetryLoaded(), true);
         assert.equal(eufySession.isCloudDriverOffline(), true);

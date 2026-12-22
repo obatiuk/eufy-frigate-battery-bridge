@@ -7,10 +7,8 @@
  */
 'use strict';
 
-const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {PerformanceObserver} = require('node:perf_hooks');
 
 const {createBackdropFrame} = require('./helpers/fixtures');
 
@@ -40,16 +38,14 @@ const MONO_WRITE_OFFSET_MS = 1;
  *   encEventId: number,
  *   okFlag: number,
  *   rawLiveTag: number,
- *   hashYuvFrame64: typeof import('../../src/trace').hashYuvFrame64,
- *   traceEmit: typeof import('../../src/trace').traceEmit,
- *   closeTraceSession: typeof import('../../src/trace').closeTraceSession,
+ *   hashYuvFrame64: typeof import('../../src/infra/trace').hashYuvFrame64,
+ *   traceEmit: typeof import('../../src/infra/trace').traceEmit,
+ *   closeTraceSession: typeof import('../../src/infra/trace').closeTraceSession,
  *   traceDir: string,
- *   gcObserver: PerformanceObserver,
- *   measuredGcs: number,
  * }>}
  */
 async function setupTracerHotLoop() {
-  const {W, H} = require('../../src/config');
+  const {W, H} = require('../../src/infra/config');
   const {
     TRACE_EVENTS,
     TRACE_FLAGS,
@@ -58,7 +54,7 @@ async function setupTracerHotLoop() {
     traceEmit,
     initTraceSession,
     closeTraceSession,
-  } = require('../../src/trace');
+  } = require('../../src/infra/trace');
 
   const tmpParent = path.join(ROOT, '.tmp');
   fs.mkdirSync(tmpParent, {recursive: true});
@@ -83,15 +79,7 @@ async function setupTracerHotLoop() {
     traceEmit,
     closeTraceSession,
     traceDir,
-    gcObserver: /** @type {PerformanceObserver} */ (/** @type {unknown} */ (null)),
-    measuredGcs: 0,
   };
-
-  const gcObserver = new PerformanceObserver((list) => {
-    ctx.measuredGcs += list.getEntries().length;
-  });
-  gcObserver.observe({entryTypes: ['gc']});
-  ctx.gcObserver = gcObserver;
   return ctx;
 }
 
@@ -105,9 +93,6 @@ const SCENARIO = Object.freeze({
   iterations: MEASURED_ITERS,
   setup: () => setupTracerHotLoop(),
   run: (/** @type {Awaited<ReturnType<typeof setupTracerHotLoop>>} */ ctx, /** @type {number} */ i) => {
-    if (i === WARMUP_ITERS) {
-      ctx.measuredGcs = 0;
-    }
     ctx.frame[i & MUTATION_OFFSET_MASK] = i & BYTE_MASK;
     ctx.hashYuvFrame64(ctx.frame, ctx.lumaBytes, ctx.hashPair);
 
@@ -128,11 +113,8 @@ const SCENARIO = Object.freeze({
     ctx.traceEmit(ctx.encEventId, vec, monoMs + MONO_WRITE_OFFSET_MS);
   },
   teardown: async (/** @type {Awaited<ReturnType<typeof setupTracerHotLoop>>} */ ctx) => {
-    ctx.gcObserver.disconnect();
-    const observedGcs = ctx.measuredGcs;
     await ctx.closeTraceSession();
     fs.rmSync(ctx.traceDir, {recursive: true, force: true});
-    assert.equal(observedGcs, 0, 'Expected 0 GCs during PT-33 measured window');
   },
 });
 

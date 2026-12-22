@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../../helpers/test-env');
-const {FRAME, CARD_THEMES, FRAME_STAGE_MARKERS} = require('../../../../src/config');
+const {FRAME, CARD_THEMES, FRAME_STAGE_MARKERS} = require('../../../../src/infra/config');
 const {Camera, SESSION_STATES} = require('../../../../src/domain/camera');
 const {renderCameraCards, renderLiveFrameWithCard} = require('../../../../src/overlay/card-renderer');
 
@@ -109,7 +109,6 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
           personName: 'Alice',
           reason: 'person detected',
         },
-        false,
         tClip1 + 10000
       );
       const liveFrame = Buffer.alloc(FRAME, 0x55);
@@ -192,7 +191,10 @@ describe('Camera Diagnostic HUD Layout & Doorbell Unexpected RTSP Recovery', () 
       // Verify Debug HUD scales elapsed/remaining durations past 999s into minutes (m), hours (h),
       // days (d), weeks (w), and years (y) without shifting any column delimiter
       debugCam.markDownloadFinished(tClip1);
-      debugCam.getSession().setMotionUntil(tClip1 + 1200000);
+      debugCam
+        .getSession()
+        .getHold()
+        .setMotionUntil(tClip1 + 1200000);
       const hud999s = debugCam.buildDebugHudLines(tClip1 + 999000);
       const hud20m = debugCam.buildDebugHudLines(tClip1 + 1200000 - 180000);
       const hud2h = debugCam.buildDebugHudLines(tClip1 + 7200000);
@@ -327,168 +329,49 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     // Verify: the finite-state enums and transition maps live in camera/states.js and camera.js re-exports the
     // canonical SESSION_STATES enum unchanged.
     const states = require('../../../../src/domain/camera/states');
-    const stateExports = /** @type {Record<string, unknown>} */ (states);
     const cameraModule = require('../../../../src/domain/camera');
-    for (const name of [
-      'SESSION_STATES',
-      'ALLOWED_SESSION_TRANSITIONS',
-      'canTransitionSession',
-      'FRIGATE_EVENT_STATES',
-      'DECODER_STATES',
-    ]) {
-      assert.ok(stateExports[name], name + ' must be exported by camera/states.js');
-    }
     assert.equal(cameraModule.SESSION_STATES, states.SESSION_STATES, 'SESSION_STATES must be re-exported unchanged');
-    assert.ok(Object.isFrozen(states.FRIGATE_EVENT_STATES));
-    assert.ok(Object.isFrozen(states.DECODER_STATES));
-  });
-
-  it('formats the four fixed-width debug HUD rows from a plain snapshot without touching the Camera', () => {
-    // Verify: buildDebugHudLines remains a pure adapter over DebugHudBuilder, and Camera.buildDebugHudLines() returns
-    // identical 110-character rows.
-    const {DEBUG_HUD_ROW_CHARS, buildDebugHudLines} = require('../../../../src/domain/camera/debug-hud');
-    const hudCam = new Camera({serial: 'T8161T0000000042', name: 'hud_golden_cam'});
-    const now = 1000000;
-    const idleRows = [
-      'ST:IDLE -> IDLE        +000s | DEC:DETACH | BF:IDLE    | FPS:15/15 | WS:OK HB:OK FRG:OK RTC:OK | DROP:0 RST:0 ',
-      'LIGHT:OFF     | BAT:---% BAT | WIFI:-/4 ----dBm IDLE:0 | TMP:--C   | HW:M-/---s/EE:-/Q-/RTSP:N | SEEN:----    ',
-      'SES:NONE R:00 | HOLD:---     | IDLE:---   | VID:---    | VW:0/0    | TRIG:CLEAR  ---   Q:00/00 | STOP:N       ',
-      'EV:IDLE   --- /------        | BFQ:---  TRY:0/10 Q:0   | CONT:N    | CLIP:0000/0000f           | INIT:none    ',
-    ];
-    const snapshot = Object.freeze({
-      sessionState: 'IDLE',
-      prevSessionState: 'IDLE',
-      sessionStateChangedAt: 0,
-      decoderState: 'DETACHED',
-      holdUntilMs: null,
-      live: true,
-      measuredFps: 0,
-      backfillState: '',
-      backfillAttempts: 0,
-      backfillWaitSince: null,
-      backfillClipQueueLength: 0,
-      wsOk: true,
-      stationOk: true,
-      frigateOk: true,
-      go2rtcOk: true,
-      liveQueueLength: 0,
-      downloadQueueLength: 0,
-      droppedFrames: 0,
-      restarts: 0,
-      lightOn: false,
-      battery: null,
-      charging: false,
-      lowBattery: false,
-      wifi: null,
-      rssi: null,
-      idleRssiChangeCount: 0,
-      temp: null,
-      hwPowerMode: null,
-      hwClipLength: null,
-      hwEndEarly: null,
-      hwQuality: null,
-      rtspEnabled: false,
-      lastSeen: '',
-      active: false,
-      activeMode: '',
-      lastMotionAt: 0,
-      lastVideoAt: 0,
-      wakingViewers: 0,
-      viewers: 0,
-      triggersActive: false,
-      motionClearedAt: 0,
-      stoppingP2p: false,
-      eventState: 'IDLE',
-      eventUntil: 0,
-      lastCreatedEventId: '',
-      downloadPlayedFrames: 0,
-      downloadDecodedFrames: 0,
-      backfillContinuation: false,
-      wakeInitiator: '',
+    assert.equal(Object.isFrozen(states.SESSION_STATES), true);
+    assert.deepEqual(states.SESSION_STATES, {
+      IDLE: 'idle',
+      WAKING_RTSP: 'waking_rtsp',
+      WAKING_P2P: 'waking_p2p',
+      HANDSHAKING_BACKFILL: 'handshaking_backfill',
+      STREAMING_LIVE: 'streaming_live',
+      PLAYING_BACKFILL: 'playing_backfill',
+      DRAINING_BACKFILL_TAIL: 'draining_backfill_tail',
+      COOLDOWN: 'cooldown',
     });
-
-    assert.equal(DEBUG_HUD_ROW_CHARS, 110);
-    assert.deepEqual([...buildDebugHudLines(snapshot, now)], idleRows);
-    assert.deepEqual([...hudCam.buildDebugHudLines(now)], idleRows);
-
-    const busyRows = buildDebugHudLines({...snapshot, droppedFrames: 5, restarts: 3, rtspEnabled: true}, now);
-    assert.ok(Object.isFrozen(busyRows));
-    assert.ok(busyRows[0].endsWith('| DROP:5 RST:3 '));
-    assert.ok(busyRows[1].includes('/RTSP:Y |'));
-    assert.ok(busyRows[2].startsWith('SES:NONE R:03 |'));
-    assert.deepEqual([...buildDebugHudLines(snapshot, now)], idleRows, 'formatting must not mutate the snapshot');
-
-    // Verify M0/M1/M3+ effective clip/end-early display and QU formatting for Ultra (10) without column shift
-    hudCam.applyTelemetryProperties(
-      {
-        state: 1,
-        battery: 91,
-        powerWorkingMode: 0,
-        recordingClipLength: 60,
-        recordingEndClipMotionStops: false,
-        videoStreamingQuality: 10,
-      },
-      false
+    assert.equal(Object.isFrozen(states.ALLOWED_SESSION_TRANSITIONS), true);
+    assert.deepEqual(
+      Object.keys(states.ALLOWED_SESSION_TRANSITIONS).sort(),
+      Object.values(states.SESSION_STATES).sort()
     );
-    const m0Lines = hudCam.buildDebugHudLines(now);
-    assert.ok(
-      m0Lines[1].includes('HW:M0/020s/EE:Y/QU/RTSP:N |'),
-      'M0 must display effective 020s/EE:Y instead of leftover M2 060s/EE:N, and quality 10 must render as QU'
-    );
-    assert.equal(m0Lines[1].length, idleRows[1].length);
-    assert.equal(m0Lines[1].indexOf('| SEEN:'), idleRows[1].indexOf('| SEEN:'));
-    assert.deepEqual(hudCam.toStatusSummary(now).telemetry?.hardware_settings, {
-      power_working_mode: 0,
-      recording_clip_length: 20,
-      recording_end_early: true,
-      streaming_quality: 10,
+    assert.equal(states.ALLOWED_SESSION_TRANSITIONS.idle instanceof Set, true);
+    assert.equal(states.canTransitionSession('idle', 'waking_rtsp'), true);
+    assert.equal(states.canTransitionSession('idle', 'streaming_live'), false);
+    assert.equal(Object.isFrozen(states.FRIGATE_EVENT_STATES), true);
+    assert.deepEqual(states.FRIGATE_EVENT_STATES, {
+      IDLE: 'idle',
+      QUEUED: 'queued',
+      WAITING_SNAPSHOT: 'waiting_snapshot',
+      COOLDOWN: 'cooldown',
     });
-
-    hudCam.applyTelemetryProperties(
-      {
-        powerWorkingMode: 1,
-        recordingClipLength: 20,
-        recordingEndClipMotionStops: false,
-        videoStreamingQuality: 9,
-      },
-      false
-    );
-    assert.ok(
-      hudCam.buildDebugHudLines(now)[1].includes('HW:M1/060s/EE:Y/Q9/RTSP:N |'),
-      'M1 must display effective 060s/EE:Y and Q9'
-    );
-    assert.deepEqual(hudCam.toStatusSummary(now).telemetry?.hardware_settings, {
-      power_working_mode: 1,
-      recording_clip_length: 60,
-      recording_end_early: true,
-      streaming_quality: 9,
-    });
-
-    hudCam.applyTelemetryProperties(
-      {
-        powerWorkingMode: 3,
-        recordingClipLength: 60,
-        recordingEndClipMotionStops: false,
-        videoStreamingQuality: 0,
-      },
-      false
-    );
-    assert.ok(
-      hudCam.buildDebugHudLines(now)[1].includes('HW:M3/---s/EE:-/Q0/RTSP:N |'),
-      'Schedule mode (M3) must not display leftover M2 clip length or end-early flags'
-    );
-    assert.deepEqual(hudCam.toStatusSummary(now).telemetry?.hardware_settings, {
-      power_working_mode: 3,
-      recording_clip_length: null,
-      recording_end_early: null,
-      streaming_quality: 0,
+    assert.equal(Object.isFrozen(states.DECODER_STATES), true);
+    assert.deepEqual(states.DECODER_STATES, {
+      DETACHED: 'detached',
+      HANDSHAKING: 'handshaking',
+      DECODING: 'decoding',
+      PAUSED_BACKPRESSURE: 'paused_backpressure',
+      FLUSHING_EOF: 'flushing_eof',
     });
   });
 
   it('builds exact 110-char spanned rows and enforces column invariants in HudRowBuilder', () => {
     // Verify: HudRowBuilder computes multi-column span widths automatically and rejects underflow, overflow, or
     // invalid span counts instead of drawing misaligned pipe separators.
-    const {HUD_COL_WIDTHS, DEBUG_HUD_ROW_CHARS, HudRowBuilder} = require('../../../../src/domain/camera/debug-hud');
+    const {HUD_COL_WIDTHS} = require('../../../../src/domain/camera/debug-hud-format');
+    const {DEBUG_HUD_ROW_CHARS, HudRowBuilder} = require('../../../../src/domain/camera/debug-hud');
 
     assert.deepEqual(HUD_COL_WIDTHS, [13, 12, 10, 10, 9, 25, 13]);
     assert.equal(Object.isFrozen(HUD_COL_WIDTHS), true);
@@ -537,7 +420,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       COLOR_RED,
       COLOR_GREY,
       FRAME_STAGE_MARKERS,
-    } = require('../../../../src/config');
+    } = require('../../../../src/infra/config');
     const {DEBUG_HUD_ROW_CHARS, DebugHudBuilder} = require('../../../../src/domain/camera/debug-hud');
     const now = 1_700_000_000_000;
 
@@ -683,7 +566,7 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
       timers: {holdMs: 30000, maxMs: 180000, viewMaxMs: 300000},
     });
     session.begin('p2p', now - 2000, true);
-    session.motionUntil = now + 28000;
+    session.getHold().setMotionUntil(now + 28000);
     session.initiator = 'api-wake';
     const viewers = new ViewerSet();
     viewers.register('c1');
@@ -730,8 +613,8 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
 
   it('slims HUD allocations via DebugHudBuilder.reset(), scalar slices, and string mono text', (t) => {
     // Verify: DebugHudBuilder.reset(now) restores clean idle defaults, Camera.buildDebugHud(now) avoids
-    // intermediate HudRowBuilder and .with*({...}) option-bag churn, and drawMonospaceText accepts plain strings
-    // with byte-identical rendering to legacy {text, syntaxHighlight} options.
+    // intermediate HudRowBuilder and .with*({...}) option-bag churn, and drawMonospaceText renders plain strings
+    // with and without syntaxHighlight on the position object.
     const {HudRowBuilder, DebugHudBuilder} = require('../../../../src/domain/camera/debug-hud');
     const {drawMonospaceText} = require('../../../../src/overlay/yuv-canvas');
     const now = 9_000_000;
@@ -764,11 +647,13 @@ describe('Camera State Enums & Debug HUD Modules (src/domain/camera/)', () => {
     assert.equal(builtA.rows.length, 4);
     assert.equal(builtB.rows[0].length, 110);
 
-    const canvasLegacy = Buffer.alloc(FRAME, 0x22);
-    const canvasDirect = Buffer.alloc(FRAME, 0x22);
+    const canvasBase = Buffer.alloc(FRAME, 0x22);
+    const canvasPlain = Buffer.alloc(FRAME, 0x22);
+    const canvasHighlighted = Buffer.alloc(FRAME, 0x22);
     const sampleRow = builtA.rows[0];
-    drawMonospaceText(canvasLegacy, {x: 52, y: 24}, {text: sampleRow, syntaxHighlight: true});
-    drawMonospaceText(canvasDirect, {x: 52, y: 24, syntaxHighlight: true}, sampleRow);
-    assert.equal(canvasDirect.equals(canvasLegacy), true, 'Direct string drawMonospaceText must be byte-identical');
+    drawMonospaceText(canvasPlain, {x: 52, y: 24}, sampleRow);
+    drawMonospaceText(canvasHighlighted, {x: 52, y: 24, syntaxHighlight: true}, sampleRow);
+    assert.equal(canvasHighlighted.equals(canvasBase), false, 'Syntax-highlighted drawMonospaceText must draw glyphs');
+    assert.equal(canvasHighlighted.equals(canvasPlain), false, 'syntaxHighlight must alter HUD row rendering');
   });
 });

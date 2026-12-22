@@ -15,8 +15,8 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
-const {buildHealthPayload} = require('../../src/services/http-server');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {buildHealthPayload} = require('../../src/api/http-server');
+const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-08 (docs/acceptance/AT-08.md)', () => {
   it(

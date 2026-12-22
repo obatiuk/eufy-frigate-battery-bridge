@@ -188,7 +188,7 @@ let syntheticSerialCounter = 10;
  * @returns {Buffer}
  */
 function createBackdropFrame(opts = {}) {
-  const cfg = require('../../../src/config');
+  const cfg = require('../../../src/infra/config');
   const frameBytes = opts.frameBytes ?? cfg.FRAME;
   const width = opts.width ?? cfg.W;
   const height = opts.height ?? cfg.H;

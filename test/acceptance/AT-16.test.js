@@ -17,7 +17,7 @@ const {createScenarioDriver, withBridgeConfig} = require('./helpers/scenario-dri
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {pushFrameToEncoder, startEncoder, stopMediaTickers} = require('../../src/media/encoder');
-const {stop, runHousekeepingTick} = require('../../src/services/stream-orchestrator');
+const {stop, runHousekeepingTick} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-16 (docs/acceptance/AT-16.md)', () => {
   it(

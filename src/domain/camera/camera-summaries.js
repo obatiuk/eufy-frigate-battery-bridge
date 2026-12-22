@@ -4,39 +4,20 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Pure read-only projections for one Camera: sanitized GET /api/config and GET /api/status payloads, /api/wake HTTP
- * responses, StatusCard scene preparation, and DebugHudBuilder composition.
+ * Pure read-only runtime projections for one Camera: sanitized GET /api/status payloads, StatusCard scene preparation,
+ * FSM transition loggers, and DebugHudBuilder composition.
  */
 'use strict';
 
-const {
-  ACTIVE_HWACCEL,
-  SLEEP_SCREENS,
-  CARD_STATUS_TITLES,
-  STREAM_MODES,
-  FRAME_STAGE_MARKERS,
-  resolveCameraCapabilities,
-} = require('../../config');
+const {ACTIVE_HWACCEL, CARD_STATUS_TITLES, FRAME_STAGE_MARKERS} = require('../../infra/config');
 const {SESSION_STATES, FSM_KINDS, recordFsmTransitionTrace} = require('./states');
 const {DebugHudBuilder} = require('./debug-hud');
-const {TRACE_ENABLED} = require('../../trace');
+const {resolveSummaryCapabilities} = require('./camera-config-summary');
+const {TRACE_ENABLED} = require('../../infra/trace');
 
 const MS_PER_SECOND = 1000;
 const DEFAULT_FRESH_FRAME_MAX_AGE_MS = 2000;
-const DEFAULT_MIN_WAKE_SECS = 5;
 const FIRST_BACKFILL_PLAYED_FRAME_COUNT = 1;
-const DIRECT_RTSP_WAKE_UNSUPPORTED_ERROR =
-  'Direct rtsp_url camera connects automatically and does not support /api/wake';
-
-const API_WAKE_STATUSES = Object.freeze({
-  WAKING: 'waking',
-  SCHEDULED: 'scheduled',
-  EXTENDED: 'extended',
-  BACKFILL: 'backfill',
-  OFFLINE: 'offline',
-  UNAVAILABLE: 'unavailable',
-  UNSUPPORTED: 'unsupported',
-});
 
 const CAMERA_RUNTIME_STATUSES = Object.freeze({
   LIVE: 'live',
@@ -50,10 +31,6 @@ const CAMERA_RUNTIME_STATUSES = Object.freeze({
 
 /** @type {readonly never[]} */
 const EMPTY_FROZEN_ARRAY = Object.freeze([]);
-/** @type {WeakMap<object, Readonly<Record<string, unknown>>>} */
-const cameraMaskTrackingSummaryCache = new WeakMap();
-/** @type {WeakMap<object, readonly Readonly<Record<string, unknown>>[]>} */
-const cameraPrivacyMasksSummaryCache = new WeakMap();
 
 /**
  * @typedef {{
@@ -62,36 +39,7 @@ const cameraPrivacyMasksSummaryCache = new WeakMap();
  *   explicitSerial?: string,
  *   displayTitle: string,
  *   stationSerial: string,
- *   capabilities?: import('../../config/camera-config').CameraCapabilities,
- *   directRtsp?: boolean,
- *   alwaysBackfill?: boolean,
- *   backfillDownloads?: boolean,
- *   mode: string,
- *   priority: number,
- *   useRtsp: boolean,
- *   rtspCapable: boolean,
- *   maskedRtspUrl: string,
- *   baseHoldMs: number,
- *   configuredEventSecs: number,
- *   endEarly: boolean,
- *   timers: import('../../config/camera-config').CameraTimersConfig,
- *   startupSnapshot: unknown,
- *   preserveAspect: boolean,
- *   card: import('../status-card').StatusCard,
- *   telemetry: import('../telemetry').Telemetry,
- *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
- *   maskTracking?: import('../../config/camera-config').MaskTrackingConfig,
- *   privacyMasks?: ReadonlyArray<import('../../config/camera-config').PrivacyMaskConfig>,
- * }} CameraConfigSummaryContext
- */
-/**
- * @typedef {{
- *   name: string,
- *   serial: string,
- *   explicitSerial?: string,
- *   displayTitle: string,
- *   stationSerial: string,
- *   capabilities?: import('../../config/camera-config').CameraCapabilities,
+ *   capabilities?: import('../../infra/config/camera-config').CameraCapabilities,
  *   directRtsp?: boolean,
  *   alwaysBackfill?: boolean,
  *   backfillDownloads?: boolean,
@@ -138,47 +86,6 @@ const cameraPrivacyMasksSummaryCache = new WeakMap();
  */
 
 /**
- * Resolves a frozen CameraCapabilities stamp from a summary context (reusing `ctx.capabilities` when present).
- *
- * @param {{
- *   capabilities?: import('../../config/camera-config').CameraCapabilities,
- *   directRtsp?: boolean,
- *   serial?: string,
- *   useRtsp?: boolean,
- *   alwaysBackfill?: boolean,
- *   backfillDownloads?: boolean,
- * }} ctx - Summary builder context.
- * @returns {import('../../config/camera-config').CameraCapabilities}
- */
-function resolveSummaryCapabilities(ctx) {
-  if (ctx.capabilities && typeof ctx.capabilities === 'object') {
-    return ctx.capabilities;
-  }
-  return resolveCameraCapabilities({
-    rtspDirect: Boolean(ctx.directRtsp),
-    serial: ctx.serial || '',
-    useRtsp: Boolean(ctx.useRtsp),
-    alwaysBackfill: Boolean(ctx.alwaysBackfill),
-    backfillDownloads: Boolean(ctx.backfillDownloads),
-    powerWorkingMode: null,
-  });
-}
-
-/**
- * Determines whether a camera needs a brief startup snapshot probe on boot.
- *
- * @param {string} sleepScreen - Resolved sleep_screen mode ('snapshot', 'slate', 'black').
- * @param {boolean|string} startupMode - Configured startup_snapshot setting.
- * @param {Uint8Array|null} cachedFrame - Cached YUV420p frame loaded from disk, if any.
- * @returns {boolean}
- */
-function shouldProbeStartupSnapshot(sleepScreen, startupMode, cachedFrame) {
-  return sleepScreen === SLEEP_SCREENS.SNAPSHOT
-    ? startupMode === 'always' || (Boolean(startupMode) && cachedFrame === null)
-    : false;
-}
-
-/**
  * Resolves the high-level runtime status token directly from a `CameraStatusSummaryContext` without
  * allocating an intermediate flags object.
  *
@@ -210,235 +117,6 @@ function resolveRuntimeStatusFromContext(ctx, usesEufyWs) {
   return CAMERA_RUNTIME_STATUSES.ASLEEP;
 }
 
-/**
- * Formats and memoizes one frozen `MaskTrackingConfig` into its snake_case `/api/config` summary object.
- *
- * @param {import('../../config/camera-config').MaskTrackingConfig} mt - Resolved per-camera mask tracking config.
- * @returns {Readonly<Record<string, unknown>>}
- */
-function formatCameraMaskTrackingSummary(mt) {
-  const cached = cameraMaskTrackingSummaryCache.get(mt);
-  if (cached) {
-    return cached;
-  }
-  const summary = Object.freeze({
-    enabled: Boolean(mt.enabled),
-    detector: mt.detector ?? null,
-    probe_interval_secs: mt.probeIntervalMs / MS_PER_SECOND,
-    settle_secs: mt.settleMs / MS_PER_SECOND,
-    miss_threshold: mt.missThreshold,
-    worker_idle_unload_secs: Math.round(mt.workerIdleUnloadMs / MS_PER_SECOND),
-    debug_overlay: mt.debugOverlay,
-    debug_color: mt.debugColor,
-    ir_mode: mt.irMode,
-    ir_confidence_boost: mt.irConfidenceBoost,
-  });
-  cameraMaskTrackingSummaryCache.set(mt, summary);
-  return summary;
-}
-
-/**
- * Formats one frozen `PrivacyMaskConfig` entry into its snake_case `/api/config` summary object.
- *
- * @param {import('../../config/camera-config').PrivacyMaskConfig} mask - Resolved privacy mask entry.
- * @returns {Readonly<Record<string, unknown>>}
- */
-function formatPrivacyMaskSummary(mask) {
-  return Object.freeze({
-    id: mask.id,
-    target: mask.target,
-    detector: mask.detector,
-    approx_box: mask.approxBox ?? null,
-    search_scope: mask.searchScope,
-    min_confidence: mask.minConfidence,
-    max_instances: mask.maxInstances,
-    cover: mask.cover,
-    frigate_mask: mask.frigateMask,
-    padding: mask.padding,
-    frigate_bottom_pad: mask.frigateBottomPad,
-    max_aspect_ratio_drift: mask.maxAspectRatioDrift,
-    max_area_ratio_drift: mask.maxAreaRatioDrift,
-  });
-}
-
-/**
- * Formats and memoizes a camera's resolved `privacyMasks` list for `/api/config` (reusing `EMPTY_FROZEN_ARRAY`).
- *
- * @param {ReadonlyArray<import('../../config/camera-config').PrivacyMaskConfig>|undefined} masks - Resolved masks.
- * @returns {readonly Readonly<Record<string, unknown>>[]}
- */
-function formatCameraPrivacyMasksSummary(masks) {
-  if (!Array.isArray(masks) || masks.length === 0) {
-    return EMPTY_FROZEN_ARRAY;
-  }
-  const cached = cameraPrivacyMasksSummaryCache.get(masks);
-  if (cached) {
-    return cached;
-  }
-  const formatted = Object.freeze(masks.map(formatPrivacyMaskSummary));
-  cameraPrivacyMasksSummaryCache.set(masks, formatted);
-  return formatted;
-}
-
-/**
- * Builds an immutable 39-key sanitized summary of one camera's effective configuration for GET /api/config,
- * nulling inapplicable capability slices on direct-RTSP and backfill-only cameras without duplicating the schema.
- *
- * @param {CameraConfigSummaryContext} ctx - Camera identity, mode/timer settings, and composed card/telemetry models.
- * @returns {Readonly<Record<string, unknown>>}
- */
-function buildCameraConfigSummary(ctx) {
-  const caps = resolveSummaryCapabilities(ctx);
-  const {usesEufyWs, backfillOnlyOnEvent, supportsBackfill, supportsTelemetry} = caps;
-  const cardCfg = ctx.card.toConfigSummary();
-  const canProbeSnapshot = usesEufyWs && ctx.card.getSleepScreen() === SLEEP_SCREENS.SNAPSHOT;
-  const privacyMasks = formatCameraPrivacyMasksSummary(ctx.privacyMasks);
-  const maskTracking =
-    privacyMasks.length > 0 && ctx.maskTracking ? formatCameraMaskTrackingSummary(ctx.maskTracking) : null;
-  /** @type {Record<string, unknown>} */
-  const draft = {
-    name: ctx.name,
-    serial: usesEufyWs ? ctx.serial : ctx.explicitSerial || null,
-    title: ctx.displayTitle,
-    station_serial: usesEufyWs ? ctx.stationSerial || null : null,
-    mode: ctx.mode,
-    priority: usesEufyWs ? ctx.priority : null,
-    use_rtsp: Boolean(ctx.useRtsp),
-    rtsp_capable: ctx.rtspCapable,
-    rtsp_url: !usesEufyWs || ctx.useRtsp ? ctx.maskedRtspUrl || null : null,
-    backfill_only: null,
-    backfill_enabled: null,
-    hold_secs: null,
-    stream_max_secs: null,
-    frigate_event_secs: null,
-    end_early: null,
-    idle_timeout_secs: null,
-    view_linger_secs: null,
-    view_max_secs: null,
-    low_battery_threshold: null,
-    critical_battery_threshold: null,
-    low_battery_hold_secs: null,
-    low_battery_wake_on_view: null,
-    power_mode: null,
-    recording_clip_length: null,
-    recording_end_early: null,
-    recording_retrigger_interval: null,
-    streaming_quality: null,
-    track_stuck_spotlight: null,
-    card_theme: cardCfg.card_theme,
-    card_position: cardCfg.card_position,
-    sleep_screen: cardCfg.sleep_screen,
-    startup_snapshot: canProbeSnapshot ? ctx.startupSnapshot : null,
-    card_show_on_live: cardCfg.card_show_on_live,
-    card_frigate_mask: ctx.card.hasAutoFrigateMask(),
-    preserve_aspect_ratio: Boolean(ctx.preserveAspect),
-    offline_grace_secs: Math.round(ctx.timers.offlineGraceMs / MS_PER_SECOND),
-    telemetry: supportsTelemetry ? ctx.telemetry.toConfigSummary(ctx.card.getLayout()) : null,
-    mask_tracking: maskTracking,
-    privacy_masks: privacyMasks,
-  };
-  if (usesEufyWs) {
-    const hwCfg = ctx.telemetry.getHardwareRecordingConfig();
-    draft.backfill_only = Boolean(backfillOnlyOnEvent);
-    draft.backfill_enabled = Boolean(supportsBackfill);
-    draft.hold_secs = Math.round(ctx.baseHoldMs / MS_PER_SECOND);
-    draft.stream_max_secs = Math.round(ctx.timers.maxMs / MS_PER_SECOND);
-    draft.frigate_event_secs = ctx.configuredEventSecs;
-    draft.end_early = ctx.endEarly;
-    draft.idle_timeout_secs = backfillOnlyOnEvent ? null : Math.round(ctx.timers.earlySleepMs / MS_PER_SECOND);
-    draft.view_linger_secs = Math.round(ctx.timers.lingerMs / MS_PER_SECOND);
-    draft.view_max_secs = Math.round(ctx.timers.viewMaxMs / MS_PER_SECOND);
-    draft.low_battery_threshold = ctx.telemetry.getLowBatteryThreshold();
-    draft.critical_battery_threshold = ctx.telemetry.getCriticalBatteryThreshold();
-    draft.low_battery_hold_secs = Math.round(ctx.timers.lowBatHoldMs / MS_PER_SECOND);
-    draft.low_battery_wake_on_view = ctx.telemetry.allowsLowBatteryWakeOnView();
-    draft.power_mode = hwCfg.powerMode;
-    draft.recording_clip_length = hwCfg.recordingClipLength;
-    draft.recording_end_early = hwCfg.recordingEndClipMotionStops;
-    draft.recording_retrigger_interval = hwCfg.recordingRetriggerInterval;
-    draft.streaming_quality = hwCfg.streamingQuality;
-    draft.track_stuck_spotlight = ctx.radioGuard.hasStuckSpotlightTracking();
-  }
-  return Object.freeze(draft);
-}
-
-/**
- * Creates a mutable memo slot for `Camera.toConfigSummary()` bound to immutable camera
- * config/models so steady-state `/api/config` polls reuse the frozen camera summary.
- *
- * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
- * @param {{
- *   card: import('../status-card').StatusCard,
- *   telemetry: import('../telemetry').Telemetry,
- *   radioGuard: import('./idle-radio-guard').IdleRadioGuard,
- * }} models - Composed card, telemetry, and radio-guard sub-models.
- * @returns {{
- *   resolve: (dyn: {
- *     displayTitle: string,
- *     stationSerial: string,
- *     rtspCapable: boolean,
- *     maskedRtspUrl: string,
- *     baseHoldMs: number,
- *     configuredEventSecs: number,
- *     endEarly: boolean,
- *   }) => Readonly<Record<string, unknown>>
- * }}
- */
-function createCameraConfigSummaryMemo(resolvedCfg, models) {
-  /** @type {CameraConfigSummaryContext} */
-  const ctx = {
-    name: resolvedCfg.name,
-    serial: resolvedCfg.serial,
-    explicitSerial: String(resolvedCfg.explicitSerial || ''),
-    displayTitle: '',
-    stationSerial: '',
-    capabilities: resolvedCfg.getCapabilities(),
-    mode: resolvedCfg.timers.mode,
-    priority: resolvedCfg.priority,
-    useRtsp: Boolean(resolvedCfg.timers.useRtsp),
-    rtspCapable: false,
-    maskedRtspUrl: '',
-    baseHoldMs: -1,
-    configuredEventSecs: -1,
-    endEarly: false,
-    timers: resolvedCfg.timers,
-    startupSnapshot: resolvedCfg.startupSnapshot,
-    preserveAspect: Boolean(resolvedCfg.preserveAspect),
-    card: models.card,
-    telemetry: models.telemetry,
-    radioGuard: models.radioGuard,
-    maskTracking: resolvedCfg.getMaskTracking(),
-    privacyMasks: resolvedCfg.getPrivacyMasks(),
-  };
-  /** @type {Readonly<Record<string, unknown>>|null} */
-  let cached = null;
-  return {
-    resolve(dyn) {
-      if (
-        cached !== null &&
-        ctx.displayTitle === dyn.displayTitle &&
-        ctx.stationSerial === dyn.stationSerial &&
-        ctx.rtspCapable === dyn.rtspCapable &&
-        ctx.maskedRtspUrl === dyn.maskedRtspUrl &&
-        ctx.baseHoldMs === dyn.baseHoldMs &&
-        ctx.configuredEventSecs === dyn.configuredEventSecs &&
-        ctx.endEarly === dyn.endEarly
-      ) {
-        return cached;
-      }
-      ctx.displayTitle = dyn.displayTitle;
-      ctx.stationSerial = dyn.stationSerial;
-      ctx.rtspCapable = dyn.rtspCapable;
-      ctx.maskedRtspUrl = dyn.maskedRtspUrl;
-      ctx.baseHoldMs = dyn.baseHoldMs;
-      ctx.configuredEventSecs = dyn.configuredEventSecs;
-      ctx.endEarly = dyn.endEarly;
-      cached = buildCameraConfigSummary(ctx);
-      return cached;
-    },
-  };
-}
-
 const DEFAULT_CAMERA_SERVICES = Object.freeze({
   ws_connected: null,
   station_connected: null,
@@ -468,6 +146,117 @@ const IDLE_CAMERA_VIEWERS = Object.freeze({
   waking: 0,
   actively_viewing: false,
 });
+
+const ZERO_CAMERA_METRICS = Object.freeze({
+  wakes_live: 0,
+  wakes_backfill: 0,
+  live_secs: 0,
+  backfill_secs: 0,
+  encoder_restarts: 0,
+  rewakes: 0,
+});
+
+/**
+ * Maps FramePipeline go2rtc producer state to true (active), false (polled empty), or null (before first poll).
+ *
+ * @param {import('./frame-pipeline').FramePipeline} frames - Frame pipeline sub-model.
+ * @returns {boolean|null}
+ */
+function resolveGo2rtcProducerActive(frames) {
+  if (frames.isGo2rtcProducerActive()) {
+    return true;
+  }
+  return frames.go2rtcMissingSinceAt > 0 ? false : null;
+}
+
+/**
+ * Projects FramePipeline.toEncoderStatusSummary() with nullable hwaccel_fallback_reason and go2rtc health fields.
+ *
+ * @param {import('./frame-pipeline').FramePipeline} frames - Frame pipeline sub-model.
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @param {{ pausedForOffline: boolean, sessionActive: boolean, globalHwaccel?: string }} opts - Encoder status options.
+ * @returns {Readonly<{
+ *   running: boolean,
+ *   paused_for_offline: boolean,
+ *   codec: string,
+ *   hwaccel_fallback: boolean,
+ *   vaapi_cqp_fallback: boolean,
+ *   hwaccel_fallback_reason: string|null,
+ *   encoder_restarts: number,
+ *   stalled_secs: number,
+ *   go2rtc_producer_active: boolean|null,
+ *   go2rtc_stalled_secs: number,
+ *   consumer_connected: boolean,
+ *   stdin_backpressured: boolean,
+ *   target_fps: number,
+ *   measured_fps: number,
+ *   last_write_ago_secs: number,
+ *   has_cached_snapshot: boolean,
+ * }>}
+ */
+function buildEncoderStatusProjection(frames, now, opts) {
+  const base = frames.toEncoderStatusSummary(now, opts);
+  return Object.freeze({
+    running: base.running,
+    paused_for_offline: base.paused_for_offline,
+    codec: base.codec,
+    hwaccel_fallback: base.hwaccel_fallback,
+    vaapi_cqp_fallback: Boolean(base.vaapi_cqp_fallback),
+    hwaccel_fallback_reason: base.hwaccel_fallback_reason || null,
+    encoder_restarts: base.encoder_restarts,
+    stalled_secs: base.stalled_secs,
+    go2rtc_producer_active: resolveGo2rtcProducerActive(frames),
+    go2rtc_stalled_secs: base.stalled_secs,
+    consumer_connected: base.consumer_connected,
+    stdin_backpressured: base.stdin_backpressured,
+    target_fps: base.target_fps,
+    measured_fps: base.measured_fps,
+    last_write_ago_secs: base.last_write_ago_secs,
+    has_cached_snapshot: base.has_cached_snapshot,
+  });
+}
+
+/**
+ * Builds the frozen since-startup operational metrics sub-object for GET /api/status (whole seconds floored).
+ *
+ * @param {import('./session-lifecycle').SessionLifecycle} sessionLifecycle - Session lifecycle sub-model.
+ * @param {import('./frame-pipeline').FramePipeline} frames - Frame pipeline sub-model.
+ * @param {number} now - Current epoch timestamp in milliseconds.
+ * @returns {Readonly<{
+ *   wakes_live: number,
+ *   wakes_backfill: number,
+ *   live_secs: number,
+ *   backfill_secs: number,
+ *   encoder_restarts: number,
+ *   rewakes: number,
+ * }>}
+ */
+function buildMetricsSummary(sessionLifecycle, frames, now) {
+  const wakesLive = sessionLifecycle.getWakesLive();
+  const wakesBackfill = sessionLifecycle.getWakesBackfill();
+  const liveSecs = Math.floor(sessionLifecycle.getLiveMs(now) / MS_PER_SECOND);
+  const backfillSecs = Math.floor(sessionLifecycle.getBackfillMs(now) / MS_PER_SECOND);
+  const encoderRestarts = frames.getEncoderRestarts();
+  const rewakes = sessionLifecycle.getRewakes();
+  if (
+    wakesLive === 0 &&
+    wakesBackfill === 0 &&
+    liveSecs === 0 &&
+    backfillSecs === 0 &&
+    encoderRestarts === 0 &&
+    rewakes === 0
+  ) {
+    return ZERO_CAMERA_METRICS;
+  }
+  return Object.freeze({
+    wakes_live: wakesLive,
+    wakes_backfill: wakesBackfill,
+    live_secs: liveSecs,
+    backfill_secs: backfillSecs,
+    encoder_restarts: encoderRestarts,
+    rewakes,
+  });
+}
 
 const ENCODER_OPTS_IDLE = Object.freeze({pausedForOffline: false, sessionActive: false});
 const ENCODER_OPTS_ACTIVE = Object.freeze({pausedForOffline: false, sessionActive: true});
@@ -533,7 +322,7 @@ function resolveEncoderStatusOpts(pausedForOffline, sessionActive, globalHwaccel
 function resolveSessionStatusOpts(ctx, usesEufyWs) {
   const isBackfillPlayback = ctx.session.isBackfillPlayback();
   const queuedLiveFrames = ctx.frames.getBufferedLiveFrameCount();
-  const queuedDownloadFrames = ctx.backfill.getBufferedFrames().length;
+  const queuedDownloadFrames = ctx.backfill.getPlayback().getBufferedFrames().length;
   if (queuedLiveFrames === 0 && queuedDownloadFrames === 0) {
     if (usesEufyWs) {
       return isBackfillPlayback ? SESSION_OPTS_EUFY_BACKFILL : SESSION_OPTS_EUFY_IDLE;
@@ -618,7 +407,7 @@ const IDLE_TRIGGERS_SUMMARY = Object.freeze({
  * }>}
  */
 function buildTriggersSummary(ctx, now) {
-  const lastMotionAt = ctx.session.getLastMotionAt();
+  const lastMotionAt = ctx.session.getHold().getLastMotionAt();
   const lastEvent = ctx.hardwareTriggers.lastStartEvent() || null;
   if (!ctx.activeTriggers && lastEvent === null && lastMotionAt <= 0) {
     return IDLE_TRIGGERS_SUMMARY;
@@ -652,7 +441,7 @@ function buildTriggersSummary(ctx, now) {
  *   offline_reason: string|null,
  *   last_seen: string|null,
  *   services: ReturnType<typeof buildServicesSummary>,
- *   encoder: ReturnType<import('./frame-pipeline').FramePipeline['toEncoderStatusSummary']>,
+ *   encoder: ReturnType<typeof buildEncoderStatusProjection>,
  *   session: ReturnType<import('./stream-session').StreamSession['toStatusSummary']>,
  *   viewers: Readonly<{ connected: number, waking: number, actively_viewing: boolean }>,
  *   frigate_event: Readonly<{
@@ -665,11 +454,12 @@ function buildTriggersSummary(ctx, now) {
  *   backfill: ReturnType<import('./backfill-state').BackfillState['toStatusSummary']>|null,
  *   triggers: ReturnType<typeof buildTriggersSummary>|null,
  *   telemetry: ReturnType<import('../telemetry').Telemetry['toStatusSummary']>,
+ *   metrics: ReturnType<typeof buildMetricsSummary>,
  * }>} CameraStatusSummary
  */
 
 /**
- * Creates a fresh pre-shaped 26-key mutable status summary draft in canonical schema order.
+ * Creates a fresh pre-shaped 27-key mutable status summary draft in canonical schema order.
  *
  * @param {boolean} rtspDirect - Whether the camera pulls directly from an explicit `rtsp_url`.
  * @returns {Record<string, unknown>}
@@ -702,21 +492,22 @@ function createStatusSummaryDraft(rtspDirect) {
     backfill: null,
     triggers: null,
     telemetry: null,
+    metrics: ZERO_CAMERA_METRICS,
   };
 }
 
 /**
- * Staged capability-gated builder producing the 26-key runtime camera slice in GET /api/status.
+ * Staged capability-gated builder producing the 27-key runtime camera slice in GET /api/status.
  */
 class CameraStatusBuilder {
   /**
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {import('../../config/camera-config').CameraCapabilities} capabilities - Camera capability traits.
+   * @param {import('../../infra/config/camera-config').CameraCapabilities} capabilities - Camera capability traits.
    */
   constructor(now, capabilities) {
     /** @type {number} */
     this._now = now;
-    /** @type {import('../../config/camera-config').CameraCapabilities} */
+    /** @type {import('../../infra/config/camera-config').CameraCapabilities} */
     this._caps = capabilities;
     this._built = false;
     /** @type {Record<string, unknown>} */
@@ -728,7 +519,7 @@ class CameraStatusBuilder {
    * 26-key output draft that `.build()` freezes.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {import('../../config/camera-config').CameraCapabilities} capabilities - Camera capability traits.
+   * @param {import('../../infra/config/camera-config').CameraCapabilities} capabilities - Camera capability traits.
    * @returns {CameraStatusBuilder}
    */
   reset(now, capabilities) {
@@ -798,10 +589,11 @@ class CameraStatusBuilder {
    */
   withSubsystems(ctx, globalHwaccel = ACTIVE_HWACCEL) {
     const {usesEufyWs} = this._caps;
-    const {telemetry, session, frames, viewerSet, eventFiling} = ctx;
+    const {telemetry, session, sessionLifecycle, frames, viewerSet, eventFiling} = ctx;
     const d = this._mutableDraft();
     d.services = buildServicesSummary(usesEufyWs, telemetry);
-    d.encoder = frames.toEncoderStatusSummary(
+    d.encoder = buildEncoderStatusProjection(
+      frames,
       this._now,
       resolveEncoderStatusOpts(ctx.offline.isEncoderStopped(), session.isActive(), globalHwaccel)
     );
@@ -818,6 +610,7 @@ class CameraStatusBuilder {
       ctx.card.hasAutoFrigateMask() ? ctx.card.hasSyncedMaskPolygon() : null,
       ctx.eventState
     );
+    d.metrics = buildMetricsSummary(sessionLifecycle, frames, this._now);
     return this;
   }
 
@@ -838,7 +631,7 @@ class CameraStatusBuilder {
   }
 
   /**
-   * Finalizes and freezes the runtime camera status summary object in canonical 26-key order.
+   * Finalizes and freezes the runtime camera status summary object in canonical 27-key order.
    *
    * @returns {CameraStatusSummary}
    */
@@ -882,7 +675,7 @@ function buildCameraStatusSummary(ctx, now) {
  * Creates a pre-shaped reusable `CameraStatusSummaryContext` bound once per `Camera` so
  * `GET /api/status` polls update dynamic flags in place without allocating a 25-key wrapper object.
  *
- * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
+ * @param {import('../../infra/config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
  * @param {{
  *   card: import('../status-card').StatusCard,
  *   telemetry: import('../telemetry').Telemetry,
@@ -933,7 +726,7 @@ function createCameraStatusSummaryContext(resolvedCfg, models) {
  * Creates a pre-shaped reusable `CameraDebugHudContext` (including a reusable `DebugHudBuilder`) bound
  * once per `Camera` so 5/15 fps `card_theme: "hud"` renders avoid wrapper and builder churn.
  *
- * @param {import('../../config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
+ * @param {import('../../infra/config/camera-config').ResolvedCameraConfig} resolvedCfg - Frozen camera config.
  * @param {{
  *   sessionLifecycle: import('./session-lifecycle').SessionLifecycle,
  *   session: import('./stream-session').StreamSession,
@@ -1045,68 +838,10 @@ function prepareCardRenderContext(ctx) {
 }
 
 /**
- * Builds a successful or scheduled `/api/wake` JSON response descriptor.
- *
- * @param {{ name: string, title: string, mode: string }} camMeta - Camera response metadata.
- * @param {string} status - Resulting wake status.
- * @param {{ durationMs: number, delayMs: number }} timing - Effective hold duration and pacing delay in ms.
- * @returns {{ camera: string, title: string, status: string, mode: string, hold_secs: number, delay_ms: number }}
- */
-function buildApiWakeResponse(camMeta, status, timing) {
-  return {
-    camera: camMeta.name,
-    title: camMeta.title,
-    status,
-    mode: camMeta.mode,
-    hold_secs: Math.round(timing.durationMs / MS_PER_SECOND),
-    delay_ms: timing.delayMs,
-  };
-}
-
-/**
- * Builds an error/skipped `/api/wake` JSON response descriptor.
- *
- * @param {{ name: string, title: string, mode: string }} camMeta - Camera response metadata.
- * @param {string} status - Non-wake status code.
- * @param {string} [error] - Human-readable reason explaining why wake did not proceed.
- * @returns {{
- *   camera: string,
- *   title: string,
- *   status: string,
- *   mode: string,
- *   hold_secs: number,
- *   delay_ms: number,
- *   error: string,
- * }}
- */
-function buildApiWakeErrorResponse(camMeta, status, error = DIRECT_RTSP_WAKE_UNSUPPORTED_ERROR) {
-  return {
-    camera: camMeta.name,
-    title: camMeta.title,
-    status,
-    mode: camMeta.mode,
-    hold_secs: 0,
-    delay_ms: 0,
-    error,
-  };
-}
-
-/**
- * Resolves the effective stream mode string for `/api/wake` responses.
- *
- * @param {string} activeMode - Current active session mode (or empty).
- * @param {boolean} rtspCapable - Whether the camera is RTSP-capable.
- * @returns {string}
- */
-function resolveApiWakeMode(activeMode, rtspCapable) {
-  return activeMode || (rtspCapable ? STREAM_MODES.RTSP : STREAM_MODES.P2P);
-}
-
-/**
  * Builds the debug-log transition callbacks wired into SessionLifecycle, StreamSession, and FrigateEventFiling.
  *
- * @param {{ debug: (scope: import('../../logger').LogScopeInput, msg: string) => void }} logger - Bridge logger.
- * @param {import('../../logger').LogScopeInput} camScope - Camera log scope passed to SessionLifecycle logs.
+ * @param {{ debug: (scope: import('../../infra/logger').LogScopeInput, msg: string) => void }} logger - Bridge logger.
+ * @param {import('../../infra/logger').LogScopeInput} camScope - Camera log scope passed to SessionLifecycle logs.
  * @param {string} name - Camera stream name for decoder and Frigate event scopes.
  * @returns {Readonly<{
  *   sessionCallbacks: {
@@ -1178,88 +913,6 @@ function createFsmTransitionLoggers(logger, camScope, name) {
 }
 
 /**
- * Formats the concise camera mode/hold entry for the startup banner log.
- *
- * @param {string} name - Camera stream name.
- * @param {{ directRtsp: boolean, mode: string, baseHoldMs: number }} meta - Mode and hold metadata.
- * @returns {string}
- */
-function formatStartupSummary(name, meta) {
-  if (meta.directRtsp) {
-    return name + '(rtsp:direct)';
-  }
-  return name + '(' + meta.mode + ':' + Math.round(meta.baseHoldMs / MS_PER_SECOND) + 's)';
-}
-
-/**
- * Formats the debug log line emitted before dispatching HomeBase backfill database queries.
- *
- * @param {string} stationSn - Target HomeBase station serial number.
- * @param {{ attempts: number, maxAttempts: number, reason: string }} queryState - Query attempt summary.
- * @returns {string}
- */
-function formatBackfillQueryAttemptLog(stationSn, queryState) {
-  return (
-    'querying HomeBase (' +
-    stationSn +
-    ') local database for missed event clip (attempt=' +
-    queryState.attempts +
-    '/' +
-    queryState.maxAttempts +
-    ', reason="' +
-    queryState.reason +
-    '")'
-  );
-}
-
-/**
- * Resolves the clamped hold duration in seconds for an external `/api/wake` request.
- *
- * @param {unknown} rawDuration - Optional explicit duration (seconds) from request body/query.
- * @param {{ maxMs: number, baseHoldMs: number, minSecs?: number }} bounds - Duration bounds.
- * @returns {number}
- */
-function resolveApiWakeDurationSecs(rawDuration, bounds) {
-  const minSecs = bounds.minSecs ?? DEFAULT_MIN_WAKE_SECS;
-  const camMaxSecs = Math.round(bounds.maxMs / MS_PER_SECOND);
-  const camHoldSecs = Math.round(bounds.baseHoldMs / MS_PER_SECOND);
-  const hasExplicit = rawDuration !== undefined && rawDuration !== null && !Number.isNaN(Number(rawDuration));
-  return hasExplicit ? Math.max(minSecs, Math.min(camMaxSecs, Number(rawDuration))) : camHoldSecs;
-}
-
-/**
- * Returns true when a camera identity matches a target identifier token (by name, serial, or slugified title).
- *
- * @param {{ name: string, serial: string, title: string }} id - Camera identity strings.
- * @param {{ lowerToken: string, slugToken: string, slugifyFn: (str: string) => string }} query - Token matcher.
- * @returns {boolean}
- */
-function matchesCameraToken(id, query) {
-  return Boolean(
-    String(id.name).toLowerCase() === query.lowerToken ||
-    String(id.serial).toLowerCase() === query.lowerToken ||
-    query.slugifyFn(id.name) === query.slugToken ||
-    query.slugifyFn(id.title) === query.slugToken
-  );
-}
-
-/**
- * Resolves the structured initiator tag when a candidate camera preempts an active camera on a station P2P slot.
- *
- * @param {{ selfMotion: boolean, curMotion: boolean, selfPrio: number, curPrio: number }} cmp - Motion and score pair.
- * @returns {string}
- */
-function resolvePreemptInitiator(cmp) {
-  if (!cmp.selfMotion) {
-    return 'bridge-arbitrator/newer-viewer';
-  }
-  if (!cmp.curMotion) {
-    return 'bridge-arbitrator/motion-over-viewer';
-  }
-  return cmp.selfPrio > cmp.curPrio ? 'bridge-arbitrator/higher-priority-event' : 'bridge-arbitrator/newer-motion';
-}
-
-/**
  * Resolves the visual frame stage marker ('S', 'FB', 'B', or 'L').
  *
  * @param {{
@@ -1280,51 +933,20 @@ function resolveFrameMarker(state) {
   return state.playedPastFirst ? FRAME_STAGE_MARKERS.BACKFILL : FRAME_STAGE_MARKERS.FIRST_BACKFILL;
 }
 
-/**
- * Resolves the structured preemption initiator tag between `selfCam` and `curCam` at `now`.
- *
- * @param {import('../camera').Camera} selfCam - Preempting candidate camera.
- * @param {import('../camera').Camera} curCam - Currently active camera.
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {string}
- */
-function resolveCameraPreemptInitiator(selfCam, curCam, now) {
-  const curCamSession = curCam.getSession();
-  const session = selfCam.getSession();
-  return resolvePreemptInitiator({
-    selfMotion: session.isInMotion(now),
-    curMotion: curCamSession.isInMotion(now),
-    selfPrio: selfCam.getEffectivePriority(now),
-    curPrio: curCam.getEffectivePriority(now),
-  });
-}
-
 const CameraSummaries = Object.freeze({
   DEFAULT_FRESH_FRAME_MAX_AGE_MS,
-  formatBackfillQueryAttemptLog,
-  matchesCameraToken,
-  resolveCameraPreemptInitiator,
 });
 
 module.exports = {
   FIRST_BACKFILL_PLAYED_FRAME_COUNT,
-  API_WAKE_STATUSES,
   CAMERA_RUNTIME_STATUSES,
   CameraStatusBuilder,
-  shouldProbeStartupSnapshot,
-  buildCameraConfigSummary,
-  createCameraConfigSummaryMemo,
   createCameraStatusSummaryContext,
   createCameraDebugHudContext,
   buildCameraStatusSummary,
   buildCameraDebugHud,
   prepareCardRenderContext,
-  buildApiWakeResponse,
-  buildApiWakeErrorResponse,
-  resolveApiWakeMode,
   createFsmTransitionLoggers,
-  formatStartupSummary,
-  resolveApiWakeDurationSecs,
   resolveFrameMarker,
   CameraSummaries,
 };

@@ -11,11 +11,12 @@ const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {STREAM_MODES} = require('../../src/config');
+const {STREAM_MODES} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {initOrchestrator, wakeCameraExternal, stop} = require('../../src/services/stream-orchestrator');
+const {initOrchestrator, wakeCameraExternal, stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -167,7 +168,12 @@ describe('RT-30: Mid-Backfill /api/wake Upgrade, Download Queue Preservation & W
       });
 
       const bfSuiteCams = [bfMotionCam, bfPersonCam, bfRingCam, bfActiveCam];
-      initOrchestrator(bfSuiteCams, new Map(bfSuiteCams.map((c) => [c.getSerial(), c])), () => false);
+      initOrchestrator(
+        bfSuiteCams,
+        new Map(bfSuiteCams.map((c) => [c.getSerial(), c])),
+        () => false,
+        buildRealSessionPorts()
+      );
 
       try {
         const now = Date.now();
@@ -246,7 +252,6 @@ describe('RT-30: Mid-Backfill /api/wake Upgrade, Download Queue Preservation & W
             personName: '',
             reason: 'motion detected',
           },
-          false,
           now
         );
         assert.equal(

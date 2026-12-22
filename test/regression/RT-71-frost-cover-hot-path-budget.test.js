@@ -12,9 +12,10 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {W, H, FRAME, resolveCameraConfig} = require('../../src/config');
-const {PrivacyMaskTracker} = require('../../src/domain/privacy-mask');
-const {FrostTemporalCache, paintFrostCover, paintPrivacyDebugOverlay} = require('../../src/overlay/privacy-painter');
+const {W, H, FRAME, resolveCameraConfig} = require('../../src/infra/config');
+const {PrivacyMaskTracker} = require('../../src/detection/tracker');
+const {FrostTemporalCache, paintFrostCover} = require('../../src/overlay/privacy-frost');
+const {paintPrivacyDebugOverlay} = require('../../src/overlay/privacy-debug');
 
 /** @type {readonly [number, number, number, number]} */
 const TV_BOX = Object.freeze([0.5, 0.2, 0.39, 0.42]);

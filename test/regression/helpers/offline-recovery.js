@@ -8,10 +8,24 @@
 'use strict';
 
 require('../../helpers/test-env');
+const {buildRealSessionPorts} = require('../../helpers/session-ports');
 
 const {Camera} = require('../../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../../src/services/eufy-client');
-const {initOrchestrator} = require('../../../src/services/stream-orchestrator');
+const {stations} = require('../../../src/domain/station');
+const {configureEncoderHooks} = require('../../../src/media/encoder');
+const {configureDecoderHooks, setDecoderStopHandler, setRtspDropHandler} = require('../../../src/media/decoder');
+const {
+  defaultEufyWsPlatform,
+  eufySession,
+  configureEufyClientHooks,
+  connectWs,
+  stopWsClient,
+  resetEufyWsSession,
+} = require('../../../src/adapters/eufy/eufy-ws');
+const {resetFrigateClientHooks} = require('../../../src/adapters/frigate/client');
+const {resetFrigateMasksHooks} = require('../../../src/adapters/frigate/masks');
+const {resetGo2rtcViewerHooks} = require('../../../src/adapters/go2rtc/viewers');
+const {configureOrchestratorPorts, initOrchestrator, resetOrchestratorContext} = require('../../../src/session');
 
 /**
  * Builds fresh online/offline cameras and a mock Eufy recovery WebSocket for telemetry and orchestrator tests.
@@ -27,9 +41,11 @@ const {initOrchestrator} = require('../../../src/services/stream-orchestrator');
  *   wsInstance: {
  *     readyState: number,
  *     handlers: Map<string, Function>,
- *     send: (raw: string, cb?: Function) => void
+ *     send: (raw: string, cb?: Function) => void,
+ *     close: () => void
  *   }|null,
- *   armStopNotRunningOnce: () => void
+ *   armStopNotRunningOnce: () => void,
+ *   dispose: () => void
  * }>}
  */
 async function createOfflineRecoveryHarness() {
@@ -113,17 +129,25 @@ async function createOfflineRecoveryHarness() {
         }
       });
     }
+    close() {
+      this.readyState = 3;
+      const closeHandler = this.handlers.get('close');
+      if (closeHandler) {
+        closeHandler();
+      }
+    }
   }
 
   /** @type {RecoveryWs|null} */
   let wsInstance = null;
-  initOrchestrator(cams, bySerial, () => false);
+  initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+  configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
   configureEufyClientHooks({
     cams,
     bySerial,
     isShuttingDown: () => false,
     onDeviceOnlineResume: (cam) => resumedCams.push(cam.getName()),
-    WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+    WebSocket: /** @type {import('../../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
       /** @type {unknown} */ (
         function MockRecoveryWs() {
           wsInstance = new RecoveryWs();
@@ -144,6 +168,41 @@ async function createOfflineRecoveryHarness() {
   offlineDoorbell.pauseEncoderForOffline();
   sentCommands.length = 0;
   resumedCams.length = 0;
+  // Clear cooldown consumed by the setup handshake poll so callers start with a fresh offline camera.
+  eufySession.clearPollRefreshCooldown();
+
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    for (const cam of cams) {
+      cam.clearApiWakeTimer();
+      const timer = cam.getEventFiling().getTimer();
+      if (timer) {
+        clearTimeout(timer);
+        cam.getEventFiling().setTimer(null);
+      }
+      cam.clearPendingBackfill();
+    }
+    stopWsClient();
+    if (wsInstance && wsInstance.readyState === 1) {
+      wsInstance.close();
+    }
+    wsInstance = null;
+    resetEufyWsSession();
+    resetOrchestratorContext();
+    configureEncoderHooks({spawn: null, onEncoderDrop: null, isShuttingDown: () => false});
+    configureDecoderHooks({spawn: null});
+    setDecoderStopHandler(null);
+    setRtspDropHandler(null);
+    resetFrigateClientHooks();
+    resetFrigateMasksHooks();
+    resetGo2rtcViewerHooks();
+    stations.resetRecovery();
+    stations.resetOrchestration();
+  };
 
   return {
     onlineCam1,
@@ -157,6 +216,7 @@ async function createOfflineRecoveryHarness() {
     armStopNotRunningOnce: () => {
       stopNotRunningOnce = true;
     },
+    dispose,
   };
 }
 

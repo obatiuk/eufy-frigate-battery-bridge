@@ -19,7 +19,7 @@ const {
   COLOR_BLUE,
   COLOR_YELLOW,
   COLOR_PURPLE,
-} = require('../config');
+} = require('../infra/config');
 
 /**
  * Internal semantic visual status kinds (distinct from user-facing CARD_STATUS_TITLES and STREAM_MODES).

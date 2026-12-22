@@ -21,7 +21,7 @@ process.env.BRIDGE_CONFIG = at09ConfigPath;
 
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
-const {classifyViewerAction} = require('../../src/services/frigate-client');
+const {classifyViewerAction} = require('../../src/adapters/go2rtc/viewers');
 
 describe('Locked Acceptance Criterion AT-09 (docs/acceptance/AT-09.md)', () => {
   it('AT-09: Post-viewer linger terminates cleanly on stream drop without re-waking in a loop', async (t) => {

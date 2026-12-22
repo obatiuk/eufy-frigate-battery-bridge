@@ -11,6 +11,36 @@
 const {SESSION_STATES, canTransitionSession} = require('./states');
 
 /**
+ * Returns true when state is an inactive/sleeping session state (idle or cooldown).
+ *
+ * @param {string} state - Session state to inspect.
+ * @returns {boolean}
+ */
+function isInactiveState(state) {
+  return state === SESSION_STATES.IDLE || state === SESSION_STATES.COOLDOWN;
+}
+
+/**
+ * Returns true when state represents a live wake transition target (RTSP or P2P).
+ *
+ * @param {string} state - Session state to inspect.
+ * @returns {boolean}
+ */
+function isLiveWakeState(state) {
+  return state === SESSION_STATES.WAKING_RTSP || state === SESSION_STATES.WAKING_P2P;
+}
+
+/**
+ * Returns true when state represents active backfill clip playback (streaming or draining tail).
+ *
+ * @param {string} state - Session state to inspect.
+ * @returns {boolean}
+ */
+function isBackfillPlaybackState(state) {
+  return state === SESSION_STATES.PLAYING_BACKFILL || state === SESSION_STATES.DRAINING_BACKFILL_TAIL;
+}
+
+/**
  * @typedef {{
  *   onTransition?: (prev: string, next: string, reason: string) => void,
  *   onRefused?: (prev: string, next: string, reason: string) => void,
@@ -25,14 +55,13 @@ const {SESSION_STATES, canTransitionSession} = require('./states');
 class SessionLifecycle {
   /**
    * @param {number} cooldownMs - How long the camera stays in cooldown after a live session ends.
-   * @param {((prev: string, next: string, reason: string) => void)|SessionLifecycleOptions} [callbacks] - Callbacks.
+   * @param {SessionLifecycleOptions} [callbacks={}] - Optional lifecycle callbacks and start timestamp.
    * @param {number} [createdAt=Date.now()] - Epoch ms the lifecycle starts at.
    */
   constructor(cooldownMs, callbacks = {}, createdAt = Date.now()) {
-    const isFn = typeof callbacks === 'function';
-    const opts = isFn ? {} : callbacks || {};
+    const opts = callbacks || {};
     this.cooldownMs = cooldownMs;
-    this.onTransition = isFn ? callbacks : typeof opts.onTransition === 'function' ? opts.onTransition : () => {};
+    this.onTransition = typeof opts.onTransition === 'function' ? opts.onTransition : () => {};
     this.onRefused = typeof opts.onRefused === 'function' ? opts.onRefused : () => {};
     /** @type {string} */
     this.state = SESSION_STATES.IDLE;
@@ -42,6 +71,16 @@ class SessionLifecycle {
     this.changedAt = typeof opts.createdAt === 'number' ? opts.createdAt : createdAt;
     /** Epoch ms the camera last finished a live session (0 when it never slept). */
     this.sleptAt = 0;
+    /** Since-startup count of live wakes from idle or cooldown. */
+    this.wakesLive = 0;
+    /** Since-startup count of backfill wakes from idle or cooldown. */
+    this.wakesBackfill = 0;
+    /** Accumulated completed live streaming duration in ms. */
+    this.liveMs = 0;
+    /** Accumulated completed backfill playback duration in ms (including tail drain). */
+    this.backfillMs = 0;
+    /** Since-startup count of mid-session RTSP re-wakes. */
+    this.rewakes = 0;
   }
 
   /**
@@ -63,6 +102,7 @@ class SessionLifecycle {
       this.sleptAt = now;
     }
     if (prev && prev !== next) {
+      this._recordTransitionMetrics(prev, next, now);
       this.prevState = prev;
       this.changedAt = now;
       this.onTransition(prev, next, reason);
@@ -138,6 +178,76 @@ class SessionLifecycle {
    */
   applyHud(hud) {
     hud.setLifecycleStates(this.state, this.prevState, this.changedAt);
+  }
+
+  /**
+   * Returns the since-startup count of live wakes from idle or cooldown.
+   *
+   * @returns {number}
+   */
+  getWakesLive() {
+    return this.wakesLive;
+  }
+
+  /**
+   * Returns the since-startup count of backfill wakes from idle or cooldown.
+   *
+   * @returns {number}
+   */
+  getWakesBackfill() {
+    return this.wakesBackfill;
+  }
+
+  /**
+   * Returns total live streaming duration in ms, including the active in-progress window.
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {number}
+   */
+  getLiveMs(now = Date.now()) {
+    return this.state === SESSION_STATES.STREAMING_LIVE ? this.liveMs + Math.max(0, now - this.changedAt) : this.liveMs;
+  }
+
+  /**
+   * Returns total backfill playback duration in ms (including tail drain and active in-progress window).
+   *
+   * @param {number} [now=Date.now()] - Current epoch timestamp in milliseconds.
+   * @returns {number}
+   */
+  getBackfillMs(now = Date.now()) {
+    return isBackfillPlaybackState(this.state) ? this.backfillMs + Math.max(0, now - this.changedAt) : this.backfillMs;
+  }
+
+  /**
+   * Returns the since-startup count of mid-session RTSP re-wakes.
+   *
+   * @returns {number}
+   */
+  getRewakes() {
+    return this.rewakes;
+  }
+
+  /**
+   * Updates since-startup numeric wake, re-wake, and duration counters on an accepted state transition.
+   *
+   * @param {string} prev - Previous session state.
+   * @param {string} next - Target session state.
+   * @param {number} now - Epoch timestamp in milliseconds.
+   */
+  _recordTransitionMetrics(prev, next, now) {
+    const elapsedMs = Math.max(0, now - this.changedAt);
+    if (prev === SESSION_STATES.STREAMING_LIVE) {
+      this.liveMs += elapsedMs;
+    } else if (isBackfillPlaybackState(prev)) {
+      this.backfillMs += elapsedMs;
+    }
+    if (isInactiveState(prev) && isLiveWakeState(next)) {
+      this.wakesLive += 1;
+    } else if (isInactiveState(prev) && next === SESSION_STATES.HANDSHAKING_BACKFILL) {
+      this.wakesBackfill += 1;
+    } else if (prev === SESSION_STATES.STREAMING_LIVE && next === SESSION_STATES.WAKING_RTSP) {
+      this.rewakes += 1;
+    }
   }
 }
 

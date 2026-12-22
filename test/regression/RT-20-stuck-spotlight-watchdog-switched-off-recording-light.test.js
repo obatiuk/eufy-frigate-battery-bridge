@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME_STAGE_MARKERS} = require('../../src/config');
+const {FRAME_STAGE_MARKERS} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 
 describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording Still Needed', () => {
@@ -42,7 +42,10 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
     assert.equal(rtspCam.wantsWake(t0), false);
     assert.equal(rtspCam.wantsRtspWake(t0), false);
 
-    rtspCam.getSession().setMotionUntil(t0 + 60000);
+    rtspCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
     assert.equal(rtspCam.wantsWake(t0), true);
     assert.equal(rtspCam.wantsRtspWake(t0), true);
     assert.equal(p2pCam.wantsRtspWake(t0), false);
@@ -68,8 +71,11 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
     // 2. Station P2P slot and early-sleep predicates
     assert.equal(p2pCam.belongsToStationP2pSlot('T8030P0000000000'), true);
     assert.equal(rtspCam.belongsToStationP2pSlot('T8030P0000000000'), false);
-    p2pCam.getSession().setMotionUntil(t0 + 60000);
-    p2pCam.getSession().setLastMotionAt(t0);
+    p2pCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
+    p2pCam.getSession().getHold().recordMotionTrigger(t0);
     assert.equal(p2pCam.isHoldingStationP2pForMotion('T8030P0000000000', t0), true);
 
     p2pCam.beginSession('p2p', t0, true);
@@ -148,8 +154,11 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
     // 5. Fast continuation across timeout boundary when hardware triggers remain active or split clips are queued
     rtspCam.beginSession('rtsp', t0, true);
     rtspCam.getSession().setGotVideo(true);
-    rtspCam.getSession().setLastMotionAt(t0);
-    rtspCam.getSession().setMotionUntil(t0 + 60000);
+    rtspCam.getSession().getHold().recordMotionTrigger(t0);
+    rtspCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
     rtspCam.queueEventBackfill(t0, {eventName: 'motion detected', recordingActive: true});
     rtspCam.getBackfill().clearPending();
     assert.equal(rtspCam.hasActiveHardwareTriggers(t0), true);
@@ -165,7 +174,10 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
     // hardware RTSP clip stop sleeps cleanly; however, if the camera cuts off RTSP at t=40s
     // (before the 60s hold_secs has elapsed), it MUST re-wake to finish the 60s hold!
     rtspCam.getSession().setFirstVideoAt(t0 + 2000);
-    rtspCam.getSession().setMotionUntil(t0 + 60000);
+    rtspCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
     rtspCam.recordMotionCleared(t0 + 10000, {settleMs: 5000, minVideoMs: 10000, eventName: 'motion detected'});
     assert.equal(
       rtspCam.shouldRewakeRtspOnDrop(t0 + 40000),
@@ -174,7 +186,10 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
         'even if PIR cleared at 10s'
     );
     rtspCam.recordMotionCleared(t0 + 60000, {settleMs: 5000, minVideoMs: 10000, eventName: 'motion detected'});
-    rtspCam.getSession().setMotionUntil(t0 + 90000);
+    rtspCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 90000);
     assert.equal(
       rtspCam.shouldRewakeRtspOnDrop(t0 + 66000),
       false,
@@ -474,7 +489,7 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
     });
     const matchedSplitClip = p2pCam.getBackfill().getNextClip();
     assert.ok(matchedSplitClip);
-    p2pCam.beginBackfillDownload(matchedSplitClip, false, t0);
+    p2pCam.beginBackfillDownload(matchedSplitClip, t0);
     p2pCam.recordDecodedFrame(Buffer.alloc(1382400, 0x44), Buffer.alloc(1382400, 0x44), {now: t0 + 500});
     p2pCam.getSession().setLastVideoAt(t0 + 5000);
     p2pCam.markDownloadFinished(t0 + 5000);
@@ -526,7 +541,6 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
         personName: '',
         reason: 'person detected',
       },
-      false,
       tNewTrigger + 14010
     );
     assert.equal(
@@ -548,7 +562,10 @@ describe('RT-20: Stuck Spotlight Watchdog Switched Off a Light That a Recording 
     // 2. isReadyForEventSnapshot must return true immediately for mid-session event extensions
     //    (evDispatchedAt > 0) even while rtspRewaking has no fresh frame
     // 3. hasRecentRtspStartAttempt detects start_rtsp_livestream calls within 2s to prevent duplicate wake resets
-    extendCam.getSession().setMotionUntil(t0 + 105000);
+    extendCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 105000);
     assert.deepEqual(
       extendCam.shouldPollFrigateForHoldOrBackfill(t0 + 84000, {
         checkWindowMs: 12000,

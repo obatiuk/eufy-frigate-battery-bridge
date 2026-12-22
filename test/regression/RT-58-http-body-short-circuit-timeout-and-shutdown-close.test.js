@@ -17,7 +17,7 @@ const {EventEmitter} = require('node:events');
 require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
 const {Camera} = require('../../src/domain/camera');
-const {createHttpRequestHandler, startHttpServer, stopHttpServer} = require('../../src/services/http-server');
+const {createHttpRequestHandler, startHttpServer, stopHttpServer} = require('../../src/api/http-server');
 
 describe('RT-58: Short-Circuit Oversized HTTP Bodies, Add Body Timeout & Close Connections on Shutdown', () => {
   afterEach(() => {

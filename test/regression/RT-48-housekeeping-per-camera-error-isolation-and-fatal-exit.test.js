@@ -11,11 +11,12 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {log} = require('../../src/logger');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
+const {log} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
 const {StreamSession} = require('../../src/domain/camera/stream-session');
-const {runHousekeepingTick, initOrchestrator} = require('../../src/services/stream-orchestrator');
-const {resetHousekeepingErrorState} = require('../../src/services/orchestrator/housekeeping');
+const {runHousekeepingTick, initOrchestrator} = require('../../src/session');
+const {resetHousekeepingErrorState} = require('../../src/session/housekeeping');
 const {handleUncaughtException} = require('../../src/app');
 
 describe('RT-48: Per-Camera Housekeeping Error Isolation & Fatal Uncaught Exception Shutdown', () => {
@@ -50,7 +51,10 @@ describe('RT-48: Per-Camera Housekeeping Error Isolation & Fatal Uncaught Except
       healthyCam.getSession().setGotVideo(true);
       healthyCam.getSession().setFirstVideoAt(t0 + 1_000);
       healthyCam.getSession().setLastVideoAt(t0 + 60_000);
-      healthyCam.getSession().setMotionUntil(t0 + 60_000);
+      healthyCam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 60_000);
 
       // Make brokenCam throw deterministically during both expired-hold prep and per-camera inspection.
       brokenCam.beginSession('p2p', t0, true);
@@ -105,7 +109,8 @@ describe('RT-48: Per-Camera Housekeeping Error Isolation & Fatal Uncaught Except
             [brokenCam.getSerial(), brokenCam],
             [healthyCam.getSerial(), healthyCam],
           ]),
-          () => false
+          () => false,
+          buildRealSessionPorts()
         );
 
         // Tick 1: brokenCam throws, must not throw out of runHousekeepingTick, and healthyCam still stops cleanly.
@@ -149,7 +154,7 @@ describe('RT-48: Per-Camera Housekeeping Error Isolation & Fatal Uncaught Except
       } finally {
         brokenCam.endSession(t0 + 92_000, {hadVideo: false, preemptedByViewer: false, closedMode: 'p2p'});
         resetHousekeepingErrorState();
-        initOrchestrator([], new Map(), () => true);
+        initOrchestrator([], new Map(), () => true, buildRealSessionPorts());
         log.error = origError;
       }
     }

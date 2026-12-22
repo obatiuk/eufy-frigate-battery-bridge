@@ -24,7 +24,7 @@ const {
   COLOR_YELLOW,
   COLOR_PURPLE,
   resolveCameraConfig,
-} = require('../../../src/config');
+} = require('../../../src/infra/config');
 const {WAKE_KINDS, WakeRequest, Camera} = require('../../../src/domain/camera');
 const {
   STATUS_KINDS,
@@ -1237,5 +1237,96 @@ describe('Telemetry Semantic Colors, Segments & Property Parsing', () => {
     wsOutageTel.updateServiceHealth({wsConnected: false}, t0 + 610_000);
     assert.equal(wsOutageTel.evaluateSustainedLinkOffline(t0 + 1_200_000), false);
     assert.equal(wsOutageTel.isDeviceOffline(), false);
+  });
+
+  it('covers confirmed hardware updates, mirrored keep-mode resolvers, timeout/clear helpers, and log output', () => {
+    // Verify: applyConfirmedStreamingQuality and applyConfirmedRecordingProperty update cached summaries,
+    // resolveMirroredHoldSecs/EndEarly map keep-mode powerWorkingMode accurately, markWakeTimedOut/clearLinkQuality
+    // invalidate cached visuals, and resolveLogOutput chooses warn/info/debug/empty levels cleanly.
+    const keepTel = new Telemetry({serial: SERIAL, power_mode: 'keep'});
+    assert.equal(keepTel.resolveMirroredHoldSecs(), null);
+    assert.equal(keepTel.resolveMirroredEndEarly(), null);
+
+    // powerWorkingMode=0 (battery saver)
+    keepTel.applyConfirmedRecordingProperty('powerWorkingMode', 0);
+    assert.equal(keepTel.resolveMirroredHoldSecs(), 20);
+    assert.equal(keepTel.resolveMirroredEndEarly(), true);
+
+    // powerWorkingMode=1 (surveillance)
+    keepTel.applyConfirmedRecordingProperty('powerWorkingMode', 1);
+    assert.equal(keepTel.resolveMirroredHoldSecs(), 60);
+    assert.equal(keepTel.resolveMirroredEndEarly(), true);
+
+    // powerWorkingMode=2 (customize recording) uses clip length clamped to 5..120s and boolean end-early
+    keepTel.applyConfirmedRecordingProperty('powerWorkingMode', 2);
+    assert.equal(keepTel.resolveMirroredHoldSecs(), null);
+    assert.equal(keepTel.resolveMirroredEndEarly(), null);
+    keepTel.applyConfirmedRecordingProperty('recordingClipLength', 200);
+    keepTel.applyConfirmedRecordingProperty('recordingEndClipMotionStops', false);
+    assert.equal(keepTel.resolveMirroredHoldSecs(), 120);
+    assert.equal(keepTel.resolveMirroredEndEarly(), false);
+    keepTel.applyConfirmedRecordingProperty('recordingClipLength', 2);
+    assert.equal(keepTel.resolveMirroredHoldSecs(), 5);
+
+    // powerWorkingMode=3 (schedule) returns null
+    keepTel.applyConfirmedRecordingProperty('powerWorkingMode', 3);
+    assert.equal(keepTel.resolveMirroredHoldSecs(), null);
+    assert.equal(keepTel.resolveMirroredEndEarly(), null);
+
+    // Unknown property name is ignored and streaming quality invalidates cached hardware summary
+    const hwBefore = keepTel.toStatusSummary()?.hardware_settings;
+    keepTel.applyConfirmedRecordingProperty('unknownProp', 99);
+    assert.equal(keepTel.toStatusSummary()?.hardware_settings, hwBefore);
+    keepTel.applyConfirmedStreamingQuality(9);
+    const hwAfter = keepTel.toStatusSummary()?.hardware_settings;
+    assert.notEqual(hwAfter, hwBefore);
+    assert.equal(hwAfter?.streaming_quality, 9);
+    keepTel.applyConfirmedStreamingQuality(9);
+    assert.equal(keepTel.toStatusSummary()?.hardware_settings, hwAfter);
+
+    const customTel = new Telemetry({serial: SERIAL, mode: 'custom', power_mode: 'custom'});
+    customTel.applyConfirmedRecordingProperty('powerWorkingMode', 0);
+    assert.equal(customTel.resolveMirroredHoldSecs(), null);
+    assert.equal(customTel.resolveMirroredEndEarly(), null);
+
+    // clearLinkQuality and markWakeTimedOut clear cached visual state
+    const linkTel = createOnlineTelemetry();
+    const initialVis = linkTel.evaluateVisualState('Asleep');
+    assert.equal(initialVis.wifiBars, 4);
+    linkTel.clearLinkQuality();
+    assert.equal(linkTel.rssi, null);
+    assert.equal(linkTel.wifi, null);
+    assert.equal(linkTel.evaluateVisualState('Asleep').wifiBars, 0);
+
+    linkTel.markWakeTimedOut();
+    assert.equal(linkTel.isDeviceOffline(), true);
+    assert.equal(linkTel.getOfflineReason(), 'unreachable (wake timed out)');
+    assert.equal(linkTel.evaluateVisualState('Asleep').statusKind, 'disconnected');
+
+    // resolveLogOutput levels across initial, offline, stateChanged, minor, and no-op updates
+    const freshOnline = new Telemetry({serial: SERIAL});
+    const initOnlineLog = freshOnline.resolveLogOutput(freshOnline.applyProperties({battery: 80, wifiRssi: -60}));
+    assert.equal(initOnlineLog.logLevel, 'info');
+    assert.match(initOnlineLog.logMsg, /^telemetry loaded /);
+
+    const minorLog = freshOnline.resolveLogOutput(freshOnline.applyProperties({battery: 79}));
+    assert.equal(minorLog.logLevel, 'debug');
+    assert.match(minorLog.logMsg, /^telemetry updated /);
+
+    const noopLog = freshOnline.resolveLogOutput(freshOnline.applyProperties({}));
+    assert.deepEqual(noopLog, {logLevel: '', logMsg: ''});
+
+    const stateOnlineLog = freshOnline.resolveLogOutput(freshOnline.applyProperties({battery: 95}));
+    assert.equal(stateOnlineLog.logLevel, 'info');
+    assert.match(stateOnlineLog.logMsg, /^battery state updated /);
+
+    const stateOfflineLog = freshOnline.resolveLogOutput(freshOnline.applyProperties({state: 3, battery: 2}));
+    assert.equal(stateOfflineLog.logLevel, 'warn');
+    assert.match(stateOfflineLog.logMsg, /offline/);
+
+    const freshOffline = new Telemetry({serial: SERIAL});
+    const initOfflineLog = freshOffline.resolveLogOutput(freshOffline.applyProperties({state: 3, battery: 0}));
+    assert.equal(initOfflineLog.logLevel, 'warn');
+    assert.match(initOfflineLog.logMsg, /OFFLINE/);
   });
 });

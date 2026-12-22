@@ -11,8 +11,9 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {log} = require('../../src/logger');
+const {log} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
 const {EUFY_DEVICE_STATES} = require('../../src/domain/telemetry');
 const {
@@ -20,9 +21,12 @@ const {
   ensureCameraEncodersStarted,
   connectWs,
   isWsReady,
-} = require('../../src/services/eufy-client');
-const {syncFrigateMotionMasks, pollViewers} = require('../../src/services/frigate-client');
-const {initOrchestrator, stop} = require('../../src/services/stream-orchestrator');
+} = require('../../src/adapters/eufy/eufy-ws');
+const {syncFrigateMotionMasks} = require('../../src/adapters/frigate');
+const {configureUpstreamHealthHooks, resetUpstreamHealthHooks} = require('../../src/infra/upstream-health');
+const {configureFrigateMasksHooks, resetFrigateMasksHooks} = require('../../src/adapters/frigate/masks');
+const {configureGo2rtcViewerHooks, resetGo2rtcViewerHooks, pollViewers} = require('../../src/adapters/go2rtc/viewers');
+const {initOrchestrator, stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -200,14 +204,14 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
       }
 
       try {
-        initOrchestrator(testCams, testBySerial, () => false);
+        initOrchestrator(testCams, testBySerial, () => false, buildRealSessionPorts());
         configureEufyClientHooks({
           cams: testCams,
           bySerial: testBySerial,
           isShuttingDown: () => false,
           onDeviceOnlineResume: (cam) => resumed.push(cam.getName()),
           onWsClosedStop: () => {},
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockFailListeningWs() {
                 wsInst = new FailListeningWs();
@@ -286,6 +290,12 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
       };
 
       try {
+        configureUpstreamHealthHooks({onRenderCards: () => {}, onPushFrame: () => {}});
+        configureFrigateMasksHooks({onSeedOfflineSnapshots: () => {}});
+        configureGo2rtcViewerHooks({
+          onPushFrame: () => {},
+          onSeedOfflineSnapshots: () => {},
+        });
         // 1. Frigate /api/config returns 500 -> frigateConnected becomes false and warns once
         global.fetch = async (url) => {
           requestedUrls.push(String(url));
@@ -299,8 +309,16 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
             })
           );
         };
-        await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
-        await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
+        await syncFrigateMotionMasks([maskCam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+        });
+        await syncFrigateMotionMasks([maskCam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+        });
         assert.equal(maskCam.getTelemetry().isFrigateConnected(), false);
         assert.equal(
           warnings.filter((w) => w.includes('Frigate API unreachable')).length,
@@ -363,7 +381,11 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
               },
             })
           );
-        await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
+        await syncFrigateMotionMasks([maskCam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+        });
         assert.equal(
           maskCam.getTelemetry().isFrigateConnected(),
           true,
@@ -446,7 +468,14 @@ describe('RT-29: Low-Battery Swap Offline Latch, Eager Boot Encoders & Service H
           stopCam: () => {},
           triggerCam: () => {},
         });
-        await syncFrigateMotionMasks([maskCam], false, false, 'http://frigate.local:5000');
+        await syncFrigateMotionMasks([maskCam], {
+          forceResync: false,
+          shuttingDown: false,
+          frigateUrl: 'http://frigate.local:5000',
+        });
+        resetFrigateMasksHooks();
+        resetGo2rtcViewerHooks();
+        resetUpstreamHealthHooks();
         global.fetch = origFetch;
       }
     }

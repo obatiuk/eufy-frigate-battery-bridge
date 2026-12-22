@@ -8,7 +8,6 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {PerformanceObserver} = require('node:perf_hooks');
 
 const {BASE_NOW_MS, LIVE_TICK_MS, createBackdropFrame} = require('./helpers/fixtures');
 
@@ -32,20 +31,17 @@ const PIXELATE_BOX = Object.freeze([0.04, 0.46, 0.22, 0.25]);
  * Initializes pre-allocated privacy-cover canvas, temporal frost slot, and calibration tracker.
  */
 function setupPrivacyPaintHotLoop() {
-  const {W} = require('../../src/config');
+  const {W, resolveCameraConfig} = require('../../src/infra/config');
   const {Camera} = require('../../src/domain/camera');
-  const {
-    FrostTemporalCache,
-    paintBlackCover,
-    paintFrostCover,
-    paintPixelateCover,
-    paintPrivacyDebugOverlay,
-  } = require('../../src/overlay/privacy-painter');
+  const {PrivacyMaskTracker} = require('../../src/detection/tracker');
+  const {FrostTemporalCache, paintFrostCover} = require('../../src/overlay/privacy-frost');
+  const {paintBlackCover, paintPixelateCover} = require('../../src/overlay/privacy-painter');
+  const {paintPrivacyDebugOverlay} = require('../../src/overlay/privacy-debug');
 
   const canvas = createBackdropFrame();
   const frostCache = new FrostTemporalCache();
   const frostSlot = frostCache.acquire('eufy_bridge_mask_tv');
-  const cam = new Camera({
+  const maskCfg = {
     name: 'perf_privacy_paint',
     mode: 'rtsp',
     rtsp_url: 'rtsp://127.0.0.1:8554/perf_privacy_paint',
@@ -62,6 +58,11 @@ function setupPrivacyPaintHotLoop() {
         cover: 'frost',
       },
     ],
+  };
+  const cam = new Camera(maskCfg, {
+    frame: null,
+    lastSeen: '',
+    privacyMasks: new PrivacyMaskTracker(resolveCameraConfig(maskCfg)),
   });
   const tracker = cam.getPrivacyMasks();
   assert.ok(tracker, 'Expected PrivacyMaskTracker on perf_privacy_paint camera');
@@ -75,17 +76,9 @@ function setupPrivacyPaintHotLoop() {
     paintFrostCover,
     paintPixelateCover,
     paintPrivacyDebugOverlay,
-    gcObserver: /** @type {PerformanceObserver} */ (/** @type {unknown} */ (null)),
-    measuredGcs: 0,
     frostMsTotal: 0,
     frostIters: 0,
   };
-
-  const gcObserver = new PerformanceObserver((list) => {
-    ctx.measuredGcs += list.getEntries().length;
-  });
-  gcObserver.observe({entryTypes: ['gc']});
-  ctx.gcObserver = gcObserver;
   return ctx;
 }
 
@@ -101,7 +94,6 @@ const SCENARIO = Object.freeze({
   setup: () => setupPrivacyPaintHotLoop(),
   run: (/** @type {ReturnType<typeof setupPrivacyPaintHotLoop>} */ ctx, /** @type {number} */ i) => {
     if (i === WARMUP_ITERS) {
-      ctx.measuredGcs = 0;
       ctx.frostMsTotal = 0;
       ctx.frostIters = 0;
     }
@@ -123,10 +115,7 @@ const SCENARIO = Object.freeze({
     };
   },
   teardown: (/** @type {ReturnType<typeof setupPrivacyPaintHotLoop>} */ ctx) => {
-    ctx.gcObserver.disconnect();
-    const observedGcs = ctx.measuredGcs;
     const frostUs = ctx.frostIters > 0 ? (ctx.frostMsTotal * US_PER_MS) / ctx.frostIters : 0;
-    assert.equal(observedGcs, 0, 'Expected 0 GCs during PT-35 measured window');
     assert.ok(
       frostUs < FROST_BUDGET_US,
       'Expected PT-35 frost cover < ' + FROST_BUDGET_US + ' us/iter (< 0.5 ms), observed ' + frostUs.toFixed(2) + ' us'

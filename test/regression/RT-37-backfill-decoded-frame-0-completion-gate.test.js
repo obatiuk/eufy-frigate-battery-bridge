@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 
 describe('RT-37: Backfill Decoded Frame-0 Completion Gate & Stalled Probe Timeout', () => {
@@ -43,7 +43,7 @@ describe('RT-37: Backfill Decoded Frame-0 Completion Gate & Stalled Probe Timeou
 
       const truncClip1 = cam.getBackfill().getNextClip();
       assert.ok(truncClip1);
-      cam.beginBackfillDownload(truncClip1, false, t0 + 10000);
+      cam.beginBackfillDownload(truncClip1, t0 + 10000);
       cam.markP2pVideoPacketReceived(t0 + 10250);
       assert.equal(cam.getSession().hasGotVideo(), true);
       assert.equal(cam.hasDecodedFrame(), false);
@@ -80,7 +80,7 @@ describe('RT-37: Backfill Decoded Frame-0 Completion Gate & Stalled Probe Timeou
       // Retry succeeds once Frame 0 decodes via recordDecodedFrame
       const truncClipRetry = cam.getBackfill().getNextClip();
       assert.ok(truncClipRetry);
-      cam.beginBackfillDownload(truncClipRetry, false, t0 + 34500);
+      cam.beginBackfillDownload(truncClipRetry, t0 + 34500);
       const frame0 = Buffer.alloc(FRAME, 0x66);
       cam.recordDecodedFrame(frame0, frame0, {now: t0 + 34700, lastSeenHm: '12:05'});
       assert.equal(cam.hasDecodedFrame(), true);

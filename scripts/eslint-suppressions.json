@@ -1,12 +1,7 @@
 {
-  "src/logger.js": {
+  "src/infra/logger.js": {
     "max-params": {
       "count": 1
-    }
-  },
-  "src/media/decoder.js": {
-    "no-magic-numbers": {
-      "count": 6
     }
   },
   "src/overlay/yuv-canvas.js": {

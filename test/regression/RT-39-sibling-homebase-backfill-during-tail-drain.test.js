@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera, SESSION_STATES} = require('../../src/domain/camera');
 
 describe('RT-39: Sibling HomeBase Backfill Unblocked During Tail Frame Drain', () => {
@@ -56,7 +56,6 @@ describe('RT-39: Sibling HomeBase Backfill Unblocked During Tail Frame Drain', (
           personName: '',
           reason: 'rings',
         },
-        false,
         t0 + 19500
       );
       const frame0 = Buffer.alloc(FRAME, 0x88);

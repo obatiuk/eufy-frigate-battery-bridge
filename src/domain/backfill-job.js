@@ -4,13 +4,13 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * BackfillJob domain model encapsulating missed-event clip requests, HomeBase
- * database record parsing (.zxvideo / crop_local_path), and time-window matching.
+ * BackfillJob domain model encapsulating missed-event clip requests, canonical RecordingRecord
+ * time-window matching, and settlement FSM transitions.
  */
 'use strict';
 
-const {DEFAULT_EVENT_PRIORITY} = require('../config');
-const {log} = require('../logger');
+const {DEFAULT_EVENT_PRIORITY} = require('../infra/config');
+const {log} = require('../infra/logger');
 const DEFAULT_BACKFILL_MAX_AGE_MS = 300000;
 const BACKFILL_MATCH_LOOKBACK_MS = 45000;
 const BACKFILL_PREROLL_GUARD_MS = 10000;
@@ -25,24 +25,6 @@ const BACKFILL_FOLLOWUP_ACTIVITY_MS = 15000;
 const BACKFILL_DATE_WINDOW_MS = 86400000;
 const TEST_BACKFILL_OFFSET_MS = 10000;
 const TEST_BACKFILL_PRIORITY = 9999;
-const MS_PER_SECOND = 1000;
-const EPOCH_MS_THRESHOLD = 100000000000;
-const NUMERIC_TIMESTAMP_REGEX = /^\d+(?:\.\d+)?$/;
-const STORAGE_PATH_TIMESTAMP_REGEX = /(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/;
-const CROP_LOCAL_PATH_REGEX = /^(.*\/(\d{14}))\/[^/]+$/;
-const PATH_SEPARATOR = '/';
-const ZXVIDEO_EXTENSION = '.zxvideo';
-
-/**
- * Frozen key-alias lookup tuples across HomeBase local database query schemas.
- */
-const RECORD_KEY_SPECS = Object.freeze({
-  DEVICE_SN: Object.freeze(['device_sn', 'deviceSN', 'deviceSerial', 'serialNumber']),
-  STORAGE_PATH: Object.freeze(['storage_path', 'storagePath', 'local_path', 'localPath']),
-  CROP_PATH: Object.freeze(['crop_local_path', 'cropLocalPath', 'thumb_path']),
-  CIPHER_ID: Object.freeze(['cipher_id', 'cipherId']),
-  START_TIME: Object.freeze(['start_time', 'startTime', 'create_time', 'createTime']),
-});
 
 /**
  * Enumerates the finite states of a BackfillJob lifecycle from initial trigger to completion or expiry.
@@ -124,146 +106,19 @@ const ALLOWED_BACKFILL_TRANSITIONS = Object.freeze({
  * @returns {boolean}
  */
 function canTransitionBackfill(fromState, toState) {
-  const allowed = ALLOWED_BACKFILL_TRANSITIONS[fromState];
-  return Boolean(allowed && allowed.has(toState));
+  if (!Object.hasOwn(ALLOWED_BACKFILL_TRANSITIONS, fromState)) {
+    return false;
+  }
+  return ALLOWED_BACKFILL_TRANSITIONS[fromState].has(toState);
 }
 
 /**
  * @typedef {Readonly<{
- *   devSn: string,
  *   storagePath: string,
- *   cipherId: number,
+ *   cipherId?: number,
  *   clipMs: number,
- * }>} DatabaseClipCandidate
+ * }>} RecordingRecordCandidate
  */
-
-/**
- * Parses the recording timestamp (ms) from a HomeBase database record's start_time or storage_path.
- *
- * @param {unknown} startVal - ISO string or numeric epoch timestamp from the database record.
- * @param {string} storagePath - HomeBase internal storage path containing YYYYMMDDHHMMSS.
- * @returns {number}
- */
-function parseClipTimestampMs(startVal, storagePath) {
-  if (typeof startVal === 'number' && Number.isFinite(startVal) && startVal > 0) {
-    return startVal < EPOCH_MS_THRESHOLD ? Math.round(startVal * MS_PER_SECOND) : Math.round(startVal);
-  }
-  const trimmedStart = typeof startVal === 'string' ? startVal.trim() : '';
-  if (trimmedStart && NUMERIC_TIMESTAMP_REGEX.test(trimmedStart)) {
-    const numTs = Number(trimmedStart);
-    if (Number.isFinite(numTs) && numTs > 0) {
-      return numTs < EPOCH_MS_THRESHOLD ? Math.round(numTs * MS_PER_SECOND) : Math.round(numTs);
-    }
-  }
-  const parsedDirect = trimmedStart ? Date.parse(trimmedStart) : 0;
-  if (parsedDirect > 0 && !Number.isNaN(parsedDirect)) {
-    return parsedDirect;
-  }
-  const tm = STORAGE_PATH_TIMESTAMP_REGEX.exec(String(storagePath || ''));
-  if (!tm) {
-    return 0;
-  }
-  return new Date(
-    Number(tm[1]),
-    Number(tm[2]) - 1,
-    Number(tm[3]),
-    Number(tm[4]),
-    Number(tm[5]),
-    Number(tm[6])
-  ).getTime();
-}
-
-/**
- * Unwraps an inner `record` dictionary when present on a HomeBase database row, or returns null.
- *
- * @param {unknown} item - Raw row from station database query response.
- * @returns {Record<string, unknown>|null}
- */
-function unwrapDatabaseRecord(item) {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) {
-    return null;
-  }
-  const obj = /** @type {Record<string, unknown>} */ (item);
-  return obj.record && typeof obj.record === 'object' && !Array.isArray(obj.record)
-    ? /** @type {Record<string, unknown>} */ (obj.record)
-    : obj;
-}
-
-/**
- * Returns the first truthy property value across `keys` on `record`, or `''` when none match.
- *
- * @param {Record<string, unknown>} record - Unwrapped HomeBase database record.
- * @param {ReadonlyArray<string>} keys - Ordered candidate property names.
- * @returns {unknown}
- */
-function pickFirstTruthyValue(record, keys) {
-  for (const key of keys) {
-    if (record[key]) {
-      return record[key];
-    }
-  }
-  return '';
-}
-
-/**
- * Returns `Number(record[key])` for the first defined non-null key in `keys`, or `fallback`.
- *
- * @param {Record<string, unknown>} record - Unwrapped HomeBase database record.
- * @param {ReadonlyArray<string>} keys - Ordered candidate property names.
- * @param {number} [fallback=0] - Fallback numeric value.
- * @returns {number}
- */
-function pickFirstDefinedNumber(record, keys, fallback = 0) {
-  for (const key of keys) {
-    if (record[key] !== undefined && record[key] !== null) {
-      return Number(record[key]);
-    }
-  }
-  return fallback;
-}
-
-/**
- * Synthesizes a `.zxvideo` path from a `crop_local_path` / `thumb_path` directory when `storage_path` is omitted.
- *
- * @param {unknown} cropPath - Candidate thumbnail path on the record.
- * @returns {string}
- */
-function synthesizeStoragePathFromCrop(cropPath) {
-  if (!cropPath) {
-    return '';
-  }
-  const match = CROP_LOCAL_PATH_REGEX.exec(String(cropPath));
-  return match ? match[1] + PATH_SEPARATOR + match[2] + ZXVIDEO_EXTENSION : '';
-}
-
-/**
- * Extracts a normalized clip candidate { devSn, storagePath, cipherId, clipMs } from a raw
- * HomeBase database query row, or returns null if the row is incomplete.
- *
- * @param {unknown} item - Raw row from station database query response.
- * @returns {DatabaseClipCandidate|null}
- */
-function extractDatabaseRecordCandidate(item) {
-  const rec = unwrapDatabaseRecord(item);
-  if (!rec) {
-    return null;
-  }
-  const devSn = String(pickFirstTruthyValue(rec, RECORD_KEY_SPECS.DEVICE_SN));
-  if (!devSn) {
-    return null;
-  }
-  const storagePath =
-    String(pickFirstTruthyValue(rec, RECORD_KEY_SPECS.STORAGE_PATH)) ||
-    synthesizeStoragePathFromCrop(pickFirstTruthyValue(rec, RECORD_KEY_SPECS.CROP_PATH));
-  if (!storagePath) {
-    return null;
-  }
-  const cipherId = pickFirstDefinedNumber(rec, RECORD_KEY_SPECS.CIPHER_ID, 0);
-  const startVal = pickFirstTruthyValue(rec, RECORD_KEY_SPECS.START_TIME);
-  const clipMs = parseClipTimestampMs(startVal, storagePath);
-
-  return Object.freeze({devSn, storagePath, cipherId, clipMs});
-}
 
 /**
  * Domain model representing a pending missed-event clip backfill request on a HomeBase camera,
@@ -493,9 +348,9 @@ class BackfillJob {
   }
 
   /**
-   * Checks whether a parsed HomeBase clip candidate falls within this job's trigger time window.
+   * Checks whether a canonical RecordingRecord falls within this job's trigger time window.
    *
-   * @param {{ devSn?: string, storagePath: string, cipherId?: number, clipMs: number }} candidate - Parsed candidate.
+   * @param {RecordingRecordCandidate} candidate - Canonical recording record.
    * @param {Set<string>} downloadedPaths - Set of already downloaded storage paths.
    * @returns {boolean}
    */
@@ -787,6 +642,21 @@ class BackfillJob {
   }
 
   /**
+   * Removes the matched clip descriptor matching storagePath from this job's matchedClips queue.
+   *
+   * @param {string} storagePath - HomeBase clip storage path.
+   * @returns {boolean} True when a queued clip was removed.
+   */
+  removeMatchedClipByPath(storagePath) {
+    const idx = this.matchedClips.findIndex((c) => c.storagePath === storagePath);
+    if (idx === -1) {
+      return false;
+    }
+    this.matchedClips.splice(idx, 1);
+    return true;
+  }
+
+  /**
    * Dequeues the next matched clip (if any) and transitions this job into DOWNLOADING.
    *
    * @returns {Readonly<{
@@ -833,9 +703,9 @@ class BackfillJob {
   }
 
   /**
-   * Creates an immutable matched clip descriptor ready for device.start_download and transitions to MATCHED.
+   * Creates an immutable matched clip descriptor ready for download and transitions to MATCHED.
    *
-   * @param {{ devSn?: string, storagePath: string, cipherId: number, clipMs?: number }} candidate - Matched candidate.
+   * @param {{ storagePath: string, cipherId: number, clipMs?: number }} candidate - Matched recording record.
    * @returns {Readonly<{
    *   storagePath: string,
    *   cipherId: number,
@@ -860,9 +730,9 @@ class BackfillJob {
   }
 
   /**
-   * Matches and enqueues a candidate clip in chronological order inside this job's matchedClips queue.
+   * Matches and enqueues a canonical RecordingRecord in chronological order inside this job's matchedClips queue.
    *
-   * @param {{ devSn?: string, storagePath: string, cipherId: number, clipMs: number }} candidate - Database candidate.
+   * @param {{ storagePath: string, cipherId: number, clipMs: number }} candidate - Canonical recording record.
    * @param {Set<string>} downloadedPaths - Set of already downloaded storage paths.
    * @returns {boolean} True if the candidate matched and was enqueued.
    */
@@ -979,46 +849,6 @@ function formatBackfillQueryDateRange(now = Date.now()) {
   });
 }
 
-/**
- * Returns true when candidate is non-null.
- *
- * @param {DatabaseClipCandidate|null} candidate - Extracted candidate or null.
- * @returns {candidate is DatabaseClipCandidate}
- */
-function isPresentCandidate(candidate) {
-  return candidate !== null;
-}
-
-/**
- * Parses a HomeBase "database query local" / "database query latest" station event into a debug
- * log line and newest-first candidate clip descriptors.
- *
- * @param {import('../services/eufy/ws-transport').EufyWsEventPayload} e - Station event payload from eufy-security-ws.
- * @returns {Readonly<{
- *   eventLog: string,
- *   candidates: DatabaseClipCandidate[],
- * }>}
- */
-function parseDatabaseQueryEvent(e) {
-  const rows = Array.isArray(e.data) ? e.data : [];
-  const eventLog =
-    'received HomeBase (' +
-    (e.serialNumber || 'station') +
-    ') event "' +
-    e.event +
-    '" (returnCode=' +
-    (e.returnCode ?? 'n/a') +
-    ', records=' +
-    rows.length +
-    ')';
-  if (rows.length === 0) {
-    return Object.freeze({eventLog, candidates: []});
-  }
-  const candidates = rows.map(extractDatabaseRecordCandidate).filter(isPresentCandidate);
-  candidates.sort((a, b) => b.clipMs - a.clipMs);
-  return Object.freeze({eventLog, candidates});
-}
-
 module.exports = {
   BACKFILL_STATES,
   ALLOWED_BACKFILL_TRANSITIONS,
@@ -1027,9 +857,6 @@ module.exports = {
   BACKFILL_MAX_QUERY_ATTEMPTS,
   BACKFILL_POST_CLEAR_SETTLE_MS,
   BACKFILL_RECORDING_WAIT_CAP_MS,
-  RECORD_KEY_SPECS,
   BackfillJob,
-  extractDatabaseRecordCandidate,
   formatBackfillQueryDateRange,
-  parseDatabaseQueryEvent,
 };

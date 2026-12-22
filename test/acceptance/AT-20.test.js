@@ -19,10 +19,13 @@ require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {initCameras, buildHttpServerHooks, resetBridgeShutdownForTests} = require('../../src/app');
 const {Camera} = require('../../src/domain/camera');
+const {createPrivacyMaskTracker} = require('../../src/detection');
 const {renderCameraCards, renderLiveFrameWithCard} = require('../../src/overlay/card-renderer');
-const {syncFrigateMotionMasks, resetFrigateMaskSyncState} = require('../../src/services/frigate-masks');
-const {createHttpRequestHandler} = require('../../src/services/http-server');
-const {runHousekeepingTick} = require('../../src/services/orchestrator/housekeeping');
+const {syncFrigateMotionMasks, resetFrigateMaskSyncState} = require('../../src/adapters/frigate/masks');
+const {createHttpRequestHandler} = require('../../src/api/http-server');
+const {HttpMaskLocator} = require('../../src/detection/locators/http-locator');
+const {log} = require('../../src/infra/logger');
+const {runHousekeepingTick} = require('../../src/session/housekeeping');
 
 /**
  * @typedef {{
@@ -200,7 +203,8 @@ describe('Locked Acceptance Criterion AT-20 (docs/acceptance/AT-20.md)', () => {
   it(
     'AT-20: Enforces disabled zero-overhead fast path, startup persisted box restore, mask-excluded pan ' +
       'tracking with dark-IR hold and miss_threshold clear, cover/debug paint order beneath StatusCard, ' +
-      'dynamic Frigate eufy_bridge_mask_* sync, and /api/masks* + /ui/masks auth/probe/TTL expiry',
+      'dynamic Frigate eufy_bridge_mask_* sync, /api/masks* + /ui/masks auth/probe/TTL expiry, and ' +
+      'experimental Layer 2 HTTP detector outage hold, recovery & fallback_detector routing',
     async (t) => {
       const cacheDir = process.env.BRIDGE_CACHE_DIR || '';
       /** @type {string[]} */
@@ -209,6 +213,9 @@ describe('Locked Acceptance Criterion AT-20 (docs/acceptance/AT-20.md)', () => {
         path.join(cacheDir, 'at20_track_cam_privacy_masks.json'),
         path.join(cacheDir, 'at20_sync_cam_privacy_masks.json'),
         path.join(cacheDir, 'at20_api_cam_privacy_masks.json'),
+        path.join(cacheDir, 'at20_http_none_privacy_masks.json'),
+        path.join(cacheDir, 'at20_http_shift_privacy_masks.json'),
+        path.join(cacheDir, 'at20_http_onnx_privacy_masks.json'),
       ];
       t.after(() => {
         resetFrigateMaskSyncState();
@@ -355,24 +362,25 @@ describe('Locked Acceptance Criterion AT-20 (docs/acceptance/AT-20.md)', () => {
       assert.equal(brightSnap.equals(brightSnapRef), true);
 
       // Solid sleep_screen ('slate') must skip painting privacy covers over the solid backdrop
+      const slateCamCfg = {
+        name: 'at20_slate_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://127.0.0.1:8554/at20_slate_cam',
+        sleep_screen: 'slate',
+        card_theme: 'none',
+        privacy_masks: [
+          {
+            id: 'solid_tv',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.5, 0.2, 0.3, 0.25],
+            cover: 'black',
+          },
+        ],
+      };
       const slateCam = new Camera(
-        {
-          name: 'at20_slate_cam',
-          mode: 'rtsp',
-          rtsp_url: 'rtsp://127.0.0.1:8554/at20_slate_cam',
-          sleep_screen: 'slate',
-          card_theme: 'none',
-          privacy_masks: [
-            {
-              id: 'solid_tv',
-              target: 'region',
-              detector: 'static',
-              approx_box: [0.5, 0.2, 0.3, 0.25],
-              cover: 'black',
-            },
-          ],
-        },
-        {frame: Buffer.from(brightSnap), lastSeen: '12:00'},
+        slateCamCfg,
+        {frame: Buffer.from(brightSnap), lastSeen: '12:00', privacyMasks: createPrivacyMaskTracker(slateCamCfg)},
         renderCameraCards
       );
       assert.ok(slateCam.getAsleepCardBuffer()[tvCenterY * 1280 + tvCenterX] > 25);
@@ -566,44 +574,45 @@ describe('Locked Acceptance Criterion AT-20 (docs/acceptance/AT-20.md)', () => {
       // 4. black/frost/pixelate cover + debug overlay paint order beneath StatusCard with clean lastFrame
       const coverBaseSnap = copyWithRectLuma(frameA, [0.4, 0.2, 0.25, 0.25], 210);
       const coverBaseRef = Buffer.from(coverBaseSnap);
-      const coverCam = new Camera(
-        {
-          name: 'at20_cover_cam',
-          mode: 'rtsp',
-          rtsp_url: 'rtsp://127.0.0.1:8554/at20_cover_cam',
-          card_theme: 'glance',
-          card_position: 'bottom-left',
-          card_show_on_live: true,
-          sleep_screen: 'snapshot',
-          mask_tracking: {
-            debug_overlay: 'outline',
-            debug_color: 'yellow',
-          },
-          privacy_masks: [
-            {
-              id: 'corner_black',
-              target: 'region',
-              detector: 'static',
-              approx_box: [0.0, 0.8, 0.35, 0.2],
-              cover: 'black',
-            },
-            {
-              id: 'mid_frost',
-              target: 'region',
-              detector: 'static',
-              approx_box: [0.4, 0.2, 0.25, 0.25],
-              cover: 'frost',
-            },
-            {
-              id: 'right_pix',
-              target: 'region',
-              detector: 'static',
-              approx_box: [0.72, 0.2, 0.2, 0.25],
-              cover: 'pixelate',
-            },
-          ],
+      const coverCamCfg = {
+        name: 'at20_cover_cam',
+        mode: 'rtsp',
+        rtsp_url: 'rtsp://127.0.0.1:8554/at20_cover_cam',
+        card_theme: 'glance',
+        card_position: 'bottom-left',
+        card_show_on_live: true,
+        sleep_screen: 'snapshot',
+        mask_tracking: {
+          debug_overlay: 'outline',
+          debug_color: 'yellow',
         },
-        {frame: coverBaseSnap, lastSeen: '12:00'},
+        privacy_masks: [
+          {
+            id: 'corner_black',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.0, 0.8, 0.35, 0.2],
+            cover: 'black',
+          },
+          {
+            id: 'mid_frost',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.4, 0.2, 0.25, 0.25],
+            cover: 'frost',
+          },
+          {
+            id: 'right_pix',
+            target: 'region',
+            detector: 'static',
+            approx_box: [0.72, 0.2, 0.2, 0.25],
+            cover: 'pixelate',
+          },
+        ],
+      };
+      const coverCam = new Camera(
+        coverCamCfg,
+        {frame: coverBaseSnap, lastSeen: '12:00', privacyMasks: createPrivacyMaskTracker(coverCamCfg)},
         renderCameraCards
       );
 
@@ -962,6 +971,345 @@ describe('Locked Acceptance Criterion AT-20 (docs/acceptance/AT-20.md)', () => {
       const apiTracker = apiCam.getPrivacyMasks();
       assert.ok(apiTracker);
       await apiTracker.waitForPendingSaves();
+
+      // 7. Experimental Layer 2 detector: "http" detection, fail-safe outage hold, recovery & fallback_detector routing
+      /** @type {string[]} */
+      const l2Warnings = [];
+      const origWarn = log.warn;
+      log.warn = (_scope, ...args) => l2Warnings.push(args.join(' '));
+      try {
+        /** @type {'healthy'|'timeout'|'http_503'|'malformed'|'recovered_pan'|'empty'} */
+        let l2Phase = 'healthy';
+        /** @type {Array<{
+         *   url: string,
+         *   method: string,
+         *   headers: Record<string, string>,
+         *   body: Record<string, unknown>,
+         *   hasSignal: boolean,
+         * }>} */
+        const l2Requests = [];
+
+        /**
+         * In-memory fetch responder for Layer 2 HTTP detector acceptance verification.
+         *
+         * @param {string|URL|Request} url - Request URL.
+         * @param {RequestInit} [init] - Request options.
+         * @returns {Promise<Response>}
+         */
+        const l2FetchFn = async (url, init) => {
+          const reqHeaders = /** @type {Record<string, string>} */ (init && init.headers ? init.headers : {});
+          const parsedBody = /** @type {Record<string, unknown>} */ (
+            JSON.parse(String(init && init.body ? init.body : '{}'))
+          );
+          l2Requests.push({
+            url: String(url),
+            method: String(init && init.method ? init.method : ''),
+            headers: reqHeaders,
+            body: parsedBody,
+            hasSignal: Boolean(init && init.signal instanceof AbortSignal),
+          });
+          if (l2Phase === 'timeout') {
+            const err = new Error('The operation was aborted due to timeout');
+            err.name = 'TimeoutError';
+            throw err;
+          }
+          if (l2Phase === 'http_503') {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: false,
+                status: 503,
+                async text() {
+                  return 'detector unavailable';
+                },
+              })
+            );
+          }
+          if (l2Phase === 'malformed') {
+            return /** @type {Response} */ (
+              /** @type {unknown} */ ({
+                ok: true,
+                status: 200,
+                async json() {
+                  return {version: 2, detections: []};
+                },
+              })
+            );
+          }
+          const camName = String(parsedBody.camera || '');
+          /** @type {Array<Record<string, unknown>>} */
+          let detections = [];
+          if (l2Phase === 'healthy') {
+            if (camName === 'at20_http_none') {
+              detections = [
+                {id: 'wall_tv', target: 'television screen', box: [0.5, 0.18, 0.32, 0.28], score: 0.91},
+                {target: 'wall mirror', box: [0.06, 0.12, 0.16, 0.44], score: 0.84},
+              ];
+            } else if (camName === 'at20_http_shift') {
+              detections = [{id: 'living_window', target: 'bedroom window', box: [0.25, 0.2, 0.2, 0.25], score: 0.88}];
+            } else if (camName === 'at20_http_onnx') {
+              detections = [{id: 'living_tv', target: 'tv', box: [0.5, 0.2, 0.3, 0.25], score: 0.92}];
+            }
+          } else if (l2Phase === 'recovered_pan') {
+            detections = [{id: 'wall_tv', target: 'television screen', box: [0.16, 0.22, 0.32, 0.28], score: 0.94}];
+          }
+          return /** @type {Response} */ (
+            /** @type {unknown} */ ({
+              ok: true,
+              status: 200,
+              async json() {
+                return {version: 1, model: 'at20-mock-v1', inference_ms: 5, detections};
+              },
+            })
+          );
+        };
+
+        // 7a. HTTP cameras with fallback_detector 'none' and 'scene_shift' must NEVER instantiate shared ONNX locator
+        let l2NoOnnxFactoryCalls = 0;
+        /** @type {Camera[]} */
+        const l2NoOnnxCams = [];
+        await initCameras(l2NoOnnxCams, {
+          cameras: [
+            {
+              name: 'at20_http_none',
+              mode: 'rtsp',
+              rtsp_url: 'rtsp://127.0.0.1:8554/at20_http_none',
+              mask_tracking: {
+                detector: 'http',
+                fallback_detector: 'none',
+                miss_threshold: 2,
+                settle_secs: 1,
+                probe_interval_secs: 2,
+              },
+              privacy_masks: [
+                {
+                  id: 'wall_tv',
+                  target: 'television screen',
+                  approx_box: [0.55, 0.15, 0.35, 0.35],
+                  min_confidence: 0.45,
+                  cover: 'frost',
+                },
+                {
+                  id: 'hallway_mirror',
+                  target: 'wall mirror',
+                  approx_box: [0.05, 0.1, 0.18, 0.5],
+                  min_confidence: 0.4,
+                  cover: 'black',
+                },
+              ],
+            },
+            {
+              name: 'at20_http_shift',
+              mode: 'rtsp',
+              rtsp_url: 'rtsp://127.0.0.1:8554/at20_http_shift',
+              mask_tracking: {
+                detector: 'http',
+                fallback_detector: 'scene_shift',
+                miss_threshold: 2,
+                settle_secs: 1,
+                probe_interval_secs: 2,
+              },
+              privacy_masks: [
+                {
+                  id: 'living_window',
+                  target: 'bedroom window',
+                  approx_box: [0.25, 0.2, 0.2, 0.25],
+                  cover: 'black',
+                },
+              ],
+            },
+          ],
+          loadCachedFrame: async () => makeLoadedSnapshot(Buffer.from(frameA)),
+          renderCameraCards,
+          maskDetectorUrl: 'http://127.0.0.1:8090/detect',
+          maskDetectorToken: 'at20-l2-secret',
+          maskDetectorTimeoutMs: 4000,
+          createOnnxLocator: () => {
+            l2NoOnnxFactoryCalls += 1;
+            return {
+              name: 'onnx',
+              locate: async () => ({detector: 'onnx', detections: [], durationMs: 0, ok: true}),
+              shutdown: async () => {},
+            };
+          },
+          createHttpLocator: (opts) =>
+            new HttpMaskLocator({
+              ...opts,
+              encodeFrameToJpeg: async () => fakeJpeg,
+              fetchFn: l2FetchFn,
+            }),
+        });
+        assert.equal(l2NoOnnxFactoryCalls, 0);
+
+        const l2NoneTracker = l2NoOnnxCams[0].getPrivacyMasks();
+        const l2ShiftTracker = l2NoOnnxCams[1].getPrivacyMasks();
+        assert.ok(l2NoneTracker && l2ShiftTracker);
+
+        // Verify v1 JSON POST payload, Bearer auth header, and id-bound + target-only open-vocab locking
+        l2NoneTracker.evaluateFrame(frameA, 900000);
+        const l2InitRes = await l2NoneTracker.runProbe(frameA, 901000);
+        assert.equal(l2InitRes.applied, true);
+        assert.equal(l2Requests.length, 1);
+        assert.equal(l2Requests[0].url, 'http://127.0.0.1:8090/detect');
+        assert.equal(l2Requests[0].method, 'POST');
+        assert.equal(l2Requests[0].hasSignal, true);
+        assert.equal(l2Requests[0].headers['Content-Type'], 'application/json');
+        assert.equal(l2Requests[0].headers.Accept, 'application/json');
+        assert.equal(l2Requests[0].headers.Authorization, 'Bearer at20-l2-secret');
+        assert.deepEqual(l2Requests[0].body, {
+          version: 1,
+          camera: 'at20_http_none',
+          width: 1280,
+          height: 720,
+          image_jpeg_base64: fakeJpeg.toString('base64'),
+          targets: [
+            {id: 'wall_tv', target: 'television screen', approx_box: [0.55, 0.15, 0.35, 0.35], min_confidence: 0.45},
+            {id: 'hallway_mirror', target: 'wall mirror', approx_box: [0.05, 0.1, 0.18, 0.5], min_confidence: 0.4},
+          ],
+        });
+        assert.equal(l2NoneTracker.getMaskStates()[0].status, 'locked');
+        assert.equal(l2NoneTracker.getMaskStates()[1].status, 'locked');
+        assert.deepEqual(l2NoneTracker.getActiveMasks()[0].box, [0.5, 0.18, 0.32, 0.28]);
+        assert.deepEqual(l2NoneTracker.getActiveMasks()[1].box, [0.06, 0.12, 0.16, 0.44]);
+        assert.equal(l2Warnings.length, 0);
+
+        // Outage during camera pan (timeout -> 503 -> malformed JSON > miss_threshold=2): strictly holds locked box,
+        // emits one episode-gated WARN without token leakage, and preserves lock reference for direct recovery snap
+        l2NoneTracker.evaluateFrame(framePanned, 902000);
+        l2NoneTracker.evaluateFrame(framePanned, 903000);
+
+        l2Phase = 'timeout';
+        await l2NoneTracker.runProbe(framePanned, 905000);
+        l2Phase = 'http_503';
+        await l2NoneTracker.runProbe(framePanned, 907000);
+        l2Phase = 'malformed';
+        await l2NoneTracker.runProbe(framePanned, 909000);
+
+        assert.equal(l2Warnings.length, 1);
+        assert.equal(l2Warnings[0].includes('at20-l2-secret'), false);
+        assert.equal(l2NoneTracker.getMaskStates()[0].status, 'locked');
+        assert.equal(l2NoneTracker.getMaskStates()[0].missCount, 0);
+        assert.deepEqual(l2NoneTracker.getActiveMasks()[0].box, [0.5, 0.18, 0.32, 0.28]);
+
+        l2Phase = 'recovered_pan';
+        await l2NoneTracker.runProbe(framePanned, 911000);
+        assert.equal(l2NoneTracker.getMaskStates()[0].status, 'locked');
+        assert.deepEqual(l2NoneTracker.getActiveMasks()[0].box, [0.16, 0.22, 0.32, 0.28]);
+
+        // Pan away during fresh outage -> holds during outage, then clears after recovery + miss_threshold (2) misses
+        l2NoneTracker.evaluateFrame(frameAway, 912000);
+        l2NoneTracker.evaluateFrame(frameAway, 913000);
+        l2Phase = 'http_503';
+        await l2NoneTracker.runProbe(frameAway, 915000);
+        assert.equal(l2Warnings.length, 2);
+        assert.equal(l2NoneTracker.getMaskStates()[0].status, 'locked');
+        assert.equal(l2NoneTracker.getMaskStates()[0].missCount, 0);
+
+        l2Phase = 'empty';
+        await l2NoneTracker.runProbe(frameAway, 917000);
+        assert.equal(l2NoneTracker.getMaskStates()[0].status, 'grace');
+        assert.equal(l2NoneTracker.getMaskStates()[0].missCount, 1);
+        await l2NoneTracker.runProbe(frameAway, 919000);
+        assert.equal(l2NoneTracker.getMaskStates()[0].status, 'cleared');
+        assert.equal(l2NoneTracker.getMaskStates()[0].missCount, 2);
+        assert.equal(l2NoneTracker.getActiveMasks().length, 0);
+
+        // 7b. fallback_detector: 'scene_shift' uses HTTP when healthy and delegates to zero-ML scene_shift on outage
+        l2Phase = 'healthy';
+        l2ShiftTracker.evaluateFrame(frameA, 920000);
+        await l2ShiftTracker.runProbe(frameA, 921000);
+        assert.equal(l2ShiftTracker.getActiveMasks()[0].detector, 'http');
+        assert.deepEqual(l2ShiftTracker.getActiveMasks()[0].box, [0.25, 0.2, 0.2, 0.25]);
+
+        l2Phase = 'http_503';
+        await l2ShiftTracker.runProbe(frameA, 923000);
+        assert.equal(l2ShiftTracker.getActiveMasks()[0].detector, 'scene_shift');
+        assert.equal(l2ShiftTracker.getMaskStates()[0].status, 'locked');
+        assert.deepEqual(l2ShiftTracker.getActiveMasks()[0].box, [0.25, 0.2, 0.2, 0.25]);
+        assert.equal(l2NoOnnxFactoryCalls, 0);
+
+        // 7c. fallback_detector: 'onnx' lazily creates one shared ONNX locator, skips it on 200 OK, and routes on 503
+        let l2OnnxFactoryCalls = 0;
+        let l2OnnxLocateCalls = 0;
+        /** @type {Camera[]} */
+        const l2OnnxCams = [];
+        await initCameras(l2OnnxCams, {
+          cameras: [
+            {
+              name: 'at20_http_onnx',
+              mode: 'rtsp',
+              rtsp_url: 'rtsp://127.0.0.1:8554/at20_http_onnx',
+              mask_tracking: {
+                detector: 'http',
+                fallback_detector: 'onnx',
+                miss_threshold: 2,
+                settle_secs: 1,
+                probe_interval_secs: 2,
+              },
+              privacy_masks: [
+                {
+                  id: 'living_tv',
+                  target: 'tv',
+                  approx_box: [0.5, 0.2, 0.3, 0.25],
+                  cover: 'frost',
+                },
+              ],
+            },
+          ],
+          loadCachedFrame: async () => makeLoadedSnapshot(Buffer.from(frameA)),
+          renderCameraCards,
+          maskDetectorUrl: 'http://127.0.0.1:8090/detect',
+          maskDetectorToken: 'at20-l2-secret',
+          maskDetectorTimeoutMs: 4000,
+          createOnnxLocator: () => {
+            l2OnnxFactoryCalls += 1;
+            return {
+              name: 'onnx',
+              locate: async () => {
+                l2OnnxLocateCalls += 1;
+                return {
+                  detector: 'onnx',
+                  detections: [{target: 'tv', box: [0.38, 0.22, 0.3, 0.25], score: 0.89, detector: 'onnx'}],
+                  durationMs: 2,
+                  ok: true,
+                };
+              },
+              shutdown: async () => {},
+            };
+          },
+          createHttpLocator: (opts) =>
+            new HttpMaskLocator({
+              ...opts,
+              encodeFrameToJpeg: async () => fakeJpeg,
+              fetchFn: l2FetchFn,
+            }),
+        });
+        assert.equal(l2OnnxFactoryCalls, 1);
+
+        const l2OnnxTracker = l2OnnxCams[0].getPrivacyMasks();
+        assert.ok(l2OnnxTracker);
+        l2Phase = 'healthy';
+        l2OnnxTracker.evaluateFrame(frameA, 930000);
+        await l2OnnxTracker.runProbe(frameA, 931000);
+        assert.equal(l2OnnxTracker.getActiveMasks()[0].detector, 'http');
+        assert.deepEqual(l2OnnxTracker.getActiveMasks()[0].box, [0.5, 0.2, 0.3, 0.25]);
+        assert.equal(l2OnnxLocateCalls, 0);
+
+        l2OnnxTracker.evaluateFrame(framePanned, 932000);
+        l2OnnxTracker.evaluateFrame(framePanned, 933000);
+        l2Phase = 'http_503';
+        await l2OnnxTracker.runProbe(framePanned, 935000);
+        assert.equal(l2OnnxLocateCalls, 1);
+        assert.equal(l2OnnxTracker.getActiveMasks()[0].detector, 'onnx');
+        assert.deepEqual(l2OnnxTracker.getActiveMasks()[0].box, [0.38, 0.22, 0.3, 0.25]);
+
+        await Promise.all([
+          l2NoneTracker.waitForPendingSaves(),
+          l2ShiftTracker.waitForPendingSaves(),
+          l2OnnxTracker.waitForPendingSaves(),
+        ]);
+      } finally {
+        log.warn = origWarn;
+      }
     }
   );
 });

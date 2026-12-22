@@ -4,29 +4,30 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * Active streaming session state of one camera: monotonic session id and mode, hold window and duration caps,
- * direct rtsp_url passive probe rules, RTSP and P2P health watchdogs, and the per-session decoder backpressure FSM.
+ * Active streaming session state of one camera: monotonic session id and mode, duration caps,
+ * direct rtsp_url passive probe rules, RTSP and P2P health watchdogs, and composed HoldWindow and DecoderLink.
  */
 'use strict';
 
-const {AUDIO, STREAM_MODES, stripRtspUrlFragment} = require('../../config');
-const {ManagedTimer} = require('../timers');
-const {SESSION_STATES, DECODER_STATES, ALLOWED_DECODER_TRANSITIONS} = require('./states');
+const {AUDIO, STREAM_MODES, stripRtspUrlFragment} = require('../../infra/config');
+const {ManagedTimer} = require('../../infra/timers');
+const {SESSION_STATES, DECODER_STATES} = require('./states');
+const {DecoderLink} = require('./decoder-link');
+const {HoldWindow} = require('./hold-window');
 
-const MS_PER_SECOND = 1000;
+const sessionAttempt = require('./session-attempt');
+const {
+  MS_PER_SECOND,
+  DEFAULT_RTSP_MID_STALL_MS,
+  DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS,
+  DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS,
+  DEFAULT_RTSP_HANDSHAKE_MIN_MS,
+  DEFAULT_RTSP_DEC_STALL_MS,
+  RTSP_DIRECT_PROBE_INITIATOR,
+  SessionAttempt,
+} = require('./session-attempt');
+
 const MS_PER_MINUTE = 60000;
-const TENTHS_ROUNDING_FACTOR = 10;
-const DECODER_AUDIO_STDOUT_INDEX = 4;
-
-/**
- * Rounds a floating-point value to one decimal place.
- *
- * @param {number} val - Raw value.
- * @returns {number}
- */
-function roundTenths(val) {
-  return Math.round(val * TENTHS_ROUNDING_FACTOR) / TENTHS_ROUNDING_FACTOR;
-}
 
 const INITIAL_IDLE_SESSION_SUMMARY = Object.freeze({
   id: 0,
@@ -47,27 +48,13 @@ const INITIAL_IDLE_SESSION_SUMMARY = Object.freeze({
   queued_download_frames: 0,
 });
 
-const MAX_LIVE_PENDING_VIDEO_PACKETS = 150;
-const MAX_DOWNLOAD_PENDING_VIDEO_PACKETS = 2400;
-const MAX_LIVE_PENDING_AUDIO_PACKETS = 200;
-const MAX_DOWNLOAD_PENDING_AUDIO_PACKETS = 3000;
-
-const DEFAULT_RTSP_HANDSHAKE_MIN_MS = 400;
-const DEFAULT_RTSP_DEC_STALL_MS = 7500;
 const DEFAULT_RTSP_RETRY_MS = 10000;
 const RTSP_REWAKE_FAST_RETRY_MS = 3000;
 const RTSP_REWAKE_FAST_RETRY_FAILURES = 3;
 const DEFAULT_RTSP_MAX_RETRIES = 5;
 const DEFAULT_RTSP_TIMEOUT_MS = 25000;
-const DEFAULT_RTSP_MID_STALL_MS = 5000;
 const DEFAULT_RTSP_DIRECT_MID_STALL_MS = 15000;
 const DEFAULT_RTSP_DIRECT_TIMEOUT_MS = 8000;
-const DEFAULT_RTSP_DIRECT_PROBE_INTERVAL_MS = 5000;
-const DEFAULT_RTSP_DIRECT_LIVE_RECONNECT_MS = 1000;
-const DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS = 10000;
-const DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS = DEFAULT_RTSP_MID_STALL_MS;
-const DEFAULT_RTSP_START_DEDUP_WINDOW_MS = 2000;
-const DEFAULT_RTSP_RPC_ECHO_GRACE_MS = 1000;
 const DEFAULT_MIN_RTSP_REWAKE_HOLD_MS = 10000;
 
 const DEFAULT_P2P_INITIAL_RETRY_MS = 5500;
@@ -76,150 +63,17 @@ const DEFAULT_P2P_MAX_RETRIES = 3;
 const DEFAULT_FAILED_START_BACKOFF_MS = 5000;
 
 const DEFAULT_MID_STREAM_GRACE_MS = 3000;
-const DEFAULT_MIN_EXTEND_MS = 5000;
-const DEFAULT_MOTION_CLEAR_SETTLE_MS = 5000;
-const DEFAULT_MIN_EVENT_VIDEO_MS = 10000;
 
-const RTSP_DIRECT_PROBE_INITIATOR = 'rtsp-direct-probe';
 const RTSP_DIRECT_STREAM_REASON = 'rtsp direct stream';
 const RTSP_DIRECT_VIEWER_INITIATOR = 'viewer';
 const RTSP_DIRECT_VIEWER_REASON = 'live view opened';
-const RTSP_STANDBY_404_REGEX = /\b404(?:\b|[a-z])|not found/i;
-const RTSP_NETWORK_UNREACHABLE_REGEX = new RegExp(
-  '\\b(?:connection refused|timed out|timeout|no route to host|host is down|network is unreachable|' +
-    'name or service not known|temporary failure in name resolution|yielded no video)\\b',
-  'i'
-);
-const RTSP_BARE_INVALID_DATA_REGEX = /\binvalid data found when processing input\b/i;
-const RTSP_COMPONENT_TAG_REGEX = /\[rtsp\s*@/i;
 const STEADY_RTSP_FRAME = Object.freeze({isFirstVideo: false, isRewakeResume: false, elapsedSec: '0.0'});
 const STEADY_P2P_PACKET = Object.freeze({isFirstVideo: false, elapsedSec: '0.0'});
 
-/**
- * @typedef {{
- *   writable?: boolean,
- *   writableNeedDrain?: boolean,
- *   write?: (chunk: Uint8Array) => unknown,
- *   end?: () => unknown,
- * } & object} DecoderWritablePipeLike
- */
-/**
- * @typedef {{
- *   readableEnded?: boolean,
- *   closed?: boolean,
- *   readableLength?: number,
- *   pause?: () => unknown,
- *   resume?: () => unknown,
- *   once?: (event: string, listener: (...args: unknown[]) => void) => unknown,
- *   on?: (event: string, listener: (...args: unknown[]) => void) => unknown,
- * } & object} DecoderReadablePipeLike
- */
-/**
- * @typedef {{
- *   pid?: number,
- *   exitCode?: number|null,
- *   signalCode?: string|null,
- *   stdin?: DecoderWritablePipeLike|null,
- *   stdout?: DecoderReadablePipeLike|null,
- *   audioStdin?: DecoderWritablePipeLike|null,
- *   audioStdout?: DecoderReadablePipeLike|null,
- *   markInputFlushing?: () => void,
- *   stdio?: ReadonlyArray<
- *     DecoderWritablePipeLike|import('node:stream').Readable|import('node:events').EventEmitter|null|undefined
- *   >,
- *   kill?: (signal?: NodeJS.Signals|number) => unknown,
- * } & object} DecoderProcessLike
- */
+/** @typedef {import('./decoder-link').DecoderProcessLike} DecoderProcessLike */
 
 /**
- * Immutable session-cancellation token captured before an async wake or RPC sequence so post-await
- * steps check `attempt.isCurrent()` without threading `(cam, mySession, stationSn)` triples.
- */
-class SessionAttempt {
-  /**
-   * @param {{
-   *   id: number,
-   *   mode?: string,
-   *   stationSerial?: string,
-   *   isCurrentFn: (id: number, mode: string) => boolean,
-   * }} spec - Captured session attempt options.
-   */
-  constructor(spec) {
-    /** @type {number} */
-    this._id = Number(spec.id) || 0;
-    /** @type {string} */
-    this._mode = String(spec.mode || '');
-    /** @type {string} */
-    this._stationSerial = String(spec.stationSerial || '');
-    /** @type {(id: number, mode: string) => boolean} */
-    this._isCurrentFn = spec.isCurrentFn;
-    Object.freeze(this);
-  }
-
-  /** @returns {number} */
-  get id() {
-    return this._id;
-  }
-
-  /** @returns {string} */
-  get mode() {
-    return this._mode;
-  }
-
-  /** @returns {string} */
-  get stationSerial() {
-    return this._stationSerial;
-  }
-
-  /** @returns {boolean} */
-  isCurrent() {
-    return Boolean(this._isCurrentFn(this._id, this._mode));
-  }
-}
-
-/**
- * Computes rounded session uptime in seconds when active, otherwise `null`.
- *
- * @param {StreamSession} session - StreamSession instance.
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @returns {number|null}
- */
-function computeSessionUptimeSecs(session, now) {
-  if (!session.active || session.startedAt <= 0) {
-    return null;
-  }
-  return Math.max(0, Math.round((now - session.startedAt) / MS_PER_SECOND));
-}
-
-/**
- * Computes remaining finite session hold window in seconds when active, otherwise `null`.
- *
- * @param {StreamSession} session - StreamSession instance.
- * @param {number} now - Current epoch timestamp in milliseconds.
- * @param {{
- *   queuedLiveFrames: number,
- *   queuedDownloadFrames: number,
- *   isRtspDirect?: boolean,
- *   isBackfillPlayback?: boolean
- * }|undefined} opts - Optional queue and mode overrides.
- * @returns {number|null}
- */
-function computeSessionHoldRemainingSecs(session, now, opts) {
-  if (!session.active) {
-    return null;
-  }
-  const isRtspDirect = opts && opts.isRtspDirect !== undefined ? Boolean(opts.isRtspDirect) : session.directRtsp;
-  const isBackfill =
-    opts && opts.isBackfillPlayback !== undefined ? Boolean(opts.isBackfillPlayback) : session.isBackfillPlayback();
-  const wantUntilMs = session.wantUntil();
-  if (isRtspDirect || isBackfill || wantUntilMs <= 0 || !Number.isFinite(wantUntilMs)) {
-    return null;
-  }
-  return Math.max(0, Math.round((wantUntilMs - now) / MS_PER_SECOND));
-}
-
-/**
- * Owns per-session streaming timestamps, hold windows, direct RTSP probe rules, health watchdogs, and decoder pipes.
+ * Owns per-session streaming timestamps, hold windows, direct RTSP probe rules, health watchdogs, and DecoderLink.
  */
 class StreamSession {
   /**
@@ -246,8 +100,6 @@ class StreamSession {
       typeof opts.shouldLetEufyDecideEnd === 'function'
         ? opts.shouldLetEufyDecideEnd
         : () => Boolean(this.timers.letEufyDecideEnd);
-    this.onDecoderTransition = typeof opts.onDecoderTransition === 'function' ? opts.onDecoderTransition : () => {};
-    this.onDecoderRefused = typeof opts.onDecoderRefused === 'function' ? opts.onDecoderRefused : () => {};
 
     this.id = 0;
     this.active = false;
@@ -277,32 +129,26 @@ class StreamSession {
     this.stableVideoSince = 0;
     this.maxSustainedVideoMs = 0;
     this.restarts = 0;
+    this.rewakeCount = 0;
     this.droppedFrames = 0;
     this.heardFromDevice = false;
     this.reason = '';
     this.initiator = '';
     this.runtimeExtended = false;
 
-    this.motionUntil = 0;
-    this.lastMotionAt = 0;
-    this.motionClearedAt = 0;
-    this.viewUntil = 0;
-    this.viewSince = 0;
+    this.apiWakeHoldUntil = 0;
+    this.apiWakeTriggeredAt = 0;
 
-    /** @type {string} */
-    this.decoderState = DECODER_STATES.DETACHED;
-    /** @type {DecoderProcessLike|null} */
-    this.dec = null;
-    this.decSpawnedAt = 0;
     this.videoWidth = 0;
     this.videoHeight = 0;
     this.videoCodec = '';
-    /** @type {Uint8Array[]} */
-    this.pendingVideoPackets = [];
-    /** @type {Uint8Array[]} */
-    this.pendingAudioPackets = [];
-    this.decoderInputEnded = false;
-    this.decoderStdoutPaused = false;
+    /** @type {HoldWindow} */
+    this.hold = new HoldWindow(this);
+    /** @type {DecoderLink} */
+    this.decoder = new DecoderLink(this, {
+      onTransition: opts.onDecoderTransition,
+      onRefused: opts.onDecoderRefused,
+    });
   }
 
   /**
@@ -312,7 +158,7 @@ class StreamSession {
    * @returns {boolean}
    */
   static isStandby404(lastLine = '') {
-    return RTSP_STANDBY_404_REGEX.test(String(lastLine || ''));
+    return sessionAttempt.isStandby404(lastLine);
   }
 
   /**
@@ -333,9 +179,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isOccupyingP2pChannel(downloadFinished) {
-    return Boolean(
-      this.active && this.mode !== STREAM_MODES.RTSP && !(this.mode === STREAM_MODES.DOWNLOAD && downloadFinished)
-    );
+    return sessionAttempt.isOccupyingP2pChannel(this, downloadFinished);
   }
 
   /**
@@ -391,8 +235,8 @@ class StreamSession {
    * @param {number} [minDurationMs=DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS] - Required sustained video duration in ms.
    * @returns {boolean}
    */
-  hasSustainedVideo(minDurationMs = DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS) {
-    return this.active && this.gotVideo && this.firstVideoAt > 0 ? this.maxSustainedVideoMs >= minDurationMs : false;
+  hasSustainedVideo(minDurationMs = undefined) {
+    return sessionAttempt.hasSustainedVideo(this, minDurationMs);
   }
 
   /**
@@ -401,22 +245,15 @@ class StreamSession {
    * direct-RTSP link instability or offline state only while frames are flowing).
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [minDurationMs=DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS] - Required continuous video run in ms.
-   * @param {number} [maxFrameAgeMs=DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS] - Max elapsed ms since last frame.
+   * @param {number} [minDurationMs] - Required continuous video run in ms.
+   * @param {number} [maxFrameAgeMs] - Max elapsed ms since last frame.
    * @returns {boolean}
    */
-  hasActiveSustainedVideo(
-    now,
-    minDurationMs = DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS,
-    maxFrameAgeMs = DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS
-  ) {
-    return this.active &&
-      this.gotVideo &&
-      this.stableVideoSince > 0 &&
-      this.lastVideoAt >= this.stableVideoSince &&
-      now - this.lastVideoAt <= maxFrameAgeMs
-      ? this.lastVideoAt - this.stableVideoSince >= minDurationMs
-      : false;
+  hasActiveSustainedVideo(now, minDurationMs = undefined, maxFrameAgeMs = undefined) {
+    const useDefaults =
+      (minDurationMs === undefined || minDurationMs === DEFAULT_RTSP_DIRECT_STABLE_VIDEO_MS) &&
+      (maxFrameAgeMs === undefined || maxFrameAgeMs === DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS);
+    return sessionAttempt.hasActiveSustainedVideo(this, now, useDefaults ? undefined : {minDurationMs, maxFrameAgeMs});
   }
 
   /**
@@ -445,21 +282,19 @@ class StreamSession {
    * @param {number} [echoGraceMs=DEFAULT_RTSP_RPC_ECHO_GRACE_MS] - Post-RPC echo grace window in ms.
    * @returns {boolean}
    */
-  isLikelyRtspRpcEcho(now, echoGraceMs = DEFAULT_RTSP_RPC_ECHO_GRACE_MS) {
-    return this.rtspStartRpcInFlight
-      ? true
-      : Boolean(this.lastRtspStartRpcSettledAt > 0 && now - this.lastRtspStartRpcSettledAt <= echoGraceMs);
+  isLikelyRtspRpcEcho(now, echoGraceMs = undefined) {
+    return sessionAttempt.isLikelyRtspRpcEcho(this, now, echoGraceMs);
   }
 
   /**
    * Returns true if an RTSP start attempt was recorded within windowMs.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [windowMs=DEFAULT_RTSP_START_DEDUP_WINDOW_MS] - Recency window in milliseconds.
+   * @param {number} [windowMs] - Recency window in milliseconds.
    * @returns {boolean}
    */
-  hasRecentRtspStartAttempt(now, windowMs = DEFAULT_RTSP_START_DEDUP_WINDOW_MS) {
-    return Boolean(this.lastStartAt > 0 && now - this.lastStartAt < windowMs);
+  hasRecentRtspStartAttempt(now, windowMs = undefined) {
+    return sessionAttempt.hasRecentRtspStartAttempt(this, now, windowMs);
   }
 
   /**
@@ -489,7 +324,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isInMotion(now) {
-    return now < this.motionUntil;
+    return now < this.hold.getMotionUntil();
   }
 
   /**
@@ -499,7 +334,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isActivelyViewing(now) {
-    return Boolean(this.active && now < this.viewUntil);
+    return Boolean(this.active && now < this.hold.getViewUntil());
   }
 
   /**
@@ -509,7 +344,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isMotionOnlyActive(now) {
-    return Boolean(this.isActiveLive() && this.isInMotion(now) && now >= this.viewUntil);
+    return Boolean(this.isActiveLive() && this.isInMotion(now) && now >= this.hold.getViewUntil());
   }
 
   /**
@@ -519,7 +354,7 @@ class StreamSession {
    * @returns {boolean}
    */
   hasExpiredLiveHold(now) {
-    return Boolean(!this.directRtsp && this.isActiveLive() && now >= this.wantUntil());
+    return Boolean(!this.directRtsp && this.isActiveLive() && now >= this.hold.wantUntil());
   }
 
   /**
@@ -543,7 +378,7 @@ class StreamSession {
       !this.directRtsp &&
       this.isActiveLive() &&
       !this.isInMotion(now) &&
-      now - Math.max(this.startedAt, this.motionUntil) >= this.timers.viewMaxMs
+      now - Math.max(this.startedAt, this.hold.getMotionUntil()) >= this.timers.viewMaxMs
     );
   }
 
@@ -553,7 +388,7 @@ class StreamSession {
    * @returns {boolean}
    */
   isPassiveRtspDirectProbe() {
-    return Boolean(this.directRtsp && this.active && !this.gotVideo && this.initiator === RTSP_DIRECT_PROBE_INITIATOR);
+    return sessionAttempt.isPassiveRtspDirectProbe(this);
   }
 
   /**
@@ -565,38 +400,10 @@ class StreamSession {
    * @returns {boolean}
    */
   shouldStartRtspDirect(now, hasRtspUrl, intervalMs = undefined) {
-    if (!this.directRtsp || this.active || !hasRtspUrl) {
+    if (!hasRtspUrl) {
       return false;
     }
-    if (now < this.wantUntil()) {
-      return true;
-    }
-    const effectiveIntervalMs =
-      intervalMs ??
-      (this.lastEndedHadVideo ? DEFAULT_RTSP_DIRECT_LIVE_RECONNECT_MS : DEFAULT_RTSP_DIRECT_PROBE_INTERVAL_MS);
-    return now - (this.lastStoppedAt || 0) >= effectiveIntervalMs;
-  }
-
-  /**
-   * Returns true if proc is the currently attached decoder process.
-   *
-   * @param {unknown} proc - Candidate FFmpeg decoder process.
-   * @returns {boolean}
-   */
-  isDecoderProcess(proc) {
-    return this.dec === proc;
-  }
-
-  /**
-   * Returns true if dec is the active decoder for sessionId (and optional mode).
-   *
-   * @param {unknown} dec - Spawned FFmpeg decoder process.
-   * @param {number} sessionId - Expected session identifier.
-   * @param {string} [mode=''] - Optional expected stream mode.
-   * @returns {boolean}
-   */
-  isActiveDecoder(dec, sessionId, mode = '') {
-    return Boolean(this.isCurrent(sessionId, mode) && this.dec === dec);
+    return sessionAttempt.shouldStartRtspDirect(this, now, intervalMs);
   }
 
   /**
@@ -605,29 +412,7 @@ class StreamSession {
    * @returns {boolean}
    */
   hasDecoderProcess() {
-    return Boolean(this.dec);
-  }
-
-  /**
-   * Returns true when compressed video packets are queued waiting for decoder drain.
-   *
-   * @returns {boolean}
-   */
-  hasPendingVideoPackets() {
-    return this.pendingVideoPackets.length > 0;
-  }
-
-  /**
-   * Returns true if an RTSP pull decoder has stayed alive past initial 404 exit and is negotiating handshake.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} minActiveMs - Minimum process age indicating 404 did not immediately exit.
-   * @param {number} maxStallMs - Maximum time to wait for Frame 0 before considering stalled.
-   * @returns {boolean}
-   */
-  isRtspDecoderHandshaking(now, minActiveMs, maxStallMs) {
-    const decAgeMs = now - this.decSpawnedAt;
-    return this.dec && this.decSpawnedAt ? decAgeMs >= minActiveMs && decAgeMs < maxStallMs : false;
+    return this.decoder.hasProcess();
   }
 
   /**
@@ -651,7 +436,7 @@ class StreamSession {
    * @returns {boolean}
    */
   hasCodecChanged(codec) {
-    return Boolean(this.dec && this.videoCodec && codec !== this.videoCodec);
+    return Boolean(this.decoder.hasProcess() && this.videoCodec && codec !== this.videoCodec);
   }
 
   /**
@@ -663,29 +448,7 @@ class StreamSession {
    * @returns {boolean}
    */
   hasRtspAudioForUrl(rtspUrl, audioEnabled = AUDIO) {
-    if (!audioEnabled) {
-      return false;
-    }
-    const normalizedUrl = stripRtspUrlFragment(String(rtspUrl || '').trim());
-    return normalizedUrl ? normalizedUrl !== this.noAudioRtspUrl : true;
-  }
-
-  /**
-   * Returns true if an exiting backfill decoder still has unread stdout frames that must finish draining first.
-   *
-   * @param {unknown} dec - Exiting FFmpeg decoder process.
-   * @returns {boolean}
-   */
-  shouldDeferDecoderDetachOnExit(dec) {
-    const proc = dec && typeof dec === 'object' ? /** @type {DecoderProcessLike} */ (dec) : null;
-    const canListenStdoutClose = Boolean(
-      proc &&
-      proc.stdout &&
-      !proc.stdout.readableEnded &&
-      !proc.stdout.closed &&
-      (typeof proc.stdout.once === 'function' || typeof proc.stdout.on === 'function')
-    );
-    return Boolean(this.dec === dec && this.isBackfillPlayback() && canListenStdoutClose);
+    return sessionAttempt.hasRtspAudioForUrl(this, rtspUrl, audioEnabled);
   }
 
   /**
@@ -748,7 +511,7 @@ class StreamSession {
    * @returns {boolean}
    */
   hasActiveMotionUnclear() {
-    return this.motionClearedAt <= this.lastMotionAt;
+    return this.hold.getMotionClearedAt() <= this.hold.getLastMotionAt();
   }
 
   /**
@@ -757,41 +520,67 @@ class StreamSession {
    * @returns {boolean}
    */
   hasMotionClearedSinceLast() {
-    return this.motionClearedAt > this.lastMotionAt;
+    return this.hold.getMotionClearedAt() > this.hold.getLastMotionAt();
   }
 
   /**
-   * Returns true when the attached FFmpeg decoder stdout stream is paused for backpressure.
+   * Returns true when an active session holds an unexpired `/api/wake` (`create_event: true`) motion hold
+   * that has not been superseded by a subsequent Eufy motion-clear event.
    *
+   * @param {number} now - Current epoch timestamp in milliseconds.
    * @returns {boolean}
    */
-  isDecoderStdoutPaused() {
-    return Boolean(this.decoderStdoutPaused);
+  hasActiveApiWakeMotionHold(now) {
+    return this.active && this.apiWakeHoldUntil > 0 && now < this.apiWakeHoldUntil && now < this.hold.getMotionUntil()
+      ? !(this.hold.getMotionClearedAt() > this.apiWakeTriggeredAt)
+      : false;
   }
 
   /**
-   * Returns true when decoder input packets, stdout backpressure, and unread stdout bytes are all drained.
+   * Returns true when an active RTSP stream drops within `thresholdMs` of wake, first video, or re-wake start.
    *
+   * @param {number} now - Current epoch timestamp in milliseconds.
+   * @param {number} [thresholdMs=DEFAULT_RAPID_RTSP_DROP_MS] - Rapid drop threshold in milliseconds.
    * @returns {boolean}
    */
-  isDecoderPipeDrained() {
-    const hasUnreadStdout = Boolean(this.dec && this.dec.stdout && (this.dec.stdout.readableLength || 0) > 0);
-    const rawAudioOut = this.dec
-      ? this.dec.audioStdout || (this.dec.stdio ? this.dec.stdio[DECODER_AUDIO_STDOUT_INDEX] : null)
-      : null;
-    const hasUnreadAudioStdout = Boolean(
-      rawAudioOut &&
-      'readableLength' in rawAudioOut &&
-      typeof rawAudioOut.readableLength === 'number' &&
-      rawAudioOut.readableLength > 0
-    );
-    return (
-      this.pendingVideoPackets.length === 0 &&
-      this.pendingAudioPackets.length === 0 &&
-      !this.decoderStdoutPaused &&
-      !hasUnreadStdout &&
-      !hasUnreadAudioStdout
-    );
+  isRapidRtspDrop(now, thresholdMs = undefined) {
+    return sessionAttempt.isRapidRtspDrop(this, now, thresholdMs);
+  }
+
+  /**
+   * Returns the composed motion and viewer hold timing sub-model.
+   *
+   * @returns {HoldWindow}
+   */
+  getHold() {
+    return this.hold;
+  }
+
+  /**
+   * Returns the composed per-session decoder backpressure and packet pipe sub-model.
+   *
+   * @returns {DecoderLink}
+   */
+  getDecoder() {
+    return this.decoder;
+  }
+
+  /**
+   * Marks that the current session's hold window was extended mid-stream.
+   */
+  markRuntimeExtended() {
+    this.runtimeExtended = true;
+  }
+
+  /**
+   * Records an external `/api/wake` (`create_event: true`) motion hold window on this session.
+   *
+   * @param {number} targetUntil - Target hold expiry timestamp in milliseconds.
+   * @param {number} now - Trigger timestamp in milliseconds.
+   */
+  recordApiWakeMotionHold(targetUntil, now) {
+    this.apiWakeHoldUntil = Math.max(this.apiWakeHoldUntil, targetUntil);
+    this.apiWakeTriggeredAt = now;
   }
 
   /**
@@ -818,11 +607,12 @@ class StreamSession {
     this.rtspStartRpcInFlight = false;
     this.lastRtspStartRpcSettledAt = 0;
     this.restarts = 0;
+    this.rewakeCount = 0;
     this.droppedFrames = 0;
     this.lastVideoAt = 0;
     this.stableVideoSince = 0;
     this.maxSustainedVideoMs = 0;
-    this.resetDecoderPipeState();
+    this.decoder.resetPipeState();
     switch (mode) {
       case STREAM_MODES.RTSP:
         return SESSION_STATES.WAKING_RTSP;
@@ -843,8 +633,7 @@ class StreamSession {
     this.active = false;
     this.mode = '';
     this.heardFromDevice = false;
-    this.resetDecoderPipeState();
-    this.transitionDecoderTo(DECODER_STATES.DETACHED, 'session ended');
+    this.decoder.resetForSessionEnd();
     this.starting = false;
     this.startPromise = null;
     this.lastEndedHadVideo = Boolean(hadVideo === undefined ? this.gotVideo : hadVideo);
@@ -852,18 +641,20 @@ class StreamSession {
       this.gotVideo = false;
     }
     this.runtimeExtended = false;
-    this.motionUntil = 0;
+    this.hold.setMotionUntil(0);
     this.p2pReady = false;
     this.rtspRewaking = false;
     this.rtspRewakeStartedAt = 0;
     this.rewakeHandshakeFailures = 0;
+    this.rewakeCount = 0;
     this.rtspStartRpcInFlight = false;
     this.lastRtspStartRpcSettledAt = 0;
-    this.motionClearedAt = 0;
+    this.hold.recordMotionCleared(0);
+    this.apiWakeHoldUntil = 0;
+    this.apiWakeTriggeredAt = 0;
     this.lastStartAt = 0;
     this.id++;
     this.lastStoppedAt = now;
-    this.decSpawnedAt = 0;
   }
 
   /**
@@ -1112,23 +903,6 @@ class StreamSession {
   }
 
   /**
-   * Returns the timestamp until which the session wants to stay awake.
-   *
-   * @returns {number}
-   */
-  wantUntil() {
-    return Math.max(this.motionUntil, this.viewUntil);
-  }
-
-  /**
-   * Clears viewer hold timestamps.
-   */
-  clearViewerHold() {
-    this.viewUntil = 0;
-    this.viewSince = 0;
-  }
-
-  /**
    * Clears motionUntil and returns the stop reason when max_secs is reached, or empty string otherwise.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -1138,7 +912,7 @@ class StreamSession {
     if (!this.hasReachedMaxDuration(now)) {
       return '';
     }
-    this.motionUntil = 0;
+    this.hold.setMotionUntil(0);
     return 'reached max_secs limit (' + Math.round(this.timers.maxMs / MS_PER_MINUTE) + 'm)';
   }
 
@@ -1162,97 +936,9 @@ class StreamSession {
    * @returns {number}
    */
   markEarlySleep(checkNow) {
-    const quietSecs = Math.round((checkNow - this.lastMotionAt) / MS_PER_SECOND);
-    this.motionUntil = checkNow;
+    const quietSecs = Math.round((checkNow - this.hold.getLastMotionAt()) / MS_PER_SECOND);
+    this.hold.setMotionUntil(checkNow);
     return quietSecs;
-  }
-
-  /**
-   * Computes the target expiration timestamp for a motion or view trigger, guaranteeing at least now + ms and
-   * extending an active mid-stream session by half-hold up to maxMs while coalescing companion bursts.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} ms - Requested hold duration in milliseconds.
-   * @param {{
-   *   minExtendMs?: number,
-   *   isMidStream?: boolean,
-   *   isCompanionBurst?: boolean,
-   * }} [opts={}] - Extension options.
-   * @returns {number}
-   */
-  computeTriggerHoldUntil(now, ms, opts = {}) {
-    const minExtendMs = opts.minExtendMs ?? DEFAULT_MIN_EXTEND_MS;
-    if (!opts.isMidStream) {
-      return now + ms;
-    }
-    const halfMs = Math.max(minExtendMs, Math.round(ms / 2));
-    const maxMs = this.timers.maxMs;
-    const maxAllowedUntil = this.active && this.startedAt ? this.startedAt + maxMs : now + maxMs;
-    const extendedFromCurrent = opts.isCompanionBurst ? this.wantUntil() : Math.max(this.wantUntil(), now) + halfMs;
-    return Math.min(maxAllowedUntil, Math.max(now + ms, extendedFromCurrent));
-  }
-
-  /**
-   * Extends the active motion or viewer hold by half of baseHoldMs up to maxMs.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{
-   *   baseHoldMs: number,
-   *   minExtendMs?: number,
-   *   capAtFullHold?: boolean,
-   *   hasActiveTriggers?: boolean,
-   *   markRuntimeExtended?: boolean,
-   * }} opts - Active hold extension parameters.
-   * @returns {Readonly<{ extended: boolean, extendMs: number, holdSecs: number }>}
-   */
-  extendActiveHold(now, opts) {
-    const baseHoldMs = opts.baseHoldMs;
-    const minExtendMs = opts.minExtendMs ?? DEFAULT_MIN_EXTEND_MS;
-    const capAtFullHold = opts.capAtFullHold ?? true;
-    const prevUntil = this.wantUntil();
-    const stepMs = Math.max(minExtendMs, Math.round(baseHoldMs / 2));
-    const maxAllowedUntil = this.startedAt + this.timers.maxMs;
-    const uncappedNext = Math.min(maxAllowedUntil, Math.max(prevUntil, now) + stepMs);
-    const nextUntil = capAtFullHold ? Math.min(now + baseHoldMs, uncappedNext) : uncappedNext;
-    const extendMotionHold =
-      this.isInMotion(now) ||
-      Boolean(opts.hasActiveTriggers) ||
-      (this.motionUntil > 0 && this.motionUntil >= this.viewUntil);
-    if (extendMotionHold) {
-      this.motionUntil = Math.max(this.motionUntil, nextUntil);
-    } else {
-      this.viewUntil = Math.max(this.viewUntil, nextUntil);
-    }
-    const extendMs = Math.max(0, this.wantUntil() - Math.max(prevUntil, now));
-    const extended = extendMs > 0;
-    if (extended && opts.markRuntimeExtended !== false) {
-      this.runtimeExtended = true;
-    }
-    return Object.freeze({
-      extended,
-      extendMs,
-      holdSecs: Math.round((this.wantUntil() - now) / MS_PER_SECOND),
-    });
-  }
-
-  /**
-   * Records motionClearedAt and shortens motionUntil when end_early (letEufyDecideEnd) is enabled.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {number} [settleMs=DEFAULT_MOTION_CLEAR_SETTLE_MS] - Post-clear settle duration in ms.
-   * @param {number} [minVideoMs=DEFAULT_MIN_EVENT_VIDEO_MS] - Minimum event video duration in ms.
-   * @returns {number|null} Shortened remaining seconds if applied, or null.
-   */
-  shortenHoldOnMotionClear(now, settleMs = DEFAULT_MOTION_CLEAR_SETTLE_MS, minVideoMs = DEFAULT_MIN_EVENT_VIDEO_MS) {
-    this.motionClearedAt = now;
-    if (this.shouldLetEufyDecideEnd() && this.active && this.isInMotion(now) && this.gotVideo) {
-      const minEnd = Math.max(now + settleMs, (this.firstVideoAt || now) + minVideoMs);
-      if (this.motionUntil > minEnd) {
-        this.motionUntil = minEnd;
-        return Math.round((minEnd - now) / MS_PER_SECOND);
-      }
-    }
-    return null;
   }
 
   /**
@@ -1275,24 +961,27 @@ class StreamSession {
     this.lastRtspStartRpcSettledAt = 0;
     this.heardFromDevice = false;
     this.restarts = 0;
+    this.rewakeCount++;
     this.lastStartAt = now;
     let extended = false;
     if (opts.canExtendHold) {
-      const ext = this.extendActiveHold(now, {
+      const ext = this.hold.extendActiveHold(now, {
         baseHoldMs: opts.baseHoldMs,
         hasActiveTriggers: true,
         markRuntimeExtended: false,
       });
       extended = ext.extended;
     }
-    if (this.viewUntil > now && this.viewUntil - now < minHoldMs) {
-      this.viewUntil = now + minHoldMs;
+    const viewUntil = this.hold.getViewUntil();
+    if (viewUntil > now && viewUntil - now < minHoldMs) {
+      this.hold.setViewUntil(now + minHoldMs);
     }
-    if (this.motionUntil > now && this.motionUntil - now < minHoldMs) {
-      this.motionUntil = now + minHoldMs;
+    const motionUntil = this.hold.getMotionUntil();
+    if (motionUntil > now && motionUntil - now < minHoldMs) {
+      this.hold.setMotionUntil(now + minHoldMs);
     }
     return {
-      remainingSecs: Math.round((this.wantUntil() - now) / MS_PER_SECOND),
+      remainingSecs: Math.round((this.hold.wantUntil() - now) / MS_PER_SECOND),
       extended,
     };
   }
@@ -1311,8 +1000,8 @@ class StreamSession {
     }
     this.initiator = RTSP_DIRECT_VIEWER_INITIATOR;
     this.reason = RTSP_DIRECT_VIEWER_REASON;
-    this.viewSince = now;
-    this.viewUntil = Math.max(this.viewUntil, now + lingerMs);
+    this.hold.setViewSince(now);
+    this.hold.extendViewUntil(now + lingerMs);
     return true;
   }
 
@@ -1349,20 +1038,15 @@ class StreamSession {
         statusLog: '',
       });
     }
-    const rawReason = String(reasonText || '').trim();
-    const clarifiedReason =
-      RTSP_BARE_INVALID_DATA_REGEX.test(rawReason) && !RTSP_COMPONENT_TAG_REGEX.test(rawReason)
-        ? 'RTSP server closed connection or sent invalid reply (' + rawReason + ')'
-        : rawReason;
-    const isNetworkUnreachable = !rawReason || RTSP_NETWORK_UNREACHABLE_REGEX.test(rawReason);
+    const {clarifiedReason, isNetworkUnreachable} = sessionAttempt.classifyDirectRtspProbeFailure(reasonText);
     const {isReachableStandby, disruptionChanged} = recordFailure(clarifiedReason);
     return Object.freeze({
-      stopWhy: this._formatDirectProbeStopWhy(isReachableStandby, isNetworkUnreachable, clarifiedReason),
+      stopWhy: sessionAttempt.formatDirectProbeStopWhy(isReachableStandby, isNetworkUnreachable, clarifiedReason),
       stopInitiator: RTSP_DIRECT_PROBE_INITIATOR,
       disruptionChanged,
       isReachableStandby,
       statusLog: disruptionChanged
-        ? this._formatDirectProbeStatusLog(isReachableStandby, isNetworkUnreachable, clarifiedReason)
+        ? sessionAttempt.formatDirectProbeStatusLog(isReachableStandby, isNetworkUnreachable, clarifiedReason)
         : '',
     });
   }
@@ -1423,8 +1107,8 @@ class StreamSession {
       return {action: 'none', logMsg: ''};
     }
     if (opts.isPiggybackedExternal) {
-      this.motionUntil = 0;
-      this.viewUntil = 0;
+      this.hold.setMotionUntil(0);
+      this.hold.setViewUntil(0);
       return {action: 'expired', logMsg: 'external Eufy app stream stopped sending video'};
     }
     if (!this.isInMotion(now) && !opts.hasWakingViewer && this.gotVideo) {
@@ -1433,7 +1117,7 @@ class StreamSession {
     const quietSecs = ((now - quietSince) / MS_PER_SECOND).toFixed(1);
     const stallCause = this.gotVideo ? 'stream_stalled_mid_session' : 'no_initial_video_after_wake';
     if (++this.restarts > maxRetries) {
-      this.motionUntil = 0;
+      this.hold.setMotionUntil(0);
       return {
         action: 'timeout',
         logMsg:
@@ -1464,38 +1148,6 @@ class StreamSession {
   }
 
   /**
-   * Transitions the decoder backpressure FSM to nextState when permitted by ALLOWED_DECODER_TRANSITIONS.
-   *
-   * @param {string} nextState - Target DECODER_STATES value.
-   * @param {string} [reason=''] - Human-readable transition reason.
-   * @returns {string}
-   */
-  transitionDecoderTo(nextState, reason = '') {
-    const prevState = this.decoderState;
-    const allowed = ALLOWED_DECODER_TRANSITIONS[prevState];
-    if (prevState && !(allowed && allowed.has(nextState))) {
-      this.onDecoderRefused(prevState, nextState, reason);
-      return this.decoderState;
-    }
-    this.decoderState = nextState;
-    if (prevState && prevState !== nextState) {
-      this.onDecoderTransition(prevState, nextState, reason);
-    }
-    return this.decoderState;
-  }
-
-  /**
-   * Resets per-decoder packet queues, pause/EOF flags, and firstFrameAt.
-   */
-  resetDecoderPipeState() {
-    this.pendingVideoPackets = [];
-    this.pendingAudioPackets = [];
-    this.decoderInputEnded = false;
-    this.decoderStdoutPaused = false;
-    this.firstFrameAt = 0;
-  }
-
-  /**
    * Pure evaluation of how the orchestrator should handle a 'livestream stopped' event from eufy-security-ws.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -1521,8 +1173,9 @@ class StreamSession {
     if (this.active && !this.isInMotion(now) && !ctx.hasWakingViewer && this.gotVideo) {
       return Object.freeze({action: 'expired', warnMsg: ''});
     }
-    if (this.active && now < this.wantUntil()) {
-      const remainingSecs = Math.round((this.wantUntil() - now) / MS_PER_SECOND);
+    const wantUntilMs = this.hold.wantUntil();
+    if (this.active && now < wantUntilMs) {
+      const remainingSecs = Math.round((wantUntilMs - now) / MS_PER_SECOND);
       const warnMsg =
         'stream interrupted by eufy/camera (initiator=eufy/camera, ' +
         'reason="livestream stopped event while session active", live=' +
@@ -1553,8 +1206,8 @@ class StreamSession {
     }
     this.p2pReady = false;
     if (action === 'clean_end') {
-      this.motionUntil = 0;
-      this.viewUntil = 0;
+      this.hold.setMotionUntil(0);
+      this.hold.setViewUntil(0);
     }
   }
 
@@ -1572,6 +1225,7 @@ class StreamSession {
    */
   formatSleepLog(meta) {
     const liveSecs = Math.round((meta.effectiveNow - this.startedAt) / MS_PER_SECOND);
+    const rewakeSummary = this.rewakeCount > 0 ? ', rewakes=' + this.rewakeCount : '';
     return (
       'SLEEP (initiator=' +
       meta.initiator +
@@ -1585,143 +1239,12 @@ class StreamSession {
       this.formatLastVideoAgo(meta.effectiveNow) +
       ', restarts=' +
       this.restarts +
+      rewakeSummary +
       meta.backfillSummary +
       ', session=' +
       this.id +
       ')'
     );
-  }
-
-  /**
-   * Applies a motion/event wake or mid-stream hold extension on this session.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{
-   *   reason: string,
-   *   ms: number,
-   *   initiator: string,
-   *   evPriority: number,
-   *   prevPriority: number,
-   *   midStreamGraceMs: number,
-   *   minExtendMs: number,
-   *   debounceMs: number,
-   *   companionBurstMs: number,
-   *   lowBattery: boolean,
-   *   effectivePriorityFn: () => number,
-   * }} ctx - Resolved motion trigger parameters and camera state callbacks.
-   * @returns {{
-   *   nextEventPriority: number,
-   *   sustainedLive: boolean,
-   *   shouldLog: boolean,
-   *   isDebug: boolean,
-   *   message: string,
-   * }}
-   */
-  applyMotionHold(now, ctx) {
-    if (now >= this.wantUntil()) {
-      this.setWakeMeta(ctx.reason, ctx.initiator);
-    }
-    let nextEventPriority = ctx.prevPriority;
-    if (!this.isInMotion(now) && !this.active) {
-      this.setWakeMeta(ctx.reason, ctx.initiator);
-      nextEventPriority = ctx.evPriority;
-    } else if (ctx.evPriority >= ctx.prevPriority) {
-      nextEventPriority = ctx.evPriority;
-      this.reason = ctx.reason;
-    }
-    const prevMotionAt = this.lastMotionAt || 0;
-    const isCompanionBurst = prevMotionAt > 0 && now - prevMotionAt < ctx.companionBurstMs;
-    const videoStartRef = this.getVideoStartRef();
-    const sustainedLive =
-      this.isActiveLive() && this.gotVideo && videoStartRef > 0 && now - videoStartRef >= ctx.minExtendMs;
-    const isMidStream = sustainedLive && now - this.startedAt > ctx.midStreamGraceMs;
-    const targetUntil = this.computeTriggerHoldUntil(now, ctx.ms, {
-      minExtendMs: ctx.minExtendMs,
-      isMidStream,
-      isCompanionBurst,
-    });
-    this.extendMotionUntil(targetUntil);
-    this.lastMotionAt = now;
-    if (sustainedLive) {
-      this.runtimeExtended = true;
-    }
-    if (!this.active) {
-      return {nextEventPriority, sustainedLive, shouldLog: false, isDebug: false, message: ''};
-    }
-    const holdSecs = Math.round((this.wantUntil() - now) / MS_PER_SECOND);
-    const ecoNote = ctx.lowBattery ? ', low-battery eco hold ' + Math.round(ctx.ms / MS_PER_SECOND) + 's' : '';
-    const isDebug = now - prevMotionAt < ctx.debounceMs && ctx.evPriority <= ctx.prevPriority;
-    const message =
-      'activity trigger "' +
-      ctx.reason +
-      '" (initiator=' +
-      ctx.initiator +
-      ', already live, holdExtendedTo=' +
-      holdSecs +
-      's, priority=' +
-      ctx.effectivePriorityFn() +
-      ecoNote +
-      ')';
-    return {nextEventPriority, sustainedLive, shouldLog: true, isDebug, message};
-  }
-
-  /**
-   * Applies a viewer or external API wake hold extension on this session.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @param {{
-   *   reason: string,
-   *   ms: number,
-   *   initiator: string,
-   *   midStreamGraceMs: number,
-   *   minExtendMs: number,
-   *   debounceMs: number,
-   *   lastApiLogAt: number,
-   * }} ctx - Resolved viewer trigger parameters.
-   * @returns {{
-   *   newViewerWindow: boolean,
-   *   isMidStreamView: boolean,
-   *   nextApiLogAt: number,
-   *   shouldLog: boolean,
-   *   isDebug: boolean,
-   *   message: string,
-   * }}
-   */
-  applyViewHold(now, ctx) {
-    if (now >= this.wantUntil()) {
-      this.setWakeMeta(ctx.reason, ctx.initiator);
-    }
-    const newViewerWindow = now >= this.viewUntil;
-    if (newViewerWindow) {
-      this.viewSince = now;
-    }
-    const isMidStreamView =
-      this.isActiveLive() &&
-      now - this.startedAt > ctx.midStreamGraceMs &&
-      (ctx.initiator === 'eufy-ws' || ctx.initiator === 'api-wake');
-    const targetUntil = this.computeTriggerHoldUntil(now, ctx.ms, {
-      minExtendMs: ctx.minExtendMs,
-      isMidStream: isMidStreamView,
-    });
-    this.extendViewUntil(targetUntil);
-    if (isMidStreamView) {
-      this.runtimeExtended = true;
-    }
-    if (!this.isActiveLive() || ctx.initiator !== 'api-wake') {
-      return {
-        newViewerWindow,
-        isMidStreamView,
-        nextApiLogAt: ctx.lastApiLogAt,
-        shouldLog: false,
-        isDebug: false,
-        message: '',
-      };
-    }
-    const holdSecs = Math.round((this.wantUntil() - now) / MS_PER_SECOND);
-    const isDebug = now - ctx.lastApiLogAt < ctx.debounceMs;
-    const message =
-      'activity trigger "' + ctx.reason + '" (initiator=api-wake, already live, holdExtendedTo=' + holdSecs + 's)';
-    return {newViewerWindow, isMidStreamView, nextApiLogAt: now, shouldLog: true, isDebug, message};
   }
 
   /**
@@ -1766,241 +1289,21 @@ class StreamSession {
   }
 
   /**
-   * Attaches a spawned FFmpeg decoder process, transitions to HANDSHAKING, and drains queued packets.
-   *
-   * @param {DecoderProcessLike|null} dec - Spawned FFmpeg ChildProcess.
-   * @param {number} [spawnedAt=0] - Spawn timestamp in milliseconds.
-   * @param {boolean} [audioEnabled=AUDIO] - Whether audio pipe draining is enabled.
-   */
-  attachDecoder(dec, spawnedAt = 0, audioEnabled = AUDIO) {
-    this.dec = dec;
-    this.decSpawnedAt = spawnedAt;
-    if (this.decoderInputEnded && dec && typeof dec.markInputFlushing === 'function') {
-      dec.markInputFlushing();
-    }
-    this.transitionDecoderTo(DECODER_STATES.HANDSHAKING, 'decoder attached');
-    this.drainPendingDecoderInput(audioEnabled);
-  }
-
-  /**
-   * Clears any RTSP retry timer, resets decoder pipes and format state, transitions to DETACHED, and returns dec.
-   *
-   * @returns {DecoderProcessLike|null} Detached FFmpeg ChildProcess or null.
-   */
-  detachDecoder() {
-    this.clearRtspRetryTimer();
-    const dec = this.dec;
-    this.dec = null;
-    this.decSpawnedAt = 0;
-    this.resetDecoderPipeState();
-    this.transitionDecoderTo(DECODER_STATES.DETACHED, 'decoder detached');
-    this.videoWidth = 0;
-    this.videoHeight = 0;
-    this.videoCodec = '';
-    return dec;
-  }
-
-  /**
-   * Clears dec (and optionally decSpawnedAt) when it matches the exiting decoder process.
-   *
-   * @param {unknown} dec - Exiting FFmpeg decoder process.
-   * @param {boolean} [clearSpawnedAt=false] - Whether to reset decSpawnedAt = 0.
-   * @returns {boolean} True if matched and cleared.
-   */
-  detachDecoderIfMatch(dec, clearSpawnedAt = false) {
-    if (this.dec === dec) {
-      this.dec = null;
-      if (clearSpawnedAt) {
-        this.decSpawnedAt = 0;
-      }
-      this.transitionDecoderTo(DECODER_STATES.DETACHED, 'decoder exited');
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * Marks the attached FFmpeg decoder as actively decoding media.
-   *
-   * @returns {string} Resulting decoder FSM state.
-   */
-  markDecoderDecoding() {
-    if (!this.decoderStdoutPaused && !this.decoderInputEnded) {
-      return this.transitionDecoderTo(DECODER_STATES.DECODING, 'first frame decoded');
-    }
-    return this.decoderState;
-  }
-
-  /**
-   * Pauses decoder stdout when backfill frame buffering hits high watermark and transitions to PAUSED_BACKPRESSURE.
-   *
-   * @returns {string} Resulting decoder FSM state.
-   */
-  pauseDecoderStdout() {
-    this.decoderStdoutPaused = true;
-    this.transitionDecoderTo(DECODER_STATES.PAUSED_BACKPRESSURE, 'high watermark reached');
-    if (this.dec && this.dec.stdout && typeof this.dec.stdout.pause === 'function') {
-      this.dec.stdout.pause();
-    }
-    return this.decoderState;
-  }
-
-  /**
-   * Queues a compressed Annex-B video packet when paused/backpressured or writes it directly to decoder stdin.
-   *
-   * @param {Uint8Array} packetBuf - Raw compressed H.264/H.265 packet.
-   * @param {boolean} [audioEnabled=AUDIO] - Whether audio pipe draining is enabled.
-   * @returns {boolean} True if written or queued.
-   */
-  enqueueOrWriteVideoPacket(packetBuf, audioEnabled = AUDIO) {
-    const maxVideoPkts = this.isBackfillPlayback()
-      ? MAX_DOWNLOAD_PENDING_VIDEO_PACKETS
-      : MAX_LIVE_PENDING_VIDEO_PACKETS;
-    if (!this.dec) {
-      if (this.isBackfillPlayback() && this.canIngestP2pPacket() && !this.decoderInputEnded) {
-        this._pushBoundedPacket(this.pendingVideoPackets, packetBuf, maxVideoPkts);
-        return true;
-      }
-      return false;
-    }
-    const stdin = this.dec.stdin;
-    if (!stdin || !stdin.writable || typeof stdin.write !== 'function') {
-      return false;
-    }
-    if (this.decoderStdoutPaused || this.pendingVideoPackets.length > 0 || stdin.writableNeedDrain) {
-      this._pushBoundedPacket(this.pendingVideoPackets, packetBuf, maxVideoPkts);
-      if (!this.decoderStdoutPaused && !stdin.writableNeedDrain) {
-        this.drainPendingDecoderInput(audioEnabled);
-      }
-      return true;
-    }
-    stdin.write(packetBuf);
-    return true;
-  }
-
-  /**
-   * Writes a compressed AAC audio packet to decoder audioStdin or queues it while spawning/backpressured.
-   *
-   * @param {Uint8Array} packetBuf - Raw compressed AAC packet.
-   * @param {boolean} [audioEnabled=AUDIO] - Whether audio is enabled.
-   * @returns {boolean} True if written or queued.
-   */
-  enqueueOrWriteAudioPacket(packetBuf, audioEnabled = AUDIO) {
-    if (!audioEnabled) {
-      return false;
-    }
-    const maxAudioPkts = this.isBackfillPlayback()
-      ? MAX_DOWNLOAD_PENDING_AUDIO_PACKETS
-      : MAX_LIVE_PENDING_AUDIO_PACKETS;
-    if (!this.dec && this.canIngestP2pPacket()) {
-      this._pushBoundedPacket(this.pendingAudioPackets, packetBuf, maxAudioPkts);
-      return true;
-    }
-    const audioStream = this.dec && this.dec.audioStdin ? this.dec.audioStdin : null;
-    if (!audioStream || !audioStream.writable || typeof audioStream.write !== 'function') {
-      return false;
-    }
-    if (this.pendingAudioPackets.length > 0 || audioStream.writableNeedDrain) {
-      this._pushBoundedPacket(this.pendingAudioPackets, packetBuf, maxAudioPkts);
-      if (!audioStream.writableNeedDrain) {
-        this.drainPendingDecoderInput(audioEnabled);
-      }
-      return true;
-    }
-    audioStream.write(packetBuf);
-    return true;
-  }
-
-  /**
-   * Drains queued video/audio packets into FFmpeg decoder pipes and closes pipes once markDecoderInputEnded was set.
-   *
-   * @param {boolean} [audioEnabled=AUDIO] - Whether audio pipe draining is enabled.
-   * @param {boolean} [fromPipeDrain=false] - Whether invoked from an input pipe drain event.
-   */
-  drainPendingDecoderInput(audioEnabled = AUDIO, fromPipeDrain = false) {
-    if (!this.dec) {
-      return;
-    }
-    const stdin = this.dec.stdin;
-    if (!this.decoderStdoutPaused || fromPipeDrain) {
-      while (
-        this.pendingVideoPackets.length > 0 &&
-        stdin &&
-        stdin.writable &&
-        !stdin.writableNeedDrain &&
-        typeof stdin.write === 'function'
-      ) {
-        const nextVideo = this.pendingVideoPackets.shift();
-        if (nextVideo) {
-          stdin.write(nextVideo);
-        }
-      }
-    }
-    const audioStream = this._drainPendingAudioPackets(audioEnabled);
-    if (this.decoderInputEnded) {
-      this._closeEndedDecoderPipes(stdin, audioStream);
-    }
-  }
-
-  /**
-   * Marks decoder input as ended (on backfill download EOF) and drains/closes input pipes.
-   *
-   * @param {boolean} [audioEnabled=AUDIO] - Whether audio pipe is enabled.
-   */
-  markDecoderInputEnded(audioEnabled = AUDIO) {
-    this.decoderInputEnded = true;
-    if (this.dec && typeof this.dec.markInputFlushing === 'function') {
-      this.dec.markInputFlushing();
-    }
-    if (
-      this.dec &&
-      !this.decoderStdoutPaused &&
-      this.pendingVideoPackets.length === 0 &&
-      this.pendingAudioPackets.length === 0
-    ) {
-      this.transitionDecoderTo(DECODER_STATES.FLUSHING_EOF, 'input pipe ended');
-    }
-    this.drainPendingDecoderInput(audioEnabled);
-  }
-
-  /**
-   * Resumes decoder stdout when paused for backfill backpressure and drains queued compressed packets.
-   *
-   * @param {boolean} [audioEnabled=AUDIO] - Whether audio pipe draining is enabled.
-   */
-  resumeDecoderStdout(audioEnabled = AUDIO) {
-    if (!this.decoderStdoutPaused && this.decoderState !== DECODER_STATES.PAUSED_BACKPRESSURE) {
-      return;
-    }
-    this.decoderStdoutPaused = false;
-    const allInputDrained =
-      this.decoderInputEnded && this.pendingVideoPackets.length === 0 && this.pendingAudioPackets.length === 0;
-    this.transitionDecoderTo(
-      allInputDrained ? DECODER_STATES.FLUSHING_EOF : DECODER_STATES.DECODING,
-      allInputDrained ? 'input pipe ended' : 'low watermark resumed'
-    );
-    if (this.dec && this.dec.stdout && typeof this.dec.stdout.resume === 'function') {
-      this.dec.stdout.resume();
-    }
-    this.drainPendingDecoderInput(audioEnabled);
-  }
-
-  /**
    * Populates the active stream session, hold timer, decoder FSM, and counter fields on a DebugHudBuilder.
    *
    * @param {import('./debug-hud').DebugHudBuilder} hud - Target HUD builder.
    */
   applyHud(hud) {
-    const wantUntilMs = this.wantUntil();
+    const wantUntilMs = this.hold.wantUntil();
     hud
       .setSessionIdentity(this.id, this.active, this.mode)
-      .setSessionProgress(this.gotVideo, this.isPassiveRtspDirectProbe(), this.decoderState)
+      .setSessionProgress(this.gotVideo, this.isPassiveRtspDirectProbe(), this.decoder.getState())
       .setSessionTimestamps(
         this.active && Number.isFinite(wantUntilMs) ? wantUntilMs : null,
-        this.lastMotionAt,
+        this.hold.getLastMotionAt(),
         this.lastVideoAt
       )
-      .setSessionCounters(this.motionClearedAt, this.droppedFrames || 0, this.restarts || 0)
+      .setSessionCounters(this.hold.getMotionClearedAt(), this.droppedFrames || 0, this.restarts || 0)
       .setWakeInitiator(this.initiator);
   }
 
@@ -2065,6 +1368,15 @@ class StreamSession {
    */
   getRestartCount() {
     return this.restarts;
+  }
+
+  /**
+   * Returns the number of mid-session RTSP re-wakes performed in the active session.
+   *
+   * @returns {number}
+   */
+  getRewakeCount() {
+    return this.rewakeCount;
   }
 
   /**
@@ -2232,114 +1544,6 @@ class StreamSession {
   }
 
   /**
-   * Returns the motion/event hold expiry timestamp in milliseconds.
-   *
-   * @returns {number}
-   */
-  getMotionUntil() {
-    return this.motionUntil;
-  }
-
-  /**
-   * Sets the motion/event hold expiry timestamp in milliseconds.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setMotionUntil(ts) {
-    this.motionUntil = ts;
-  }
-
-  /**
-   * Extends motionUntil to at least until.
-   *
-   * @param {number} until - Target expiry timestamp in milliseconds.
-   */
-  extendMotionUntil(until) {
-    this.motionUntil = Math.max(this.motionUntil, until);
-  }
-
-  /**
-   * Returns the latest motion trigger timestamp in milliseconds.
-   *
-   * @returns {number}
-   */
-  getLastMotionAt() {
-    return this.lastMotionAt;
-  }
-
-  /**
-   * Sets the latest motion trigger timestamp in milliseconds.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setLastMotionAt(ts) {
-    this.lastMotionAt = ts;
-  }
-
-  /**
-   * Returns the epoch timestamp when Eufy reported motion cleared in the current session.
-   *
-   * @returns {number}
-   */
-  getMotionClearedAt() {
-    return this.motionClearedAt;
-  }
-
-  /**
-   * Sets the epoch timestamp when Eufy reported motion cleared in the current session.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setMotionClearedAt(ts) {
-    this.motionClearedAt = ts;
-  }
-
-  /**
-   * Returns the live viewer hold expiry timestamp in milliseconds.
-   *
-   * @returns {number}
-   */
-  getViewUntil() {
-    return this.viewUntil;
-  }
-
-  /**
-   * Sets the live viewer hold expiry timestamp in milliseconds.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setViewUntil(ts) {
-    this.viewUntil = ts;
-  }
-
-  /**
-   * Extends viewUntil to at least until.
-   *
-   * @param {number} until - Target expiry timestamp in milliseconds.
-   */
-  extendViewUntil(until) {
-    this.viewUntil = Math.max(this.viewUntil, until);
-  }
-
-  /**
-   * Returns the epoch timestamp when the current viewer session started.
-   *
-   * @returns {number}
-   */
-  getViewSince() {
-    return this.viewSince;
-  }
-
-  /**
-   * Sets the epoch timestamp when the current viewer session started.
-   *
-   * @param {number} ts - Epoch timestamp in milliseconds.
-   */
-  setViewSince(ts) {
-    this.viewSince = ts;
-  }
-
-  /**
    * Returns the current session video codec name.
    *
    * @returns {string}
@@ -2358,15 +1562,6 @@ class StreamSession {
   }
 
   /**
-   * Returns the count of queued compressed video packets awaiting decoder consumption.
-   *
-   * @returns {number}
-   */
-  getPendingVideoPacketCount() {
-    return this.pendingVideoPackets.length;
-  }
-
-  /**
    * Populates session reason, initiator, and motion/viewer holds when adopting an external Eufy wake.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -2375,10 +1570,10 @@ class StreamSession {
   prepareExternalWake(now, opts) {
     this.reason = opts.reason;
     this.initiator = opts.initiator;
-    this.lastMotionAt = now;
-    this.motionUntil = Math.max(this.motionUntil, now + opts.eventHoldMs);
-    this.viewSince = now;
-    this.viewUntil = Math.max(this.viewUntil, now + opts.baseHoldMs);
+    this.hold.recordMotionTrigger(now);
+    this.hold.extendMotionUntil(now + opts.eventHoldMs);
+    this.hold.setViewSince(now);
+    this.hold.extendViewUntil(now + opts.baseHoldMs);
   }
 
   /**
@@ -2389,13 +1584,15 @@ class StreamSession {
    * @returns {boolean}
    */
   didMotionStreamFinishCleanly(now, opts) {
+    const lastMotionAt = this.hold.getLastMotionAt();
+    const motionClearedAt = this.hold.getMotionClearedAt();
     return Boolean(
       this.gotVideo &&
       this.firstVideoAt > 0 &&
       now - this.firstVideoAt >= opts.minVideoMs &&
-      now - this.lastMotionAt >= opts.holdMs &&
-      this.motionClearedAt > this.lastMotionAt &&
-      now - this.motionClearedAt >= opts.settleMs
+      now - lastMotionAt >= opts.holdMs &&
+      motionClearedAt > lastMotionAt &&
+      now - motionClearedAt >= opts.settleMs
     );
   }
 
@@ -2443,53 +1640,17 @@ class StreamSession {
       got_video: Boolean(this.gotVideo),
       video_codec: this.active && this.videoCodec ? this.videoCodec : null,
       resolution: hasDimensions ? this.getDimensionsSummary() : null,
-      uptime_secs: computeSessionUptimeSecs(this, now),
-      hold_remaining_secs: computeSessionHoldRemainingSecs(this, now, opts),
+      uptime_secs: sessionAttempt.computeSessionUptimeSecs(this, now),
+      hold_remaining_secs: sessionAttempt.computeSessionHoldRemainingSecs(this, now, opts),
       last_video_ago_secs:
-        this.lastVideoAt > 0 ? Math.max(0, roundTenths((now - this.lastVideoAt) / MS_PER_SECOND)) : null,
+        this.lastVideoAt > 0 ? Math.max(0, sessionAttempt.roundTenths((now - this.lastVideoAt) / MS_PER_SECOND)) : null,
       decoder_running: this.hasDecoderProcess(),
-      decoder_state: this.decoderState,
+      decoder_state: this.decoder.getState(),
       restarts: this.restarts || 0,
       dropped_frames: this.droppedFrames || 0,
       queued_live_frames: queuedLiveFrames,
       queued_download_frames: queuedDownloadFrames,
     });
-  }
-
-  /**
-   * Formats the stop reason for a direct RTSP probe that exited without video.
-   *
-   * @param {boolean} isReachableStandby - True on 404 Not Found.
-   * @param {boolean} isNetworkUnreachable - True on connection/timeout error.
-   * @param {string} clarifiedReason - Clarified stderr snippet.
-   * @returns {string}
-   */
-  _formatDirectProbeStopWhy(isReachableStandby, isNetworkUnreachable, clarifiedReason) {
-    if (isReachableStandby) {
-      return 'direct RTSP server reachable in standby (404 Not Found)';
-    }
-    if (isNetworkUnreachable) {
-      return 'direct RTSP probe failed (' + (clarifiedReason || 'no video') + ')';
-    }
-    return 'direct RTSP handshake failed (' + clarifiedReason + ')';
-  }
-
-  /**
-   * Formats the reachability transition log message for a direct RTSP probe failure.
-   *
-   * @param {boolean} isReachableStandby - True on 404 Not Found.
-   * @param {boolean} isNetworkUnreachable - True on connection/timeout error.
-   * @param {string} clarifiedReason - Clarified stderr snippet.
-   * @returns {string}
-   */
-  _formatDirectProbeStatusLog(isReachableStandby, isNetworkUnreachable, clarifiedReason) {
-    if (isReachableStandby) {
-      return 'direct RTSP endpoint reachable in standby (404 Not Found) -> Asleep';
-    }
-    if (isNetworkUnreachable) {
-      return 'direct RTSP endpoint unreachable (' + (clarifiedReason || 'connection failed') + ') -> Disconnected';
-    }
-    return 'direct RTSP handshake failed (' + clarifiedReason + ') -> Disconnected';
   }
 
   /**
@@ -2517,7 +1678,7 @@ class StreamSession {
     if (this.directRtsp) {
       const directTimeoutMs = Math.min(timeoutMs, DEFAULT_RTSP_DIRECT_TIMEOUT_MS);
       if (now - wakeStartedAt > directTimeoutMs) {
-        this.motionUntil = 0;
+        this.hold.setMotionUntil(0);
         return {
           action: 'dropped',
           killStalledDec: false,
@@ -2526,7 +1687,7 @@ class StreamSession {
       }
       return {action: 'none', killStalledDec: false, logMsg: ''};
     }
-    if (this.isRtspDecoderHandshaking(now, handshakeMinMs, decStallMs)) {
+    if (this.decoder.isRtspHandshaking(now, handshakeMinMs, decStallMs)) {
       return {action: 'none', killStalledDec: false, logMsg: ''};
     }
     if (now - wakeQuietSince > retryMs && this.restarts < maxRetries) {
@@ -2534,7 +1695,7 @@ class StreamSession {
       this.rewakeHandshakeFailures = 0;
       this.lastStartAt = now;
       const retryWaitSecs = (retryMs / MS_PER_SECOND).toFixed(1);
-      const killStalledDec = Boolean(this.dec && now - (this.decSpawnedAt || 0) >= decStallMs);
+      const killStalledDec = this.decoder.isStalledPast(now, decStallMs);
       const logMsg =
         'RTSP ' +
         (this.rtspRewaking ? 're-wake' : 'wake') +
@@ -2551,81 +1712,11 @@ class StreamSession {
     }
     if (now - wakeStartedAt > timeoutMs) {
       const timeoutSecs = Math.round(timeoutMs / MS_PER_SECOND);
-      this.motionUntil = 0;
+      this.hold.setMotionUntil(0);
       const logMsg = 'HomeBase RTSP stream yielded no video after ' + timeoutSecs + 's (' + this.restarts + ' retries)';
       return {action: 'timeout', killStalledDec: false, logMsg};
     }
     return {action: 'none', killStalledDec: false, logMsg: ''};
-  }
-
-  /**
-   * Appends a compressed packet to a bounded queue using a drop-oldest policy.
-   *
-   * @param {Uint8Array[]} queue - Target pending packet queue.
-   * @param {Uint8Array} packetBuf - Compressed packet buffer.
-   * @param {number} maxPackets - Maximum packets retained before evicting oldest.
-   */
-  _pushBoundedPacket(queue, packetBuf, maxPackets) {
-    while (queue.length >= maxPackets) {
-      queue.shift();
-      this.droppedFrames++;
-    }
-    queue.push(packetBuf);
-  }
-
-  /**
-   * Drains queued AAC audio packets into decoder audioStdin (or clears them when no writable audio pipe is attached).
-   *
-   * @param {boolean} audioEnabled - Whether audio pipe draining is enabled.
-   * @returns {DecoderWritablePipeLike|null} Active decoder audio writable pipe, if any.
-   */
-  _drainPendingAudioPackets(audioEnabled) {
-    const audioStream = audioEnabled && this.dec && this.dec.audioStdin ? this.dec.audioStdin : null;
-    if (!audioStream || !audioStream.writable) {
-      this.pendingAudioPackets.length = 0;
-      return audioStream;
-    }
-    while (
-      this.pendingAudioPackets.length > 0 &&
-      !audioStream.writableNeedDrain &&
-      typeof audioStream.write === 'function'
-    ) {
-      const nextAudio = this.pendingAudioPackets.shift();
-      if (nextAudio) {
-        audioStream.write(nextAudio);
-      }
-    }
-    return audioStream;
-  }
-
-  /**
-   * Closes drained FFmpeg decoder input pipes after EOF has been signaled.
-   *
-   * @param {DecoderWritablePipeLike|null|undefined} stdin - Decoder video stdin pipe.
-   * @param {DecoderWritablePipeLike|null|undefined} audioStream - Decoder audio stdin pipe.
-   */
-  _closeEndedDecoderPipes(stdin, audioStream) {
-    if (this.pendingAudioPackets.length === 0) {
-      try {
-        if (audioStream && audioStream.writable && typeof audioStream.end === 'function') {
-          audioStream.end();
-        }
-      } catch (err) {
-        // Ignore errors when closing decoder audio pipe after draining.
-      }
-    }
-    if (this.pendingVideoPackets.length === 0) {
-      if (!this.decoderStdoutPaused && this.pendingAudioPackets.length === 0) {
-        this.transitionDecoderTo(DECODER_STATES.FLUSHING_EOF, 'input pipe ended');
-      }
-      try {
-        if (stdin && stdin.writable && typeof stdin.end === 'function') {
-          stdin.end();
-        }
-      } catch (err) {
-        // Ignore errors when closing decoder video pipe after draining.
-      }
-    }
   }
 
   /**
@@ -2663,7 +1754,7 @@ class StreamSession {
       !this.gotVideo &&
       this.lastVideoAt <= 0 &&
       !this.hasDecoderProcess() &&
-      this.decoderState === DECODER_STATES.DETACHED &&
+      this.decoder.getState() === DECODER_STATES.DETACHED &&
       !this.restarts &&
       !this.droppedFrames &&
       queuedLiveFrames === 0 &&
@@ -2673,9 +1764,6 @@ class StreamSession {
 }
 
 module.exports = {
-  MAX_LIVE_PENDING_VIDEO_PACKETS,
-  MAX_DOWNLOAD_PENDING_VIDEO_PACKETS,
-  MAX_LIVE_PENDING_AUDIO_PACKETS,
   RTSP_REWAKE_FAST_RETRY_MS,
   SessionAttempt,
   StreamSession,

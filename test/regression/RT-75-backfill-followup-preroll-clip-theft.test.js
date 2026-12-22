@@ -49,7 +49,7 @@ describe('Regression RT-75: Backfill Follow-Up Query Pre-Roll Clip Theft Guard',
     );
     const clip1 = cam.getBackfill().getNextClip();
     assert.ok(clip1);
-    cam.beginBackfillDownload(clip1, false, tEvent1Clear + 5000);
+    cam.beginBackfillDownload(clip1, tEvent1Clear + 5000);
     cam.endSession(tEvent1Clear + 20000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
     assert.equal(cam.getBackfill().getPendingJob()?.hasFollowUpQueried(), true);
 
@@ -101,7 +101,7 @@ describe('Regression RT-75: Backfill Follow-Up Query Pre-Roll Clip Theft Guard',
     const matchedSplit2 = cam.getBackfill().getNextClip();
     assert.ok(matchedSplit2);
     assert.equal(matchedSplit2.storagePath, event1Split2.storagePath);
-    cam.beginBackfillDownload(matchedSplit2, false, tEvent2 + 10000);
+    cam.beginBackfillDownload(matchedSplit2, tEvent2 + 10000);
     cam.endSession(tEvent2 + 18000, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
     assert.equal(cam.getBackfill().getPendingJob()?.getTriggerAt(), tEvent2);
     assert.equal(cam.getBackfill().tryMatchCandidate(event2Candidate), true);

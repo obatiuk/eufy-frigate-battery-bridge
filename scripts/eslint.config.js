@@ -51,7 +51,7 @@ const CLASS_MEMBER_GROUPS = {
 module.exports = [
   {
     files: ['src/**/*.js'],
-    ignores: ['src/services/mask-ui/app.js'],
+    ignores: ['src/detection/ui/app.js'],
     languageOptions: {ecmaVersion: 2022, sourceType: 'commonjs'},
     plugins: {'sort-class-members': sortClassMembers},
     rules: {
@@ -72,7 +72,7 @@ module.exports = [
     },
   },
   {
-    files: ['src/services/mask-ui/app.js'],
+    files: ['src/detection/ui/app.js'],
     languageOptions: {ecmaVersion: 2022, sourceType: 'script'},
     rules: {
       'max-len': ['error', {code: MAX_LINE_LEN, ignoreUrls: true}],

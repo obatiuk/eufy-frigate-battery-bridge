@@ -15,8 +15,8 @@ const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {createOfflineRecoveryHarness} = require('./helpers/offline-recovery');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, fetchAllCameraTelemetry} = require('../../src/services/eufy-client');
-const {wakeCameraExternal} = require('../../src/services/stream-orchestrator');
+const {configureEufyClientHooks, fetchAllCameraTelemetry} = require('../../src/adapters/eufy/eufy-ws');
+const {wakeCameraExternal} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -89,7 +89,6 @@ describe('RT-12: Delayed Offline Battery-Swap Recovery & Early Pre-Decoder Audio
           personName: '',
           reason: 'person detected',
         },
-        false,
         tBurst + 20000
       );
       doorbell.markDownloadFinished(tBurst + 25000);
@@ -103,37 +102,47 @@ describe('RT-12: Delayed Offline Battery-Swap Recovery & Early Pre-Decoder Audio
 
   it('RT-12: polls HomeBase immediately when /api/wake targets an offline camera', async () => {
     // Verify: /api/wake on an offline camera returns status "offline" and triggers driver.poll_refresh.
-    const {offlineDoorbell, sentCommands} = await createOfflineRecoveryHarness();
-    const wakeResp = wakeCameraExternal(offlineDoorbell, {
-      durationMs: 30000,
-      reason: 'battery swap hook',
-      createEvent: false,
-    });
-    assert.equal(wakeResp.status, 'offline');
-    assert.equal(
-      sentCommands.includes('driver.poll_refresh'),
-      true,
-      '/api/wake on an offline camera must immediately trigger driver.poll_refresh'
-    );
-    await flushAsync();
-    configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+    const harness = await createOfflineRecoveryHarness();
+    const {offlineDoorbell, sentCommands} = harness;
+    try {
+      const wakeResp = wakeCameraExternal(offlineDoorbell, {
+        durationMs: 30000,
+        reason: 'battery swap hook',
+        createEvent: false,
+      });
+      assert.equal(wakeResp.status, 'offline');
+      assert.equal(
+        sentCommands.includes('driver.poll_refresh'),
+        true,
+        '/api/wake on an offline camera must immediately trigger driver.poll_refresh'
+      );
+      await flushAsync();
+      configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+    } finally {
+      harness.dispose();
+    }
   });
 
   it(
     'RT-12: upgrades background fetchAllCameraTelemetry(false) to driver.poll_refresh when any camera is ' + 'offline',
     async () => {
       // Verify: background telemetry poll forces driver.poll_refresh to detect battery swaps on offline cameras.
-      const {offlineDoorbell, sentCommands, resumedCams} = await createOfflineRecoveryHarness();
-      await fetchAllCameraTelemetry(false);
-      assert.equal(
-        sentCommands.includes('driver.poll_refresh'),
-        true,
-        'fetchAllCameraTelemetry(false) must invoke driver.poll_refresh when a camera is ' +
-          'genuinely offline to detect battery replacement'
-      );
-      assert.equal(offlineDoorbell.isDeviceOffline(), false);
-      assert.equal(resumedCams.includes('doorbell'), true);
-      configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+      const harness = await createOfflineRecoveryHarness();
+      const {offlineDoorbell, sentCommands, resumedCams} = harness;
+      try {
+        await fetchAllCameraTelemetry(false);
+        assert.equal(
+          sentCommands.includes('driver.poll_refresh'),
+          true,
+          'fetchAllCameraTelemetry(false) must invoke driver.poll_refresh when a camera is ' +
+            'genuinely offline to detect battery replacement'
+        );
+        assert.equal(offlineDoorbell.isDeviceOffline(), false);
+        assert.equal(resumedCams.includes('doorbell'), true);
+        configureEufyClientHooks({onDeviceOnlineResume: () => {}});
+      } finally {
+        harness.dispose();
+      }
     }
   );
 });

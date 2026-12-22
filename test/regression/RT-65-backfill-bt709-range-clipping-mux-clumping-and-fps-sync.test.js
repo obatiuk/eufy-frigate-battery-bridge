@@ -27,7 +27,7 @@ const {
   FRAME,
   H,
   W,
-} = require('../../src/config');
+} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {
@@ -35,7 +35,7 @@ const {
   buildEncodeJpegArgs,
   loadCachedFrame,
   saveCachedFrame,
-} = require('../../src/overlay/snapshot-cache');
+} = require('../../src/infra/snapshot-cache');
 const {blendYuvPixel, fillYuvRect} = require('../../src/overlay/yuv-canvas');
 const {
   buildP2pDecoderArgs,
@@ -1057,7 +1057,10 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
         },
         50_000
       );
-      fps20Cam.getSession().attachDecoder({stdin: {writable: true, write: () => true, end() {}}});
+      fps20Cam
+        .getSession()
+        .getDecoder()
+        .attach({stdin: {writable: true, write: () => true, end() {}}});
       onVideo(fps20Cam, {
         buffer: aus15[0],
         metadata: {videoCodec: 'H265', videoWidth: 1280, videoHeight: 720, videoFPS: 20},
@@ -1067,7 +1070,7 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
         handleDecodedP2pFrame(fps20Cam, rawBuf, 50_100 + i);
       }
       // 40 frames at 20 fps (2.0s) -> 1 committed Frame 0 + 29 buffered = 30 frames at 15 fps (2.0s)
-      assert.equal(fps20Cam.getBackfill().getBufferedFrames().length, 29);
+      assert.equal(fps20Cam.getBackfill().getPlayback().getBufferedFrames().length, 29);
 
       const fps10Cam = new Camera(
         {serial: 'SN0000006504', name: 'doorbell_10fps', mode: 'backfill', card_show_on_live: false},
@@ -1099,7 +1102,10 @@ describe('RT-65: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS 
         },
         60_000
       );
-      fps10Cam.getSession().attachDecoder({stdin: {writable: true, write: () => true, end() {}}});
+      fps10Cam
+        .getSession()
+        .getDecoder()
+        .attach({stdin: {writable: true, write: () => true, end() {}}});
       onVideo(fps10Cam, {
         buffer: aus15[0],
         metadata: {videoCodec: 'H265', videoWidth: 1280, videoHeight: 720, videoFPS: 10},

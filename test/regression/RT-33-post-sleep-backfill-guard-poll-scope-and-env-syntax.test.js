@@ -12,8 +12,8 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {expandConfigEnvVars} = require('../../src/config');
-const {initLogger} = require('../../src/logger');
+const {expandConfigEnvVars} = require('../../src/infra/config');
+const {initLogger} = require('../../src/infra/logger');
 const {
   BACKFILL_STATES,
   ALLOWED_BACKFILL_TRANSITIONS,
@@ -29,8 +29,8 @@ const {
   FRIGATE_EVENT_STATES,
   DECODER_STATES,
 } = require('../../src/domain/camera/states');
-const {pollViewers} = require('../../src/services/frigate-client');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {pollViewers} = require('../../src/adapters/go2rtc/viewers');
+const {stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -72,7 +72,7 @@ describe('RT-33: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State &
       assert.equal(canTransitionBackfill(BACKFILL_STATES.MATCHED, BACKFILL_STATES.READY_TO_QUERY), false);
 
       const viewerCandidate = new Camera({serial: 'SN0000000099', name: 'viewer_only', mode: 'p2p'});
-      viewerCandidate.getSession().setViewUntil(50000);
+      viewerCandidate.getSession().getHold().setViewUntil(50000);
       assert.equal(
         cam.isUrgentBackfillProtectedFrom(viewerCandidate, 1000),
         false,
@@ -220,15 +220,16 @@ describe('RT-33: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State &
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DETACHED);
       cam
         .getSession()
-        .attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
+        .getDecoder()
+        .attach({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.HANDSHAKING);
-      cam.getSession().markDecoderDecoding();
+      cam.getSession().getDecoder().markDecoding();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DECODING);
-      cam.getSession().pauseDecoderStdout();
+      cam.getSession().getDecoder().pauseStdout();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.PAUSED_BACKPRESSURE);
-      cam.getSession().resumeDecoderStdout();
+      cam.getSession().getDecoder().resumeStdout();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DECODING);
-      cam.getSession().markDecoderInputEnded();
+      cam.getSession().getDecoder().markInputEnded();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.FLUSHING_EOF);
       cam.detachDecoder();
       assert.equal(cam.toStatusSummary(t0).session.decoder_state, DECODER_STATES.DETACHED);
@@ -282,7 +283,7 @@ describe('RT-33: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State &
         });
         const matchedLogClip = logCam.getBackfill().getNextClip();
         assert.ok(matchedLogClip);
-        logCam.beginBackfillDownload(matchedLogClip, false, t0 + 11000);
+        logCam.beginBackfillDownload(matchedLogClip, t0 + 11000);
 
         logCam.tryUpgradeOrQueueFrigateEvent('person', 'Alice', t0);
         logCam.getEventFiling().beginSnapshotWait();
@@ -291,11 +292,12 @@ describe('RT-33: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State &
 
         logCam
           .getSession()
-          .attachDecoder({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
-        logCam.getSession().markDecoderDecoding();
-        logCam.getSession().pauseDecoderStdout();
-        logCam.getSession().resumeDecoderStdout();
-        logCam.getSession().markDecoderInputEnded();
+          .getDecoder()
+          .attach({stdin: {writable: true, write() {}, end() {}}, stdout: {pause() {}, resume() {}}});
+        logCam.getSession().getDecoder().markDecoding();
+        logCam.getSession().getDecoder().pauseStdout();
+        logCam.getSession().getDecoder().resumeStdout();
+        logCam.getSession().getDecoder().markInputEnded();
         logCam.detachDecoder();
       } finally {
         console.log = origConsoleLog;
@@ -461,6 +463,8 @@ describe('RT-33: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State &
             },
             stopCam: () => {},
             triggerCam: () => {},
+            onPushFrame: () => {},
+            onSeedOfflineSnapshots: () => {},
           });
         }
         assert.equal(
@@ -477,6 +481,8 @@ describe('RT-33: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State &
           },
           stopCam: () => {},
           triggerCam: () => {},
+          onPushFrame: () => {},
+          onSeedOfflineSnapshots: () => {},
         });
       } finally {
         global.fetch = origFetch;

@@ -10,7 +10,7 @@
  */
 'use strict';
 
-const {W, H, FRAME, SLEEP_SCREENS} = require('../config');
+const {W, H, FRAME, SLEEP_SCREENS} = require('../infra/config');
 
 const FROSTED_BLUR_PASSES = 3;
 const FROSTED_LUMA_BLUR_RADIUS = 12;
@@ -1176,16 +1176,13 @@ function resolveMonoGlyph(text, index, code) {
  * hierarchy (muted '|' pipes, silver 'KEY:' labels, crisp white values) or uniform white.
  *
  * @param {Uint8Array} canvas - Target YUV420p frame buffer.
- * @param {{ x: number, y: number, syntaxHighlight?: boolean }} pos - Top-left cell coordinates.
- * @param {string|{ text: string, syntaxHighlight?: boolean }} textOrOpts - Text string or options bag.
+ * @param {{ x: number, y: number, syntaxHighlight?: boolean }} pos - Top-left cell coordinates and highlight mode.
+ * @param {string} text - Text string to render.
  */
-function drawMonospaceText(canvas, pos, textOrOpts) {
-  const isStr = typeof textOrOpts === 'string';
-  const text = isStr ? textOrOpts : textOrOpts.text;
-  const syntaxHighlight = isStr ? Boolean(pos.syntaxHighlight) : Boolean(textOrOpts.syntaxHighlight);
+function drawMonospaceText(canvas, pos, text) {
   const len = text.length;
   monoGlyphScratch.y = pos.y;
-  if (!syntaxHighlight) {
+  if (!pos.syntaxHighlight) {
     for (let i = 0; i < len; i++) {
       const code = text.charCodeAt(i);
       if (code !== SPACE_CHAR_CODE) {

@@ -296,10 +296,16 @@ describe('buildCardLayout', () => {
               assert.equal(Object.isFrozen(slot), true);
               assert.ok(slot.x >= box.boxX);
               assert.ok(slot.x + slot.width <= box.boxX + box.boxW);
+              assert.ok(slot.y >= box.boxY);
+              assert.ok(slot.cy >= slot.y);
+              assert.ok(slot.cy <= box.boxY + box.boxH);
               if (theme === 'pebbles') {
                 const pebble = layout.surfaces[idx];
                 assert.ok(slot.x >= pebble.boxX);
                 assert.ok(slot.x + slot.width <= pebble.boxX + pebble.boxW);
+                assert.ok(slot.y >= pebble.boxY);
+                assert.ok(slot.cy >= pebble.boxY);
+                assert.ok(slot.cy <= pebble.boxY + pebble.boxH);
               }
             });
           }
@@ -426,5 +432,42 @@ describe('StatusCard.acquireRenderTarget & setRenderedFrames swap (C-10a)', () =
     assert.equal(card.getBusyBuffer(), nextBusyTarget);
     assert.equal(card._spareCardBuf, busy0);
     assert.equal(busy0[0], 0x55);
+  });
+
+  it('alternates 2-slot live overlay scratch buffers and honors telemetry overrides in bounds/masks', () => {
+    // Verify: prepareLiveOverlayBuffer alternates two non-aliasing FRAME-sized scratch buffers without mutating the
+    // source frame, and getBounds/computeMaskPolygon honor a Telemetry override with a different config.
+    const {Telemetry} = require('../../../src/domain/telemetry');
+    const card = new StatusCard({
+      card_theme: 'glance',
+      card_position: 'top-left',
+      telemetry: {enabled: true, battery: false, wifi: false, temperature: false, last_seen: false},
+    });
+    const rawA = Buffer.alloc(1382400, 0x12);
+    const rawB = Buffer.alloc(1382400, 0x34);
+    const rawC = Buffer.alloc(1382400, 0x56);
+
+    const out1 = card.prepareLiveOverlayBuffer(rawA);
+    const out2 = card.prepareLiveOverlayBuffer(rawB);
+    assert.notEqual(out1, out2);
+    assert.notEqual(out1, rawA);
+    assert.equal(out1[0], 0x12);
+    assert.equal(out2[0], 0x34);
+    out1[0] = 0xff;
+    assert.equal(rawA[0], 0x12);
+
+    const out3 = card.prepareLiveOverlayBuffer(rawC);
+    assert.equal(out3, out1, 'third call wraps back to the first alternating slot');
+    assert.equal(out3[0], 0x56);
+    assert.equal(out2[0], 0x34);
+
+    assert.deepEqual(card.getBounds(), {boxX: 24, boxY: 24, boxW: 56, boxH: 44});
+    const overrideTel = new Telemetry({
+      serial: 'T8161T0000000077',
+      telemetry: {enabled: true, battery: true, wifi: true, temperature: false, last_seen: false},
+    });
+    assert.deepEqual(card.getBounds(overrideTel), {boxX: 24, boxY: 24, boxW: 138, boxH: 44});
+    assert.equal(card.computeMaskPolygon(overrideTel), '0.014,0.025,0.014,0.103,0.131,0.103,0.131,0.025');
+    assert.equal(card.computeMaskPolygon(), '0.014,0.025,0.014,0.103,0.067,0.103,0.067,0.025');
   });
 });

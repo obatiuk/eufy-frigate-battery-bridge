@@ -13,7 +13,9 @@
  */
 'use strict';
 
-const {REPO_ROOT, TEST_TMP_DIR} = require('../../helpers/test-env');
+const {TEST_TMP_DIR} = require('../../helpers/test-env');
+const {buildRealSessionPorts} = require('../../helpers/session-ports');
+const {withFreshSrcModules} = require('../../helpers/fresh-modules');
 
 const EventEmitter = require('node:events');
 const fs = require('node:fs');
@@ -21,20 +23,43 @@ const path = require('node:path');
 const {PassThrough} = require('node:stream');
 const {flushAsync} = require('../../helpers/async');
 const yuvCanvas = require('../../../src/overlay/yuv-canvas');
+const {renderCameraCards} = require('../../../src/overlay/card-renderer');
 const {rendererFor} = require('../../../src/overlay/themes');
+const {configureUpstreamHealthHooks, resetUpstreamHealthHooks} = require('../../../src/infra/upstream-health');
 const {
   configureEncoderHooks,
+  pushFrameToEncoder,
+  resumeOfflineEncoder,
+  seedOfflineCameraSnapshot,
+  seedOfflineCameraSnapshots,
   selectEncoderFrame,
   startEncoder,
+  stopEncoder,
   stopMediaTickers,
 } = require('../../../src/media/encoder');
-const {configureDecoderHooks, setDecoderStopHandler, stopDecoder} = require('../../../src/media/decoder');
+const {
+  configureDecoderHooks,
+  setDecoderStopHandler,
+  setRtspDropHandler,
+  startRtspDecoder,
+  stopDecoder,
+} = require('../../../src/media/decoder');
 const {
   syncFrigateMotionMasks,
   handleEncoderReconnectMaskSync,
-  pollViewers,
-} = require('../../../src/services/frigate-client');
+  isFrigateConnected,
+  getCameraPrivacyMaskSyncSummary,
+} = require('../../../src/adapters/frigate');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../../src/adapters/frigate/client');
+const {configureFrigateMasksHooks, resetFrigateMasksHooks} = require('../../../src/adapters/frigate/masks');
 const {
+  configureGo2rtcViewerHooks,
+  resetGo2rtcViewerHooks,
+  pollViewers,
+  isGo2rtcConnected,
+} = require('../../../src/adapters/go2rtc/viewers');
+const {
+  defaultEufyWsPlatform,
   resetEufyWsSession,
   configureEufyClientHooks,
   ensureCameraEncodersStarted,
@@ -44,9 +69,11 @@ const {
   applyDeviceProperties,
   fetchAllCameraTelemetry,
   isWsReady,
-} = require('../../../src/services/eufy-client');
+  isInitialTelemetryLoaded,
+} = require('../../../src/adapters/eufy/eufy-ws');
 const {
   resetOrchestratorContext,
+  configureOrchestratorPorts,
   initOrchestrator,
   wakeCameraExternal,
   trigger,
@@ -54,13 +81,16 @@ const {
   onEvent,
   runHousekeepingTick,
   stopHousekeepingLoop,
-} = require('../../../src/services/stream-orchestrator');
-const {createHttpRequestHandler} = require('../../../src/services/http-server');
-const {buildConfigPayload, buildStatusPayload} = require('../../../src/services/api-payloads');
-const {stopUpstreamVersionChecks} = require('../../../src/services/service-versions');
+} = require('../../../src/session');
+const {orchestratorContext} = require('../../../src/session/context');
+const {logHousekeepingError} = require('../../../src/session/housekeeping');
+const {createDetectionFeature} = require('../../../src/detection');
+const {createHttpRequestHandler} = require('../../../src/api/http-server');
+const {buildConfigPayload, buildStatusPayload} = require('../../../src/api/payloads');
+const {stopUpstreamVersionChecks} = require('../../../src/infra/service-versions');
 
 /** @typedef {import('../../../src/domain/camera').Camera} Camera */
-/** @typedef {import('../../../src/services/eufy/ws-transport').EufyWsEventPayload} EufyWsEventPayload */
+/** @typedef {import('../../../src/adapters/eufy/eufy-ws/ws-transport').EufyWsEventPayload} EufyWsEventPayload */
 /** @typedef {import('../../../src/domain/camera/camera-summaries').CameraStatusSummary} CameraStatusSummary */
 /** @typedef {ReturnType<typeof buildStatusPayload>['stations'][number]} StationStatusSummary */
 
@@ -74,6 +104,14 @@ const FRAME_BYTES = 1_382_400;
 const DEFAULT_FILL_BYTE = 0x50;
 const SYNTHETIC_H264_KEYFRAME_BYTES = Object.freeze([0, 0, 0, 1, 0x67, 0x42, 0, 0x1f, 0, 0, 0, 1, 0x65, 0x88]);
 const FRIGATE_CREATE_EVENT_RE = /\/api\/events\/([^/?#]+)\/([^/?#]+)\/create$/;
+/** @type {import('../../../src/api/payloads').StatusSources} */
+const SCENARIO_STATUS_SOURCES = Object.freeze({
+  isEufyReady: isWsReady,
+  isEufyTelemetryLoaded: isInitialTelemetryLoaded,
+  isFrigateConnected,
+  getCameraPrivacyMaskSyncSummary,
+  isGo2rtcConnected,
+});
 
 /**
  * @typedef {{
@@ -648,7 +686,11 @@ async function createScenarioDriver(t, cams, opts = {}) {
     if (activeDecoderSpawnCameraName) {
       return activeDecoderSpawnCameraName;
     }
-    const statusList = buildStatusPayload(cams, {shuttingDown, now: Date.now()}).cameras;
+    const statusList = buildStatusPayload(cams, {
+      shuttingDown,
+      now: Date.now(),
+      statusSources: SCENARIO_STATUS_SOURCES,
+    }).cameras;
     const inputIdx = args.indexOf('-i');
     const inputUrl = inputIdx >= 0 ? String(args[inputIdx + 1] || '') : '';
     if (inputUrl && inputUrl !== 'pipe:0') {
@@ -663,8 +705,34 @@ async function createScenarioDriver(t, cams, opts = {}) {
 
   resetEufyWsSession();
   resetOrchestratorContext();
-  initOrchestrator(cams, bySerial, isShuttingDown);
+  initOrchestrator(cams, bySerial, isShuttingDown, buildRealSessionPorts());
+  configureOrchestratorPorts({
+    eufyPlatform: cams.some((cam) => cam.usesEufyWs()) ? defaultEufyWsPlatform : null,
+  });
   setDecoderStopHandler(stop);
+  const detection = createDetectionFeature(cams, {
+    isShuttingDown,
+    renderCameraCards,
+    syncFrigateMotionMasks,
+    logError: logHousekeepingError,
+  });
+  orchestratorContext.setPrivacyMaskInspector(detection ? (detection.inspectCamera ?? null) : null);
+  configureUpstreamHealthHooks({
+    onRenderCards: renderCameraCards,
+    onPushFrame: pushFrameToEncoder,
+  });
+  configureFrigateClientHooks({
+    onPushFrame: pushFrameToEncoder,
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+  configureFrigateMasksHooks({
+    onSeedOfflineSnapshots: seedOfflineCameraSnapshots,
+  });
+  configureGo2rtcViewerHooks({
+    onPushFrame: pushFrameToEncoder,
+    onSeedOfflineSnapshots: seedOfflineCameraSnapshots,
+  });
 
   configureEncoderHooks({
     isShuttingDown,
@@ -740,7 +808,14 @@ async function createScenarioDriver(t, cams, opts = {}) {
         void syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown});
       }
     },
-    WebSocket: /** @type {import('../../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+    onRenderCards: renderCameraCards,
+    onPushFrame: pushFrameToEncoder,
+    onResumeOfflineEncoder: resumeOfflineEncoder,
+    onStopEncoder: stopEncoder,
+    onSeedOfflineSnapshot: seedOfflineCameraSnapshot,
+    onStartRtspDecoder: startRtspDecoder,
+    onStopDecoder: stopDecoder,
+    WebSocket: /** @type {import('../../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
       /** @type {unknown} */ (
         function MockScenarioWs() {
           activeSocket = new ScenarioWs();
@@ -826,8 +901,7 @@ async function createScenarioDriver(t, cams, opts = {}) {
   };
 
   /**
-   * Delivers an inbound `{type: "event"}` frame over the active mock WebSocket (or directly to `onEvent` when all
-   * cameras are direct-RTSP).
+   * Delivers an inbound `{type: "event"}` frame over the active open mock WebSocket.
    *
    * @param {EufyWsEventPayload} eventPayload - Eufy WS event payload.
    */
@@ -838,11 +912,10 @@ async function createScenarioDriver(t, cams, opts = {}) {
     activeDecoderSpawnCameraName = matchedCam ? matchedCam.getName() : '';
     try {
       const msgHandler = activeSocket && activeSocket.readyState === 1 ? activeSocket.handlers.get('message') : null;
-      if (msgHandler) {
-        msgHandler(JSON.stringify({type: 'event', event: eventPayload}));
-      } else {
-        onEvent(eventPayload);
+      if (!msgHandler) {
+        throw new Error('emitWsEvent requires an open mock WebSocket connection');
       }
+      msgHandler(JSON.stringify({type: 'event', event: eventPayload}));
     } finally {
       activeDecoderSpawnCameraName = prevName;
     }
@@ -885,7 +958,8 @@ async function createScenarioDriver(t, cams, opts = {}) {
    *
    * @param {number} [atNow=Date.now()] - Evaluation timestamp in milliseconds.
    */
-  const getStatus = (atNow = Date.now()) => buildStatusPayload(cams, {shuttingDown, now: atNow});
+  const getStatus = (atNow = Date.now()) =>
+    buildStatusPayload(cams, {shuttingDown, now: atNow, statusSources: SCENARIO_STATUS_SOURCES});
 
   /**
    * Returns one camera's `/api/status` summary entry by `Camera` instance or camera `name`.
@@ -1084,6 +1158,7 @@ async function createScenarioDriver(t, cams, opts = {}) {
   const httpHandler = createHttpRequestHandler(cams, {
     wakeCameraExternal,
     isShuttingDown,
+    statusSources: SCENARIO_STATUS_SOURCES,
   });
 
   const dispose = () => {
@@ -1104,8 +1179,15 @@ async function createScenarioDriver(t, cams, opts = {}) {
       enc.emitExit(0, 'SIGTERM');
     }
     stopWsClient();
-    configureEncoderHooks({spawn: null});
+    configureEncoderHooks({spawn: null, onEncoderDrop: null, isShuttingDown: () => false});
     configureDecoderHooks({spawn: null});
+    setDecoderStopHandler(null);
+    setRtspDropHandler(null);
+    orchestratorContext.setPrivacyMaskInspector(null);
+    resetFrigateClientHooks();
+    resetFrigateMasksHooks();
+    resetGo2rtcViewerHooks();
+    resetUpstreamHealthHooks();
     resetEufyWsSession();
     resetOrchestratorContext();
     global.fetch = origFetch;
@@ -1174,7 +1256,7 @@ async function createScenarioDriver(t, cams, opts = {}) {
       const settle = typeof syncOpts === 'object' && syncOpts !== null ? syncOpts.settle !== false : true;
       const forwardOpts =
         typeof syncOpts === 'boolean'
-          ? syncOpts
+          ? {allowCardRebuild: syncOpts, fullSync: true}
           : {allowCardRebuild: syncOpts.allowCardRebuild, fullSync: syncOpts.fullSync};
       applyDeviceProperties(cam, props, forwardOpts);
       if (settle) {
@@ -1309,20 +1391,18 @@ function spyHudBackdropDraw(t) {
   });
 }
 
-const SRC_ROOT_PREFIX = path.join(REPO_ROOT, 'src') + path.sep;
-
 /**
  * @typedef {{
  *   Camera: typeof import('../../../src/domain/camera').Camera,
  *   createScenarioDriver: typeof createScenarioDriver,
- *   stop: typeof import('../../../src/services/stream-orchestrator').stop,
+ *   stop: typeof import('../../../src/session').stop,
  *   stopDecoder: typeof import('../../../src/media/decoder').stopDecoder,
  * }} IsolatedBridgeModules
  */
 
 /**
  * Evaluates `fn` against freshly loaded `src/` modules initialized from an isolated `config.yaml` string
- * (such as `audio: false`), disposing any created scenario drivers and restoring `require.cache` and
+ * (such as `audio: false`), disposing any created scenario drivers and restoring cached modules and
  * `process.env.BRIDGE_CONFIG` afterward.
  *
  * @template T
@@ -1334,63 +1414,48 @@ async function withBridgeConfig(rawConfigYaml, fn) {
   const tmpDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'scenario-cfg-'));
   const cfgPath = path.join(tmpDir, 'config.yaml');
   fs.writeFileSync(cfgPath, rawConfigYaml, 'utf8');
-  const prevBridgeConfig = process.env.BRIDGE_CONFIG;
 
-  /** @type {Array<[string, NodeModule]>} */
-  const savedCacheEntries = [];
-  for (const [cacheKey, mod] of Object.entries(require.cache)) {
-    if ((cacheKey.startsWith(SRC_ROOT_PREFIX) || cacheKey === __filename) && mod) {
-      savedCacheEntries.push([cacheKey, mod]);
-      delete require.cache[cacheKey];
-    }
-  }
-
-  /** @type {Array<{ dispose: () => void }>} */
-  const createdDrivers = [];
-  process.env.BRIDGE_CONFIG = cfgPath;
   try {
-    const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
-      require('../../../src/domain/camera')
-    );
-    const {stopDecoder: isolatedStopDecoder} = /** @type {typeof import('../../../src/media/decoder')} */ (
-      require('../../../src/media/decoder')
-    );
-    const {stop: isolatedStop} = /** @type {typeof import('../../../src/services/stream-orchestrator')} */ (
-      require('../../../src/services/stream-orchestrator')
-    );
-    const {createScenarioDriver: rawCreateDriver} =
-      /** @type {{ createScenarioDriver: typeof createScenarioDriver }} */ (require('./scenario-driver'));
+    return await withFreshSrcModules(
+      {BRIDGE_CONFIG: cfgPath},
+      async () => {
+        /** @type {Array<{ dispose: () => void }>} */
+        const createdDrivers = [];
+        try {
+          const {Camera: IsolatedCamera} = /** @type {typeof import('../../../src/domain/camera')} */ (
+            require('../../../src/domain/camera')
+          );
+          const {stopDecoder: isolatedStopDecoder} = /** @type {typeof import('../../../src/media/decoder')} */ (
+            require('../../../src/media/decoder')
+          );
+          const {stop: isolatedStop} = /** @type {typeof import('../../../src/session')} */ (
+            require('../../../src/session')
+          );
+          const {createScenarioDriver: rawCreateDriver} =
+            /** @type {{ createScenarioDriver: typeof createScenarioDriver }} */ (require('./scenario-driver'));
 
-    /** @type {typeof createScenarioDriver} */
-    const trackedCreateDriver = async (t, cams, opts) => {
-      const drv = await rawCreateDriver(t, cams, opts);
-      createdDrivers.push(drv);
-      return drv;
-    };
+          /** @type {typeof createScenarioDriver} */
+          const trackedCreateDriver = async (t, cams, opts) => {
+            const drv = await rawCreateDriver(t, cams, opts);
+            createdDrivers.push(drv);
+            return drv;
+          };
 
-    return await fn({
-      Camera: IsolatedCamera,
-      createScenarioDriver: trackedCreateDriver,
-      stop: isolatedStop,
-      stopDecoder: isolatedStopDecoder,
-    });
+          return await fn({
+            Camera: IsolatedCamera,
+            createScenarioDriver: trackedCreateDriver,
+            stop: isolatedStop,
+            stopDecoder: isolatedStopDecoder,
+          });
+        } finally {
+          for (const drv of createdDrivers) {
+            drv.dispose();
+          }
+        }
+      },
+      {extraPaths: [__filename]}
+    );
   } finally {
-    for (const drv of createdDrivers) {
-      drv.dispose();
-    }
-    for (const cacheKey of Object.keys(require.cache)) {
-      if (cacheKey.startsWith(SRC_ROOT_PREFIX) || cacheKey === __filename) {
-        delete require.cache[cacheKey];
-      }
-    }
-    for (const [cacheKey, mod] of savedCacheEntries) {
-      require.cache[cacheKey] = mod;
-    }
-    if (prevBridgeConfig === undefined) {
-      delete process.env.BRIDGE_CONFIG;
-    } else {
-      process.env.BRIDGE_CONFIG = prevBridgeConfig;
-    }
     fs.rmSync(tmpDir, {recursive: true, force: true});
   }
 }

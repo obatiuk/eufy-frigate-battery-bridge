@@ -7,7 +7,7 @@ editing `test/performance/PT-01.perf.js..PT-36.perf.js`. Related: [operations.md
 
 ## 1. Commands & Report Workflow
 
-Report-only (`*.perf.js`, excluded by `.dockerignore`); never runs in `make check`, `make test`, or `CI`.
+On-demand (`*.perf.js`, excluded by `.dockerignore`); never runs in `make check`, `make test`, or `CI`.
 
 - **Measure:** `make perf` (runs `PT-01..PT-36` across `PERF_RUNS=3` children, saving
   `<UTC-ts>-<sha>[-dirty]-<step>-<label>.json` + `INDEX.jsonl` in `PERF_REPORT_DIR`, default `.perf/reports/`; supports
@@ -22,7 +22,8 @@ Report-only (`*.perf.js`, excluded by `.dockerignore`); never runs in `make chec
 1. **Zero-GC Child Sampler (`helpers/measure.js`):** Each `(scenario, run)` runs in an isolated
    `node --expose-gc --min-semi-space-size=64 --max-semi-space-size=64` child with scrubbed env vars and an offline
    `fetch` stub. After warmup (`400` iters, `100` for `hud`), two `global.gc()` passes precede `heapUsed`, `hrtime`, and
-   `cpuUsage()` sampling (`>=...*` if GCs persist after `3` halving retries; `PT-33`, `PT-35`, `PT-36` assert `0` GCs).
+   `cpuUsage()` sampling (`>=...*` if GCs persist after `3` halving retries; `PT-33/35/36` enforce `0` GCs,
+   `PT-35<=640`/`PT-36<=64 B/iter`).
 2. **Real `ffmpeg` `P2P` Decode & `/proc` Footprint (`PT-26..PT-28`):** Caches a `12s` `1920x1080` `15 fps` `libx265` +
    `16 kHz` `AAC` `ADTS` clip in `.tmp/perf/media` for `buildP2pDecoderArgs()` + `buildP2pAudioDecoderArgs()`
    (`backfill`: `3x` bursts/`200ms` + `2s` `AAC` clumps; `live`: `1x` over `4s`). `PT-28` samples `/proc` `Pss`,

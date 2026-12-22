@@ -3,7 +3,7 @@
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
- * On-demand report-only performance runner:
+ * On-demand performance runner (enforces 0-GC budgets for PT-33/35/36 and B/iter caps for PT-35/36):
  *   - Runs every (scenario, run) sequentially in a fresh Node child process with --expose-gc and pinned
  *     64 MB semi-spaces, scrubbed external service env vars, and stubbed globalThis.fetch.
  *   - Saves <UTC-ts>-<sha>[-dirty]-<step>-<label>.json plus an INDEX.jsonl line under --out.

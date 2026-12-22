@@ -27,11 +27,11 @@ const {
   resolveHardwareRecordingConfig,
   resolveCameraConfig,
   BridgeConfigBuilder,
-} = require('../../src/config');
-const {log} = require('../../src/logger');
+} = require('../../src/infra/config');
+const {log} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
 const {StatusCard} = require('../../src/domain/status-card');
-const {buildConfigPayload} = require('../../src/services/http-server');
+const {buildConfigPayload} = require('../../src/api/http-server');
 
 describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
   it(

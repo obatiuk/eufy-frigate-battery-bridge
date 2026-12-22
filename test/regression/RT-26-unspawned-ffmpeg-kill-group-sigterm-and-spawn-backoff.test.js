@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {AUDIO} = require('../../src/config');
+const {AUDIO} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {configureDecoderHooks, startRtspDecoder, onVideo, stopDecoder} = require('../../src/media/decoder');
 const {configureEncoderHooks, startEncoder} = require('../../src/media/encoder');
@@ -209,14 +209,17 @@ describe('RT-26: Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Detach & Re
         // entire process group (including parent node --test!)
         /** @type {string[]} */
         const unspawnedSignals = [];
-        rtspCam.getSession().attachDecoder({
-          pid: undefined,
-          stdin: {end() {}},
-          kill(sig) {
-            unspawnedSignals.push('dec:' + sig);
-            return true;
-          },
-        });
+        rtspCam
+          .getSession()
+          .getDecoder()
+          .attach({
+            pid: undefined,
+            stdin: {end() {}},
+            kill(sig) {
+              unspawnedSignals.push('dec:' + sig);
+              return true;
+            },
+          });
         stopDecoder(rtspCam);
         for (const timer of scheduledTimers) {
           if (timer.ms === 2000) {

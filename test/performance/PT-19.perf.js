@@ -70,8 +70,9 @@ const SCENARIO = Object.freeze({
   warmup: 60,
   iterations: 60,
   setup: () => {
+    const {buildRealSessionPorts} = require('../helpers/session-ports');
     const {configureDecoderHooks, stopDecoder} = require('../../src/media/decoder');
-    const {initOrchestrator, resetOrchestratorContext, onEvent} = require('../../src/services/stream-orchestrator');
+    const {initOrchestrator, resetOrchestratorContext, onEvent} = require('../../src/session');
 
     const decoderStats = {videoPacketsWritten: 0};
     const mockSpawn = /** @type {typeof import('node:child_process').spawn} */ (
@@ -81,7 +82,7 @@ const SCENARIO = Object.freeze({
 
     const live = createLiveP2pCamera({theme: 'minimal', withFirstFrame: false});
     const serial = live.cam.getSerial();
-    initOrchestrator([live.cam], new Map([[serial, live.cam]]), () => false);
+    initOrchestrator([live.cam], new Map([[serial, live.cam]]), () => false, buildRealSessionPorts());
 
     return {
       cam: live.cam,
@@ -99,7 +100,7 @@ const SCENARIO = Object.freeze({
      * @type {{
      *   keyframeJson: string,
      *   pframeJson: string,
-     *   onEvent: typeof import('../../src/services/stream-orchestrator').onEvent,
+     *   onEvent: typeof import('../../src/session').onEvent,
      * }}
      */ ctx,
     /** @type {number} */ i
@@ -114,7 +115,7 @@ const SCENARIO = Object.freeze({
      *   cam: import('../../src/domain/camera').Camera,
      *   stopDecoder: typeof import('../../src/media/decoder').stopDecoder,
      *   configureDecoderHooks: typeof import('../../src/media/decoder').configureDecoderHooks,
-     *   resetOrchestratorContext: typeof import('../../src/services/stream-orchestrator').resetOrchestratorContext,
+     *   resetOrchestratorContext: typeof import('../../src/session').resetOrchestratorContext,
      * }}
      */ ctx
   ) => {

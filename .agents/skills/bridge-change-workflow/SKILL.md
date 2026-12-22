@@ -20,12 +20,13 @@ Always-on rules and the doc map live in `AGENTS.md`. Cataloged suites use 2-char
 2. Read matching `docs/` files from the doc map (such as `docs/stream-lifecycle.md` for wake or backfill logic).
 3. Red (`tdd-workflow`): reproduce in `1:1` `test/unit/<rel>.test.js` (or `test/integration/IT-NN.test.js` paired with
    `docs/INTEGRATION.md` for real subprocess/socket boundaries; line 1 `// Verify: ...` or `// Regression: ...`, from
-   the task, never the code) and run `make test` to confirm failure. For `src/media/{decoder,encoder,ffmpeg-args}.js`,
-   spawn real `ffmpeg` with bursty Eufy HomeBase 3 P2P video and sparse AAC audio - never rely solely on `PassThrough`.
+   the task, never the code) and run `make test` to confirm failure. For `src/media/{decoder,encoder}/*` and
+   `src/infra/ffmpeg-args.js`, spawn real `ffmpeg` with bursty Eufy HomeBase 3 P2P video and sparse AAC audio - never
+   rely solely on `PassThrough`.
 4. Green: change `src/` without editing the Red test. Run `make check` until green.
-5. On config key/default/bound changes, sync `src/config/`, `deploy/config.schema.json`, `deploy/config.example.*.yaml`,
-   and `README.md` (`test/unit/config/builder.test.js`). Move finished `docs/TODO.md` items to `CHANGELOG.md` as one
-   plain line (no paths or symbols).
+5. On config key/default/bound changes, sync `src/infra/config/`, `deploy/config.schema.json`,
+   `deploy/config.example.*.yaml`, and `README.md` (`test/unit/infra/config/builder.test.js`). Move finished
+   `docs/TODO.md` items to `CHANGELOG.md` as one plain line (no paths or symbols).
 6. Extracting a `Camera` sub-model, routing callers, or splitting a module: follow
    [model-extraction.md](references/model-extraction.md) (`1:1` `test/unit/` mirrors, typed sub-model getters, no
    `Camera` pass-through forwarders, and `<= 3` `src/` file cap). Stop to commit after `make check`.

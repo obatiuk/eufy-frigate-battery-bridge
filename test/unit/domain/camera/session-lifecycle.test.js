@@ -12,7 +12,8 @@ const path = require('node:path');
 const {afterEach, describe, it, mock} = require('node:test');
 const assert = require('node:assert/strict');
 
-const {REPO_ROOT, TEST_TMP_DIR} = require('../../../helpers/test-env');
+const {TEST_TMP_DIR} = require('../../../helpers/test-env');
+const {withFreshSrcModules} = require('../../../helpers/fresh-modules');
 
 const {BACKFILL_STATES} = require('../../../../src/domain/backfill-job');
 const {
@@ -25,10 +26,9 @@ const {
   FRIGATE_EVENT_STATE_CODES,
   DECODER_STATE_CODES,
   recordFsmTransitionTrace,
-  unpackFsmTransitionRecord,
 } = require('../../../../src/domain/camera/states');
 const {SessionLifecycle} = require('../../../../src/domain/camera/session-lifecycle');
-const {TRACE_ENABLED, getTraceSummary} = require('../../../../src/trace');
+const {TRACE_ENABLED, getTraceSummary} = require('../../../../src/infra/trace');
 
 const COOLDOWN_MS = 5000;
 
@@ -43,8 +43,10 @@ function createRecordingLifecycle(createdAt = 1000) {
   const changes = [];
   const lifecycle = new SessionLifecycle(
     COOLDOWN_MS,
-    (prev, next, reason) => {
-      changes.push(prev + '->' + next + (reason ? ' (' + reason + ')' : ''));
+    {
+      onTransition: (prev, next, reason) => {
+        changes.push(prev + '->' + next + (reason ? ' (' + reason + ')' : ''));
+      },
     },
     createdAt
   );
@@ -119,7 +121,9 @@ describe('SessionLifecycle (src/domain/camera/session-lifecycle.js)', () => {
     assert.equal(lifecycle.refresh(14999), 'cooldown');
     assert.equal(lifecycle.refresh(15000), 'idle');
     assert.deepEqual(changes.slice(-1), ['cooldown->idle (cooldown elapsed)']);
+    const changeCountAfterIdle = changes.length;
     assert.equal(lifecycle.refresh(99999), 'idle');
+    assert.equal(changes.length, changeCountAfterIdle, 'refresh() in idle must not emit a duplicate transition');
   });
 
   it('peeks the effective state without mutating the lifecycle', () => {
@@ -135,6 +139,74 @@ describe('SessionLifecycle (src/domain/camera/session-lifecycle.js)', () => {
     assert.equal(lifecycle.peekEffective(15000), 'idle');
     assert.equal(lifecycle.state, 'cooldown');
     assert.equal(changes.length, changeCount);
+  });
+
+  it('tracks since-startup wake, re-wake, and active/completed live and backfill durations', () => {
+    // Verify: zero-alloc counters increment only on accepted transitions, include in-progress durations on read,
+    // count RTSP re-wakes separately from live wakes, include backfill tail draining, and clamp backwards clocks.
+    const {lifecycle} = createRecordingLifecycle(1000);
+    assert.equal(lifecycle.getWakesLive(), 0);
+    assert.equal(lifecycle.getWakesBackfill(), 0);
+    assert.equal(lifecycle.getLiveMs(5000), 0);
+    assert.equal(lifecycle.getBackfillMs(5000), 0);
+    assert.equal(lifecycle.getRewakes(), 0);
+
+    // Refused and same-state transitions must not alter any counter.
+    assert.equal(lifecycle.transitionTo('streaming_live', 1500, 'invalid'), 'idle');
+    assert.equal(lifecycle.transitionTo('idle', 1600, 'same'), 'idle');
+    assert.equal(lifecycle.getWakesLive(), 0);
+    assert.equal(lifecycle.getLiveMs(2000), 0);
+
+    // Failed live wake increments wakesLive without adding liveMs.
+    lifecycle.transitionTo('waking_rtsp', 2000, 'wake fail');
+    assert.equal(lifecycle.getWakesLive(), 1);
+    assert.equal(lifecycle.getLiveMs(4000), 0);
+    lifecycle.transitionTo('idle', 4000, 'timeout');
+    assert.equal(lifecycle.getLiveMs(5000), 0);
+
+    // Live RTSP session with in-progress read, mid-session RTSP re-wake, and cooldown wake.
+    lifecycle.transitionTo('waking_rtsp', 10_000, 'motion');
+    assert.equal(lifecycle.getWakesLive(), 2);
+    lifecycle.transitionTo('streaming_live', 11_000, 'first frame');
+    assert.equal(lifecycle.getLiveMs(13_400), 2_400);
+    // Backwards clock clamps in-progress elapsed ms to 0.
+    assert.equal(lifecycle.getLiveMs(10_500), 0);
+
+    lifecycle.transitionTo('waking_rtsp', 15_000, 'rtsp drop');
+    assert.equal(lifecycle.getWakesLive(), 2);
+    assert.equal(lifecycle.getRewakes(), 1);
+    assert.equal(lifecycle.getLiveMs(16_500), 4_000);
+
+    lifecycle.transitionTo('streaming_live', 17_000, 'recovered');
+    assert.equal(lifecycle.getLiveMs(19_500), 6_500);
+    lifecycle.transitionTo('cooldown', 20_000, 'hold expired');
+    assert.equal(lifecycle.getLiveMs(25_000), 7_000);
+
+    // Live P2P wake directly out of cooldown counts as a live wake.
+    lifecycle.transitionTo('waking_p2p', 21_000, 'viewer');
+    assert.equal(lifecycle.getWakesLive(), 3);
+    lifecycle.transitionTo('streaming_live', 22_000, 'p2p frame');
+    lifecycle.transitionTo('idle', 24_200, 'viewer left');
+    assert.equal(lifecycle.getLiveMs(30_000), 9_200);
+
+    // Backfill playback accumulates across playing_backfill and draining_backfill_tail.
+    lifecycle.transitionTo('handshaking_backfill', 30_000, 'clip 1');
+    assert.equal(lifecycle.getWakesBackfill(), 1);
+    assert.equal(lifecycle.getBackfillMs(31_000), 0);
+    lifecycle.transitionTo('playing_backfill', 32_000, 'frame 0');
+    assert.equal(lifecycle.getBackfillMs(33_500), 1_500);
+    lifecycle.transitionTo('draining_backfill_tail', 35_000, 'transfer done');
+    assert.equal(lifecycle.getBackfillMs(36_250), 4_250);
+    lifecycle.transitionTo('idle', 38_000, 'tail done');
+    assert.equal(lifecycle.getBackfillMs(45_000), 6_000);
+
+    // Direct handshaking_backfill -> draining_backfill_tail and playing_backfill -> idle.
+    lifecycle.transitionTo('handshaking_backfill', 40_000, 'clip 2');
+    assert.equal(lifecycle.getWakesBackfill(), 2);
+    lifecycle.transitionTo('draining_backfill_tail', 41_000, 'short clip');
+    assert.equal(lifecycle.getBackfillMs(42_500), 7_500);
+    lifecycle.transitionTo('idle', 43_000, 'done');
+    assert.equal(lifecycle.getBackfillMs(50_000), 8_000);
   });
 
   afterEach(() => {
@@ -171,8 +243,6 @@ describe('SessionLifecycle (src/domain/camera/session-lifecycle.js)', () => {
       assert.equal(new Set(codes).size, codes.length);
     }
 
-    assert.equal(typeof recordFsmTransitionTrace, 'function');
-    assert.equal(typeof unpackFsmTransitionRecord, 'function');
     recordFsmTransitionTrace(FSM_KINDS.SESSION, 0, 'idle', 'waking_rtsp', true, 'disabled no-op');
     assert.deepEqual(getTraceSummary(), {ok: true, enabled: false});
   });
@@ -184,274 +254,262 @@ describe('SessionLifecycle (src/domain/camera/session-lifecycle.js)', () => {
       // Verify: accepted and refused transitions emit FSM_TRANSITION with interned reasons, leaving IDLE/COOLDOWN
       // flushes the adaptive pre-wake ring with a 40s window, and returning to IDLE/COOLDOWN extends a 10s tail.
       const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'fsm-trace-'));
-      const srcPrefix = path.join(REPO_ROOT, 'src') + path.sep;
-      /** @type {Array<[string, NodeModule]>} */
-      const savedCache = [];
-      for (const [key, mod] of Object.entries(require.cache)) {
-        if (key.startsWith(srcPrefix) && mod) {
-          savedCache.push([key, mod]);
-          delete require.cache[key];
-        }
-      }
-      const prevTraceDir = process.env.BRIDGE_TRACE_DIR;
-      const prevTraceMode = process.env.BRIDGE_TRACE_MODE;
-      process.env.BRIDGE_TRACE_DIR = traceDir;
-      process.env.BRIDGE_TRACE_MODE = 'adaptive';
-
-      let fakeMonoMs = 500;
-      t.mock.method(performance, 'now', () => fakeMonoMs);
-
-      /** @type {typeof import('../../../../src/trace')|null} */
-      let isolatedTrace = null;
-      /** @type {import('../../../../src/domain/camera').Camera|null} */
-      let cam = null;
       try {
-        isolatedTrace = /** @type {typeof import('../../../../src/trace')} */ (require('../../../../src/trace'));
-        const isolatedStates = /** @type {typeof import('../../../../src/domain/camera/states')} */ (
-          require('../../../../src/domain/camera/states')
-        );
-        const {Camera: IsolatedCamera} = /** @type {typeof import('../../../../src/domain/camera')} */ (
-          require('../../../../src/domain/camera')
-        );
+        await withFreshSrcModules({BRIDGE_TRACE_DIR: traceDir, BRIDGE_TRACE_MODE: 'adaptive'}, async () => {
+          let fakeMonoMs = 500;
+          t.mock.method(performance, 'now', () => fakeMonoMs);
 
-        assert.equal(isolatedTrace.TRACE_ENABLED, true);
-        const {TRACE_EVENTS, TRACE_FLAGS} = isolatedTrace;
+          /** @type {typeof import('../../../../src/infra/trace')|null} */
+          let isolatedTrace = null;
+          /** @type {import('../../../../src/domain/camera').Camera|null} */
+          let cam = null;
+          try {
+            isolatedTrace = /** @type {typeof import('../../../../src/infra/trace')} */ (
+              require('../../../../src/infra/trace')
+            );
+            const isolatedStates = /** @type {typeof import('../../../../src/domain/camera/states')} */ (
+              require('../../../../src/domain/camera/states')
+            );
+            const {Camera: IsolatedCamera} = /** @type {typeof import('../../../../src/domain/camera')} */ (
+              require('../../../../src/domain/camera')
+            );
 
-        cam = new IsolatedCamera({serial: 'SN0000000501', name: 'driveway_fsm_cam', mode: 'rtsp'});
-        cam.getFrames().setTraceCamId(3);
+            assert.equal(isolatedTrace.TRACE_ENABLED, true);
+            const {TRACE_EVENTS, TRACE_FLAGS} = isolatedTrace;
 
-        await isolatedTrace.initTraceSession([cam], {
-          traceDir,
-          mode: 'adaptive',
-          maxMb: 4,
-          redact: 'default',
-          autoProbes: false,
-        });
+            cam = new IsolatedCamera({serial: 'SN0000000501', name: 'driveway_fsm_cam', mode: 'rtsp'});
+            cam.getFrames().setTraceCamId(3);
 
-        /** @param {number} ts @returns {boolean} */
-        const isWindowActiveAt = (ts) => {
-          const summary = /** @type {typeof import('../../../../src/trace')} */ (isolatedTrace).getTraceSummary(ts);
-          return Boolean(summary.enabled && summary.window_active);
-        };
+            await isolatedTrace.initTraceSession([cam], {
+              traceDir,
+              mode: 'adaptive',
+              maxMb: 4,
+              redact: 'default',
+              autoProbes: false,
+            });
 
-        // Buffer two idle pre-wake events in the adaptive circular ring before waking.
-        const preWakeVec = new Int32Array([3, TRACE_FLAGS.OK, 0, 111, 0, 0, 0]);
-        fakeMonoMs = 500;
-        isolatedTrace.traceEmit(TRACE_EVENTS.ENC_STDIN_WRITE, preWakeVec, 500);
-        fakeMonoMs = 700;
-        preWakeVec[3] = 222;
-        isolatedTrace.traceEmit(TRACE_EVENTS.ENC_STDIN_WRITE, preWakeVec, 700);
-        assert.equal(isWindowActiveAt(700), false);
+            /** @param {number} ts @returns {boolean} */
+            const isWindowActiveAt = (ts) => {
+              const summary = /** @type {typeof import('../../../../src/infra/trace')} */ (
+                isolatedTrace
+              ).getTraceSummary(ts);
+              return Boolean(summary.enabled && summary.window_active);
+            };
 
-        // Refused SESSION transition while IDLE must record accepted=false without opening the wake window.
-        fakeMonoMs = 900;
-        assert.equal(cam.sessionLifecycle.transitionTo('streaming_live', 900, 'invalid skip ahead'), 'idle');
-        assert.equal(isWindowActiveAt(900), false);
+            // Buffer two idle pre-wake events in the adaptive circular ring before waking.
+            const preWakeVec = new Int32Array([3, TRACE_FLAGS.OK, 0, 111, 0, 0, 0]);
+            fakeMonoMs = 500;
+            isolatedTrace.traceEmit(TRACE_EVENTS.ENC_STDIN_WRITE, preWakeVec, 500);
+            fakeMonoMs = 700;
+            preWakeVec[3] = 222;
+            isolatedTrace.traceEmit(TRACE_EVENTS.ENC_STDIN_WRITE, preWakeVec, 700);
+            assert.equal(isWindowActiveAt(700), false);
 
-        // Accepted wake leaving IDLE -> WAKING_RTSP flushes pre-wake ring and opens 40_000ms adaptive window.
-        fakeMonoMs = 1_000;
-        cam.beginSession('rtsp', 1_000);
-        assert.equal(isWindowActiveAt(1_000), true);
-        assert.equal(isWindowActiveAt(40_999), true);
-        assert.equal(isWindowActiveAt(41_001), false);
+            // Refused SESSION transition while IDLE must record accepted=false without opening the wake window.
+            fakeMonoMs = 900;
+            assert.equal(cam.sessionLifecycle.transitionTo('streaming_live', 900, 'invalid skip ahead'), 'idle');
+            assert.equal(isWindowActiveAt(900), false);
 
-        // Exercise DECODER, FRIGATE_EVENT, and BACKFILL accepted + refused transitions during the session.
-        fakeMonoMs = 1_500;
-        assert.equal(cam.getSession().transitionDecoderTo('decoding', 'bad order'), 'detached');
-        cam.getSession().attachDecoder({pid: 4321, kill: () => {}}, 1_500, false);
+            // Accepted wake leaving IDLE -> WAKING_RTSP flushes pre-wake ring and opens 40_000ms adaptive window.
+            fakeMonoMs = 1_000;
+            cam.beginSession('rtsp', 1_000);
+            assert.equal(isWindowActiveAt(1_000), true);
+            assert.equal(isWindowActiveAt(40_999), true);
+            assert.equal(isWindowActiveAt(41_001), false);
 
-        fakeMonoMs = 1_800;
-        assert.equal(cam.getEventFiling().transitionTo('waiting_snapshot', 'skipped queue'), 'idle');
-        cam.getEventFiling().request({
-          label: 'person',
-          personName: '',
-          now: 1_800,
-          shouldExtend: () => false,
-        });
+            // Exercise DECODER, FRIGATE_EVENT, and BACKFILL accepted + refused transitions during the session.
+            fakeMonoMs = 1_500;
+            assert.equal(cam.getSession().getDecoder().transitionTo('decoding', 'bad order'), 'detached');
+            cam
+              .getSession()
+              .getDecoder()
+              .attach({pid: 4321, kill: () => {}}, 1_500, false);
 
-        fakeMonoMs = 2_000;
-        cam.sessionLifecycle.transitionTo('streaming_live', 2_000, 'first rtsp frame');
-        isolatedStates.recordFsmTransitionTrace(
-          isolatedStates.FSM_KINDS.BACKFILL,
-          cam,
-          'recording',
-          'settling',
-          true,
-          'all triggers cleared'
-        );
-        isolatedStates.recordFsmTransitionTrace(
-          isolatedStates.FSM_KINDS.BACKFILL,
-          cam,
-          'completed',
-          'recording',
-          false,
-          'terminal job'
-        );
+            fakeMonoMs = 1_800;
+            assert.equal(cam.getEventFiling().transitionTo('waiting_snapshot', 'skipped queue'), 'idle');
+            cam.getEventFiling().request({
+              label: 'person',
+              personName: '',
+              now: 1_800,
+              shouldExtend: () => false,
+            });
 
-        // Returning STREAMING_LIVE -> COOLDOWN at 45_000ms (after initial 40s window elapsed) extends a 10_000ms tail.
-        fakeMonoMs = 45_000;
-        cam.endSession(45_000, {hadVideo: true, closedMode: 'rtsp'});
-        assert.equal(cam.sessionLifecycle.getState(), 'cooldown');
-        assert.equal(isWindowActiveAt(54_999), true);
-        assert.equal(isWindowActiveAt(55_001), false);
+            fakeMonoMs = 2_000;
+            cam.sessionLifecycle.transitionTo('streaming_live', 2_000, 'first rtsp frame');
+            isolatedStates.recordFsmTransitionTrace(
+              isolatedStates.FSM_KINDS.BACKFILL,
+              cam,
+              'recording',
+              'settling',
+              true,
+              'all triggers cleared'
+            );
+            isolatedStates.recordFsmTransitionTrace(
+              isolatedStates.FSM_KINDS.BACKFILL,
+              cam,
+              'completed',
+              'recording',
+              false,
+              'terminal job'
+            );
 
-        // Elapsed COOLDOWN -> IDLE must NOT re-open a 40s wake window or extend a fresh 10s tail.
-        fakeMonoMs = 56_000;
-        assert.equal(cam.advanceSessionCooldown(56_000), 'idle');
-        assert.equal(isWindowActiveAt(56_100), false);
+            // Returning STREAMING_LIVE -> COOLDOWN at 45_000ms (after initial 40s window) extends a 10_000ms tail.
+            fakeMonoMs = 45_000;
+            cam.endSession(45_000, {hadVideo: true, closedMode: 'rtsp'});
+            assert.equal(cam.sessionLifecycle.getState(), 'cooldown');
+            assert.equal(isWindowActiveAt(54_999), true);
+            assert.equal(isWindowActiveAt(55_001), false);
 
-        // Leaving COOLDOWN -> WAKING_P2P also opens a 40_000ms wake window, and returning to IDLE extends 10_000ms.
-        fakeMonoMs = 60_000;
-        cam.beginSession('rtsp', 60_000);
-        fakeMonoMs = 61_000;
-        cam.sessionLifecycle.transitionTo('streaming_live', 61_000, 'resumed');
-        fakeMonoMs = 62_000;
-        cam.endSession(62_000, {hadVideo: true, closedMode: 'rtsp'});
-        assert.equal(cam.sessionLifecycle.getState(), 'cooldown');
-        fakeMonoMs = 105_000;
-        assert.equal(isWindowActiveAt(105_000), false);
-        assert.equal(
-          cam.sessionLifecycle.transitionTo('waking_p2p', 105_000, 'viewer wake from cooldown'),
-          'waking_p2p'
-        );
-        assert.equal(isWindowActiveAt(144_999), true);
-        assert.equal(isWindowActiveAt(145_001), false);
+            // Elapsed COOLDOWN -> IDLE must NOT re-open a 40s wake window or extend a fresh 10s tail.
+            fakeMonoMs = 56_000;
+            assert.equal(cam.advanceSessionCooldown(56_000), 'idle');
+            assert.equal(isWindowActiveAt(56_100), false);
 
-        fakeMonoMs = 150_000;
-        assert.equal(cam.sessionLifecycle.transitionTo('idle', 150_000, 'aborted without video'), 'idle');
-        assert.equal(isWindowActiveAt(159_999), true);
-        assert.equal(isWindowActiveAt(160_001), false);
+            // Leaving COOLDOWN -> WAKING_P2P also opens a 40_000ms wake window, and returning to IDLE extends 10_000ms.
+            fakeMonoMs = 60_000;
+            cam.beginSession('rtsp', 60_000);
+            fakeMonoMs = 61_000;
+            cam.sessionLifecycle.transitionTo('streaming_live', 61_000, 'resumed');
+            fakeMonoMs = 62_000;
+            cam.endSession(62_000, {hadVideo: true, closedMode: 'rtsp'});
+            assert.equal(cam.sessionLifecycle.getState(), 'cooldown');
+            fakeMonoMs = 105_000;
+            assert.equal(isWindowActiveAt(105_000), false);
+            assert.equal(
+              cam.sessionLifecycle.transitionTo('waking_p2p', 105_000, 'viewer wake from cooldown'),
+              'waking_p2p'
+            );
+            assert.equal(isWindowActiveAt(144_999), true);
+            assert.equal(isWindowActiveAt(145_001), false);
 
-        await isolatedTrace.closeTraceSession();
-        isolatedTrace = null;
+            fakeMonoMs = 150_000;
+            assert.equal(cam.sessionLifecycle.transitionTo('idle', 150_000, 'aborted without video'), 'idle');
+            assert.equal(isWindowActiveAt(159_999), true);
+            assert.equal(isWindowActiveAt(160_001), false);
 
-        const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
-        const headerLen = ebtrBuf.readUInt32LE(8);
-        const recordsOffset = 12 + headerLen;
-        /**
-         * @type {Array<{
-         *   monoMs: number,
-         *   eventId: number,
-         *   camId: number,
-         *   flags: number,
-         *   corrId: number,
-         *   v0: number,
-         *   v1: number,
-         *   v2: number,
-         *   v3: number,
-         * }>}
-         */
-        const records = [];
-        for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
-          records.push({
-            monoMs: ebtrBuf.readDoubleLE(off),
-            eventId: ebtrBuf.readUInt16LE(off + 8),
-            camId: ebtrBuf.readUInt8(off + 10),
-            flags: ebtrBuf.readUInt8(off + 11),
-            corrId: ebtrBuf.readUInt32LE(off + 12),
-            v0: ebtrBuf.readInt32LE(off + 16),
-            v1: ebtrBuf.readInt32LE(off + 20),
-            v2: ebtrBuf.readInt32LE(off + 24),
-            v3: ebtrBuf.readInt32LE(off + 28),
-          });
-        }
+            await isolatedTrace.closeTraceSession();
+            isolatedTrace = null;
 
-        // Pre-wake ENC_STDIN_WRITE ring records must flush chronologically ahead of the wake FSM_TRANSITION at 1000ms.
-        const firstWakeIdx = records.findIndex(
-          (r) =>
-            r.eventId === TRACE_EVENTS.FSM_TRANSITION &&
-            r.v0 === isolatedStates.FSM_KINDS.SESSION &&
-            r.v2 === isolatedStates.SESSION_STATE_CODES.waking_rtsp
-        );
-        const preWakeIdx0 = records.findIndex((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE && r.v0 === 111);
-        const preWakeIdx1 = records.findIndex((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE && r.v0 === 222);
-        assert.ok(preWakeIdx0 >= 0 && preWakeIdx1 > preWakeIdx0);
-        assert.ok(firstWakeIdx > preWakeIdx1, 'Pre-wake ring must flush before wake FSM_TRANSITION record');
+            const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+            const headerLen = ebtrBuf.readUInt32LE(8);
+            const recordsOffset = 12 + headerLen;
+            /**
+             * @type {Array<{
+             *   monoMs: number,
+             *   eventId: number,
+             *   camId: number,
+             *   flags: number,
+             *   corrId: number,
+             *   v0: number,
+             *   v1: number,
+             *   v2: number,
+             *   v3: number,
+             * }>}
+             */
+            const records = [];
+            for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+              records.push({
+                monoMs: ebtrBuf.readDoubleLE(off),
+                eventId: ebtrBuf.readUInt16LE(off + 8),
+                camId: ebtrBuf.readUInt8(off + 10),
+                flags: ebtrBuf.readUInt8(off + 11),
+                corrId: ebtrBuf.readUInt32LE(off + 12),
+                v0: ebtrBuf.readInt32LE(off + 16),
+                v1: ebtrBuf.readInt32LE(off + 20),
+                v2: ebtrBuf.readInt32LE(off + 24),
+                v3: ebtrBuf.readInt32LE(off + 28),
+              });
+            }
 
-        const fsmRecs = records.filter((r) => r.eventId === TRACE_EVENTS.FSM_TRANSITION);
-        assert.equal(
-          fsmRecs.every((r) => r.camId === 3),
-          true
-        );
-        const unpacked = fsmRecs.map((r) => isolatedStates.unpackFsmTransitionRecord(r));
+            // Pre-wake ENC_STDIN_WRITE ring records must flush chronologically ahead of wake FSM_TRANSITION at 1000ms.
+            const firstWakeIdx = records.findIndex(
+              (r) =>
+                r.eventId === TRACE_EVENTS.FSM_TRANSITION &&
+                r.v0 === isolatedStates.FSM_KINDS.SESSION &&
+                r.v2 === isolatedStates.SESSION_STATE_CODES.waking_rtsp
+            );
+            const preWakeIdx0 = records.findIndex((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE && r.v0 === 111);
+            const preWakeIdx1 = records.findIndex((r) => r.eventId === TRACE_EVENTS.ENC_STDIN_WRITE && r.v0 === 222);
+            assert.ok(preWakeIdx0 >= 0 && preWakeIdx1 > preWakeIdx0);
+            assert.ok(firstWakeIdx > preWakeIdx1, 'Pre-wake ring must flush before wake FSM_TRANSITION record');
 
-        // Refused SESSION idle -> streaming_live
-        const refusedSession = unpacked.find(
-          (u) =>
-            u.fsmKind === isolatedStates.FSM_KINDS.SESSION &&
-            u.prevCode === isolatedStates.SESSION_STATE_CODES.idle &&
-            u.nextCode === isolatedStates.SESSION_STATE_CODES.streaming_live
-        );
-        assert.ok(refusedSession);
-        assert.equal(refusedSession.accepted, false);
-        assert.ok(refusedSession.reasonStrId > 0);
+            const fsmRecs = records.filter((r) => r.eventId === TRACE_EVENTS.FSM_TRANSITION);
+            assert.equal(
+              fsmRecs.every((r) => r.camId === 3),
+              true
+            );
+            const unpacked = fsmRecs.map((r) => isolatedStates.unpackFsmTransitionRecord(r));
 
-        // Accepted SESSION idle -> waking_rtsp
-        const acceptedWake = unpacked.find(
-          (u) =>
-            u.fsmKind === isolatedStates.FSM_KINDS.SESSION &&
-            u.prevCode === isolatedStates.SESSION_STATE_CODES.idle &&
-            u.nextCode === isolatedStates.SESSION_STATE_CODES.waking_rtsp
-        );
-        assert.ok(acceptedWake);
-        assert.equal(acceptedWake.accepted, true);
-        assert.ok(acceptedWake.reasonStrId > 0);
+            // Refused SESSION idle -> streaming_live
+            const refusedSession = unpacked.find(
+              (u) =>
+                u.fsmKind === isolatedStates.FSM_KINDS.SESSION &&
+                u.prevCode === isolatedStates.SESSION_STATE_CODES.idle &&
+                u.nextCode === isolatedStates.SESSION_STATE_CODES.streaming_live
+            );
+            assert.ok(refusedSession);
+            assert.equal(refusedSession.accepted, false);
+            assert.ok(refusedSession.reasonStrId > 0);
 
-        // DECODER, FRIGATE_EVENT, and BACKFILL accepted + refused transitions
-        assert.equal(
-          unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.DECODER && u.accepted === false),
-          true
-        );
-        assert.equal(
-          unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.DECODER && u.accepted === true),
-          true
-        );
-        assert.equal(
-          unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.FRIGATE_EVENT && u.accepted === false),
-          true
-        );
-        assert.equal(
-          unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.FRIGATE_EVENT && u.accepted === true),
-          true
-        );
-        assert.equal(
-          unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.BACKFILL && u.accepted === false),
-          true
-        );
-        assert.equal(
-          unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.BACKFILL && u.accepted === true),
-          true
-        );
+            // Accepted SESSION idle -> waking_rtsp
+            const acceptedWake = unpacked.find(
+              (u) =>
+                u.fsmKind === isolatedStates.FSM_KINDS.SESSION &&
+                u.prevCode === isolatedStates.SESSION_STATE_CODES.idle &&
+                u.nextCode === isolatedStates.SESSION_STATE_CODES.waking_rtsp
+            );
+            assert.ok(acceptedWake);
+            assert.equal(acceptedWake.accepted, true);
+            assert.ok(acceptedWake.reasonStrId > 0);
 
-        const stringsText = fs.readFileSync(path.join(traceDir, 'trace-0.strings.jsonl'), 'utf8');
-        assert.equal(stringsText.includes('invalid skip ahead'), true);
-        assert.equal(stringsText.includes('session start: rtsp'), true);
-        assert.equal(stringsText.includes('all triggers cleared'), true);
-      } finally {
-        if (cam) {
-          cam.getEventFiling().abort('test cleanup');
-        }
-        if (isolatedTrace) {
-          await isolatedTrace.closeTraceSession();
-        }
-        for (const key of Object.keys(require.cache)) {
-          if (key.startsWith(srcPrefix)) {
-            delete require.cache[key];
+            // DECODER, FRIGATE_EVENT, and BACKFILL accepted + refused transitions
+            assert.equal(
+              unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.DECODER && u.accepted === false),
+              true
+            );
+            assert.equal(
+              unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.DECODER && u.accepted === true),
+              true
+            );
+            assert.equal(
+              unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.FRIGATE_EVENT && u.accepted === false),
+              true
+            );
+            assert.equal(
+              unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.FRIGATE_EVENT && u.accepted === true),
+              true
+            );
+            assert.equal(
+              unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.BACKFILL && u.accepted === false),
+              true
+            );
+            assert.equal(
+              unpacked.some((u) => u.fsmKind === isolatedStates.FSM_KINDS.BACKFILL && u.accepted === true),
+              true
+            );
+
+            const stringsText = fs.readFileSync(path.join(traceDir, 'trace-0.strings.jsonl'), 'utf8');
+            /** @type {Map<number, string>} */
+            const stringsById = new Map();
+            for (const line of stringsText.trim().split('\n')) {
+              if (line) {
+                const parsed = JSON.parse(line);
+                stringsById.set(parsed.id, parsed.str);
+              }
+            }
+            assert.equal(stringsById.get(refusedSession.reasonStrId), 'invalid skip ahead');
+            assert.equal(stringsById.get(acceptedWake.reasonStrId), 'session start: rtsp');
+            assert.equal(stringsText.includes('all triggers cleared'), true);
+          } finally {
+            if (cam) {
+              cam.getEventFiling().abort('test cleanup');
+            }
+            if (isolatedTrace) {
+              await isolatedTrace.closeTraceSession();
+            }
           }
-        }
-        for (const [key, mod] of savedCache) {
-          require.cache[key] = mod;
-        }
-        if (prevTraceDir === undefined) {
-          delete process.env.BRIDGE_TRACE_DIR;
-        } else {
-          process.env.BRIDGE_TRACE_DIR = prevTraceDir;
-        }
-        if (prevTraceMode === undefined) {
-          delete process.env.BRIDGE_TRACE_MODE;
-        } else {
-          process.env.BRIDGE_TRACE_MODE = prevTraceMode;
-        }
+        });
+      } finally {
         fs.rmSync(traceDir, {recursive: true, force: true});
       }
     }

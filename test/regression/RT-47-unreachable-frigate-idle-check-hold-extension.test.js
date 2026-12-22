@@ -11,9 +11,10 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {Camera} = require('../../src/domain/camera');
-const {runHousekeepingTick, initOrchestrator} = require('../../src/services/stream-orchestrator');
+const {runHousekeepingTick, initOrchestrator} = require('../../src/session');
 
 describe('RT-47: Unreachable Frigate Treated as Active Object During Hold & Early-Sleep Checks', () => {
   it(
@@ -66,7 +67,7 @@ describe('RT-47: Unreachable Frigate Treated as Active Object During Hold & Earl
             evPriority: 100,
             recordingActive: false,
           });
-          initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false);
+          initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, buildRealSessionPorts());
           global.fetch = async (url) => {
             if (String(url).includes('/api/events')) {
               if (failureKind === 'http500') {
@@ -142,7 +143,7 @@ describe('RT-47: Unreachable Frigate Treated as Active Object During Hold & Earl
           end_early: false,
         });
         earlyCam.recordMotionCleared(t0 + 5_000, {settleMs: 5_000, minVideoMs: 10_000, eventName: 'motion detected'});
-        initOrchestrator([earlyCam], new Map([[earlyCam.getSerial(), earlyCam]]), () => false);
+        initOrchestrator([earlyCam], new Map([[earlyCam.getSerial(), earlyCam]]), () => false, buildRealSessionPorts());
         global.fetch = async () =>
           /** @type {Response} */ (
             /** @type {unknown} */ ({
@@ -169,7 +170,7 @@ describe('RT-47: Unreachable Frigate Treated as Active Object During Hold & Earl
           evPriority: 100,
           recordingActive: true,
         });
-        initOrchestrator([hwCam], new Map([[hwCam.getSerial(), hwCam]]), () => false);
+        initOrchestrator([hwCam], new Map([[hwCam.getSerial(), hwCam]]), () => false, buildRealSessionPorts());
         nowMs = t0 + 30_000;
         hwCam.getSession().setLastVideoAt(nowMs);
         runHousekeepingTick(nowMs);
@@ -178,7 +179,7 @@ describe('RT-47: Unreachable Frigate Treated as Active Object During Hold & Earl
         assert.equal(hwCam.getMotionUntil(), t0 + 45_000);
         hwCam.endSession(t0 + 45_000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
       } finally {
-        initOrchestrator([], new Map(), () => true);
+        initOrchestrator([], new Map(), () => true, buildRealSessionPorts());
         Date.now = origDateNow;
         global.fetch = origFetch;
       }

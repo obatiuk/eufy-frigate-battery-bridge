@@ -7,13 +7,14 @@
  */
 'use strict';
 
-const {describe, it} = require('node:test');
+const {beforeEach, afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 const {PassThrough} = require('node:stream');
 
 require('../helpers/test-env');
-const {initLogger} = require('../../src/logger');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
+const {initLogger} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
 const {
   configureDecoderHooks,
@@ -23,9 +24,27 @@ const {
   stopDecoder,
   handleDecodedRtspFrame,
 } = require('../../src/media/decoder');
-const {pollViewers} = require('../../src/services/go2rtc-viewers');
-const {initOrchestrator, handleRtspStreamDropped, stop, trigger} = require('../../src/services/stream-orchestrator');
+const {configureGo2rtcViewerHooks, resetGo2rtcViewerHooks, pollViewers} = require('../../src/adapters/go2rtc/viewers');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
+const {initOrchestrator, handleRtspStreamDropped, stop, trigger} = require('../../src/session');
 const {handleSigUsr2SyntheticEventTest} = require('../../src/app');
+
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+  configureGo2rtcViewerHooks({
+    onPushFrame: () => {},
+    onSeedOfflineSnapshots: () => {},
+  });
+});
+
+afterEach(() => {
+  resetGo2rtcViewerHooks();
+  resetFrigateClientHooks();
+});
 
 describe('RT-53: Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect & Passive Probe Handling', () => {
   it(
@@ -117,7 +136,7 @@ describe('RT-53: Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect & Passiv
 
         // 2. When an established direct rtsp_url stream ends/drops, it skips 5s COOLDOWN (goes straight to IDLE)
         //    and reconnects after 1s; if that follow-up probe fails without video, subsequent probes pace at 5s.
-        initOrchestrator([kidsCam], new Map(), () => false);
+        initOrchestrator([kidsCam], new Map(), () => false, buildRealSessionPorts());
         const origNow = Date.now;
         let fakeNow = tLive + 16_000;
         Date.now = () => fakeNow;
@@ -266,7 +285,7 @@ describe('RT-53: Direct RTSP Wi-Fi Stall Tolerance, Fast Live Reconnect & Passiv
       } finally {
         configureDecoderHooks({spawn: null});
         stopDecoder(kidsCam);
-        initOrchestrator([], new Map(), () => true);
+        initOrchestrator([], new Map(), () => true, buildRealSessionPorts());
       }
     }
   );

@@ -91,7 +91,8 @@ UNIT_TEST_FILES := $(shell find $(PROJECT_ROOT)/test/unit -type f -name '*.test.
 INTEGRATION_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/integration/*.test.js))
 ACCEPTANCE_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/acceptance/*.test.js))
 REGRESSION_TEST_FILES := $(sort $(wildcard $(PROJECT_ROOT)/test/regression/*.test.js))
-SERIAL_REGRESSION_FILES := $(sort $(shell grep -lE 'execFileSync|spawnSync' $(REGRESSION_TEST_FILES)))
+SERIAL_REGRESSION_FILES := $(sort $(shell grep -lE 'execFileSync|spawnSync|realSpawn|childProcess\.fork' \
+	$(REGRESSION_TEST_FILES)))
 PARALLEL_REGRESSION_FILES := $(filter-out $(SERIAL_REGRESSION_FILES),$(REGRESSION_TEST_FILES))
 TEST_FILES := $(UNIT_TEST_FILES) $(ACCEPTANCE_TEST_FILES) $(INTEGRATION_TEST_FILES) $(REGRESSION_TEST_FILES)
 TEST_REPORTER := $(PROJECT_ROOT)/scripts/test-reporter.js
@@ -190,6 +191,11 @@ docs-check: ## Validate documentation rules, acceptance parity, and formatting
 docs-check: | $(DEPS_STAMP) $(TEST_CACHE_DIR)
 	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/scripts/check-docs.js"
 	@cd "$(PROJECT_ROOT)" && $(LOCAL_ENV) "$(PRETTIER_BIN)" $(PRETTIER_FLAGS) --check $(DOC_PATHS)
+
+CHECK += layers-check
+layers-check: ## Validate src/ module DAG acyclicity and layer boundaries
+layers-check: | $(NODE_BIN)
+	@$(LOCAL_ENV) "$(NODE_BIN)" "$(PROJECT_ROOT)/scripts/check-layers.js"
 
 .PHONY: format
 format: ## Format code, JSON/YAML configs, and Markdown documentation with Prettier
@@ -301,7 +307,7 @@ install-hooks: | $(DEPS_STAMP)
 		"$(NODE_BIN)" "$(PROJECT_ROOT)" > "$(PROJECT_ROOT)/.git/hooks/commit-msg"
 	@chmod 0755 "$(PROJECT_ROOT)/.git/hooks/commit-msg"
 
-check: ## Run all quality gates (deadcode, lint, docs-check, test)
+check: ## Run all quality gates (deadcode, lint, docs-check, layers-check, test)
 check: $(CHECK)
 
 print-vars: ## Print resolved build and toolchain variables

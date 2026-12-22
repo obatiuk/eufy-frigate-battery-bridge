@@ -12,14 +12,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync, waitUntil} = require('../helpers/async');
 const {createFakeFfmpegProcess, finishFakeFfmpegProcess} = require('../helpers/media-mocks');
-const {FakeWebSocket, resetFakeWebSocket, installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {
+  FakeWebSocket,
+  resetFakeWebSocket,
+  installDefaultFetchStub,
+  restoreFetchStub,
+} = require('../helpers/service-mocks');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {getCacheFilePath} = require('../../src/overlay/snapshot-cache');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
-const {initOrchestrator, stop, trigger, arbitrate, onEvent} = require('../../src/services/stream-orchestrator');
+const {getCacheFilePath} = require('../../src/infra/snapshot-cache');
+const {defaultEufyWsPlatform, configureEufyClientHooks, connectWs} = require('../../src/adapters/eufy/eufy-ws');
+const {configureOrchestratorPorts, initOrchestrator, stop, trigger, arbitrate, onEvent} = require('../../src/session');
 const {shutdownBridge, resetBridgeShutdownForTests} = require('../../src/app');
 
 describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Trigger Guards', () => {
@@ -63,7 +69,8 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
           );
         });
       };
-      initOrchestrator(cams, bySerial, () => shuttingDown);
+      initOrchestrator(cams, bySerial, () => shuttingDown, buildRealSessionPorts());
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       configureEufyClientHooks({
         cams,
         bySerial,
@@ -74,7 +81,7 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
             initiator: 'error/ws-disconnect',
           }),
         onDeviceOnlineResume: () => {},
-        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
           /** @type {unknown} */ (FakeWebSocket)
         ),
       });
@@ -92,7 +99,7 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
       arbitrate(Date.now());
       assert.equal(idleCam.isSessionActive(), false);
       assert.equal(idleCam.getMotionUntil(), 0);
-      assert.equal(idleCam.getSession().wantUntil(), 0);
+      assert.equal(idleCam.getSession().getHold().wantUntil(), 0);
 
       // 2. prepareForShutdown clears viewUntil as well as motionUntil, and shutdownBridge awaits both
       //    device.stop_livestream teardown and async FFmpeg snapshot save before calling process.exit(0).
@@ -100,7 +107,10 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
       resetBridgeShutdownForTests();
       const t0 = Date.now();
       cam.beginSession('p2p', t0 - 10_000, false);
-      cam.getSession().setViewUntil(t0 + 25_000);
+      cam
+        .getSession()
+        .getHold()
+        .setViewUntil(t0 + 25_000);
       cam.recordDecodedFrame(Buffer.alloc(FRAME, 0x66), Buffer.alloc(FRAME, 0x66), {
         now: t0 - 1_000,
         lastSeenHm: '13:00',
@@ -136,7 +146,7 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
       try {
         wsInstance.sent.length = 0;
         const drainingShutdown = shutdownBridge([cam, idleCam]);
-        assert.equal(cam.getSession().wantUntil(), 0, 'prepareForShutdown must clear viewUntil');
+        assert.equal(cam.getSession().getHold().wantUntil(), 0, 'prepareForShutdown must clear viewUntil');
 
         await waitUntil(
           () => spawned.length > 0 && wsInstance.sent.some((msg) => msg.command === 'device.stop_livestream')
@@ -156,7 +166,8 @@ describe('RT-50: Graceful Shutdown Drain for Station Stops, Snapshot Saves & Tri
       } finally {
         resetBridgeShutdownForTests();
         resetFakeWebSocket();
-        initOrchestrator([], new Map(), () => true);
+        restoreFetchStub();
+        initOrchestrator([], new Map(), () => true, buildRealSessionPorts());
         fs.rmSync(finalFile, {force: true});
       }
     }

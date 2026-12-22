@@ -71,7 +71,7 @@ async function runBackfillMuxBenchmark(opts = {}) {
     return Object.freeze({status: 'skipped', reason: 'ffmpeg not found'});
   }
 
-  const {LIVE_FPS} = require('../../src/config');
+  const {LIVE_FPS} = require('../../src/infra/config');
   const {configureDecoderHooks, flushDecoderInput, onAudio, onVideo, stopDecoder} = require('../../src/media/decoder');
   const {
     configureEncoderHooks,

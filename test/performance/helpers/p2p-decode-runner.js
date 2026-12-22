@@ -161,7 +161,7 @@ async function runP2pDecodeBenchmark(opts) {
     });
   }
 
-  const {FRAME} = require('../../../src/config');
+  const {FRAME} = require('../../../src/infra/config');
   const {buildScaleFilter, buildP2pDecoderArgs, buildP2pAudioDecoderArgs} = require('../../../src/media/decoder');
 
   const clipDurationSec = opts.clipDurationSec ?? DEFAULT_CLIP_DURATION_SEC;

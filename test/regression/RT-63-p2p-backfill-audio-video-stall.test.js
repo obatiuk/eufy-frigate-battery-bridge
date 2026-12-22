@@ -14,7 +14,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {AUDIO, RATE, STREAM_MODES} = require('../../src/config');
+const {AUDIO, RATE, STREAM_MODES} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {
   buildP2pAudioDecoderArgs,
@@ -271,7 +271,6 @@ describe('RT-63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler Stall', 
           personName: '',
           reason: 'person detected',
         },
-        false,
         startNow
       );
 
@@ -663,7 +662,6 @@ describe('RT-63: P2P Backfill Two-Pipe FFmpeg Audio/Video Mux Scheduler Stall', 
           personName: '',
           reason: 'motion detected',
         },
-        false,
         startNow
       );
 

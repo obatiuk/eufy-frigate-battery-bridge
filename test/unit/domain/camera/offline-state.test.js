@@ -137,4 +137,18 @@ describe('OfflineState snapshot seed window', () => {
     offline.scheduleSeedStop(10000, () => {});
     assert.equal(offline.beginConsumerHold(60), 60);
   });
+
+  it('cancels an active seed window and forgets its callback on clearSeedTimer()', () => {
+    // Verify: calling clearSeedTimer() directly stops the timer, clears seeding state, and prevents beginConsumerHold.
+    mock.timers.enable({apis: ['setTimeout']});
+    const offline = new OfflineState();
+    let expired = 0;
+    offline.scheduleSeedStop(500, () => expired++);
+    assert.equal(offline.isSeeding(), true);
+    offline.clearSeedTimer();
+    assert.equal(offline.isSeeding(), false);
+    assert.equal(offline.beginConsumerHold(100), 0);
+    mock.timers.tick(1000);
+    assert.equal(expired, 0);
+  });
 });

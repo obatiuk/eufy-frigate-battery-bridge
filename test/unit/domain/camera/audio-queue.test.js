@@ -163,4 +163,45 @@ describe('AudioQueue (src/domain/camera/audio-queue.js)', () => {
     assert.equal(queue.bytes, 0);
     assert.deepEqual(queue.chunks, []);
   });
+
+  it('clamps non-positive initialOutBytes to 1 and subarrays ring slots when chunkBytes < slotBytes', () => {
+    // Verify: constructor clamps <=0 initialOutBytes to 1 byte/slot, and multi-chunk consume() with chunkBytes below
+    // slotBytes returns a subarray of exact chunkBytes length backed by outRingBuf without growing the ring.
+    const zeroQueue = new AudioQueue(0);
+    assert.equal(zeroQueue.slotBytes, 1);
+    assert.equal(zeroQueue.outRingBuf.length, 32);
+
+    const negQueue = new AudioQueue(-8);
+    assert.equal(negQueue.slotBytes, 1);
+    assert.equal(negQueue.outRingBuf.length, 32);
+
+    const wideQueue = new AudioQueue(8);
+    wideQueue.push(Buffer.from([10, 20]), 64);
+    wideQueue.push(Buffer.from([30, 40, 50]), 64);
+    const out = wideQueue.consume(4, SILENCE, false);
+    assert.equal(out.length, 4);
+    assert.equal(out.buffer, wideQueue.outRingBuf.buffer);
+    assert.equal(wideQueue.slotBytes, 8);
+    assert.deepEqual([...out], [10, 20, 30, 40]);
+    assert.equal(wideQueue.bytes, 1);
+    assert.deepEqual([...wideQueue.chunks[0]], [50]);
+  });
+
+  it('reports exact queued byte totals via getQueuedBytes across push, consume, eviction, and clear', () => {
+    // Verify: getQueuedBytes() exposes the current queued PCM byte count without direct .bytes property reads.
+    const queue = new AudioQueue(4);
+    assert.equal(queue.getQueuedBytes(), 0);
+
+    queue.push(Buffer.from([1, 2, 3, 4, 5, 6]), 8);
+    assert.equal(queue.getQueuedBytes(), 6);
+
+    queue.push(Buffer.from([7, 8, 9, 10]), 8);
+    assert.equal(queue.getQueuedBytes(), 4, 'evicting oldest chunk updates getQueuedBytes()');
+
+    queue.consume(2, Buffer.alloc(2), false);
+    assert.equal(queue.getQueuedBytes(), 2);
+
+    queue.clear();
+    assert.equal(queue.getQueuedBytes(), 0);
+  });
 });

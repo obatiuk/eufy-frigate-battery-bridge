@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const {COLOR_WHITE, COLOR_RED, COLOR_GREY, COLOR_BLUE, COLOR_YELLOW, COLOR_PURPLE} = require('../../config');
+const {COLOR_WHITE, COLOR_RED, COLOR_GREY, COLOR_BLUE, COLOR_YELLOW, COLOR_PURPLE} = require('../../infra/config');
 const {STATUS_KINDS} = require('../../domain/telemetry');
 const {CARD_SLOT_KINDS, CARD_SLOT_STYLES} = require('../../domain/status-card');
 const {LUCIDE_ICON_SPRITES, blitAlphaSprite} = require('../ui-glyphs');

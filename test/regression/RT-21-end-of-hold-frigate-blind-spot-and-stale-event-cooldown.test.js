@@ -11,10 +11,11 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {log} = require('../../src/logger');
+const {log} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
-const {runHousekeepingTick, initOrchestrator} = require('../../src/services/stream-orchestrator');
+const {runHousekeepingTick, initOrchestrator} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -200,7 +201,7 @@ describe('RT-21: End-of-Hold Frigate Blind Spot, Stale Event Cooldown & No-Op Ho
 
       const cams = [storageCam, garageCam];
       const bySerial = new Map(cams.map((c) => [c.getSerial(), c]));
-      initOrchestrator(cams, bySerial, () => false);
+      initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
 
       // Start both sessions at t0 with 60s hold (e.g. external /api/wake door-open trigger).
       storageCam.applyMotionTrigger(t0, {reason: 'door opening', ms: 60000});
@@ -388,7 +389,7 @@ describe('RT-21: End-of-Hold Frigate Blind Spot, Stale Event Cooldown & No-Op Ho
         if (garageCam.isSessionActive()) {
           garageCam.endSession(t0 + 91000, {hadVideo: true, preemptedByViewer: false, closedMode: 'rtsp'});
         }
-        initOrchestrator([], new Map(), () => true);
+        initOrchestrator([], new Map(), () => true, buildRealSessionPorts());
         Date.now = origDateNow;
         global.fetch = origFetch;
         log.info = origLogInfo;

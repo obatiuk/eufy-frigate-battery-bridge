@@ -6,11 +6,15 @@
  */
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
-require('../../../helpers/test-env');
-const {resolveCameraConfig} = require('../../../../src/config');
+const {TEST_TMP_DIR} = require('../../../helpers/test-env');
+const {withFreshSrcModules} = require('../../../helpers/fresh-modules');
+const {TRACE_EVENTS} = require('../../../../src/infra/trace');
+const {resolveCameraConfig} = require('../../../../src/infra/config');
 const {StatusCard} = require('../../../../src/domain/status-card');
 const {Telemetry} = require('../../../../src/domain/telemetry');
 const {IdleRadioGuard} = require('../../../../src/domain/camera/idle-radio-guard');
@@ -23,28 +27,17 @@ const {OfflineState} = require('../../../../src/domain/camera/offline-state');
 const {FramePipeline} = require('../../../../src/domain/camera/frame-pipeline');
 const {ViewerSet} = require('../../../../src/domain/camera/viewer-set');
 const {
-  API_WAKE_STATUSES,
   CAMERA_RUNTIME_STATUSES,
   CameraStatusBuilder,
-  shouldProbeStartupSnapshot,
-  buildCameraConfigSummary,
-  createCameraConfigSummaryMemo,
   createCameraStatusSummaryContext,
+  createCameraDebugHudContext,
   buildCameraStatusSummary,
-  buildApiWakeResponse,
-  buildApiWakeErrorResponse,
-  resolveApiWakeMode,
+  buildCameraDebugHud,
+  createFsmTransitionLoggers,
+  resolveFrameMarker,
 } = require('../../../../src/domain/camera/camera-summaries');
 
 describe('camera-summaries pure projections', () => {
-  it('evaluates startup snapshot probe eligibility from sleep_screen and cached frame presence', () => {
-    // Verify: startup probe runs only when sleep_screen is snapshot and either forced ('always') or missing cache.
-    assert.equal(shouldProbeStartupSnapshot('snapshot', true, null), true);
-    assert.equal(shouldProbeStartupSnapshot('snapshot', true, Buffer.alloc(4)), false);
-    assert.equal(shouldProbeStartupSnapshot('snapshot', 'always', Buffer.alloc(4)), true);
-    assert.equal(shouldProbeStartupSnapshot('slate', 'always', null), false);
-  });
-
   it('resolves priority-ordered runtime status labels across live, backfill, waking, waiting, and sleep states', () => {
     // Verify: buildCameraStatusSummary (via CameraStatusBuilder.reset) maps camera state combinations in priority
     // order across asleep, low_battery, direct-RTSP asleep, disconnected, waiting, waking, live, and backfill.
@@ -109,279 +102,9 @@ describe('camera-summaries pure projections', () => {
     assert.equal(buildCameraStatusSummary(eufyCtx, 10_600).status, CAMERA_RUNTIME_STATUSES.BACKFILL);
   });
 
-  it('builds /api/wake success and error envelopes with rounded hold seconds', () => {
-    // Verify: buildApiWakeResponse and buildApiWakeErrorResponse preserve camera metadata and status codes.
-    const meta = {name: 'front', title: 'Front Door', mode: resolveApiWakeMode('', true)};
-    assert.equal(meta.mode, 'rtsp');
-    assert.deepEqual(buildApiWakeResponse(meta, API_WAKE_STATUSES.WAKING, {durationMs: 20400, delayMs: 250}), {
-      camera: 'front',
-      title: 'Front Door',
-      status: 'waking',
-      mode: 'rtsp',
-      hold_secs: 20,
-      delay_ms: 250,
-    });
-    const err = buildApiWakeErrorResponse(meta, API_WAKE_STATUSES.UNSUPPORTED);
-    assert.equal(err.status, 'unsupported');
-    assert.equal(err.hold_secs, 0);
-    assert.match(err.error, /Direct rtsp_url/);
-  });
-
-  it('governs 39-key /api/config camera summaries via buildCameraConfigSummary with identical key order', () => {
-    // Verify: buildCameraConfigSummary preserves exact 39-key schema order across Eufy live, backfill-only, and
-    // direct-RTSP cameras while nulling inapplicable capability slices.
-    const expectedKeys = [
-      'name',
-      'serial',
-      'title',
-      'station_serial',
-      'mode',
-      'priority',
-      'use_rtsp',
-      'rtsp_capable',
-      'rtsp_url',
-      'backfill_only',
-      'backfill_enabled',
-      'hold_secs',
-      'stream_max_secs',
-      'frigate_event_secs',
-      'end_early',
-      'idle_timeout_secs',
-      'view_linger_secs',
-      'view_max_secs',
-      'low_battery_threshold',
-      'critical_battery_threshold',
-      'low_battery_hold_secs',
-      'low_battery_wake_on_view',
-      'power_mode',
-      'recording_clip_length',
-      'recording_end_early',
-      'recording_retrigger_interval',
-      'streaming_quality',
-      'track_stuck_spotlight',
-      'card_theme',
-      'card_position',
-      'sleep_screen',
-      'startup_snapshot',
-      'card_show_on_live',
-      'card_frigate_mask',
-      'preserve_aspect_ratio',
-      'offline_grace_secs',
-      'telemetry',
-      'mask_tracking',
-      'privacy_masks',
-    ];
-
-    const makeSummaryCtx = (/** @type {Record<string, unknown>} */ raw) => {
-      const cfg = resolveCameraConfig(raw);
-      const card = new StatusCard(cfg);
-      const telemetry = new Telemetry(cfg, '10:15', cfg.timers);
-      const radioGuard = new IdleRadioGuard({trackStuckSpotlight: cfg.trackStuckSpotlight});
-      return {
-        name: cfg.name,
-        serial: cfg.serial,
-        explicitSerial: cfg.explicitSerial,
-        displayTitle: cfg.title || cfg.name,
-        stationSerial: cfg.station_serial,
-        capabilities: cfg.getCapabilities(),
-        directRtsp: Boolean(cfg.rtsp_url),
-        mode: cfg.mode,
-        priority: cfg.priority,
-        useRtsp: Boolean(cfg.timers.useRtsp),
-        rtspCapable: cfg.getCapabilities().supportsRtspPull,
-        maskedRtspUrl: cfg.rtsp_url ? 'rtsp://***@127.0.0.1:8554/stream' : '',
-        alwaysBackfill: Boolean(cfg.timers.alwaysBackfill),
-        backfillDownloads: Boolean(cfg.timers.backfillDownloads),
-        baseHoldMs: cfg.timers.holdMs,
-        configuredEventSecs: cfg.timers.eventSecs,
-        endEarly: Boolean(cfg.timers.letEufyDecideEnd),
-        timers: cfg.timers,
-        startupSnapshot: cfg.startupSnapshot,
-        preserveAspect: cfg.preserveAspect,
-        card,
-        telemetry,
-        radioGuard,
-      };
-    };
-
-    const eufyCtx = makeSummaryCtx({
-      serial: 'SN0000000501',
-      name: 'patio_cam',
-      station_serial: 'SN0000000500',
-      mode: 'rtsp',
-      idle_timeout_secs: 15,
-      power_mode: 'battery',
-      track_stuck_spotlight: true,
-    });
-    const eufyBuilt = buildCameraConfigSummary(eufyCtx);
-    assert.equal(Object.isFrozen(eufyBuilt), true);
-    assert.deepEqual(Object.keys(eufyBuilt), expectedKeys);
-    assert.equal(eufyBuilt.power_mode, 'battery');
-    assert.equal(eufyBuilt.idle_timeout_secs, 15);
-    assert.equal(eufyBuilt.track_stuck_spotlight, true);
-
-    const bfCtx = makeSummaryCtx({
-      serial: 'T8214T0000000502',
-      name: 'doorbell_bf',
-      mode: 'backfill',
-      idle_timeout_secs: 15,
-    });
-    const bfBuilt = buildCameraConfigSummary(bfCtx);
-    assert.deepEqual(Object.keys(bfBuilt), expectedKeys);
-    assert.equal(bfBuilt.backfill_only, true);
-    assert.equal(bfBuilt.idle_timeout_secs, null);
-
-    const directCtx = makeSummaryCtx({name: 'crib_direct', rtsp_url: 'rtsp://u:p@127.0.0.1:8554/crib'});
-    const directBuilt = buildCameraConfigSummary(directCtx);
-    assert.deepEqual(Object.keys(directBuilt), expectedKeys);
-    assert.equal(directBuilt.serial, null);
-    assert.equal(directBuilt.station_serial, null);
-    assert.equal(directBuilt.priority, null);
-    assert.equal(directBuilt.hold_secs, null);
-    assert.equal(directBuilt.power_mode, null);
-    assert.equal(directBuilt.startup_snapshot, null);
-    assert.equal(directBuilt.telemetry, null);
-    assert.equal(directBuilt.mask_tracking, null);
-    assert.deepEqual(directBuilt.privacy_masks, []);
-    assert.equal(Object.isFrozen(directBuilt.privacy_masks), true);
-    assert.equal(directBuilt.rtsp_url, 'rtsp://***@127.0.0.1:8554/stream');
-  });
-
-  it('exposes resolved snake_case mask_tracking and privacy_masks in Camera.toConfigSummary()', () => {
-    // Verify: Camera.toConfigSummary() exposes resolved snake_case mask_tracking and privacy_masks for cameras with
-    // configured masks (both active and disabled) and returns mask_tracking: null with frozen [] when unconfigured.
-    const {Camera} = require('../../../../src/domain/camera');
-    const plainCam = new Camera({serial: 'SN0000000570', name: 'plain_cam'});
-    const plainSummary = plainCam.toConfigSummary();
-    assert.equal(plainSummary.mask_tracking, null);
-    assert.deepEqual(plainSummary.privacy_masks, []);
-    assert.equal(Object.isFrozen(plainSummary.privacy_masks), true);
-
-    const maskedDirectCfg = resolveCameraConfig(
-      {
-        name: 'nursery_masked',
-        rtsp_url: 'rtsp://user:pass@127.0.0.1:8554/nursery',
-        mask_tracking: {
-          settle_secs: 2.5,
-          debug_overlay: 'outline',
-          debug_color: 'cyan',
-        },
-        privacy_masks: [
-          {
-            id: 'living_tv',
-            target: 'tv',
-            approx_box: [0.55, 0.15, 0.35, 0.35],
-            frigate_mask: 'motion',
-            padding: 0.05,
-            frigate_bottom_pad: 0.04,
-          },
-          {
-            id: 'desk_laptop',
-            target: 'laptop',
-          },
-        ],
-      },
-      {mask_tracking: {probe_interval_secs: 8}}
-    );
-    const maskedDirectCam = new Camera(maskedDirectCfg);
-    const maskedSummary = maskedDirectCam.toConfigSummary();
-    assert.equal(Object.isFrozen(maskedSummary.mask_tracking), true);
-    assert.equal(Object.isFrozen(maskedSummary.privacy_masks), true);
-    assert.deepEqual(maskedSummary.mask_tracking, {
-      enabled: true,
-      detector: null,
-      probe_interval_secs: 8,
-      settle_secs: 2.5,
-      miss_threshold: 3,
-      worker_idle_unload_secs: 300,
-      debug_overlay: 'outline',
-      debug_color: 'cyan',
-      ir_mode: 'boost',
-      ir_confidence_boost: 0.15,
-    });
-    assert.deepEqual(maskedSummary.privacy_masks, [
-      {
-        id: 'living_tv',
-        target: 'tv',
-        detector: 'onnx',
-        approx_box: [0.55, 0.15, 0.35, 0.35],
-        search_scope: 'full_frame',
-        min_confidence: 0.4,
-        max_instances: 1,
-        cover: 'frost',
-        frigate_mask: 'motion',
-        padding: 0.05,
-        frigate_bottom_pad: 0.04,
-        max_aspect_ratio_drift: 1.8,
-        max_area_ratio_drift: 2.8,
-      },
-      {
-        id: 'desk_laptop',
-        target: 'laptop',
-        detector: 'onnx',
-        approx_box: null,
-        search_scope: 'full_frame',
-        min_confidence: 0.4,
-        max_instances: 1,
-        cover: 'frost',
-        frigate_mask: 'none',
-        padding: 0.04,
-        frigate_bottom_pad: 0,
-        max_aspect_ratio_drift: 1.8,
-        max_area_ratio_drift: 2.8,
-      },
-    ]);
-
-    const disabledMaskCam = new Camera(
-      resolveCameraConfig({
-        serial: 'SN0000000571',
-        name: 'disabled_mask_cam',
-        mask_tracking: {enabled: false, detector: 'scene_shift'},
-        privacy_masks: [
-          {
-            id: 'neighbor_window',
-            target: 'region',
-            approx_box: [0.02, 0.08, 0.24, 0.3],
-            cover: 'black',
-          },
-        ],
-      })
-    );
-    const disabledSummary = disabledMaskCam.toConfigSummary();
-    assert.deepEqual(disabledSummary.mask_tracking, {
-      enabled: false,
-      detector: 'scene_shift',
-      probe_interval_secs: 5,
-      settle_secs: 2,
-      miss_threshold: 3,
-      worker_idle_unload_secs: 300,
-      debug_overlay: 'off',
-      debug_color: 'yellow',
-      ir_mode: 'boost',
-      ir_confidence_boost: 0.15,
-    });
-    assert.deepEqual(disabledSummary.privacy_masks, [
-      {
-        id: 'neighbor_window',
-        target: 'region',
-        detector: 'scene_shift',
-        approx_box: [0.02, 0.08, 0.24, 0.3],
-        search_scope: 'full_frame',
-        min_confidence: 0.4,
-        max_instances: 1,
-        cover: 'black',
-        frigate_mask: 'none',
-        padding: 0.04,
-        frigate_bottom_pad: 0,
-        max_aspect_ratio_drift: 1.8,
-        max_area_ratio_drift: 2.8,
-      },
-    ]);
-  });
-
-  it('builds 26-key /api/status camera summaries via CameraStatusBuilder for Eufy and direct-RTSP cameras', () => {
-    // Verify: CameraStatusBuilder preserves exact 26-key order and capability-gates services, backfill, triggers, and
-    // telemetry between Eufy and direct-RTSP cameras.
+  it('builds 27-key /api/status camera summaries via CameraStatusBuilder for Eufy and direct-RTSP cameras', () => {
+    // Verify: CameraStatusBuilder preserves exact 27-key order and capability-gates services, backfill, triggers, and
+    // telemetry between Eufy and direct-RTSP cameras while exposing metrics on both.
     const expectedStatusKeys = [
       'name',
       'serial',
@@ -409,6 +132,7 @@ describe('camera-summaries pure projections', () => {
       'backfill',
       'triggers',
       'telemetry',
+      'metrics',
     ];
     const now = 100_000;
     const makeStatusCtx = (/** @type {Record<string, unknown>} */ raw) => {
@@ -501,58 +225,9 @@ describe('camera-summaries pure projections', () => {
     assert.deepEqual(reversedStatus, eufyStatus);
   });
 
-  it('keeps canonical 36-key order in buildCameraConfigSummary across capability fallback and defaults', () => {
-    // Verify: buildCameraConfigSummary emits the exact 36-key /api/config schema whether capabilities are pre-stamped
-    // or derived on demand, and nulls startup_snapshot when sleep_screen is not snapshot.
-    const cfg = resolveCameraConfig({
-      serial: 'SN0000000520',
-      name: 'garage_cam',
-      station_serial: 'SN0000000500',
-      mode: 'p2p',
-      power_mode: 'surveillance',
-      sleep_screen: 'slate',
-    });
-    const ctx = {
-      name: cfg.name,
-      serial: cfg.serial,
-      explicitSerial: cfg.explicitSerial,
-      displayTitle: cfg.name,
-      stationSerial: cfg.station_serial,
-      capabilities: cfg.getCapabilities(),
-      mode: cfg.mode,
-      priority: cfg.priority,
-      useRtsp: Boolean(cfg.timers.useRtsp),
-      rtspCapable: cfg.getCapabilities().supportsRtspPull,
-      maskedRtspUrl: '',
-      baseHoldMs: cfg.timers.holdMs,
-      configuredEventSecs: cfg.timers.eventSecs,
-      endEarly: Boolean(cfg.timers.letEufyDecideEnd),
-      timers: cfg.timers,
-      startupSnapshot: cfg.startupSnapshot,
-      preserveAspect: cfg.preserveAspect,
-      card: new StatusCard(cfg),
-      telemetry: new Telemetry(cfg, '12:00', cfg.timers),
-      radioGuard: new IdleRadioGuard({trackStuckSpotlight: cfg.trackStuckSpotlight}),
-    };
-
-    const canonical = buildCameraConfigSummary(ctx);
-    const derivedCapsBuilt = buildCameraConfigSummary({
-      ...ctx,
-      capabilities: undefined,
-      directRtsp: false,
-      alwaysBackfill: Boolean(cfg.timers.alwaysBackfill),
-      backfillDownloads: Boolean(cfg.timers.backfillDownloads),
-    });
-
-    assert.deepEqual(Object.keys(derivedCapsBuilt), Object.keys(canonical));
-    assert.deepEqual(derivedCapsBuilt, canonical);
-    assert.equal(canonical.startup_snapshot, null);
-    assert.equal(canonical.rtsp_url, null);
-  });
-
-  it('assembles buildCameraConfigSummary and CameraStatusBuilder in one flat pass without slice freezes', (t) => {
-    // Verify: buildCameraConfigSummary and CameraStatusBuilder avoid intermediate scalar slice freezes,
-    // idle triggers reuse a shared frozen empty array, and both return frozen canonical 36-key and 26-key summaries.
+  it('assembles CameraStatusBuilder in one flat pass without slice freezes', (t) => {
+    // Verify: CameraStatusBuilder avoids intermediate scalar slice freezes, idle triggers reuse a shared frozen
+    // empty array, and build() returns a frozen canonical 27-key summary.
     const cfg = resolveCameraConfig({
       serial: 'SN0000000530',
       name: 'deck_cam',
@@ -562,7 +237,6 @@ describe('camera-summaries pure projections', () => {
     });
     const card = new StatusCard(cfg);
     const telemetry = new Telemetry(cfg, '08:45', cfg.timers);
-    const radioGuard = new IdleRadioGuard({trackStuckSpotlight: false});
     const backfill = new BackfillState({
       name: cfg.name,
       priority: cfg.priority,
@@ -582,28 +256,6 @@ describe('camera-summaries pure projections', () => {
     const frames = new FramePipeline({initialSnapshot: null, useHwaccel: false});
     const viewerSet = new ViewerSet();
 
-    const cfgCtx = {
-      name: cfg.name,
-      serial: cfg.serial,
-      explicitSerial: cfg.explicitSerial,
-      displayTitle: cfg.name,
-      stationSerial: cfg.station_serial,
-      capabilities: cfg.getCapabilities(),
-      mode: cfg.mode,
-      priority: cfg.priority,
-      useRtsp: Boolean(cfg.timers.useRtsp),
-      rtspCapable: true,
-      maskedRtspUrl: 'rtsp://***@127.0.0.1:8554/deck',
-      baseHoldMs: cfg.timers.holdMs,
-      configuredEventSecs: cfg.timers.eventSecs,
-      endEarly: Boolean(cfg.timers.letEufyDecideEnd),
-      timers: cfg.timers,
-      startupSnapshot: cfg.startupSnapshot,
-      preserveAspect: cfg.preserveAspect,
-      card,
-      telemetry,
-      radioGuard,
-    };
     const statusCtx = {
       name: cfg.name,
       serial: cfg.serial,
@@ -633,19 +285,6 @@ describe('camera-summaries pure projections', () => {
     };
 
     const freezeSpy = t.mock.method(Object, 'freeze');
-    const builtCfg = buildCameraConfigSummary(cfgCtx);
-    assert.equal(Object.isFrozen(builtCfg), true);
-    assert.equal(Object.keys(builtCfg).length, 39);
-    const expectedFreezeTargets = freezeSpy.mock.calls.filter(
-      (call) => call.arguments[0] === builtCfg || call.arguments[0] === builtCfg.telemetry
-    ).length;
-    assert.equal(
-      freezeSpy.mock.callCount() - expectedFreezeTargets <= 1,
-      true,
-      'buildCameraConfigSummary must not freeze intermediate identity/timer/hardware stage slices'
-    );
-
-    freezeSpy.mock.resetCalls();
     const statusBuilder = new CameraStatusBuilder(100_000, statusCtx.capabilities)
       .withIdentity(statusCtx)
       .withLifecycleAndHealth(statusCtx);
@@ -657,7 +296,7 @@ describe('camera-summaries pure projections', () => {
     const statusA = statusBuilder.withSubsystems(statusCtx, '').withEufyRuntime(statusCtx).build();
     const statusB = buildCameraStatusSummary(statusCtx, 101_000);
     assert.equal(Object.isFrozen(statusA), true);
-    assert.equal(Object.keys(statusA).length, 26);
+    assert.equal(Object.keys(statusA).length, 27);
     assert.equal(Object.isFrozen(statusA.triggers?.active_events), true);
     assert.equal(
       statusA.triggers?.active_events,
@@ -666,9 +305,8 @@ describe('camera-summaries pure projections', () => {
     );
   });
 
-  it('keeps prior config summaries immutable, invalidates config memo, and filters expired triggers', () => {
-    // Verify: buildCameraConfigSummary returns independent frozen summaries across context changes,
-    // createCameraConfigSummaryMemo invalidates on runtime changes, and status omits >130s expired triggers.
+  it('filters >130s expired triggers from status triggers.active_events', () => {
+    // Verify: status omits >130s expired triggers even when backfill_enabled=false skipped expiry.
     const cfg = resolveCameraConfig({
       serial: 'SN0000000540',
       name: 'patio_cam',
@@ -676,7 +314,6 @@ describe('camera-summaries pure projections', () => {
     });
     const card = new StatusCard(cfg);
     const telemetry = new Telemetry(cfg, '09:15', cfg.timers);
-    const radioGuard = new IdleRadioGuard({trackStuckSpotlight: false});
     const backfill = new BackfillState({
       name: cfg.name,
       priority: cfg.priority,
@@ -696,83 +333,10 @@ describe('camera-summaries pure projections', () => {
     const frames = new FramePipeline({initialSnapshot: null, useHwaccel: false});
     const viewerSet = new ViewerSet();
 
-    const cfgCtx = {
-      name: cfg.name,
-      serial: cfg.serial,
-      explicitSerial: cfg.explicitSerial,
-      displayTitle: cfg.name,
-      stationSerial: '',
-      capabilities: cfg.getCapabilities(),
-      mode: cfg.mode,
-      priority: cfg.priority,
-      useRtsp: Boolean(cfg.timers.useRtsp),
-      rtspCapable: false,
-      maskedRtspUrl: '',
-      baseHoldMs: cfg.timers.holdMs,
-      configuredEventSecs: cfg.timers.eventSecs,
-      endEarly: true,
-      timers: cfg.timers,
-      startupSnapshot: cfg.startupSnapshot,
-      preserveAspect: cfg.preserveAspect,
-      card,
-      telemetry,
-      radioGuard,
-    };
-
-    const firstBuiltCfg = buildCameraConfigSummary(cfgCtx);
-    const secondBuiltCfg = buildCameraConfigSummary({
-      ...cfgCtx,
-      displayTitle: 'Patio HD',
-      rtspCapable: true,
-    });
-    assert.equal(firstBuiltCfg.title, 'patio_cam');
-    assert.equal(firstBuiltCfg.rtsp_capable, false);
-    assert.equal(secondBuiltCfg.title, 'Patio HD');
-    assert.equal(secondBuiltCfg.rtsp_capable, true);
-
-    const memo = createCameraConfigSummaryMemo(cfg, {card, telemetry, radioGuard});
-    const memoInitial = memo.resolve({
-      displayTitle: 'patio_cam',
-      stationSerial: '',
-      rtspCapable: false,
-      maskedRtspUrl: '',
-      baseHoldMs: 30_000,
-      configuredEventSecs: 30,
-      endEarly: true,
-    });
-    const memoHit = memo.resolve({
-      displayTitle: 'patio_cam',
-      stationSerial: '',
-      rtspCapable: false,
-      maskedRtspUrl: '',
-      baseHoldMs: 30_000,
-      configuredEventSecs: 30,
-      endEarly: true,
-    });
-    assert.equal(memoInitial, memoHit, 'Unchanged dynamic inputs must return cached frozen config summary');
-
-    const memoUpdated = memo.resolve({
-      displayTitle: 'Patio Camera',
-      stationSerial: 'T8030P0000000540',
-      rtspCapable: true,
-      maskedRtspUrl: 'rtsp://***@192.0.2.54/live0',
-      baseHoldMs: 60_000,
-      configuredEventSecs: 60,
-      endEarly: false,
-    });
-    assert.notEqual(memoUpdated, memoInitial);
-    assert.equal(memoUpdated.title, 'Patio Camera');
-    assert.equal(memoUpdated.station_serial, 'T8030P0000000540');
-    assert.equal(memoUpdated.rtsp_capable, true);
-    assert.equal(memoUpdated.rtsp_url, 'rtsp://***@192.0.2.54/live0');
-    assert.equal(memoUpdated.hold_secs, 60);
-    assert.equal(memoUpdated.frigate_event_secs, 60);
-    assert.equal(memoUpdated.end_early, false);
-
     // Simulate an older uncleared trigger (>130s) alongside a fresh trigger when backfill_enabled=false skipped expiry.
     hardwareTriggers.start('motion detected', 10_000);
     hardwareTriggers.start('person detected', 120_000);
-    session.setLastMotionAt(120_000);
+    session.getHold().recordMotionTrigger(120_000);
     const status = buildCameraStatusSummary(
       {
         name: cfg.name,
@@ -847,7 +411,7 @@ describe('camera-summaries pure projections', () => {
     cam.beginSession('p2p', 20_000, true);
     session.setGotVideo(true);
     session.setLastVideoAt(21_000);
-    session.setLastMotionAt(20_000);
+    session.getHold().recordMotionTrigger(20_000);
     cam.queueEventBackfill(20_000, {eventName: 'person detected', reason: 'person detected', recordingActive: true});
     eventFiling.request({label: 'person', personName: '', now: 20_000, shouldExtend: () => false});
     eventFiling.complete(20_500, 30);
@@ -950,5 +514,302 @@ describe('camera-summaries pure projections', () => {
     assert.equal(Buffer.compare(inFlightBusy, expectedBusySnapshot), 0);
     assert.notEqual(cam.getCard().getBusyBuffer(), inFlightBusy);
     assert.equal(allocSpy.mock.callCount(), 0);
+  });
+
+  it('projects encoder diagnostics and floored metrics with null/zero defaults before first go2rtc poll', () => {
+    // Verify: CameraStatusBuilder exposes vaapi_cqp_fallback, nullable hwaccel_fallback_reason, nullable
+    // go2rtc_producer_active, go2rtc_stalled_secs, and flat floored integer metrics while preserving existing
+    // encoder.codec and encoder.hwaccel_fallback fields.
+    const cfg = resolveCameraConfig({
+      serial: 'SN0000000580',
+      name: 'diag_cam',
+      station_serial: 'T8030P0000000580',
+      mode: 'rtsp',
+    });
+    const card = new StatusCard(cfg);
+    const telemetry = new Telemetry(cfg, '12:00', cfg.timers);
+    const backfill = new BackfillState({
+      name: cfg.name,
+      priority: cfg.priority,
+      holdMs: cfg.timers.holdMs,
+      alwaysBackfill: false,
+      backfillDownloads: true,
+    });
+    const hardwareTriggers = new HardwareTriggerLedger();
+    const sessionLifecycle = new SessionLifecycle(5000);
+    const session = new StreamSession({
+      directRtsp: false,
+      timers: cfg.timers,
+      shouldLetEufyDecideEnd: () => true,
+    });
+    const eventFiling = new FrigateEventFiling();
+    const offline = new OfflineState();
+    const frames = new FramePipeline({initialSnapshot: null, useHwaccel: true});
+    const viewerSet = new ViewerSet();
+    const statusCtx = createCameraStatusSummaryContext(cfg, {
+      card,
+      telemetry,
+      session,
+      sessionLifecycle,
+      frames,
+      viewerSet,
+      eventFiling,
+      backfill,
+      hardwareTriggers,
+      offline,
+    });
+
+    const initial = buildCameraStatusSummary(statusCtx, 10_000);
+    const initialAgain = buildCameraStatusSummary(statusCtx, 11_000);
+    assert.equal(initial.encoder.codec, 'libx264');
+    assert.equal(initial.encoder.hwaccel_fallback, false);
+    assert.equal(initial.encoder.vaapi_cqp_fallback, false);
+    assert.equal(initial.encoder.hwaccel_fallback_reason, null);
+    assert.equal(initial.encoder.go2rtc_producer_active, null);
+    assert.equal(initial.encoder.go2rtc_stalled_secs, 0);
+    assert.deepEqual(initial.metrics, {
+      wakes_live: 0,
+      wakes_backfill: 0,
+      live_secs: 0,
+      backfill_secs: 0,
+      encoder_restarts: 0,
+      rewakes: 0,
+    });
+    assert.equal(Object.isFrozen(initial.metrics), true);
+    assert.equal(initial.metrics, initialAgain.metrics, 'Zero metrics should reuse frozen sentinel');
+
+    frames.attachEncoder({pid: 1001, stdin: {writable: true, writableNeedDrain: false, write: () => true}}, 10_000);
+    frames.recordGo2rtcProducerSample({producerCount: 0, totalRecvBytes: 0}, 30_000);
+    const missing = buildCameraStatusSummary(statusCtx, 45_500);
+    assert.equal(missing.encoder.go2rtc_producer_active, false);
+    assert.equal(missing.encoder.go2rtc_stalled_secs, 15.5);
+
+    frames.recordGo2rtcProducerSample({producerCount: 1, totalRecvBytes: 2048}, 50_000);
+    frames.enableVaapiCqpFallback('vaapi_cqp_failed');
+    frames.disableHwaccel('hwaccel_init_failed');
+    frames.recordEncoderRestart();
+    frames.recordEncoderRestart();
+
+    sessionLifecycle.transitionTo('waking_rtsp', 51_000, 'motion');
+    sessionLifecycle.transitionTo('streaming_live', 52_000, 'frame 0');
+    sessionLifecycle.transitionTo('waking_rtsp', 55_900, 'drop');
+    sessionLifecycle.transitionTo('streaming_live', 56_500, 'rewake');
+    const active = new CameraStatusBuilder(58_400, cfg.getCapabilities())
+      .withIdentity(statusCtx)
+      .withLifecycleAndHealth(statusCtx)
+      .withSubsystems(statusCtx, 'vaapi')
+      .withEufyRuntime(statusCtx)
+      .build();
+    assert.equal(active.encoder.codec, 'libx264');
+    assert.equal(active.encoder.hwaccel_fallback, true);
+    assert.equal(active.encoder.vaapi_cqp_fallback, true);
+    assert.equal(active.encoder.hwaccel_fallback_reason, 'hwaccel_init_failed');
+    assert.equal(active.encoder.go2rtc_producer_active, true);
+    assert.equal(active.encoder.go2rtc_stalled_secs, 0);
+    assert.deepEqual(active.metrics, {
+      wakes_live: 1,
+      wakes_backfill: 0,
+      live_secs: 5,
+      backfill_secs: 0,
+      encoder_restarts: 2,
+      rewakes: 1,
+    });
+  });
+
+  it('reports offline camera as disconnected status with offline=true and non-null reason', () => {
+    // Verify: device offline takes precedence over asleep/low_battery in buildCameraStatusSummary.
+    const cfg = resolveCameraConfig({serial: 'SN0000000590', name: 'offline_cam', mode: 'auto'});
+    const telemetry = new Telemetry(cfg, '07:00', cfg.timers);
+    telemetry.markWakeTimedOut();
+    const ctx = createCameraStatusSummaryContext(cfg, {
+      card: new StatusCard(cfg),
+      telemetry,
+      session: new StreamSession({directRtsp: false, timers: cfg.timers, shouldLetEufyDecideEnd: () => true}),
+      sessionLifecycle: new SessionLifecycle(5000),
+      frames: new FramePipeline({}),
+      viewerSet: new ViewerSet(),
+      eventFiling: new FrigateEventFiling(),
+      backfill: new BackfillState({
+        name: cfg.name,
+        priority: cfg.priority,
+        holdMs: cfg.timers.holdMs,
+        alwaysBackfill: false,
+        backfillDownloads: true,
+      }),
+      hardwareTriggers: new HardwareTriggerLedger(),
+      offline: new OfflineState(),
+    });
+    const summary = buildCameraStatusSummary(ctx, 20_000);
+    assert.equal(summary.status, CAMERA_RUNTIME_STATUSES.DISCONNECTED);
+    assert.equal(summary.offline, true);
+    assert.equal(summary.offline_reason, 'unreachable (wake timed out)');
+    assert.equal(summary.reachable, false);
+  });
+
+  it('covers debug HUD context/builder and frame markers', () => {
+    // Verify: pure frame-marker and DebugHud context helpers behave deterministically.
+    assert.equal(
+      resolveFrameMarker({
+        active: false,
+        backfillPlayback: false,
+        continuationWithPending: false,
+        playedPastFirst: false,
+      }),
+      'S'
+    );
+    assert.equal(
+      resolveFrameMarker({
+        active: false,
+        backfillPlayback: false,
+        continuationWithPending: true,
+        playedPastFirst: false,
+      }),
+      'B'
+    );
+    assert.equal(
+      resolveFrameMarker({
+        active: true,
+        backfillPlayback: false,
+        continuationWithPending: false,
+        playedPastFirst: false,
+      }),
+      'L'
+    );
+    assert.equal(
+      resolveFrameMarker({
+        active: true,
+        backfillPlayback: true,
+        continuationWithPending: false,
+        playedPastFirst: false,
+      }),
+      'FB'
+    );
+    assert.equal(
+      resolveFrameMarker({
+        active: true,
+        backfillPlayback: true,
+        continuationWithPending: false,
+        playedPastFirst: true,
+      }),
+      'B'
+    );
+
+    const cfg = resolveCameraConfig({serial: 'SN0000000591', name: 'hud_cam', mode: 'rtsp'});
+    const hudCtx = createCameraDebugHudContext(cfg, {
+      sessionLifecycle: new SessionLifecycle(5000),
+      session: new StreamSession({directRtsp: false, timers: cfg.timers, shouldLetEufyDecideEnd: () => true}),
+      frames: new FramePipeline({now: 10_000}),
+      radioGuard: new IdleRadioGuard({trackStuckSpotlight: false}),
+      viewerSet: new ViewerSet(),
+      telemetry: new Telemetry(cfg, '08:00', cfg.timers),
+      backfill: new BackfillState({
+        name: cfg.name,
+        priority: cfg.priority,
+        holdMs: cfg.timers.holdMs,
+        alwaysBackfill: false,
+        backfillDownloads: true,
+      }),
+      eventFiling: new FrigateEventFiling(),
+    });
+    const hud = buildCameraDebugHud(hudCtx, 10_500, {frameMarker: 'L', statusTitle: 'Live'});
+    assert.equal(Object.isFrozen(hud), true);
+    assert.equal(hud.rail.frameMarker, 'L');
+    assert.equal(hud.rail.statusKind, 'live');
+    assert.equal(hud.rows.length > 0, true);
+  });
+
+  it('creates FSM transition loggers for both TRACE_ENABLED=false and TRACE_ENABLED=true branches', async () => {
+    // Verify: createFsmTransitionLoggers logs accepted/refused transitions with and without reason and emits
+    // TRACE_EVENTS.FSM_TRANSITION records across session, decoder, and frigate_event callbacks when tracing is on.
+    /** @type {Array<{ scope: unknown, msg: string }>} */
+    const entries = [];
+    const fakeLogger = {
+      debug: (/** @type {unknown} */ scope, /** @type {string} */ msg) => {
+        entries.push({scope, msg});
+      },
+    };
+    const camScope = {name: 'fsm_log_cam', state: 'idle'};
+    const loggers = createFsmTransitionLoggers(fakeLogger, camScope, 'fsm_log_cam');
+    assert.equal(Object.isFrozen(loggers), true);
+    loggers.sessionCallbacks.onTransition('idle', 'waking_rtsp', 'motion');
+    loggers.sessionCallbacks.onRefused('idle', 'playing_backfill', '');
+    loggers.decoderCallbacks.onDecoderTransition('detached', 'handshaking', 'spawn');
+    loggers.decoderCallbacks.onDecoderRefused('detached', 'decoding', 'bad');
+    loggers.onEventTransition('idle', 'queued', 'trigger');
+    loggers.onEventRefused('idle', 'cooldown', '');
+    assert.deepEqual(
+      entries.map((e) => e.msg),
+      [
+        'session state: idle -> waking_rtsp (motion)',
+        'refused session state: idle -> playing_backfill',
+        'decoder state: detached -> handshaking (spawn)',
+        'refused decoder state: detached -> decoding (bad)',
+        'frigate event state: idle -> queued (trigger)',
+        'refused frigate event state: idle -> cooldown',
+      ]
+    );
+
+    const traceDir = fs.mkdtempSync(path.join(TEST_TMP_DIR, 'summaries-fsm-trace-'));
+    try {
+      await withFreshSrcModules({BRIDGE_TRACE_DIR: traceDir, BRIDGE_TRACE_MODE: 'adaptive'}, async () => {
+        /** @type {typeof import('../../../../src/infra/trace')|null} */
+        let isolatedTrace = null;
+        try {
+          isolatedTrace = /** @type {typeof import('../../../../src/infra/trace')} */ (
+            require('../../../../src/infra/trace')
+          );
+          const {createFsmTransitionLoggers: createTracedLoggers} =
+            /** @type {typeof import('../../../../src/domain/camera/camera-summaries')} */ (
+              require('../../../../src/domain/camera/camera-summaries')
+            );
+          await isolatedTrace.initTraceSession([{name: 'traced_cam', mode: 'rtsp'}], {
+            traceDir,
+            mode: 'adaptive',
+            maxMb: 4,
+            redact: 'default',
+            autoProbes: false,
+          });
+
+          entries.length = 0;
+          const tracedScope = {
+            name: 'traced_cam',
+            state: 'idle',
+            traceCamId: 2,
+            getSession: () => ({isActive: () => true, getId: () => 5}),
+          };
+          const tracedLoggers = createTracedLoggers(fakeLogger, tracedScope, 'traced_cam');
+          tracedLoggers.sessionCallbacks.onTransition('idle', 'waking_rtsp', 'motion');
+          tracedLoggers.sessionCallbacks.onRefused('waking_rtsp', 'playing_backfill', 'invalid');
+          tracedLoggers.decoderCallbacks.onDecoderTransition('detached', 'handshaking', 'attached');
+          tracedLoggers.decoderCallbacks.onDecoderRefused('detached', 'decoding', 'no handshake');
+          tracedLoggers.onEventTransition('idle', 'queued', 'person');
+          tracedLoggers.onEventRefused('idle', 'cooldown', 'not filed');
+
+          // Also verify fallback traceScope = name when camScope is empty string
+          const fallbackLoggers = createTracedLoggers(fakeLogger, '', 'traced_cam');
+          fallbackLoggers.onEventTransition('queued', 'waiting_snapshot', 'ready');
+
+          await isolatedTrace.closeTraceSession();
+          isolatedTrace = null;
+
+          assert.equal(entries.length, 7);
+          const ebtrBuf = fs.readFileSync(path.join(traceDir, 'trace-0.ebtr'));
+          const recordsOffset = 12 + ebtrBuf.readUInt32LE(8);
+          let fsmCount = 0;
+          for (let off = recordsOffset; off < ebtrBuf.length; off += 32) {
+            if (ebtrBuf.readUInt16LE(off + 8) === TRACE_EVENTS.FSM_TRANSITION) {
+              fsmCount += 1;
+            }
+          }
+          assert.equal(fsmCount, 7);
+        } finally {
+          if (isolatedTrace) {
+            await isolatedTrace.closeTraceSession();
+          }
+        }
+      });
+    } finally {
+      fs.rmSync(traceDir, {recursive: true, force: true});
+    }
   });
 });

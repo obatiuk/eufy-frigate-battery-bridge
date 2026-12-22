@@ -16,7 +16,7 @@ require('../helpers/test-env');
 const {createScenarioDriver, withBridgeConfig} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
-const {stop} = require('../../src/services/stream-orchestrator');
+const {stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-05 (docs/acceptance/AT-05.md)', () => {
   it(

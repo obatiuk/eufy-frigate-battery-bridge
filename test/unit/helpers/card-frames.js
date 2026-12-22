@@ -11,7 +11,7 @@
 const crypto = require('node:crypto');
 const {mock} = require('node:test');
 
-const {FRAME} = require('../../../src/config');
+const {FRAME} = require('../../../src/infra/config');
 const {Camera} = require('../../../src/domain/camera');
 const {renderCameraCards, renderLiveFrameWithCard} = require('../../../src/overlay/card-renderer');
 
@@ -117,7 +117,7 @@ function digestCardFrames(theme, position, variantName) {
 
     cam.getSession().setMode('download');
     for (let i = 0; i < BACKFILL_PLAYED_FRAMES; i++) {
-      cam.getBackfill().getBufferedFrames().push(backdrop);
+      cam.getBackfill().getPlayback().getBufferedFrames().push(backdrop);
       cam.getFrames().setFrameNew(false);
       cam.getFrames().setLastWriteAt(STALE_FRAME_AT_MS);
       cam.consumeNextDownloadFrame(STALE_FRAME_AT_MS, 0);

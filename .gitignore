@@ -3,6 +3,7 @@
 .tmp/
 .venv/
 node_modules/
+__pycache__/
 *.iml
 *.log
 config.json

@@ -12,10 +12,11 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {flushAsync} = require('../helpers/async');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
-const {frigateEvent} = require('../../src/services/frigate-client');
+const {frigateEvent} = require('../../src/adapters/frigate');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
 
 describe('RT-49: Frigate Event POST Failure Cooldown Rollback & Scoped Card Suppression', () => {
   it(
@@ -45,13 +46,21 @@ describe('RT-49: Frigate Event POST Failure Cooldown Rollback & Scoped Card Supp
       cam.beginSession('rtsp', t0, true);
       cam.recordDecodedFrame(cleanSnap, cleanSnap, {now: t0, lastSeenHm: '12:00'});
       cam.getSession().setLastVideoAt(t0 + 2_000);
-      cam.getSession().setMotionUntil(t0 + 30_000);
+      cam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 30_000);
 
       let postAttempts = 0;
       let suppressedDuringReviewLookup = null;
       const origFetch = global.fetch;
 
       try {
+        configureFrigateClientHooks({
+          onPushFrame: () => {},
+          onEventPending: () => {},
+          onEventCreated: () => {},
+        });
         global.fetch = async (url) => {
           const u = String(url);
           if (u.includes('/api/events/porch_event_cam/motion/create')) {
@@ -138,7 +147,10 @@ describe('RT-49: Frigate Event POST Failure Cooldown Rollback & Scoped Card Supp
         const tNoVideo = Date.now() + 5_000;
         t.mock.timers.setTime(tNoVideo);
         cam.beginSession('rtsp', tNoVideo, true);
-        cam.getSession().setMotionUntil(tNoVideo + 30_000);
+        cam
+          .getSession()
+          .getHold()
+          .setMotionUntil(tNoVideo + 30_000);
 
         frigateEvent(cam, 'motion detected');
         await tickUntilAttempt(3, 150);
@@ -155,6 +167,7 @@ describe('RT-49: Frigate Event POST Failure Cooldown Rollback & Scoped Card Supp
         await flushAsync();
         assert.equal(suppressedDuringReviewLookup, false);
       } finally {
+        resetFrigateClientHooks();
         const timer = cam.getEventFiling().getTimer();
         if (timer) {
           clearTimeout(timer);

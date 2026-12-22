@@ -53,7 +53,8 @@ telemetry:
 
 # Dynamic privacy mask tracking defaults (auto-enabled per camera when privacy_masks is non-empty)
 mask_tracking:
-  probe_interval_secs: 5
+  fallback_detector: none # experimental: none (default hold) | onnx | scene_shift when detector is http
+  probe_interval_secs: 5 # 1-3600s periodic steady-state polling; 0 = scene-change only when stable
   settle_secs: 2
   miss_threshold: 3
   worker_idle_unload_secs: 300
@@ -168,7 +169,8 @@ cameras:
     mask_tracking:
       enabled: true
       detector: onnx
-      probe_interval_secs: 5
+      fallback_detector: none
+      probe_interval_secs: 5 # 1-3600s periodic polling, or 0 for event-driven scene-change only
       settle_secs: 2
       miss_threshold: 3
       worker_idle_unload_secs: 300

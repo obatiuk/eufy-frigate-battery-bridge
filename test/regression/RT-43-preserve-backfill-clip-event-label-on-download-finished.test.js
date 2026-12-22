@@ -11,18 +11,26 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
-const {frigateEvent} = require('../../src/services/frigate-client');
 const {
+  defaultEufyWsPlatform,
+  configureEufyClientHooks,
+  connectWs,
+  stopWsClient,
+} = require('../../src/adapters/eufy/eufy-ws');
+const {frigateEvent} = require('../../src/adapters/frigate');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
+const {
+  configureOrchestratorPorts,
   initOrchestrator,
   wakeCameraExternal,
   processBackfillQueue,
   onEvent,
   stop,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -108,12 +116,18 @@ describe('RT-43: Backfill Clip Event Label on Download Finished', () => {
       };
 
       try {
-        initOrchestrator(testCams, testBySn, () => false);
+        configureFrigateClientHooks({
+          onPushFrame: () => {},
+          onEventPending: () => {},
+          onEventCreated: () => {},
+        });
+        initOrchestrator(testCams, testBySn, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams: testCams,
           bySerial: testBySn,
           isShuttingDown: () => false,
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockWs() {
                 wsInst = new InstantMockWs();
@@ -211,7 +225,6 @@ describe('RT-43: Backfill Clip Event Label on Download Finished', () => {
             personName: '',
             reason: 'gate beam',
           },
-          false,
           Date.now()
         );
         frigateEvent(cam, 'motion detected', '');
@@ -241,6 +254,7 @@ describe('RT-43: Backfill Clip Event Label on Download Finished', () => {
           'Extended Frigate event on download finished must preserve upgraded "car" label'
         );
       } finally {
+        resetFrigateClientHooks();
         global.fetch = origFetch;
         const timer = cam.getEventFiling().getTimer();
         if (timer) {
@@ -251,6 +265,7 @@ describe('RT-43: Backfill Clip Event Label on Download Finished', () => {
         stop(cam, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         await advanceFakeClock(1000);
         configureEufyClientHooks({isShuttingDown: () => true});
+        stopWsClient();
       }
     }
   );

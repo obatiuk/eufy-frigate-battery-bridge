@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const {TEST_CACHE_DIR} = require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
@@ -20,11 +21,11 @@ const {
   MAX_LIVE_PENDING_VIDEO_PACKETS,
   MAX_DOWNLOAD_PENDING_VIDEO_PACKETS,
   MAX_LIVE_PENDING_AUDIO_PACKETS,
-} = require('../../src/domain/camera/stream-session');
-const {buildDecodeJpegArgs, buildEncodeJpegArgs} = require('../../src/overlay/snapshot-cache');
+} = require('../../src/domain/camera/decoder-link');
+const {buildDecodeJpegArgs, buildEncodeJpegArgs} = require('../../src/infra/snapshot-cache');
 const {buildP2pDecoderArgs, buildScaleFilter, buildRtspDecoderArgs} = require('../../src/media/decoder');
 const {buildEncoderArgs, buildVideoCodecArgs} = require('../../src/media/encoder');
-const {getActiveStationTransitionCount, initOrchestrator, stop} = require('../../src/services/stream-orchestrator');
+const {getActiveStationTransitionCount, initOrchestrator, stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -55,7 +56,6 @@ describe('RT-25: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbo
             personName: '',
             reason: 'motion detected',
           },
-          false,
           10000 + i
         );
         bfCam.endSession(10001 + i, {hadVideo: true, preemptedByViewer: false, closedMode: 'download'});
@@ -95,26 +95,35 @@ describe('RT-25: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbo
         },
         end() {},
       };
-      liveCam.getSession().attachDecoder({
-        stdin: liveStdin,
-        audioStdin: liveAudioPipe,
-        stdout: {pause() {}, resume() {}},
-      });
+      liveCam
+        .getSession()
+        .getDecoder()
+        .attach({
+          stdin: liveStdin,
+          audioStdin: liveAudioPipe,
+          stdout: {pause() {}, resume() {}},
+        });
 
       for (let i = 0; i < MAX_LIVE_PENDING_VIDEO_PACKETS + 5; i++) {
-        liveCam.getSession().enqueueOrWriteVideoPacket(Buffer.from([i & 0xff]));
+        liveCam
+          .getSession()
+          .getDecoder()
+          .enqueueOrWriteVideoPacket(Buffer.from([i & 0xff]));
       }
       assert.equal(liveCam.toStatusSummary(20500).session.dropped_frames, 5);
       assert.ok(liveCam.buildDebugHudLines(20500)[0].includes('DROP:5'));
 
       for (let i = 0; i < MAX_LIVE_PENDING_AUDIO_PACKETS + 3; i++) {
-        liveCam.getSession().enqueueOrWriteAudioPacket(Buffer.from([i & 0xff]), true);
+        liveCam
+          .getSession()
+          .getDecoder()
+          .enqueueOrWriteAudioPacket(Buffer.from([i & 0xff]), true);
       }
       assert.equal(liveCam.toStatusSummary(20600).session.dropped_frames, 8);
       assert.ok(liveCam.buildDebugHudLines(20600)[0].includes('DROP:8'));
       liveStdin.writableNeedDrain = false;
       liveAudioPipe.writableNeedDrain = false;
-      liveCam.getSession().drainPendingDecoderInput(true, true);
+      liveCam.getSession().getDecoder().drainPendingInput(true, true);
       assert.equal(drainedVideo.length, MAX_LIVE_PENDING_VIDEO_PACKETS);
       assert.equal(drainedVideo[0][0], 5, 'Drop-oldest policy must evict oldest 5 video packets');
       assert.equal(drainedAudio.length, MAX_LIVE_PENDING_AUDIO_PACKETS);
@@ -130,17 +139,22 @@ describe('RT-25: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbo
           personName: '',
           reason: 'motion detected',
         },
-        false,
         30000
       );
-      bfCam.getSession().attachDecoder({
-        stdin: {writable: true, writableNeedDrain: true, write() {}},
-        audioStdin: {writable: true, writableNeedDrain: true, write() {}},
-        stdout: {pause() {}, resume() {}},
-      });
-      bfCam.getSession().pauseDecoderStdout();
+      bfCam
+        .getSession()
+        .getDecoder()
+        .attach({
+          stdin: {writable: true, writableNeedDrain: true, write() {}},
+          audioStdin: {writable: true, writableNeedDrain: true, write() {}},
+          stdout: {pause() {}, resume() {}},
+        });
+      bfCam.getSession().getDecoder().pauseStdout();
       for (let i = 0; i < 1800; i++) {
-        bfCam.getSession().enqueueOrWriteVideoPacket(Buffer.from([1]));
+        bfCam
+          .getSession()
+          .getDecoder()
+          .enqueueOrWriteVideoPacket(Buffer.from([1]));
       }
       assert.equal(bfCam.markDownloadFinished(30100), 1800);
       assert.equal(
@@ -237,7 +251,8 @@ describe('RT-25: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbo
           [directProbeCam.getSerial(), directProbeCam],
           [stationCam.getSerial(), stationCam],
         ]),
-        () => false
+        () => false,
+        buildRealSessionPorts()
       );
       assert.equal(getActiveStationTransitionCount(), 0);
 

@@ -5,12 +5,12 @@
  * SPDX-License-Identifier: MIT
  *
  * HomeBase clip backfill state of one camera: pending/queued/active BackfillJob lifecycle, chronological clip queue,
- * bounded downloaded path history, retry cooldowns, follow-up split-clip scheduling, and playback counters.
+ * bounded downloaded path history, retry cooldowns, follow-up split-clip scheduling, and composed BackfillPlayback.
  */
 'use strict';
 
-const {LIVE_FPS, DEFAULT_EVENT_PRIORITY, STREAM_MODES} = require('../../config');
-const {formatLocalTimestamp} = require('../../logger');
+const {DEFAULT_EVENT_PRIORITY, STREAM_MODES} = require('../../infra/config');
+const {log, formatLocalTimestamp} = require('../../infra/logger');
 const {
   BACKFILL_POST_CLEAR_SETTLE_MS,
   BACKFILL_RECORDING_WAIT_CAP_MS,
@@ -18,24 +18,19 @@ const {
   BackfillJob,
 } = require('../backfill-job');
 const {SESSION_STATES} = require('./states');
+const {DOWNLOAD_FRAME_HIGH_WATERMARK, DOWNLOAD_FRAME_LOW_WATERMARK, BackfillPlayback} = require('./backfill-playback');
 
 const MS_PER_SECOND = 1000;
 const ISO_TIME_START_INDEX = 11;
 const DOWNLOAD_EOF_FLUSH_SETTLE_MS = 1000;
 const DOWNLOAD_EVENT_DURATION_MARGIN_SECS = 6;
-const DOWNLOAD_FRAME_HIGH_WATERMARK = 30;
-const DOWNLOAD_FRAME_LOW_WATERMARK = 10;
 const MAX_BACKFILL_CLIP_DOWNLOAD_ATTEMPTS = 3;
 const DEFAULT_BACKFILL_DOWNLOAD_RETRY_COOLDOWN_MS = 4000;
+const MAX_BACKFILL_CLIP_QUEUE = 64;
 const MAX_DOWNLOADED_PATHS_HISTORY = 500;
 const DEFAULT_DOWNLOAD_IDLE_COMPLETE_MS = 3000;
 const DEFAULT_DOWNLOAD_POST_PLAYBACK_HOLD_MS = 2500;
 const DEFAULT_DOWNLOAD_MIN_PLAYBACK_MS = 4500;
-const DEFAULT_BACKFILL_PACE_LEAD_MS = 4;
-const MIN_SOURCE_VIDEO_FPS = 1;
-const MAX_SOURCE_VIDEO_FPS = 120;
-const MAX_BACKFILL_DRIFT_STEPS = 2;
-const FIRST_PLAYED_FRAME_INDEX = 1;
 const DEFAULT_MOTION_LABEL = 'motion';
 const DEFAULT_MOTION_EVENT = 'motion detected';
 const DOWNLOAD_COMPLETED_INITIATOR = 'eufy/download-finished';
@@ -121,34 +116,15 @@ class BackfillState {
     this.lastDownloadFailedAt = 0;
     /** @type {Set<string>} */
     this.downloadedPaths = new Set();
-    /** @type {Uint8Array[]} */
-    this.frames = [];
     this.finished = false;
     this.finishedAt = 0;
     this.clipStartMs = 0;
     this.triggerAtMs = 0;
-    this.playbackStartedAt = 0;
-    this.playbackAnchorAt = 0;
-    this.playbackAnchorFrame = 0;
-    this.lastFrameTargetAt = 0;
-    this.sourceFps = 0;
-    this.latestPacketSourceFps = 0;
-    this.headDecodeCount = 0;
-    /** @type {Array<{ sourceFps: number, count: number }>} */
-    this.decodeFpsRuns = [];
-    this.playbackFps = LIVE_FPS;
-    this.latestBufferedFps = 0;
-    this.headFrameFpsCount = 0;
-    /** @type {Array<{ fps: number, count: number }>} */
-    this.frameFpsRuns = [];
-    this.fpsDecimatorAccum = 0;
-    this.expectedOutputFrames = 0;
-    this.videoPackets = 0;
-    this.decodedFrames = 0;
-    this.playedFrames = 0;
     this.continuation = false;
     /** @type {Readonly<Record<string, unknown>>|null} */
     this.lastSessionEventInfo = null;
+    /** @type {BackfillPlayback} */
+    this.playback = new BackfillPlayback(this);
   }
 
   /**
@@ -185,43 +161,6 @@ class BackfillState {
    */
   isActiveRecording() {
     return Boolean(this.pending && this.pending.isRecordingActive());
-  }
-
-  /**
-   * Returns true when decoded backfill frames are buffered waiting for 15 fps output.
-   *
-   * @returns {boolean}
-   */
-  hasBufferedFrames() {
-    return this.frames.length > 0;
-  }
-
-  /**
-   * Returns true when the buffered backfill frame queue is at or below DOWNLOAD_FRAME_LOW_WATERMARK.
-   *
-   * @returns {boolean}
-   */
-  isBelowLowWatermark() {
-    return this.frames.length <= DOWNLOAD_FRAME_LOW_WATERMARK;
-  }
-
-  /**
-   * Returns true when at least one backfill video frame has been decoded in the active download.
-   *
-   * @returns {boolean}
-   */
-  hasDecodedAnyFrame() {
-    return this.decodedFrames > 0;
-  }
-
-  /**
-   * Returns true once backfill playback has advanced past Frame 0 (or is in a multi-clip continuation).
-   *
-   * @param {number} [threshold=1] - Played frame count threshold for Frame 0.
-   * @returns {boolean}
-   */
-  hasPlayedPastFirstFrame(threshold = 1) {
-    return this.playedFrames > threshold || Boolean(this.continuation);
   }
 
   /**
@@ -346,7 +285,7 @@ class BackfillState {
     const readyToComplete = Boolean(
       ctx.hasDecodedFrame &&
       ctx.gotVideo &&
-      this.frames.length === 0 &&
+      !this.playback.hasBufferedFrames() &&
       ctx.allPipesDrained &&
       (minPlaybackMs <= 0 || now - ctx.startedAt >= minPlaybackMs)
     );
@@ -358,6 +297,22 @@ class BackfillState {
         ? Boolean(decoderFlushed && now - ctx.lastVideoAt >= effectivePostHoldMs)
         : now - ctx.lastVideoAt > idleCompleteMs
       : false;
+  }
+
+  /**
+   * Returns the composed BackfillPlayback sub-model owning frame buffering and paced playback.
+   *
+   * @returns {BackfillPlayback}
+   */
+  getPlayback() {
+    return this.playback;
+  }
+
+  /**
+   * Clears the multi-clip continuation latch when Frame 0 of the next clip commits or a session ends.
+   */
+  clearContinuation() {
+    this.continuation = false;
   }
 
   /**
@@ -380,20 +335,7 @@ class BackfillState {
   resetTransferState() {
     this.finished = false;
     this.finishedAt = 0;
-    this.playbackAnchorAt = 0;
-    this.playbackAnchorFrame = 0;
-    this.lastFrameTargetAt = 0;
-    this.sourceFps = 0;
-    this.latestPacketSourceFps = 0;
-    this.headDecodeCount = 0;
-    this.decodeFpsRuns = [];
-    this.playbackFps = LIVE_FPS;
-    this.latestBufferedFps = 0;
-    this.headFrameFpsCount = 0;
-    this.frameFpsRuns = [];
-    this.fpsDecimatorAccum = 0;
-    this.expectedOutputFrames = 0;
-    this.frames = [];
+    this.playback.resetBufferAndPacing();
   }
 
   /**
@@ -432,194 +374,6 @@ class BackfillState {
   }
 
   /**
-   * Shifts and returns the next buffered backfill frame, incrementing playedFrames and re-anchoring playback clock
-   * if a transfer pause caused now to drift more than 2 frame intervals past the ideal deadline or if the next queued
-   * frame transitions to a different playback FPS.
-   *
-   * @param {number} [now=0] - Current epoch timestamp in milliseconds when advancing on a wallclock tick.
-   * @returns {Uint8Array|null}
-   */
-  consumeBufferedFrame(now = 0) {
-    const nextBuf = this.frames.shift() || null;
-    if (!nextBuf) {
-      this.headFrameFpsCount = 0;
-      this.frameFpsRuns.length = 0;
-      return null;
-    }
-    if (now > 0) {
-      const fps = this.getPlaybackFps();
-      const stepMs = MS_PER_SECOND / fps;
-      const idealAt =
-        this.playbackAnchorAt > 0 && this.playedFrames >= this.playbackAnchorFrame
-          ? this.playbackAnchorAt +
-            Math.round(((this.playedFrames - this.playbackAnchorFrame + 1) * MS_PER_SECOND) / fps)
-          : 0;
-      if (idealAt <= 0 || now - idealAt > Math.ceil(stepMs * MAX_BACKFILL_DRIFT_STEPS)) {
-        this.playbackAnchorAt = now;
-        this.playbackAnchorFrame = this.playedFrames + 1;
-        this.lastFrameTargetAt = now;
-      } else {
-        this.lastFrameTargetAt = idealAt;
-      }
-    }
-    this.playedFrames++;
-    if (this.headFrameFpsCount > 0) {
-      this.headFrameFpsCount--;
-    }
-    if (this.headFrameFpsCount === 0 && this.frameFpsRuns.length > 0) {
-      const nextRun = /** @type {{ fps: number, count: number }} */ (this.frameFpsRuns.shift());
-      this.headFrameFpsCount = nextRun.count;
-      this._activateHeadFrameFps(nextRun.fps);
-    }
-    return nextBuf;
-  }
-
-  /**
-   * Returns the effective backfill output frame rate (`<= LIVE_FPS`, honoring lower source rates like 10 fps IR).
-   *
-   * @returns {number}
-   */
-  getPlaybackFps() {
-    return this.playbackFps > 0 ? this.playbackFps : LIVE_FPS;
-  }
-
-  /**
-   * Returns the minimum inter-frame gate interval in milliseconds for the active clip's playback FPS.
-   *
-   * @returns {number}
-   */
-  getFramePaceMs() {
-    return Math.max(1, Math.floor(MS_PER_SECOND / this.getPlaybackFps()) - DEFAULT_BACKFILL_PACE_LEAD_MS);
-  }
-
-  /**
-   * Purely computes the ideal wallclock timestamp for emitting the next buffered backfill frame (`0` when empty).
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   * @returns {number}
-   */
-  resolveNextFrameAt(now) {
-    if (this.frames.length === 0) {
-      return 0;
-    }
-    const fps = this.getPlaybackFps();
-    const stepMs = MS_PER_SECOND / fps;
-    if (this.playbackAnchorAt <= 0 || this.playedFrames < this.playbackAnchorFrame) {
-      return now;
-    }
-    const idealAt =
-      this.playbackAnchorAt + Math.round(((this.playedFrames - this.playbackAnchorFrame + 1) * MS_PER_SECOND) / fps);
-    return now - idealAt > Math.ceil(stepMs * MAX_BACKFILL_DRIFT_STEPS) ? now : idealAt;
-  }
-
-  /**
-   * Decides via Bresenham VFR decimation whether to retain a decoded backfill frame (`true` always on Frame 0 and
-   * whenever `sourceFps <= LIVE_FPS`, decimating `20/25/30 fps` clips down to `LIVE_FPS` in real time).
-   *
-   * @param {boolean} hasCurrentFrame - True once Frame 0 has already been committed.
-   * @returns {boolean}
-   */
-  acceptDecodedFrame(hasCurrentFrame) {
-    if (this.headDecodeCount === 0 && this.decodeFpsRuns.length > 0) {
-      const nextRun = /** @type {{ sourceFps: number, count: number }} */ (this.decodeFpsRuns.shift());
-      this.sourceFps = nextRun.sourceFps;
-      this.headDecodeCount = nextRun.count;
-      this.fpsDecimatorAccum = 0;
-    }
-    if (this.headDecodeCount > 0) {
-      this.headDecodeCount--;
-    }
-    if (!hasCurrentFrame || this.sourceFps <= LIVE_FPS) {
-      return true;
-    }
-    this.fpsDecimatorAccum += LIVE_FPS;
-    if (this.fpsDecimatorAccum < this.sourceFps) {
-      return false;
-    }
-    this.fpsDecimatorAccum -= this.sourceFps;
-    return true;
-  }
-
-  /**
-   * Records the epoch timestamp when Frame 0 of the active backfill clip began playback.
-   *
-   * @param {number} now - Current epoch timestamp in milliseconds.
-   */
-  markPlaybackStarted(now) {
-    this.playbackStartedAt = now;
-    this.playbackAnchorAt = now;
-    this.playbackAnchorFrame = FIRST_PLAYED_FRAME_INDEX;
-    this.lastFrameTargetAt = now;
-    this.fpsDecimatorAccum = 0;
-  }
-
-  /**
-   * Updates continuation, decodedFrames, and playedFrames when Frame 0 of an active backfill clip commits.
-   */
-  recordFirstActiveFrame() {
-    this.continuation = false;
-    this.decodedFrames++;
-    this.playedFrames++;
-    if (this.sourceFps > 0) {
-      this.playbackFps = Math.min(LIVE_FPS, this.sourceFps);
-    }
-  }
-
-  /**
-   * Increments the compressed P2P video packet count during backfill download and queues valid source metadata FPS
-   * runs so mid-clip FPS transitions never overwrite the playback rate of earlier buffered frames.
-   *
-   * @param {number} [sourceFps=0] - Source video frame rate reported by eufy-security-ws packet metadata.
-   */
-  recordVideoPacket(sourceFps = 0) {
-    this.videoPackets++;
-    const roundedFps = Math.round(Number(sourceFps) || 0);
-    const validFps =
-      roundedFps >= MIN_SOURCE_VIDEO_FPS && roundedFps <= MAX_SOURCE_VIDEO_FPS
-        ? roundedFps
-        : this.latestPacketSourceFps;
-    const effectiveSrcFps = validFps > 0 ? validFps : LIVE_FPS;
-    this.expectedOutputFrames += effectiveSrcFps > LIVE_FPS ? LIVE_FPS / effectiveSrcFps : 1;
-    if (validFps <= 0) {
-      return;
-    }
-    if (this.latestPacketSourceFps === 0 || (this.headDecodeCount === 0 && this.decodeFpsRuns.length === 0)) {
-      if (this.sourceFps !== validFps) {
-        this.sourceFps = validFps;
-        this.fpsDecimatorAccum = 0;
-      }
-      this.latestPacketSourceFps = validFps;
-      this.headDecodeCount = 1;
-      if (this.playedFrames === 0 && this.frames.length === 0) {
-        this.playbackFps = Math.min(LIVE_FPS, validFps);
-      }
-      return;
-    }
-    if (validFps === this.latestPacketSourceFps) {
-      if (this.decodeFpsRuns.length === 0) {
-        this.headDecodeCount++;
-      } else {
-        this.decodeFpsRuns[this.decodeFpsRuns.length - 1].count++;
-      }
-      return;
-    }
-    this.latestPacketSourceFps = validFps;
-    this.decodeFpsRuns.push({sourceFps: validFps, count: 1});
-  }
-
-  /**
-   * Computes total remaining backfill frames across buffered frames, queued decoder packets, and packet counters.
-   *
-   * @param {number} pendingVideoPacketsCount - Queued compressed video packets awaiting decode.
-   * @returns {number}
-   */
-  computeRemainingFrames(pendingVideoPacketsCount) {
-    const expectedFrames = Math.max(this.decodedFrames, this._estimateOutputFramesFromPackets());
-    const remainingFromPackets = Math.max(0, expectedFrames - this.playedFrames);
-    return Math.max(this.frames.length + pendingVideoPacketsCount + 1, remainingFromPackets);
-  }
-
-  /**
    * Builds the frozen HomeBase backfill status sub-object for GET /api/status.
    *
    * @param {boolean} playing - Whether backfill playback is currently active.
@@ -648,8 +402,8 @@ class BackfillState {
       label: bfJob && bfJob.getEvent() ? bfJob.getEvent() : null,
       query_attempts: bfJob ? bfJob.getQueryAttempts() || 0 : 0,
       queued_clips: this.clipQueue.length + (this.clip ? 1 : 0),
-      played_frames: playing ? this.playedFrames || 0 : 0,
-      decoded_frames: playing ? this.decodedFrames || 0 : 0,
+      played_frames: playing ? this.playback.getPlayedFrames() : 0,
+      decoded_frames: playing ? this.playback.getDecodedFrames() : 0,
     });
   }
 
@@ -687,15 +441,6 @@ class BackfillState {
    */
   getLastQueryAt() {
     return this.lastQueryAt;
-  }
-
-  /**
-   * Returns the array of decoded YUV420p frames buffered for 15 fps backfill playback.
-   *
-   * @returns {Uint8Array[]}
-   */
-  getBufferedFrames() {
-    return this.frames;
   }
 
   /**
@@ -739,9 +484,9 @@ class BackfillState {
   }
 
   /**
-   * Attempts to match a parsed HomeBase database clip candidate against pending or active BackfillJob.
+   * Attempts to match a canonical RecordingRecord against pending or active BackfillJob.
    *
-   * @param {{ devSn: string, storagePath: string, cipherId: number, clipMs: number }} candidate - Parsed DB row.
+   * @param {{ devSn?: string, storagePath: string, cipherId: number, clipMs: number }} candidate - Recording record.
    * @returns {boolean} True if matched and queued for download.
    */
   tryMatchCandidate(candidate) {
@@ -762,14 +507,17 @@ class BackfillState {
       return false;
     }
     const newlyMatched = job.findMatchedClipByPath(candidate.storagePath);
+    /** @type {MatchedBackfillClip|null} */
+    let evicted = null;
     if (newlyMatched) {
       this.clipQueue.push(newlyMatched);
       if (!job.isUrgentTest()) {
         this.clipQueue.sort((a, b) => (a.clipMs || 0) - (b.clipMs || 0));
       }
+      evicted = this._enforceClipQueueCap();
     }
     this.clip = this.clipQueue[0] || null;
-    return true;
+    return !evicted || evicted.storagePath !== candidate.storagePath;
   }
 
   /**
@@ -866,26 +614,9 @@ class BackfillState {
     this.lastDownloadedClipMs = clip.clipMs || now;
     this.clipStartMs = clip.clipMs || 0;
     this.triggerAtMs = this.active ? this.active.getTriggerAt() || 0 : 0;
-    this.playbackStartedAt = 0;
-    this.playbackAnchorAt = 0;
-    this.playbackAnchorFrame = 0;
-    this.lastFrameTargetAt = 0;
-    this.sourceFps = 0;
-    this.latestPacketSourceFps = 0;
-    this.headDecodeCount = 0;
-    this.decodeFpsRuns.length = 0;
-    this.playbackFps = LIVE_FPS;
-    this.latestBufferedFps = 0;
-    this.headFrameFpsCount = 0;
-    this.frameFpsRuns.length = 0;
-    this.fpsDecimatorAccum = 0;
-    this.expectedOutputFrames = 0;
-    this.videoPackets = 0;
-    this.decodedFrames = 0;
-    this.playedFrames = 0;
     this.finished = false;
     this.finishedAt = 0;
-    this.frames = [];
+    this.playback.resetForDownload();
     return preparedClip;
   }
 
@@ -1031,49 +762,7 @@ class BackfillState {
   markTransferFinished(now, pendingVideoPacketsCount) {
     this.finished = true;
     this.finishedAt = now;
-    return this.frames.length + pendingVideoPacketsCount;
-  }
-
-  /**
-   * Buffers a decoded backfill frame after Frame 0 and reports whether to pause decoder stdout.
-   *
-   * @param {boolean} hasCurrentFrame - True once Frame 0 has already been committed.
-   * @param {Uint8Array} frameCopy - Independent Buffer copy of the decoded frame.
-   * @param {number} maxBufferFrames - Maximum frames retained in RAM.
-   * @returns {{ buffered: boolean, dropped: boolean, shouldPauseDecoder: boolean }}
-   */
-  bufferFrame(hasCurrentFrame, frameCopy, maxBufferFrames) {
-    if (!hasCurrentFrame) {
-      return {buffered: false, dropped: false, shouldPauseDecoder: false};
-    }
-    this.decodedFrames++;
-    let dropped = false;
-    if (this.frames.length < maxBufferFrames) {
-      this.frames.push(frameCopy);
-      const frameFps = this.sourceFps > 0 ? Math.min(LIVE_FPS, this.sourceFps) : this.playbackFps;
-      if (this.frames.length === 1) {
-        this.frameFpsRuns.length = 0;
-        this.latestBufferedFps = frameFps;
-        this.headFrameFpsCount = 1;
-        this._activateHeadFrameFps(frameFps);
-      } else if (frameFps === this.latestBufferedFps) {
-        if (this.frameFpsRuns.length === 0) {
-          this.headFrameFpsCount++;
-        } else {
-          this.frameFpsRuns[this.frameFpsRuns.length - 1].count++;
-        }
-      } else {
-        this.latestBufferedFps = frameFps;
-        this.frameFpsRuns.push({fps: frameFps, count: 1});
-      }
-    } else {
-      dropped = true;
-    }
-    return {
-      buffered: true,
-      dropped,
-      shouldPauseDecoder: this.frames.length >= DOWNLOAD_FRAME_HIGH_WATERMARK,
-    };
+    return this.playback.getBufferedFrames().length + pendingVideoPacketsCount;
   }
 
   /**
@@ -1320,17 +1009,20 @@ class BackfillState {
    *
    * @param {number} effectiveNow - Effective stop timestamp in milliseconds.
    * @param {number} lastVideoAt - Timestamp of the last video frame/packet in milliseconds.
-   * @param {number} [fps=LIVE_FPS] - Playback frame rate.
+   * @param {number} [fps] - Playback frame rate.
    * @returns {string}
    */
   formatSleepSummary(effectiveNow, lastVideoAt, fps = undefined) {
-    const resolvedFps = fps ?? this.getPlaybackFps();
-    const frameBasis = this.decodedFrames || this._estimateOutputFramesFromPackets();
+    const pb = this.playback;
+    const resolvedFps = fps ?? pb.getPlaybackFps();
+    const decodedFrames = pb.getDecodedFrames();
+    const playedFrames = pb.getPlayedFrames();
+    const videoPackets = pb.getVideoPackets();
+    const startedAt = pb.getPlaybackStartedAt();
+    const frameBasis = decodedFrames || pb.estimateOutputFramesFromPackets();
     const clipDurationSecs = (frameBasis / Math.max(1, resolvedFps)).toFixed(1);
     const playbackSpanSecs =
-      this.playbackStartedAt > 0 && lastVideoAt >= this.playbackStartedAt
-        ? ((lastVideoAt - this.playbackStartedAt) / MS_PER_SECOND).toFixed(1)
-        : '0.0';
+      startedAt > 0 && lastVideoAt >= startedAt ? ((lastVideoAt - startedAt) / MS_PER_SECOND).toFixed(1) : '0.0';
     const postHoldSecs = lastVideoAt > 0 ? ((effectiveNow - lastVideoAt) / MS_PER_SECOND).toFixed(1) : '0.0';
     return (
       ', clipStart=' +
@@ -1340,11 +1032,11 @@ class BackfillState {
       ', clipDuration=' +
       clipDurationSecs +
       's, decodedFrames=' +
-      this.decodedFrames +
+      decodedFrames +
       ', playedFrames=' +
-      this.playedFrames +
+      playedFrames +
       ', packets=' +
-      this.videoPackets +
+      videoPackets +
       ', playbackSpan=' +
       playbackSpanSecs +
       's, postHold=' +
@@ -1362,8 +1054,10 @@ class BackfillState {
    * @returns {string}
    */
   formatTransferCompleteLog(bufferedCount, pendingPackets, meta) {
-    const fps = meta.fps ?? this.getPlaybackFps();
-    const frameBasis = Math.max(this.decodedFrames, this._estimateOutputFramesFromPackets());
+    const pb = this.playback;
+    const fps = meta.fps ?? pb.getPlaybackFps();
+    const decodedFrames = pb.getDecodedFrames();
+    const frameBasis = Math.max(decodedFrames, pb.estimateOutputFramesFromPackets());
     const estClipSecs = (frameBasis / Math.max(1, fps)).toFixed(1);
     return (
       'eufy clip transfer complete, playing remaining ' +
@@ -1373,13 +1067,13 @@ class BackfillState {
       ' fps (clipStart=' +
       formatEpochHms(this.clipStartMs) +
       ', packets=' +
-      this.videoPackets +
+      pb.getVideoPackets() +
       ', decodedFrames=' +
-      this.decodedFrames +
+      decodedFrames +
       ', playedFrames=' +
-      this.playedFrames +
+      pb.getPlayedFrames() +
       ', bufferedFrames=' +
-      this.frames.length +
+      pb.getBufferedFrames().length +
       ', pendingPackets=' +
       pendingPackets +
       ', estClipDuration=' +
@@ -1397,14 +1091,15 @@ class BackfillState {
    */
   applyHud(hud) {
     const bfJob = this.pending || this.active;
+    const pb = this.playback;
     hud
       .setBackfillJob(
         bfJob && bfJob.getState() ? bfJob.getState() : '',
         bfJob ? bfJob.getQueryAttempts() || 0 : 0,
         this.pending && !this.clip ? this.pending.getTriggerAt() || 0 : null
       )
-      .setBackfillQueues(this.clipQueue.length, this.frames.length, Boolean(this.continuation))
-      .setBackfillFrames(this.playedFrames || 0, this.decodedFrames || 0, this.hasPending());
+      .setBackfillQueues(this.clipQueue.length, pb.getBufferedFrames().length, Boolean(this.continuation))
+      .setBackfillFrames(pb.getPlayedFrames(), pb.getDecodedFrames(), this.hasPending());
   }
 
   /**
@@ -1414,31 +1109,6 @@ class BackfillState {
    */
   _maxRecordingWaitMs() {
     return Math.max(BACKFILL_RECORDING_WAIT_CAP_MS, this.holdMs + BACKFILL_POST_CLEAR_SETTLE_MS);
-  }
-
-  /**
-   * Switches active playback FPS and re-anchors wallclock deadlines when the head of `this.frames` changes rate.
-   *
-   * @param {number} nextFps - Effective playback FPS of the new head frame.
-   */
-  _activateHeadFrameFps(nextFps) {
-    if (nextFps <= 0 || nextFps === this.playbackFps) {
-      return;
-    }
-    this.playbackFps = nextFps;
-    if (this.playbackAnchorAt > 0 && this.playedFrames > 0) {
-      this.playbackAnchorAt = this.lastFrameTargetAt || this.playbackAnchorAt;
-      this.playbackAnchorFrame = this.playedFrames;
-    }
-  }
-
-  /**
-   * Scales compressed packet counts to expected output frames when decimating > LIVE_FPS clips.
-   *
-   * @returns {number}
-   */
-  _estimateOutputFramesFromPackets() {
-    return this.expectedOutputFrames > 0 ? Math.ceil(this.expectedOutputFrames) : this.videoPackets;
   }
 
   /**
@@ -1457,6 +1127,7 @@ class BackfillState {
     }
     this.downloadedPaths.delete(activeClip.storagePath);
     this.clipQueue = [activeClip, ...this.clipQueue.filter((item) => item.storagePath !== activeClip.storagePath)];
+    this._enforceClipQueueCap(true);
     this.clip = this.clipQueue[0] || null;
     if (this.active && !this.pending) {
       this.active.requeueAfterFailedDownload();
@@ -1587,6 +1258,43 @@ class BackfillState {
   }
 
   /**
+   * Bounds `clipQueue` to `MAX_BACKFILL_CLIP_QUEUE` by dropping the oldest queued clip(s) and logging each drop.
+   *
+   * @param {boolean} [preserveHead=false] - When true, keeps index 0 (an active clip being requeued for retry).
+   * @returns {MatchedBackfillClip|null} Most recently dropped clip, or null when within capacity.
+   */
+  _enforceClipQueueCap(preserveHead = false) {
+    /** @type {MatchedBackfillClip|null} */
+    let dropped = null;
+    while (this.clipQueue.length > MAX_BACKFILL_CLIP_QUEUE) {
+      const dropIndex = preserveHead && this.clipQueue.length > 1 ? 1 : 0;
+      const [evicted] = this.clipQueue.splice(dropIndex, 1);
+      if (!evicted) {
+        break;
+      }
+      if (this.active) {
+        this.active.removeMatchedClipByPath(evicted.storagePath);
+      }
+      if (this.pending && this.pending !== this.active) {
+        this.pending.removeMatchedClipByPath(evicted.storagePath);
+      }
+      if (this.queued && this.queued !== this.active && this.queued !== this.pending) {
+        this.queued.removeMatchedClipByPath(evicted.storagePath);
+      }
+      dropped = evicted;
+      log.warn(
+        this.name,
+        'backfill clip queue full (cap=' +
+          MAX_BACKFILL_CLIP_QUEUE +
+          '), dropped oldest queued clip "' +
+          evicted.storagePath +
+          '"'
+      );
+    }
+    return dropped;
+  }
+
+  /**
    * Constructs a new BackfillJob instance for this camera.
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
@@ -1621,6 +1329,7 @@ module.exports = {
   DOWNLOAD_EVENT_DURATION_MARGIN_SECS,
   DOWNLOAD_FRAME_HIGH_WATERMARK,
   DOWNLOAD_FRAME_LOW_WATERMARK,
+  MAX_BACKFILL_CLIP_QUEUE,
   MAX_DOWNLOADED_PATHS_HISTORY,
   isCompletedDownloadStop,
   BackfillState,

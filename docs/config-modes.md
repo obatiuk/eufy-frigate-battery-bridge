@@ -1,14 +1,15 @@
 # Configuration and camera modes
 
-Read when: changing `src/config/*`, `deploy/config.*.yaml`, camera modes, timers, Power Manager sync, or validation.
+Read when: changing `src/infra/config/*`, `deploy/config.*.yaml`, camera modes, timers, Power Manager sync, or
+validation.
 Related: [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-05`, `AT-10`, `AT-12`, `AT-19`), [README.md](../README.md) configuration
 reference, [config.schema.json](../deploy/config.schema.json).
-Sync targets when adding, renaming, or changing any option default or bound: `src/config/` (`constants.js`,
+Sync targets when adding, renaming, or changing any option default or bound: `src/infra/config/` (`constants.js`,
 `BridgeConfigBuilder`, and `resolveCameraConfig()`),
 [config.schema.json](../deploy/config.schema.json),
 [config.example.minimal.yaml](../deploy/config.example.minimal.yaml),
 [config.example.full.yaml](../deploy/config.example.full.yaml), and the configuration tables in
-[README.md](../README.md) (`test/unit/config/builder.test.js` enforces schema default parity).
+[README.md](../README.md) (`test/unit/infra/config/builder.test.js` enforces schema default parity).
 
 ## Camera Modes (`resolveCameraMode`) & Defensive Validation
 
@@ -19,8 +20,10 @@ variable is unset or empty or any unescaped placeholder is malformed or unclosed
 one pass via `validateConfig()`. External service
 endpoints (`EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and container runtime settings (`BRIDGE_LOG_LEVEL`,
 `BRIDGE_HTTP_PORT`, `BRIDGE_HTTP_TOKEN`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`, `BRIDGE_HWACCEL_DEVICE`,
-`BRIDGE_MASK_MODEL_PATH`, `BRIDGE_VERSION`, `BRIDGE_COMMIT`) are resolved exclusively from environment variables via
-`resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Each camera in `cameras[]` runs through
+`BRIDGE_TRACE_*`, `BRIDGE_MASK_MODEL_PATH`, `BRIDGE_MASK_DETECTOR_URL`,
+`BRIDGE_MASK_DETECTOR_MODEL`, `BRIDGE_MASK_DETECTOR_TOKEN`,
+`BRIDGE_MASK_DETECTOR_TIMEOUT_MS`, `BRIDGE_VERSION`, `BRIDGE_COMMIT`) are resolved exclusively from environment
+variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Each camera in `cameras[]` runs through
 `resolveCameraConfig(rawCam, bridgeDefaults)`, which normalizes its identity via `CameraConfig.normalizeIdentity()`
 (`name` defaults to `serial` when omitted), resolves its operating mode via `resolveCameraMode(camConfig)` alongside
 ordered timer, trigger, card, telemetry, hardware recording, and privacy-mask stages, emits deduplicated ignored-option
@@ -92,8 +95,10 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
      outside `"custom"` mode, `recording_*` clip options when `power_mode !== "custom"`, `use_rtsp` when overridden by
      `"rtsp"`/`"p2p"` mode, `idle_timeout_secs` in backfill-only mode, card/telemetry options when `card_theme: "none"`,
      `card_position: "center"`, `card_theme: "minimal"`, or `telemetry.enabled: false`, `startup_snapshot` when
-     `sleep_screen` is `"slate"` or `"black"`, and `BRIDGE_HWACCEL_DEVICE` when `BRIDGE_HWACCEL` does not use a device
-     node), and sets those inapplicable fields to `null` in `GET /api/config`.
+     `sleep_screen` is `"slate"` or `"black"`, `BRIDGE_HWACCEL_DEVICE` when `BRIDGE_HWACCEL` does not use a device node,
+     `BRIDGE_MASK_DETECTOR_*` env vars and root/per-camera `mask_tracking.fallback_detector` when no camera (or that
+     camera) uses enabled `detector: "http"`, and `BRIDGE_MASK_DETECTOR_{MODEL,TOKEN,TIMEOUT_MS}` when
+     `BRIDGE_MASK_DETECTOR_URL` is unset), and sets those inapplicable fields to `null` in `GET /api/config`.
 
 ## Non-Invasive `power_mode`, `streaming_quality` & Telemetry Auto-Mirroring
 
@@ -160,23 +165,32 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
 ## Dynamic Privacy Masks & Tracking (`mask_tracking`, `privacy_masks`)
 
 - **Top-level and per-camera `mask_tracking`:** Top-level `mask_tracking` sets shared tracking defaults merged into each
-  camera's `mask_tracking` override (`probe_interval_secs: 5` clamped `1..3600`, `settle_secs: 2` clamped `0.5..60`,
-  `miss_threshold: 3` clamped `1..20`, `worker_idle_unload_secs: 300` clamped `0..86400`, `debug_overlay: "off"` in
-  `"off" | "outline" | "grid" | "full"`, `debug_color: "yellow"` in `"yellow" | "magenta" | "cyan"`, `ir_mode: "boost"`
-  in `"off" | "boost" | "scene_shift" | "hold"`, `ir_confidence_boost: 0.15` clamped `0..0.5`, and optional Layer 1
-  `detector` in `"static" | "scene_shift" | "onnx" | "hybrid"`). Omitting `enabled` auto-enables tracking on any camera
-  with a non-empty `privacy_masks` list (set `enabled: false` to disable while keeping mask definitions).
+  camera's `mask_tracking` override (`probe_interval_secs: 5` accepting `0` for event-driven scene-change-only probing
+  or `1..3600` for periodic steady-state polling, `settle_secs: 2` clamped `0.5..60`, `miss_threshold: 3` clamped
+  `1..20`, `worker_idle_unload_secs: 300` clamped `0..86400`, `debug_overlay: "off"` in `"off" | "outline" | "grid" |
+"full"`, `debug_color: "yellow"` in `"yellow" | "magenta" | "cyan"`, `ir_mode: "boost"` in `"off" | "boost" |
+"scene_shift" | "hold"`, `ir_confidence_boost: 0.15` clamped `0..0.5`, optional `detector` in `"static" |
+"scene_shift" | "onnx" | "hybrid"` plus experimental Layer 2 `"http"`, and experimental `fallback_detector: "none"` in
+  `"none" | "onnx" | "scene_shift"`). Omitting `enabled` auto-enables tracking on any camera with a non-empty
+  `privacy_masks` list (set `enabled: false` to disable while keeping mask definitions).
 - **Per-camera `privacy_masks[]`:** Each entry requires a unique safe `id` (`[A-Za-z0-9_-]+`) and non-empty `target`
-  (semantic label such as `"tv"` or anchored `"region"`), infers `detector` from `mask.detector ->
+  (semantic label/prompt such as `"tv"` or anchored `"region"`), infers `detector` from `mask.detector ->
 camera.mask_tracking.detector -> root.mask_tracking.detector -> target` (`"static"` for `"region"`, `"onnx"`
   otherwise), and defaults `search_scope: "full_frame"`, `min_confidence: 0.4` (`0.05..1`), `max_instances: 1`
   (`0..20`), `cover: "frost"` (`"none" | "black" | "frost" | "pixelate"`), `frigate_mask: "none"`
   (`"none" | "motion" | "objects" | "both"`), `padding: 0.04` (`0..0.5`), `frigate_bottom_pad: 0` (`0..0.5`),
   `max_aspect_ratio_drift: 1.8` (`0..10`, `0` disables), and `max_area_ratio_drift: 2.8` (`0..20`, `0` disables).
-  `validateConfig()` rejects `target: "region"` combined with `detector: "onnx"` or `"hybrid"`, and requires normalized
-  `approx_box: [x, y, w, h]` or `polygon` (`>= 3` normalized `[x, y]` pairs with non-zero area inside `[0, 1]`) whenever
-  `target: "region"`, `detector` is `"static"` or `"scene_shift"`, or `search_scope: "hint_region"`.
-- **Custom ONNX model override & `/api/config`:** `BRIDGE_MASK_MODEL_PATH` overrides the Layer 1 ONNX model path via
-  environment variable (rejecting control characters). `GET /api/config` exposes root `mask_tracking` and
-  `mask_model_path` (`null` when unset), plus per-camera `mask_tracking` (`null` when `privacy_masks` is empty) and
-  `privacy_masks` (`[]` when unconfigured) across both Eufy WS and direct `rtsp_url` cameras.
+  `validateConfig()` rejects `target: "region"` combined with `detector: "onnx"`, `"hybrid"`, or `"http"`, and requires
+  normalized `approx_box: [x, y, w, h]` or `polygon` (`>= 3` normalized `[x, y]` pairs with non-zero area inside
+  `[0, 1]`) whenever `target: "region"`, `detector` is `"static"` or `"scene_shift"`, or `search_scope: "hint_region"`.
+- **Model override, experimental Layer 2 HTTP env vars & `/api/config`:** `BRIDGE_MASK_MODEL_PATH` overrides the Layer 1
+  ONNX model path (rejecting control characters). Experimental Layer 2 `detector: "http"` is strictly opt-in and reads
+  `BRIDGE_MASK_DETECTOR_URL` (`http://`/`https://`), optional `BRIDGE_MASK_DETECTOR_MODEL` (enables direct
+  OpenAI-compatible VLM mode without a sidecar), optional `BRIDGE_MASK_DETECTOR_TOKEN` (no whitespace/control chars),
+  and `BRIDGE_MASK_DETECTOR_TIMEOUT_MS` (`100..60000`, default `5000`); placing any `BRIDGE_MASK_DETECTOR_*` key in
+  `config.yaml` is rejected at startup, and unused env vars or `fallback_detector` settings emit secret-free startup
+  warnings. `GET /api/config` exposes root `mask_tracking`, `mask_model_path` (`null` when unset), `mask_detector_url`
+  (credentials masked as `***`, `null` when unset), `mask_detector_model` (`null` when URL or model unset),
+  `mask_detector_token_configured` (`false` when URL or token unset, never exposing raw tokens), and
+  `mask_detector_timeout_ms` (`null` when URL unset), plus per-camera `mask_tracking` (`null` when `privacy_masks` is
+  empty) and `privacy_masks` (`[]` when unconfigured) across both Eufy WS and direct `rtsp_url` cameras.

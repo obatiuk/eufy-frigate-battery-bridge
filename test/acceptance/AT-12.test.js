@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 require('../helpers/test-env');
 const {createScenarioDriver} = require('./helpers/scenario-driver');
 const {Camera} = require('../../src/domain/camera');
-const {runHousekeepingTick, stop} = require('../../src/services/stream-orchestrator');
+const {runHousekeepingTick, stop} = require('../../src/session');
 
 describe('Locked Acceptance Criterion AT-12 (docs/acceptance/AT-12.md)', () => {
   it(
@@ -174,6 +174,7 @@ describe('Locked Acceptance Criterion AT-12 (docs/acceptance/AT-12.md)', () => {
           },
         ],
       });
+      driver.pushDecodedFrame(defaultLiveRtspCam, 0x41);
       runHousekeepingTick(t1 + 14000);
       await driver.flush();
       driver.setFrigateState({events: []});

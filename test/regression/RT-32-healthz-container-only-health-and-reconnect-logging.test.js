@@ -11,12 +11,14 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {log} = require('../../src/logger');
+const {configureUpstreamHealthHooks, resetUpstreamHealthHooks} = require('../../src/infra/upstream-health');
+const {log} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs, isWsReady} = require('../../src/services/eufy-client');
-const {buildHealthPayload} = require('../../src/services/http-server');
-const {initOrchestrator, stop} = require('../../src/services/stream-orchestrator');
+const {configureEufyClientHooks, connectWs, isWsReady} = require('../../src/adapters/eufy/eufy-ws');
+const {buildHealthPayload} = require('../../src/api/http-server');
+const {initOrchestrator, stop} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -82,14 +84,15 @@ describe('RT-32: Container-Only `/healthz` Check & Graceful External Reconnect L
       }
 
       try {
-        initOrchestrator(testCams, testBySerial, () => false);
+        configureUpstreamHealthHooks({onRenderCards: () => {}, onPushFrame: () => {}});
+        initOrchestrator(testCams, testBySerial, () => false, buildRealSessionPorts());
         configureEufyClientHooks({
           cams: testCams,
           bySerial: testBySerial,
           isShuttingDown: () => false,
           onDeviceOnlineResume: () => {},
           onWsClosedStop: () => {},
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (ReconnectWs)
           ),
         });
@@ -144,6 +147,7 @@ describe('RT-32: Container-Only `/healthz` Check & Graceful External Reconnect L
         sockets[0].handlers.get('close')?.();
         assert.equal(isWsReady(), true, 'Close event from a superseded stale WebSocket must be ignored');
       } finally {
+        resetUpstreamHealthHooks();
         log.warn = origWarn;
         log.info = origInfo;
         log.error = origError;

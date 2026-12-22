@@ -27,7 +27,10 @@ describe('RT-19: RTSP Wake Retry Restarted a Camera Wake That Was Still in Progr
       rtspCam.updateDiscoveredRtspConfig('T8030T0000000000', 'rtsp://10.0.0.1/live0');
       const t0 = 200000;
       rtspCam.beginSession('rtsp', t0, false);
-      rtspCam.getSession().setMotionUntil(t0 + 60000);
+      rtspCam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 60000);
 
       assert.equal(
         rtspCam.getSession().evaluateRtspHealth(t0 + 2000, {
@@ -99,7 +102,10 @@ describe('RT-19: RTSP Wake Retry Restarted a Camera Wake That Was Still in Progr
       });
       slowWakeCam.updateDiscoveredRtspConfig('T8030T0000000000', 'rtsp://10.0.0.1/live1');
       slowWakeCam.beginSession('rtsp', t0, false);
-      slowWakeCam.getSession().setMotionUntil(t0 + 60000);
+      slowWakeCam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 60000);
       assert.equal(
         slowWakeCam.getSession().evaluateRtspHealth(t0 + 8500, {quietSince: t0}).action,
         'none',

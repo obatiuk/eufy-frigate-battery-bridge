@@ -21,7 +21,7 @@ const {
   GLOBAL_CARD_SHOW_ON_LIVE,
   resolveCardConfig,
   resolveTelemetryConfig,
-} = require('../config');
+} = require('../infra/config');
 
 const CARD_CORNER_MARGIN_PX = 24;
 const MASK_NORMALIZED_COORD_DECIMALS = 3;
@@ -568,8 +568,8 @@ function computePebblesCardWidths(flags = {}) {
  */
 class StatusCard {
   /**
-   * @param {import('../config/camera-config').CameraConfig|Record<string, unknown>} [rawCamCfg={}] - Camera entry from
-   *   resolveCameraConfig() or config.yaml.
+   * @param {import('../infra/config/camera-config').CameraConfig|Record<string, unknown>} [rawCamCfg={}] - Camera entry
+   *   from resolveCameraConfig() or config.yaml.
    */
   constructor(rawCamCfg = {}) {
     const resolved = resolveCardConfig(rawCamCfg);

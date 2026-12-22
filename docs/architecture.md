@@ -16,141 +16,85 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── .github/workflows/release.yml           # CI checks, :dev on main/master, :v* + :latest on tags
 ├── .agents/skills/                         # Project skill bridge-change-workflow
 ├── docs/                                   # Topic docs & ACCEPTANCE/INTEGRATION/PERFORMANCE/REGRESSION catalogs
-├── scripts/                                # check-docs, check-commit-msg, trace-tool, test-reporter & lint/ts
+├── scripts/                                # check-docs/layers/commit-msg, trace-tool, test-reporter & lint/ts
 ├── deploy/
 │   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 build -> alpine:3.23 runtime
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
 │   ├── config.example.minimal.yaml         # Minimal configuration example
 │   ├── config.example.full.yaml            # Full configuration example with all options
-│   └── docker-compose.example.yml          # Example Docker Compose deployment
+│   ├── docker-compose.example.yml          # Example Docker Compose deployment
+│   └── examples/mask-detector/             # Experimental Layer 2 YOLO-World sidecar example
 ├── src/
-│   ├── app.js                              # Application composition root, wiring & signal handlers
-│   ├── logger.js                           # Structured Alloy/Loki logger & ICU-free local ISO timestamps
-│   ├── trace.js                            # Zero-GC .ebtr binary flight recorder, adaptive ring & runtime probes
-│   ├── trace/
-│   │   └── storage.js                      # .ebtr header encoding, Zero-PII redaction, sidecars & run rotation
-│   ├── config/
-│   │   ├── index.js                        # Frozen startup cfg singleton & unified public configuration exports
-│   │   ├── constants.js                    # Schema key sets, frozen enums, priority tiers, colors, bounds & clampNum
-│   │   ├── camera-config.js                # CameraConfig value object, CameraCapabilities, identity & RTSP helpers
-│   │   ├── env.js                          # Env endpoints, runtime vars, ${ENV_VAR} expansion & build metadata
-│   │   ├── validation.js                   # Single-pass YAML schema validation & config file loader
-│   │   ├── resolvers.js                    # Mode, timer, card, telemetry & Power Manager resolvers + ignored warnings
-│   │   └── builder.js                      # Fluent BridgeConfigBuilder & resolveCameraConfig producing frozen configs
+│   ├── app.js                              # Thin process entrypoint invoking app/{wiring,bootstrap,shutdown}.js
+│   ├── app/                                # Static wiring, startup bootstrap & bounded SIGTERM shutdown drain
+│   ├── infra/                              # config/, logger, timers, upstream-health, ffmpeg-args, service-versions, trace/, snapshot-cache.js
 │   ├── domain/
-│   │   ├── camera.js                       # Camera aggregate root composing StatusCard, Telemetry & sub-models
-│   │   ├── camera/
-│   │   │   ├── states.js                   # Session, Frigate event & decoder FSM enums and transition maps
-│   │   │   ├── camera-summaries.js         # buildCameraConfigSummary, CameraStatusBuilder & pure projections
-│   │   │   ├── debug-hud.js                # HudRowBuilder & DebugHudBuilder: 110-char diagnostic HUD rail & rows
-│   │   │   ├── frame-pipeline.js           # FramePipeline: encoder process, FPS pacing & pre-allocated YUV pools
-│   │   │   ├── idle-radio-guard.js         # IdleRadioGuard: post-sleep guard, idle RSSI drain & stuck spotlight
-│   │   │   ├── frigate-activity.js         # FrigateActivityTracker: hold-extension & early-sleep poll evaluation
-│   │   │   ├── viewer-set.js               # ViewerSet model: connected go2rtc consumers & who may wake the camera
-│   │   │   ├── hardware-trigger-ledger.js  # HardwareTriggerLedger: active Eufy trigger events, expiry & duplicates
-│   │   │   ├── frigate-event-filing.js     # FrigateEventFiling: queued/waiting/filed/cooldown Frigate event lifecycle
-│   │   │   ├── audio-queue.js              # AudioQueue: bounded PCM FIFO feeding the encoder without per-tick allocations
-│   │   │   ├── session-lifecycle.js        # SessionLifecycle: session state machine & post-session cooldown clock
-│   │   │   ├── offline-state.js            # OfflineState: offline encoder pause flag & snapshot seed window timer
-│   │   │   ├── wake-scheduler.js           # WakeRequest & WakeScheduler (cooldowns, triggers & wake scheduling)
-│   │   │   ├── stream-session.js           # StreamSession & SessionAttempt: holds/caps, probes, watchdogs & decoder FSM
-│   │   │   └── backfill-state.js           # BackfillState: pending/queued/active BackfillJobs, clip queues & playback counters
-│   │   ├── status-card.js                  # StatusCard model & buildCardLayout (layout, theme flags & Frigate mask)
-│   │   ├── station.js                      # Station & StationRegistry: P2P slot locks, wake/query pacing, recovery & summaries
-│   │   ├── timers.js                       # ManagedTimer (.unref() lifecycle) & computeBackoffMs backoff helper
-│   │   ├── telemetry.js                    # Telemetry model (sensor state, Eufy property parsing, low-battery rules)
-│   │   ├── telemetry-visuals.js            # Pure resolvers: charging state, Wi-Fi tiers & 6-color status/battery/temp
-│   │   ├── privacy-mask.js                 # PrivacyMaskTracker FSM, scene-change gate, matching & cache persistence
-│   │   ├── privacy-mask-guards.js          # Monochrome IR detection, shape drift filters & hybrid arbitration
-│   │   └── backfill-job.js                 # BackfillJob model (.zxvideo record parser & time-window matcher)
-│   ├── overlay/
-│   │   ├── yuv-canvas.js                   # Low-level YUV420p drawing, crystal/HUD surfaces & box blur
-│   │   ├── ui-glyphs.js                    # Embedded Lucide contour icon sprites, clock hands & minimal primitives
-│   │   ├── card-glyphs.js                  # Shared glyph slot painters (status, battery, Wi-Fi, thermometer, clock)
-│   │   ├── card-renderer.js                # Card orchestration: asleep/waking/busy frames & live overlays
-│   │   ├── privacy-painter.js              # Zero-alloc black/frost/pixelate covers & calibration debug overlays
-│   │   ├── themes/                         # One layout-bound renderer per theme + layout-keyed registry (index.js)
-│   │   └── snapshot-cache.js               # Persistent JPEG <-> YUV420p snapshot cache (/config/cache)
-│   ├── media/
-│   │   ├── ffmpeg-args.js                  # Fluent FFmpeg argument builder & stderr tail collector (enc/dec/snapshot)
-│   │   ├── encoder.js                      # Persistent FFmpeg RTSP encoder, drain pipe & A/V tickers
-│   │   └── decoder.js                      # Per-session P2P Annex-B & RTSP pull FFmpeg decoders
-│   └── services/
-│       ├── eufy-client.js                  # Public facade wiring & re-exporting src/services/eufy/*
-│       ├── eufy/
-│       │   ├── ws-transport.js             # EufyWsSession: WS connection, schema negotiation & JSON-RPC transport
-│       │   ├── telemetry-sync.js           # Device property serialization, Power Manager sync, telemetry & face names
-│       │   └── station-recovery.js         # HomeBase station P2P health, wedged-session recycle & RTSP URL recovery
-│       ├── frigate-client.js               # Frigate HTTP client (external events, snapshots, idle checks) + re-exports
-│       ├── frigate-masks.js                # Frigate auto-mask sync (PUT /api/config/set) & Frigate API health
-│       ├── go2rtc-viewers.js               # go2rtc bulk stream poll, viewer wake classification & go2rtc API health
-│       ├── upstream-health.js              # UpstreamHealthTracker, EpisodeLogGate, HTTP timeouts & error snippets
-│       ├── service-versions.js             # Soft startup API version validation for Frigate, go2rtc & eufy-security-ws
-│       ├── api-payloads.js                 # buildConfigPayload & buildStatusPayload for /api/config & /api/status
-│       ├── ha-notifier.js                  # Home Assistant webhook notification client
-│       ├── http-server.js                  # HTTP server (/api/wake, /api/config, /api/status, /api/masks, /ui/masks)
-│       ├── mask-detector/                  # Layer 1 static, Sobel edge-shift & lazy-forked ONNX worker locators
-│       ├── mask-ui.js                      # Static allowlisted responder for /ui/masks* (index.html, styles.css, app.js)
-│       ├── mask-ui/                        # Zero-dep read-only HTML5 canvas box/polygon picker static assets
-│       ├── wake-request.js                 # /api/wake parsing, target selection, JSON body reading & dispatch
-│       ├── http-responses.js               # Shared JSON response helpers, HTTP status codes & error codes
-│       ├── stream-orchestrator.js          # Public facade wiring & re-exporting src/services/orchestrator/*
-│       └── orchestrator/
-│           ├── context.js                  # OrchestratorContext: cameras, serial map, arbitrator & housekeeping state
-│           ├── wake.js                     # /api/wake, trigger, HomeBase RTSP/P2P start & serialized stop teardown
-│           ├── arbitration.js              # Per-station P2P slot arbitration, preemption & parallel RTSP wake
-│           ├── backfill-queue.js           # HomeBase local DB queries, serialized backfill drain & download finish
-│           ├── event-router.js             # Frozen Eufy device event dispatch table, stream adoption & RTSP re-wake
-│           └── housekeeping.js             # 500ms tick: early sleep, Frigate hold extension, probes & watchdogs
+│   │   ├── camera.js                       # Camera aggregate root composing 15 encapsulated sub-models
+│   │   ├── camera/                         # states, frame-pipeline, stream-session, decoder-link, hold-window, backfill-{state,playback},
+│   │   │                                   # debug-hud{,-format}, camera-{policies,summaries,config-summary,wake-responses}, audio-queue,
+│   │   │                                   # session-{attempt,lifecycle}, frigate-{activity,event-filing}, hardware-trigger-ledger,
+│   │   │                                   # idle-radio-guard, offline-state, viewer-set, wake-scheduler.js
+│   │   └── *.js                            # {backfill-job,frigate-states,link-outage,mask-states,station,status-card,telemetry,telemetry-visuals}.js
+│   ├── overlay/                            # yuv-canvas, {ui,card}-glyphs, card-renderer, privacy-{debug,frost,geometry,painter}.js, themes/
+│   ├── media/                              # encoder/ (frame-pump, hwaccel, supervisor, tickers) & decoder/ (p2p-decoder, rtsp-decoder)
+│   ├── detection/                          # geometry, guards, scene-change-gate, {box-store,mask-matching,tracker,probe-runner}.js, locators/, ui/
+│   ├── adapters/                           # eufy/{contract,eufy-ws/*}, frigate/*, go2rtc/viewers, notifier/*
+│   ├── api/                                # http-server, payloads, responses, routes/{wake,masks}.js
+│   └── session/                            # context, wake, arbitrator, backfill, {livestream,download}-events.js, event-router, housekeeping, manager, index
 └── test/
-    ├── helpers/                            # Shared helpers: async, media-mocks, service-mocks & test-env
+    ├── helpers/                            # Shared helpers: async, fresh-modules, media/service mocks, session-ports & test-env
     ├── unit/                               # 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
-    │   ├── helpers/                        # Unit-only fixtures & card-frames golden digest helpers
-    │   ├── logger.test.js                  # Logger & timestamp tests
-    │   ├── trace.test.js                   # .ebtr recorder, ring, rotation & probe tests
-    │   ├── config/                         # 1:1 config tests (index, constants, env, validation, resolvers, builder)
-    │   ├── domain/                         # 1:1 domain tests (camera*, status-card, privacy-mask*, station, timers)
-    │   ├── overlay/                        # 1:1 yuv-canvas, card-renderer, privacy-painter, snapshot-cache & themes
-    │   ├── media/                          # 1:1 ffmpeg-args, encoder & decoder tests
-    │   └── services/                       # 1:1 eufy/*, frigate-*, go2rtc, mask-*, http-*, orchestrator/* tests
-    ├── integration/                        # IT-01..IT-04.test.js: 1:1 real-ffmpeg & HTTP/startup suite (INTEGRATION.md)
+    ├── integration/                        # IT-01..IT-05.test.js: real ffmpeg & loopback HTTP (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-20.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
-    ├── regression/                         # RT-01..RT-76-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    ├── regression/                         # RT-01..RT-86-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
     └── performance/                        # PT-01..PT-36.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
 ### Modular Dependency Flow
 
-Data and dependencies flow top-down from `src/app.js` through `services/*` (`stream-orchestrator` -> `eufy-client`,
-`frigate-client`; `http-server` -> `eufy-client`; `frigate-client` -> `ha-notifier`) into `media/*` and `overlay/*`,
-down to `domain/*`, `config/*`, and `logger.js` with zero circular `require()` dependencies:
+Runtime `require(...)` and JSDoc `import(...)` dependencies follow a closed, acyclic allowlist layer matrix
+(`ALLOWED_LAYER_DEPS`, same-layer imports allowed subject to `SLICE_ORDER`, unclassified files and unresolved relative
+`require(...)` or JSDoc `import(...)` specifiers rejected), an empty `TRANSITION_ALLOWLIST` (`0` remaining transition
+edges, plus `checkJsdocLayerBoundaries` enforcing `ALLOWED_LAYER_DEPS` and adapter containment across JSDoc
+`import(...)` with `0` allowlist exemptions; `adapters/eufy/eufy-ws/*` is contained to `adapters/eufy/**` and `root`),
+`adapters/frigate/*` isolation from `notifier` and `go2rtc`, runtime `Camera` sub-model encapsulation (outside
+`domain/camera.js` and `domain/camera/*`, only `domain/camera/states.js` and `domain/camera/frame-pipeline.js` may be
+`require`d), a shrinking `750` non-comment, non-blank code-line ratchet (`MAX_CODE_LINES`, `CODE_LINE_ALLOWLIST`), and
+shrinking exact-count `HOOK_ALLOWLIST` (`configure*Hooks`), `MODULE_LET_ALLOWLIST` (module-level `let`), and
+`STATEFUL_SINGLETON_ALLOWLIST` (`new Map()`/`Set()`, `ManagedTimer`, `UpstreamHealthTracker`, `EpisodeLogGate`,
+`*Context`, `*Session`) ratchets outside `src/app/` enforced by `scripts/check-layers.js` (`make layers-check`):
 
-```text
-                                 ┌──────────────────────┐
-                                 │      src/app.js      │  (Composition Root & Signal Hooks)
-                                 └──────────┬───────────┘
-                                            │
-        ┌───────────────────┬───────────────┼───────────────┬────────────────┐
-        ▼                   ▼               ▼               ▼                ▼
-┌───────────────┐ ┌────────────────────┐ ┌───────────┐ ┌──────────────────┐ ┌─────────────┐
-│  http-server  │ │stream-orchestrator │ │eufy-client│ │  frigate-client  │ │ ha-notifier │  (Service Layer)
-└───────┬───────┘ └─────────┬──────────┘ └─────┬─────┘ └────────┬─────────┘ └──────┬──────┘
-        │                   │                  │                │                  │
-        │                   ├──────────────────┴────────┐       │                  │
-        │                   ▼                           ▼       │                  │
-        │            ┌─────────────┐             ┌─────────────┐│                  │
-        │            │ media/*     │             │ overlay/*   ││                  │  (Media & Overlay Layer)
-        │            │ (enc / dec) │             │ (card / yuv)││                  │
-        │            └──────┬──────┘             └──────┬──────┘│                  │
-        │                   │                           │       │                  │
-        └───────────────────┴──────────────┬────────────┴───────┴──────────────────┘
-                                           ▼
-                              ┌─────────────────────────┐
-                              │ domain/* (camera, card, │  (Domain & Foundation Layer)
-                              │ telemetry, backfill)    │
-                              │ config/* / logger/trace │
-                              └─────────────────────────┘
-```
+| From                       | May import                   |
+| :------------------------- | :--------------------------- |
+| `root` (`app.js`, `app/*`) | every layer                  |
+| `session`                  | `domain`, `infra`            |
+| `api`                      | `domain`, `infra`            |
+| `detection`                | `overlay`, `domain`, `infra` |
+| `media`                    | `overlay`, `domain`, `infra` |
+| `overlay`                  | `domain`, `infra`            |
+| `adapters`                 | `domain`, `infra`            |
+| `domain`                   | `infra`                      |
+| `infra`                    | none                         |
+
+- **Intra-Layer Slice Orders (`SLICE_ORDER`, runtime `require(...)` graph, first path segment below the layer with
+  `.js` stripped, with `root` resolving `app.js` to `app` and `app/*` below `app/`; lower tiers may not import higher
+  tiers, sibling slices in the same tier may not import each other, and unknown slices fail across all `9` layers):**
+  - `infra`: `logger`, `timers`, `upstream-health` < `config` < `ffmpeg-args`, `service-versions`, `trace` <
+    `snapshot-cache`
+  - `domain`: `backfill-job`, `frigate-states`, `link-outage`, `mask-states`, `station`, `status-card`,
+    `telemetry-visuals` < `telemetry` < `camera`
+  - `overlay`: `yuv-canvas`, `privacy-geometry` < `ui-glyphs`, `privacy-frost`, `privacy-debug` < `card-glyphs`,
+    `privacy-painter` < `themes` < `card-renderer`
+  - `adapters`: `eufy`, `frigate`, `go2rtc`, `notifier`
+  - `media`: `encoder` < `decoder`
+  - `detection`: `geometry`, `guards` < `scene-change-gate` < `mask-matching`, `box-store` < `tracker` < `locators`,
+    `probe-runner` < `ui` < `index`
+  - `session`: `context` < `wake` < `arbitrator` < `backfill` < `livestream-events`, `download-events` < `event-router`
+    < `housekeeping` < `manager` < `index`
+  - `api`: `responses` < `payloads` < `routes` < `http-server`
+  - `root`: `shutdown` < `wiring` < `bootstrap` < `app`
+- **Domain & Overlay I/O Purity:** Files in `domain/` and `overlay/` may not `require` `node:fs`, `node:fs/promises`,
+  `node:child_process`, `node:net`, `node:http`, `node:https`, `node:dgram`, or `node:worker_threads`.
 
 ### Strict Finite State Machines & Builders
 
@@ -168,30 +112,47 @@ COOLDOWN | IDLE` (plus `WAKING_* -> COOLDOWN | IDLE` and `COOLDOWN -> IDLE`) for
 COMPLETED | EXPIRED` (plus `SETTLING -> RECORDING`, `DOWNLOADING -> MATCHED | READY_TO_QUERY`, and `* -> EXPIRED`).
 - **Frigate Event Filing FSM (`FRIGATE_EVENT_STATES`):** Tracks external event creation across `IDLE -> QUEUED ->
 WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT -> IDLE` aborts).
-- **Decoder Backpressure FSM (`DECODER_STATES`):** Tracks per-session FFmpeg decoders across `DETACHED -> HANDSHAKING
--> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` (see [media-pipeline.md](media-pipeline.md)).
+- **Decoder Backpressure FSM (`DECODER_STATES`, `DecoderLink`):** Tracks per-session FFmpeg decoders across
+  `DETACHED -> HANDSHAKING -> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` in
+  `DecoderLink.transitionTo()` (`StreamSession.getDecoder()`, see [media-pipeline.md](media-pipeline.md)).
 - **Immutable Value Objects & Builders (`Object.freeze`):** Startup and API payload helpers (`resolveCameraConfig`,
   `buildCardLayout`, `buildCameraConfigSummary`, `buildConfigPayload`, `buildStatusPayload`), `CameraCapabilities`,
   config/HUD/status builders (`BridgeConfigBuilder`, `DebugHudBuilder`, `HudRowBuilder`, `CameraStatusBuilder`),
   `COLOR_*` palettes, `BackfillJob` clips, `WakeRequest`, `SessionAttempt`, and `FfmpegArgsBuilder` all return frozen
   objects.
-- **Encapsulated Contexts, Async Guards & Spec Tables:** Mutable WS and orchestrator state live inside `EufyWsSession`
-  and `OrchestratorContext` behind thin facades (`eufy-client.js`, `stream-orchestrator.js`); timers and backoff use
-  `ManagedTimer` and `computeBackoffMs`; property syncs use `runEpochGuardedSync`; upstream health and warning dedup use
-  `UpstreamHealthTracker` and `EpisodeLogGate` ([upstream-integrations.md](upstream-integrations.md)); wakes use
-  `SessionAttempt` and `callStartLivestreamGuarded`; and channels, option warnings, viewer blocks, DB keys, and HTTP
-  routes run over frozen `*_SPECS` / `*_RULES` / `*_GUARDS` tables.
+- **Encapsulated Contexts, Port Wiring & Spec Tables:** Mutable WS and session state live inside `EufyWsSession` and
+  `OrchestratorContext` behind concrete adapters (`EufyPlatform` / `EufyWsPlatform`, `Notifier` / `HaWebhookNotifier`,
+  `MaskLocator`) wired statically in `src/app/wiring.js`; timers and backoff use `ManagedTimer` and `computeBackoffMs`;
+  property syncs use `runEpochGuardedSync`; upstream health and warning dedup use `UpstreamHealthTracker` and
+  `EpisodeLogGate` ([upstream-integrations.md](upstream-integrations.md)); wakes use `SessionAttempt` and
+  `callStartLivestreamGuarded`; and channels, option warnings, viewer blocks, DB keys, and HTTP routes run over frozen
+  `*_SPECS` / `*_RULES` / `*_GUARDS` tables. Session modules reach media, card rendering, and Frigate capabilities only
+  through fail-loud injected `media` and `frigate` ports stored on `OrchestratorContext` (`getMedia()`, `getFrigate()`,
+  the sole stateful singleton in `src/session/`, owning per-station reconnect timers and the privacy-mask inspector with
+  zero `configure*Hooks` or module-level `let` declarations in `src/session/`): `SessionManager.attach()` wires
+  adapter/media callbacks via `bind*` port keys (`bindFrigateClientHooks`, `bindFrigateMasksHooks`, `go2rtc`
+  `bindViewerHooks`, `bindDecoderStopHandler`, `bindRtspDropHandler`, `bindEncoderHooks`), and `src/session/context.js`
+  owns the self-contained JSDoc port contracts so higher `session` slices import port types strictly downward from
+  `./context`. In `src/api/`, `wireServices()` injects an immutable `StatusSources` port via `setStatusSources()`
+  (`isEufyReady`, `isEufyTelemetryLoaded`, `isFrigateConnected`, `getCameraPrivacyMaskSyncSummary`, `isGo2rtcConnected`,
+  defaulting to `DISCONNECTED_STATUS_SOURCES` before service wiring while keeping `buildConfigPayload` pure) so HTTP
+  endpoints read upstream health without importing `src/adapters/*`.
 - **Wire-Boundary Narrowers & Strict Typing (`scripts/tsconfig.json`):** Untrusted `unknown` YAML, HTTP JSON, and WS
   payloads narrow once at I/O boundaries via pure type guards and discriminated result parsers, enabling `tsc` with
   `"strict": true` and zero JSDoc `*`/`any` wildcards across `src/`, `scripts/`, and `test/**/*.js` (including
   `test/performance/` and `test/acceptance/`).
-- **Aggregate Encapsulation & Sub-Model Getters:** `Camera` and its composed domain sub-models encapsulate internal
+- **Aggregate Encapsulation & Composed Sub-Models:** `Camera` and its composed domain sub-models encapsulate internal
   fields behind domain methods. Cross-sub-model coordination lives on `Camera` itself (`coordinator` never gets a
   getter), while single-subsystem callers reach composed sub-models via typed read-only getters (`getSession()`,
   `getFrames()`, `getTelemetry()`, `getCard()`, `getEventFiling()`, `getBackfill()`) without adding single-statement
-  `this.<member>.<method>(...)` pass-through wrappers.
+  `this.<member>.<method>(...)` pass-through wrappers. Within `Camera`, `StreamSession` (`getSession()`) composes
+  `DecoderLink` (`getDecoder()`, decoder backpressure FSM, A/V packet queues, and spawn retry state) and `HoldWindow`
+  (`getHold()`, motion/viewer hold timestamps, additive half-hold extensions, and `end_early` clear shortening);
+  `BackfillState` (`getBackfill()`) composes `BackfillPlayback` (`getPlayback()`, decoded frame buffering, `30`/`10`
+  backpressure watermarks, VFR decimation, and wallclock pacing); and `Telemetry` (`getTelemetry()`) composes
+  `LinkOutageTracker` (`src/domain/link-outage.js`) for `offline_grace_secs` outage tracking.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-04`, `RT-01..RT-76`, `PT-01..PT-36`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-05`, `RT-01..RT-86`, `PT-01..PT-36`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

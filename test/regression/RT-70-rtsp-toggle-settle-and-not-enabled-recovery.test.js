@@ -9,30 +9,34 @@
 'use strict';
 
 const EventEmitter = require('node:events');
-const {afterEach, describe, it} = require('node:test');
+const {beforeEach, afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {Camera} = require('../../src/domain/camera');
 const {configureEncoderHooks} = require('../../src/media/encoder');
 const {configureDecoderHooks} = require('../../src/media/decoder');
 const {
+  defaultEufyWsPlatform,
   configureEufyClientHooks,
   connectWs,
   stopWsClient,
   cycleRtspStreamProperty,
   fetchAllCameraTelemetry,
-} = require('../../src/services/eufy-client');
+} = require('../../src/adapters/eufy/eufy-ws');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
 const {
+  configureOrchestratorPorts,
   initOrchestrator,
   onEvent,
   trigger,
   wakeCameraExternal,
   runHousekeepingTick,
   stop,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -81,7 +85,16 @@ const createFakeDecoderSpawn = () =>
     )
   );
 
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+});
+
 afterEach(() => {
+  resetFrigateClientHooks();
   configureEncoderHooks({spawn: null});
   configureDecoderHooks({spawn: null});
   stopWsClient();
@@ -216,14 +229,15 @@ describe('RT-70: RTSP Property Toggle Settle & RTSPPropertyNotEnabledError Recov
     configureDecoderHooks({spawn: createFakeDecoderSpawn()});
 
     try {
-      initOrchestrator(cams, bySerial, () => false);
+      initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       configureEufyClientHooks({
         cams,
         bySerial,
         isShuttingDown: () => false,
         onEvent,
         onDeviceOnlineResume: () => {},
-        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
           /** @type {unknown} */ (
             function MockRaceWs() {
               const ws = new RaceWs();
@@ -408,14 +422,15 @@ describe('RT-70: RTSP Property Toggle Settle & RTSPPropertyNotEnabledError Recov
       configureDecoderHooks({spawn: createFakeDecoderSpawn()});
 
       try {
-        initOrchestrator(cams, bySerial, () => false);
+        initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams,
           bySerial,
           isShuttingDown: () => false,
           onEvent,
           onDeviceOnlineResume: () => {},
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockDisabledWs() {
                 const ws = new DisabledRtspWs();
@@ -571,14 +586,15 @@ describe('RT-70: RTSP Property Toggle Settle & RTSPPropertyNotEnabledError Recov
     configureDecoderHooks({spawn: createFakeDecoderSpawn()});
 
     try {
-      initOrchestrator(cams, bySerial, () => false);
+      initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       configureEufyClientHooks({
         cams,
         bySerial,
         isShuttingDown: () => false,
         onEvent,
         onDeviceOnlineResume: () => {},
-        WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+        WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
           /** @type {unknown} */ (
             function MockReconnectWs() {
               const ws = new ReconnectWs();

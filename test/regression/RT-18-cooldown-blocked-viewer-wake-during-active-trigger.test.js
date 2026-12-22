@@ -12,9 +12,9 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {SESSION_STATES, Camera} = require('../../src/domain/camera');
-const {classifyViewerAction} = require('../../src/services/frigate-client');
+const {classifyViewerAction} = require('../../src/adapters/go2rtc/viewers');
 
 installDefaultFetchStub();
 
@@ -63,8 +63,14 @@ describe('RT-18: Viewer Cooldown Must Not Block Wakes During Active Eufy Hardwar
       p2pCam.prepareForMotionTrigger();
       p2pCam.queueEventBackfill(t0 + 12000, {eventName: 'motion', recordingActive: true});
       p2pCam.getBackfill().clearPending();
-      p2pCam.getSession().setLastMotionAt(t0 + 12000);
-      p2pCam.getSession().setMotionUntil(t0 + 12000 + 20000);
+      p2pCam
+        .getSession()
+        .getHold()
+        .recordMotionTrigger(t0 + 12000);
+      p2pCam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 12000 + 20000);
       assert.equal(p2pCam.hasActiveHardwareTriggers(t0 + 12000), true);
       assert.equal(p2pCam.isInViewerCooldown(t0 + 12000), false);
 
@@ -86,7 +92,6 @@ describe('RT-18: Viewer Cooldown Must Not Block Wakes During Active Eufy Hardwar
           personName: '',
           reason: 'person detected',
         },
-        false,
         t0
       );
       assert.equal(backfillCam.getStoredSessionState(), SESSION_STATES.HANDSHAKING_BACKFILL);
@@ -121,8 +126,14 @@ describe('RT-18: Viewer Cooldown Must Not Block Wakes During Active Eufy Hardwar
     cam.prepareForMotionTrigger();
     cam.queueEventBackfill(t0 + 11000, {eventName: 'person', recordingActive: true});
     cam.getBackfill().clearPending();
-    cam.getSession().setLastMotionAt(t0 + 11000);
-    cam.getSession().setMotionUntil(t0 + 11000 + 20000);
+    cam
+      .getSession()
+      .getHold()
+      .recordMotionTrigger(t0 + 11000);
+    cam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 11000 + 20000);
 
     // classifyViewerAction should allow wake because hardware trigger is active
     const result = classifyViewerAction({

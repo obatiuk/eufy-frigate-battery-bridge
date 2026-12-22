@@ -17,15 +17,16 @@ Read when: you need a build, test, performance benchmark, publish, health check,
   integration, acceptance, and regression suites with `--test-reporter=./scripts/test-reporter.js`; the reporter fails
   the run on any skipped, todo, or empty test run)
 - **Run Unit Tests Only:** `make test-unit` (runs pure in-memory `1:1` `src/` unit tests in `test/unit/**/*.test.js`
-  with `0` subprocesses or sockets and no ID prefix)
-- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-04` real `ffmpeg` pipe and
+  with `0` subprocesses or sockets and no ID prefix; reload env-bound `src/` modules or inject temporary module stubs
+  via `test/helpers/fresh-modules.js`)
+- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-05` real `ffmpeg` pipe and
   loopback `127.0.0.1:0` `HTTP` / startup boundary suite in `test/integration/IT-NN.test.js`; see
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-20` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-76` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-86` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
-- **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, and `test`)
+- **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, `layers-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
   `PT-01..PT-36` benchmark suite in `test/performance/`, excluded from `make check`, `make docker-build`, and `CI`; see
   [`docs/PERFORMANCE.md`](PERFORMANCE.md))
@@ -219,6 +220,18 @@ podman exec eufy-frigate-battery-bridge node -e '
 
 </details>
 
+## Runtime status diagnostics
+
+Each camera entry in `GET /api/status` preserves existing `encoder.codec` and `encoder.hwaccel_fallback` fields and
+exposes:
+
+- **`encoder` health fields:** `vaapi_cqp_fallback` (`boolean`), `hwaccel_fallback_reason` (`string | null`),
+  `go2rtc_producer_active` (`boolean | null`, `null` before the first `go2rtc` poll on the active encoder), and
+  `go2rtc_stalled_secs` (`number`, tenths of a second when stalled, otherwise `0`).
+- **`metrics` since-startup counters (reset on process restart):** `wakes_live`, `wakes_backfill`, `live_secs`,
+  `backfill_secs`, `encoder_restarts`, and `rewakes` as non-negative integers. `live_secs` and `backfill_secs` include
+  in-progress session time (including backfill tail draining) and are rounded down to whole seconds via `Math.floor`.
+
 ## Binary flight recorder and trace replay
 
 Set `BRIDGE_TRACE_DIR` to enable the zero-allocation `.ebtr` binary flight recorder (`0` buffers, file descriptors, or
@@ -280,6 +293,10 @@ make trace-replay TRACE=.tmp/replay.json PERF_TRACE_SESSION=1
   `REGRESSION.md` / `RT-NN-slug.md` / `test/regression/RT-NN-slug.test.js` - disjoint from 1-character `R-NN` / `F-NN`
   / `S-NN` brain, audit, and `Makefile` spine IDs), cross-file `*T-NN` token validation, zero-legacy `S-NN` /
   unprefixed `Regression` bans, and `prettier --check` tables.
+- `make layers-check`: validate `src/` CommonJS and JSDoc dependency acyclicity, the nine-layer allowlist matrix,
+  intra-layer slice orders, `eufy-ws` and `Camera` sub-model boundaries, `domain/` and `overlay/` I/O purity, `750`
+  non-comment code-line ratchets, and `configure*Hooks`, module-level `let`, and stateful singleton ratchets outside
+  `src/app/` via `scripts/check-layers.js`.
 - `make format-docs`: `prettier --write` for `AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/`, and `.agents/`.
 - `make commit-msg-check MSG=<file>`: validate a commit message (`<= 6` bullets, `<= 8` lines total, `<= 120` columns,
   no subject line, blank line + `Co-authored-by:` trailer, no Markdown escapes, no en/em-dashes, no home-directory

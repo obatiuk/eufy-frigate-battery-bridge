@@ -19,8 +19,12 @@ const {
   HTTP_CLIENT_TARGETS,
   unpackRuntime1sRecord,
   unpackClockSyncRecord,
-} = require('../src/trace');
-const {ARCHIVED_RUN_DIR_REGEX, compareArchivedRunNames, formatTraceWallTimestamp} = require('../src/trace/storage');
+} = require('../src/infra/trace');
+const {
+  ARCHIVED_RUN_DIR_REGEX,
+  compareArchivedRunNames,
+  formatTraceWallTimestamp,
+} = require('../src/infra/trace/storage');
 const {
   FSM_KINDS,
   SESSION_STATES,

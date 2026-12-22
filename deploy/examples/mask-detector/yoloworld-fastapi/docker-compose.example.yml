@@ -1,0 +1,29 @@
+# Experimental Layer 2 YOLO-World sidecar example for eufy-frigate-battery-bridge.
+# Place on the same container network as the bridge and set BRIDGE_MASK_DETECTOR_URL on the bridge container.
+
+services:
+  mask-detector-yoloworld:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mask-detector-yoloworld
+    restart: unless-stopped
+    environment:
+      YOLOWORLD_MODEL: /models/yolov8s-worldv2.pt
+      # Optional: set to "cpu" or "0" (CUDA GPU)
+      YOLOWORLD_DEVICE: cpu
+      # Optional: match BRIDGE_MASK_DETECTOR_TOKEN on the bridge container (leave empty to disable auth)
+      MASK_DETECTOR_TOKEN: changeme
+    volumes:
+      # Persists downloaded model weights across container restarts (owned by UID 65532)
+      - ./models:/models
+    # Optional: bind to host loopback for manual curl testing
+    ports:
+      - '127.0.0.1:8090:8090'
+    networks:
+      - frigate_net
+
+networks:
+  frigate_net:
+    name: frigate_default
+    external: true

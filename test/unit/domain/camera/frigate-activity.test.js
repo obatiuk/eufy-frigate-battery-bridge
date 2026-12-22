@@ -40,13 +40,13 @@ describe('FrigateActivityTracker non-synthetic event filtering and object recenc
       20000,
       {startedAt: 5000, lastCreatedId: 'ev-1'}
     );
-    assert.deepEqual(syntheticOnly, {active: false, latestEventMs: 20000});
+    assert.deepEqual(syntheticOnly, {active: false, hasInProgressObject: false, latestEventMs: 20000});
 
     const recentEnded = tracker.evaluateEventsActivity([{id: 'ev-real', data: {type: 'object'}, end_time: 12}], 20000, {
       startedAt: 5000,
       recentTailMs: 15000,
     });
-    assert.deepEqual(recentEnded, {active: true, latestEventMs: 12000});
+    assert.deepEqual(recentEnded, {active: true, hasInProgressObject: false, latestEventMs: 12000});
 
     tracker.confirmObjectDetected(recentEnded.latestEventMs);
     assert.equal(tracker.hasSawObject(), true);
@@ -56,6 +56,52 @@ describe('FrigateActivityTracker non-synthetic event filtering and object recenc
     tracker.resetForSession();
     assert.equal(tracker.hasSawObject(), false);
     assert.equal(tracker.hasRecentObjectActivity(12500, 15000), false);
+  });
+
+  it('tracks in-progress non-synthetic objects separately from ended tails with bounded recency and clear', () => {
+    // Verify: evaluateEventsActivity reports hasInProgressObject only for non-synthetic events without end_time,
+    // recordInProgressObjectState clears immediately on false, expires after windowMs, and resets on resetForSession.
+    const tracker = new FrigateActivityTracker();
+    assert.equal(tracker.hasInProgressObject(20000), false);
+
+    const syntheticOpen = tracker.evaluateEventsActivity(
+      [{id: 'ev-api', source_type: 'api', data: {type: 'api'}, end_time: null}],
+      20000,
+      {startedAt: 5000}
+    );
+    assert.deepEqual(syntheticOpen, {active: false, hasInProgressObject: false, latestEventMs: 20000});
+
+    const inProgressNull = tracker.evaluateEventsActivity(
+      [{id: 'ev-live', data: {type: 'object'}, end_time: null}],
+      20000,
+      {startedAt: 5000}
+    );
+    assert.deepEqual(inProgressNull, {active: true, hasInProgressObject: true, latestEventMs: 20000});
+
+    const inProgressUndef = tracker.evaluateEventsActivity([{id: 'ev-live-2', data: {type: 'object'}}], 21000, {
+      startedAt: 5000,
+    });
+    assert.deepEqual(inProgressUndef, {active: true, hasInProgressObject: true, latestEventMs: 21000});
+
+    const endedTail = tracker.evaluateEventsActivity([{id: 'ev-ended', data: {type: 'object'}, end_time: 19}], 22000, {
+      startedAt: 5000,
+      recentTailMs: 15000,
+    });
+    assert.deepEqual(endedTail, {active: true, hasInProgressObject: false, latestEventMs: 19000});
+
+    tracker.recordInProgressObjectState(true, 20000);
+    assert.equal(tracker.hasInProgressObject(20000), true);
+    assert.equal(tracker.hasInProgressObject(35000), true);
+    assert.equal(tracker.hasInProgressObject(35001), false, 'Stale in-progress state must expire after default 15s');
+
+    tracker.recordInProgressObjectState(true, 40000);
+    assert.equal(tracker.hasInProgressObject(42000), true);
+    tracker.recordInProgressObjectState(false, 42000);
+    assert.equal(tracker.hasInProgressObject(42000), false, 'Ended object must immediately stop suppressing');
+
+    tracker.recordInProgressObjectState(true, 50000);
+    tracker.resetForSession();
+    assert.equal(tracker.hasInProgressObject(50000), false);
   });
 });
 

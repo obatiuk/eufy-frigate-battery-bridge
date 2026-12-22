@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Unit tests for the StreamSession domain model (src/domain/camera/stream-session.js): active stream session state,
- * hold window and duration cap math, direct RTSP probe rules, RTSP/P2P health watchdogs, and decoder backpressure.
+ * duration cap math, direct RTSP probe rules, RTSP/P2P health watchdogs, and composed HoldWindow / DecoderLink.
  */
 'use strict';
 
@@ -166,7 +166,7 @@ describe('StreamSession lifecycle and P2P/RTSP state', () => {
     assert.deepEqual(firstRtsp, {isFirstVideo: true, isRewakeResume: false, elapsedSec: '1.2'});
     assert.equal(s.isEstablishedRtsp(), true);
 
-    s.motionUntil = 29000;
+    s.getHold().setMotionUntil(29000);
     const {remainingSecs: remSecs} = s.prepareRtspRewake(27000, {
       minHoldMs: 10000,
       canExtendHold: false,
@@ -188,156 +188,72 @@ describe('StreamSession lifecycle and P2P/RTSP state', () => {
     // evaluateP2pHealth distinguishes viewer linger expiry from stalled stream retries and timeout.
     const s = makeSession();
     s.begin('rtsp', 1000, true);
-    s.dec = {};
-    s.decSpawnedAt = 10500;
+    s.getDecoder().attach({}, 10500, false);
     assert.equal(s.evaluateRtspHealth(11500).action, 'none', 'active RTSP handshake suppresses wake retry');
 
-    s.decSpawnedAt = 1000;
+    s.getDecoder().attach({}, 1000, false);
     const retry1 = s.evaluateRtspHealth(12000);
     assert.equal(retry1.action, 'retry');
     assert.equal(retry1.killStalledDec, true);
     assert.equal(s.restarts, 1);
 
     s.restarts = 5;
-    s.motionUntil = 40000;
+    s.getHold().setMotionUntil(40000);
     const timeout = s.evaluateRtspHealth(30000);
     assert.equal(timeout.action, 'timeout');
-    assert.equal(s.motionUntil, 0);
+    assert.equal(s.getHold().getMotionUntil(), 0);
 
     s.begin('p2p', 50000, true);
-    s.motionUntil = 80000;
+    s.getHold().setMotionUntil(80000);
     const p2pRetry = s.evaluateP2pHealth(56000, {hasWakingViewer: false, isPiggybackedExternal: false});
     assert.equal(p2pRetry.action, 'retry');
     assert.equal(s.restarts, 1);
 
     s.gotVideo = true;
-    s.motionUntil = 0;
+    s.getHold().setMotionUntil(0);
     const p2pExpired = s.evaluateP2pHealth(65000, {hasWakingViewer: false, isPiggybackedExternal: false});
     assert.equal(p2pExpired.action, 'expired');
   });
 });
 
-describe('StreamSession hold window and duration caps', () => {
-  it('computes trigger holds, extends active holds, and enforces max_secs and view_max_secs', () => {
-    // Verify: computeTriggerHoldUntil, extendActiveHold, expireMaxDurationHold,getViewMaxDurationReason, and
-    // shortenHoldOnMotionClear match AT-11 and AT-12 math.
+describe('StreamSession composed HoldWindow and duration caps', () => {
+  it('composes HoldWindow once and enforces max_secs, view_max_secs, early sleep, and external wake adoption', () => {
+    // Verify: StreamSession composes HoldWindow via getHold() and enforces expireMaxDurationHold,
+    // getViewMaxDurationReason, markEarlySleep, prepareExternalWake, and motion/viewer predicates.
     const s = makeSession({timers: {holdMs: 30000, maxMs: 120000, viewMaxMs: 60000, letEufyDecideEnd: true}});
-    assert.equal(s.computeTriggerHoldUntil(1000, 30000, {isMidStream: false}), 31000);
+    const hold = s.getHold();
+    assert.equal(s.getHold(), hold, 'HoldWindow is composed once per StreamSession');
+
+    s.prepareExternalWake(500, {
+      reason: 'external RTSP wake',
+      initiator: 'eufy-ws',
+      eventHoldMs: 15000,
+      baseHoldMs: 30000,
+    });
+    assert.equal(hold.getLastMotionAt(), 500);
+    assert.equal(hold.getMotionUntil(), 15500);
+    assert.equal(hold.getViewSince(), 500);
+    assert.equal(hold.getViewUntil(), 30500);
 
     s.begin('rtsp', 1000, true);
-    s.gotVideo = true;
-    s.firstVideoAt = 2000;
-    s.motionUntil = 31000;
-    s.lastMotionAt = 1000;
+    assert.equal(s.isInMotion(10000), true);
+    assert.equal(s.isActivelyViewing(10000), true);
+    assert.equal(s.isMotionOnlyActive(10000), false);
+    hold.clearViewerHold();
+    assert.equal(s.isMotionOnlyActive(10000), true);
 
-    assert.equal(
-      s.computeTriggerHoldUntil(20000, 30000, {minExtendMs: 5000, isMidStream: true, isCompanionBurst: false}),
-      50000
-    );
-    assert.equal(
-      s.computeTriggerHoldUntil(20000, 30000, {minExtendMs: 5000, isMidStream: true, isCompanionBurst: true}),
-      50000,
-      'companion burst still guarantees at least a full hold window from now'
-    );
+    assert.equal(s.markEarlySleep(8500), 8);
+    assert.equal(hold.getMotionUntil(), 8500);
+    assert.equal(s.hasExpiredLiveHold(8500), true);
 
-    const ext = s.extendActiveHold(25000, {
-      baseHoldMs: 30000,
-      minExtendMs: 5000,
-      capAtFullHold: true,
-      hasActiveTriggers: true,
-    });
-    assert.deepEqual(ext, {extended: true, extendMs: 15000, holdSecs: 21});
-    assert.equal(s.motionUntil, 46000);
-    assert.equal(s.runtimeExtended, true);
-
-    const shortened = s.shortenHoldOnMotionClear(15000, 5000, 10000);
-    assert.equal(shortened, 5);
-    assert.equal(s.motionUntil, 20000);
-
+    hold.setMotionUntil(200000);
     assert.equal(s.expireMaxDurationHold(120999), '');
     assert.equal(s.expireMaxDurationHold(121000), 'reached max_secs limit (2m)');
-    assert.equal(s.motionUntil, 0);
+    assert.equal(hold.getMotionUntil(), 0);
 
-    s.viewUntil = 200000;
+    hold.setViewUntil(200000);
+    assert.equal(s.getViewMaxDurationReason(60999), '');
     assert.equal(s.getViewMaxDurationReason(61000), 'reached view_max_secs limit (1m)');
-  });
-
-  it('stacks half-duration extensions on mid-stream events and api-wake while coalescing companion bursts', () => {
-    // Verify: new mid-stream events and /api/wake triggers arriving in the first half of an active hold extend
-    // wantUntil additively by half of the requested duration (up to maxMs), while companion bursts coalesce.
-    const s = makeSession({timers: {holdMs: 60000, maxMs: 120000, viewMaxMs: 60000, letEufyDecideEnd: true}});
-    const t0 = 100_000;
-    s.begin('rtsp', t0, true);
-    s.gotVideo = true;
-    s.firstVideoAt = t0 + 1000;
-    s.motionUntil = t0 + 60000;
-    s.lastMotionAt = t0;
-
-    // 1. New mid-stream motion event at t0+15s (first half of 60s hold, past 5s companion burst & 5s grace):
-    //    wantUntil (t0+60s) + 60s/2 (30s) = t0+90s, which exceeds now + 60s (t0+75s).
-    const motionOut = s.applyMotionHold(t0 + 15000, {
-      reason: 'Garage Door (on)',
-      ms: 60000,
-      initiator: 'api-wake',
-      evPriority: 250,
-      prevPriority: 250,
-      midStreamGraceMs: 5000,
-      minExtendMs: 6000,
-      companionBurstMs: 5000,
-      debounceMs: 5000,
-      lowBattery: false,
-      effectivePriorityFn: () => 300,
-    });
-    assert.equal(s.motionUntil, t0 + 90000);
-    assert.equal(motionOut.shouldLog, true);
-    assert.match(motionOut.message, /holdExtendedTo=75s/);
-
-    // 2. Companion burst 2s later (<5s companionBurstMs) must NOT stack another +30s past existing t0+90s.
-    s.applyMotionHold(t0 + 17000, {
-      reason: 'person detected',
-      ms: 60000,
-      initiator: 'eufy-event',
-      evPriority: 250,
-      prevPriority: 250,
-      midStreamGraceMs: 5000,
-      minExtendMs: 6000,
-      companionBurstMs: 5000,
-      debounceMs: 5000,
-      lowBattery: false,
-      effectivePriorityFn: () => 300,
-    });
-    assert.equal(s.motionUntil, t0 + 90000);
-
-    // 3. Another distinct mid-stream event 10s later stacks +30s (t0+90s + 30s = t0+120s, clamped to maxMs).
-    s.applyMotionHold(t0 + 27000, {
-      reason: 'Motion Sensor (on)',
-      ms: 60000,
-      initiator: 'api-wake',
-      evPriority: 250,
-      prevPriority: 250,
-      midStreamGraceMs: 5000,
-      minExtendMs: 6000,
-      companionBurstMs: 5000,
-      debounceMs: 5000,
-      lowBattery: false,
-      effectivePriorityFn: () => 300,
-    });
-    assert.equal(s.motionUntil, t0 + 120000);
-
-    // 4. Mid-stream view-only /api/wake (create_event: false) also extends additively by half-duration up to maxMs.
-    const sv = makeSession({timers: {holdMs: 60000, maxMs: 120000, viewMaxMs: 120000, letEufyDecideEnd: true}});
-    sv.begin('rtsp', t0, false);
-    sv.viewUntil = t0 + 60000;
-    sv.applyViewHold(t0 + 15000, {
-      reason: 'api-view-wake',
-      ms: 60000,
-      initiator: 'api-wake',
-      midStreamGraceMs: 5000,
-      minExtendMs: 6000,
-      debounceMs: 5000,
-      lastApiLogAt: 0,
-    });
-    assert.equal(sv.viewUntil, t0 + 90000);
   });
 });
 
@@ -351,7 +267,7 @@ describe('StreamSession direct rtsp_url probe rules', () => {
 
     s.markRtspDirectProbeMeta();
     s.begin('rtsp', 6000, true);
-    s.extendMotionUntil(36000);
+    s.getHold().extendMotionUntil(36000);
     assert.equal(s.isPassiveRtspDirectProbe(), true);
     assert.equal(s.hasExpiredLiveHold(999999), false);
     assert.equal(s.hasReachedMaxDuration(999999), false);
@@ -437,205 +353,50 @@ describe('StreamSession direct rtsp_url probe rules', () => {
   });
 });
 
-describe('StreamSession decoder backpressure FSM and packet queues', () => {
-  it('transitions decoder states, pauses/resumes stdout, and drains bounded A/V packets to EOF', () => {
-    // Verify: decoder FSM transitions DETACHED -> HANDSHAKING -> DECODING -> PAUSED_BACKPRESSURE -> FLUSHING_EOF ->
-    // DETACHED while preserving queued packets and counting evictions.
+describe('StreamSession composed DecoderLink and RTSP re-wake policies', () => {
+  it('exposes composed DecoderLink via getDecoder() and coordinates stream format and session teardown', () => {
+    // Verify: StreamSession composes DecoderLink once, delegates hasDecoderProcess(), tracks resolution/codec shifts
+    // while attached, clears format and firstFrameAt on detach(), and resets decoder state on end().
     /** @type {string[]} */
     const transitions = [];
     const s = makeSession({
       onDecoderTransition: (prev, next, reason) => transitions.push(prev + '->' + next + ':' + reason),
     });
-    s.begin('download', 1000, true);
+    const decoder = s.getDecoder();
+    assert.equal(s.getDecoder(), decoder, 'DecoderLink is composed once per StreamSession');
+    assert.equal(s.hasDecoderProcess(), false);
 
-    /** @type {Uint8Array[]} */
-    const writtenVideo = [];
-    /** @type {Uint8Array[]} */
-    const writtenAudio = [];
-    let paused = 0;
-    let resumed = 0;
-    let videoEnded = false;
-    let audioEnded = false;
-    let inputFlushingMarked = 0;
-    const audioOut = {readableLength: 64};
-    const dec = {
-      stdin: {
-        writable: true,
-        writableNeedDrain: false,
-        /** @param {Uint8Array} pkt */
-        write(pkt) {
-          writtenVideo.push(pkt);
-        },
-        end() {
-          videoEnded = true;
-        },
-      },
-      stdout: {
-        readableEnded: false,
-        closed: false,
-        on() {},
-        pause() {
-          paused++;
-        },
-        resume() {
-          resumed++;
-        },
-      },
-      audioStdin: {
-        writable: true,
-        writableNeedDrain: false,
-        /** @param {Uint8Array} pkt */
-        write(pkt) {
-          writtenAudio.push(pkt);
-        },
-        end() {
-          audioEnded = true;
-        },
-      },
-      audioStdout: audioOut,
-      markInputFlushing() {
-        inputFlushingMarked++;
-      },
-    };
-
-    assert.equal(s.enqueueOrWriteAudioPacket(Buffer.from([1]), true), true, 'queues audio while decoder spawns');
-    s.attachDecoder(dec, 1000, true);
-    assert.equal(s.decoderState, 'handshaking');
-    assert.equal(writtenAudio.length, 1);
-    assert.equal(s.isDecoderPipeDrained(), false, 'unread audioStdout bytes keep pipe undrained');
-    audioOut.readableLength = 0;
-    assert.equal(s.isDecoderPipeDrained(), true);
-
-    s.markDecoderDecoding();
-    assert.equal(s.decoderState, 'decoding');
-
-    s.pauseDecoderStdout();
-    assert.equal(s.decoderState, 'paused_backpressure');
-    assert.equal(paused, 1);
-
-    s.enqueueOrWriteVideoPacket(Buffer.from([9]), true);
-    assert.equal(writtenVideo.length, 0, 'video packet stays queued while stdout is paused');
-    assert.equal(s.hasPendingVideoPackets(), true);
-
-    s.markDecoderInputEnded(true);
-    assert.equal(inputFlushingMarked, 1, 'markDecoderInputEnded notifies decoder pair inputFlushing');
-    assert.equal(videoEnded, false, 'stdin stays open until paused video packet drains');
-    assert.equal(audioEnded, true, 'audio pipe closes immediately when audio queue is empty');
-
-    s.resumeDecoderStdout(true);
-    assert.equal(resumed, 1);
-    assert.equal(writtenVideo.length, 1);
-    assert.equal(videoEnded, true);
-    assert.equal(s.decoderState, 'flushing_eof');
-    assert.equal(s.shouldDeferDecoderDetachOnExit(dec), true);
+    s.begin('p2p', 1000, true);
+    const dec = {pid: 201};
+    decoder.attach(dec, 1100, false);
+    assert.equal(s.hasDecoderProcess(), true);
+    s.markFirstDecodedFrame(1200, false);
+    assert.equal(s.getFirstFrameAt(), 1200);
 
     s.updateStreamFormat('h264', 1920, 1080);
     assert.equal(s.hasResolutionChanged(2560, 1440), true);
     assert.equal(s.hasCodecChanged('hevc'), true);
+    assert.equal(s.hasCodecChanged('h264'), false);
 
-    assert.equal(s.detachDecoder(), dec);
-    assert.equal(s.decoderState, 'detached');
-    assert.equal(s.videoCodec, '');
+    assert.equal(decoder.detach(), dec);
+    assert.equal(s.hasDecoderProcess(), false);
+    assert.equal(s.getFirstFrameAt(), 0);
+    assert.equal(s.getVideoCodec(), '');
+    assert.equal(s.hasCodecChanged('hevc'), false);
+
+    decoder.attach(dec, 2000, false);
+    decoder.getSpawnState().p2pSessionId = s.getId();
+    decoder.getSpawnState().p2pFailures = 2;
+    decoder.getSpawnState().p2pRetryAfterAt = 9000;
+    s.end(3000, false);
+    assert.equal(decoder.getState(), 'detached');
+    assert.equal(decoder.isP2pSpawnBackedOff(4000), false);
     assert.deepEqual(transitions, [
       'detached->handshaking:decoder attached',
-      'handshaking->decoding:first frame decoded',
-      'decoding->paused_backpressure:high watermark reached',
-      'paused_backpressure->decoding:low watermark resumed',
-      'decoding->flushing_eof:input pipe ended',
-      'flushing_eof->detached:decoder detached',
+      'handshaking->detached:decoder detached',
+      'detached->handshaking:decoder attached',
+      'handshaking->detached:session ended',
     ]);
-  });
-
-  it('reports refused decoder state transitions via onDecoderRefused without mutating decoderState', () => {
-    // Verify: disallowed decoder transitions invoke onDecoderRefused and preserve the current decoderState.
-    /** @type {string[]} */
-    const refused = [];
-    const s = makeSession({
-      onDecoderRefused: (prev, next, reason) => {
-        refused.push(prev + '->' + next + ':' + reason);
-      },
-    });
-    assert.equal(s.transitionDecoderTo('decoding', 'skipped handshaking'), 'detached');
-    assert.equal(s.decoderState, 'detached');
-    assert.deepEqual(refused, ['detached->decoding:skipped handshaking']);
-  });
-
-  it('queues detached backfill video packets during spawn backoff and latches EOF before attachDecoder', () => {
-    // Verify: enqueueOrWriteVideoPacket queues packets while detached only when isBackfillPlayback() &&
-    // canIngestP2pPacket() && !decoderInputEnded, and attachDecoder invokes markInputFlushing() if EOF arrived early.
-    const s = makeSession();
-    s.begin('p2p', 1000, true);
-    assert.equal(
-      s.enqueueOrWriteVideoPacket(Buffer.from([0x11]), true),
-      false,
-      'Live P2P must drop compressed video packets when no decoder is attached'
-    );
-    assert.equal(s.hasPendingVideoPackets(), false);
-
-    s.begin('download', 2000, false);
-    assert.equal(
-      s.enqueueOrWriteVideoPacket(Buffer.from([0x22]), true),
-      false,
-      'Backfill must not queue packets while !canIngestP2pPacket()'
-    );
-    s.markP2pStreamReady(2050, false);
-    assert.equal(s.enqueueOrWriteVideoPacket(Buffer.from([0x31]), true), true);
-    assert.equal(s.enqueueOrWriteVideoPacket(Buffer.from([0x32]), true), true);
-    assert.equal(s.enqueueOrWriteAudioPacket(Buffer.from([0xa1]), true), true);
-    assert.equal(s.getPendingVideoPacketCount(), 2);
-
-    s.markDecoderInputEnded(true);
-    assert.equal(
-      s.enqueueOrWriteVideoPacket(Buffer.from([0x33]), true),
-      false,
-      'Must stop queuing detached backfill packets once decoderInputEnded is latched'
-    );
-    assert.equal(s.getPendingVideoPacketCount(), 2);
-
-    /** @type {Uint8Array[]} */
-    const drainedVideo = [];
-    /** @type {Uint8Array[]} */
-    const drainedAudio = [];
-    let flushingMarked = 0;
-    let videoEnded = false;
-    let audioEnded = false;
-    s.attachDecoder(
-      {
-        stdin: {
-          writable: true,
-          writableNeedDrain: false,
-          write(pkt) {
-            drainedVideo.push(pkt);
-            return true;
-          },
-          end() {
-            videoEnded = true;
-          },
-        },
-        audioStdin: {
-          writable: true,
-          writableNeedDrain: false,
-          write(pkt) {
-            drainedAudio.push(pkt);
-            return true;
-          },
-          end() {
-            audioEnded = true;
-          },
-        },
-        markInputFlushing() {
-          flushingMarked++;
-        },
-      },
-      3050,
-      true
-    );
-    assert.equal(flushingMarked, 1, 'attachDecoder must call markInputFlushing() when decoderInputEnded was set early');
-    assert.equal(drainedVideo.length, 2);
-    assert.equal(drainedAudio.length, 1);
-    assert.equal(videoEnded, true);
-    assert.equal(audioEnded, true);
-    assert.equal(s.decoderState, 'flushing_eof');
   });
 
   it('shortens RTSP re-wake Retry 1 to 3000ms at >=3 pre-video handshake failures and latches no-audio URLs', () => {
@@ -653,7 +414,7 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
 
     // Establish live RTSP video, then enter mid-session re-wake
     s.markRtspFrameReceived(12000);
-    s.motionUntil = 45000;
+    s.getHold().setMotionUntil(45000);
     s.prepareRtspRewake(15000, {baseHoldMs: 30000, canExtendHold: false});
     assert.equal(s.rewakeHandshakeFailures, 0);
 
@@ -705,5 +466,310 @@ describe('StreamSession decoder backpressure FSM and packet queues', () => {
       false,
       'Video-only RTSP URL latch persists across sleep/wake for the same URL'
     );
+  });
+
+  it('tracks api-wake motion hold across cold wakes, motion clears, view holds, and session end', () => {
+    // Verify: applyMotionHold tracks apiWakeHoldUntil/apiWakeTriggeredAt only for initiator="api-wake", survives
+    // begin() on cold wakes, resets in end(), is not set by applyViewHold, and respects post-wake motionClearedAt.
+    const s = makeSession({timers: {holdMs: 20000, maxMs: 120000, viewMaxMs: 60000, letEufyDecideEnd: true}});
+    const hold = s.getHold();
+    const t0 = 500_000;
+
+    // 1. Cold api-wake calls applyMotionHold BEFORE begin() -> begin() must preserve apiWakeHoldUntil
+    hold.applyMotionHold(t0, {
+      reason: 'Motion Sensor (on)',
+      ms: 60_000,
+      initiator: 'api-wake',
+      evPriority: 250,
+      prevPriority: 0,
+      midStreamGraceMs: 3000,
+      minExtendMs: 5000,
+      debounceMs: 3000,
+      companionBurstMs: 5000,
+      lowBattery: false,
+      effectivePriorityFn: () => 250,
+    });
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 1000), false, 'Inactive session must return false');
+
+    s.begin('rtsp', t0, true);
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 1000), true, 'Cold api-wake hold survives begin()');
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 59_999), true);
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 60_000), false, 'Expires once now reaches apiWakeHoldUntil');
+
+    // 2. prepareRtspRewake bumping motionUntil past apiWakeHoldUntil must not extend apiWakeHoldUntil
+    s.prepareRtspRewake(t0 + 55_000, {minHoldMs: 20_000, canExtendHold: false, baseHoldMs: 20_000});
+    assert.equal(hold.getMotionUntil(), t0 + 75_000);
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 58_000), true);
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 61_000), false);
+
+    // 3. Eufy motion clear AFTER apiWakeTriggeredAt cancels api-wake motion hold; a newer api-wake restores it
+    s.gotVideo = true;
+    s.firstVideoAt = t0 + 1000;
+    hold.shortenHoldOnMotionClear(t0 + 15_000, 5000, 10_000);
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 16_000), false, 'motionClearedAt > apiWakeTriggeredAt clears hold');
+
+    hold.applyMotionHold(t0 + 17_000, {
+      reason: 'Door Sensor (on)',
+      ms: 60_000,
+      initiator: 'api-wake',
+      evPriority: 250,
+      prevPriority: 250,
+      midStreamGraceMs: 3000,
+      minExtendMs: 5000,
+      debounceMs: 3000,
+      companionBurstMs: 5000,
+      lowBattery: false,
+      effectivePriorityFn: () => 250,
+    });
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 37_000), true, 'Post-clear api-wake restores active hold');
+
+    // 4. end() resets apiWakeHoldUntil and apiWakeTriggeredAt so next eufy-event session returns false
+    s.end(t0 + 40_000, true);
+    hold.applyMotionHold(t0 + 45_000, {
+      reason: 'motion detected',
+      ms: 20_000,
+      initiator: 'eufy-event',
+      evPriority: 10,
+      prevPriority: 0,
+      midStreamGraceMs: 3000,
+      minExtendMs: 5000,
+      debounceMs: 3000,
+      companionBurstMs: 5000,
+      lowBattery: false,
+      effectivePriorityFn: () => 10,
+    });
+    s.begin('rtsp', t0 + 45_000, true);
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 46_000), false);
+
+    // 5. applyViewHold (create_event: false) never sets apiWakeHoldUntil/apiWakeTriggeredAt
+    hold.applyViewHold(t0 + 47_000, {
+      reason: 'api-view-only',
+      ms: 60_000,
+      initiator: 'api-wake',
+      midStreamGraceMs: 3000,
+      minExtendMs: 5000,
+      debounceMs: 3000,
+      lastApiLogAt: 0,
+    });
+    assert.equal(s.hasActiveApiWakeMotionHold(t0 + 48_000), false);
+  });
+
+  it('tracks monotonic rewakeCount, conditional SLEEP rewakes field, and rapid RTSP drop detection', () => {
+    // Verify: rewakeCount increments on prepareRtspRewake, survives markRtspFrameReceived, resets in begin/end,
+    // appends ", rewakes=N" to formatSleepLog only when N > 0, and isRapidRtspDrop uses the 5000ms threshold.
+    const s = makeSession();
+    const t0 = 600_000;
+
+    assert.equal(s.getRewakeCount(), 0);
+    assert.equal(s.isRapidRtspDrop(t0 + 1000), false, 'Idle session must not report rapid drop');
+
+    s.begin('rtsp', t0, true);
+    assert.equal(s.getRewakeCount(), 0);
+    assert.equal(s.isRapidRtspDrop(t0 + 4999), true, 'Pre-video drop <5s from startedAt is rapid');
+    assert.equal(s.isRapidRtspDrop(t0 + 5000), false, 'Exact 5000ms boundary is not rapid');
+
+    // Without re-wakes, SLEEP log omits rewakes=
+    const noRewakeSleep = s.formatSleepLog({
+      initiator: 'bridge-timer',
+      why: 'hold expired',
+      effectiveNow: t0 + 20_000,
+      hadVideo: true,
+      backfillSummary: '',
+    });
+    assert.equal(noRewakeSleep.includes('rewakes='), false);
+
+    // First video updates reference timestamp for rapid-drop checks
+    s.markRtspFrameReceived(t0 + 2000);
+    assert.equal(s.isRapidRtspDrop(t0 + 6999), true, '<5s from firstVideoAt is rapid');
+    assert.equal(s.isRapidRtspDrop(t0 + 7000), false, '>=5s from firstVideoAt is not rapid');
+
+    // First mid-session re-wake increments rewakeCount and moves rapid-drop reference to rtspRewakeStartedAt
+    s.getHold().setMotionUntil(t0 + 90_000);
+    s.prepareRtspRewake(t0 + 20_000, {minHoldMs: 20_000, canExtendHold: false, baseHoldMs: 30_000});
+    assert.equal(s.getRewakeCount(), 1);
+    assert.equal(s.isRapidRtspDrop(t0 + 24_999), true, '<5s from rtspRewakeStartedAt is rapid');
+    assert.equal(s.isRapidRtspDrop(t0 + 25_000), false);
+
+    // Resuming video resets restarts=0 while keeping rewakeCount=1
+    s.restarts = 2;
+    s.markRtspFrameReceived(t0 + 22_000);
+    assert.equal(s.getRestartCount(), 0);
+    assert.equal(s.getRewakeCount(), 1);
+
+    // Second mid-session re-wake increments rewakeCount monotonically to 2
+    s.prepareRtspRewake(t0 + 40_000, {minHoldMs: 20_000, canExtendHold: false, baseHoldMs: 30_000});
+    assert.equal(s.getRewakeCount(), 2);
+
+    const withRewakesSleep = s.formatSleepLog({
+      initiator: 'bridge-timer',
+      why: 'hold expired',
+      effectiveNow: t0 + 60_000,
+      hadVideo: true,
+      backfillSummary: '',
+    });
+    assert.equal(withRewakesSleep.includes('restarts=0, rewakes=2, session=1'), true);
+
+    // end() and begin() reset rewakeCount to 0 and idle session reports isRapidRtspDrop === false
+    s.end(t0 + 60_000, true);
+    assert.equal(s.getRewakeCount(), 0);
+    assert.equal(s.isRapidRtspDrop(t0 + 60_500), false);
+    s.begin('rtsp', t0 + 70_000, true);
+    assert.equal(s.getRewakeCount(), 0);
+  });
+
+  it('evaluates external stops, RTSP RPC echo grace, probe promotion, and motion stream finish boundaries', () => {
+    // Verify: evaluateExternalStop covers inactive/clean_end/expired/interrupted branches, isLikelyRtspRpcEcho tracks
+    // in-flight and 1000ms post-RPC echo windows, promotePassiveProbeToViewer upgrades only passive probes, and
+    // clearViewerHold/didMotionStreamFinishCleanly enforce exact state.
+    const s = makeSession();
+    const t0 = 50_000;
+
+    // 1. evaluateExternalStop across inactive, clean_end, expired, and interrupted paths
+    assert.deepEqual(
+      s.evaluateExternalStop(t0, {
+        stoppingP2p: false,
+        isPiggybackedExternal: false,
+        cleanEventEnd: false,
+        hasWakingViewer: false,
+      }),
+      {action: 'inactive', warnMsg: ''}
+    );
+    s.begin('download', t0, true);
+    assert.deepEqual(
+      s.evaluateExternalStop(t0 + 1000, {
+        stoppingP2p: false,
+        isPiggybackedExternal: false,
+        cleanEventEnd: false,
+        hasWakingViewer: false,
+      }),
+      {action: 'inactive', warnMsg: ''}
+    );
+
+    s.begin('p2p', t0, true);
+    s.starting = true;
+    assert.equal(
+      s.evaluateExternalStop(t0 + 1000, {
+        stoppingP2p: true,
+        isPiggybackedExternal: false,
+        cleanEventEnd: false,
+        hasWakingViewer: false,
+      }).action,
+      'inactive'
+    );
+    s.starting = false;
+    assert.equal(
+      s.evaluateExternalStop(t0 + 1000, {
+        stoppingP2p: false,
+        isPiggybackedExternal: true,
+        cleanEventEnd: false,
+        hasWakingViewer: false,
+      }).action,
+      'clean_end'
+    );
+    assert.equal(
+      s.evaluateExternalStop(t0 + 1000, {
+        stoppingP2p: false,
+        isPiggybackedExternal: false,
+        cleanEventEnd: true,
+        hasWakingViewer: false,
+      }).action,
+      'clean_end'
+    );
+
+    s.gotVideo = true;
+    s.getHold().setMotionUntil(0);
+    assert.equal(
+      s.evaluateExternalStop(t0 + 1000, {
+        stoppingP2p: false,
+        isPiggybackedExternal: false,
+        cleanEventEnd: false,
+        hasWakingViewer: false,
+      }).action,
+      'expired'
+    );
+
+    s.getHold().setMotionUntil(t0 + 20_000);
+    s.lastVideoAt = t0 + 500;
+    const interrupted = s.evaluateExternalStop(t0 + 2000, {
+      stoppingP2p: false,
+      isPiggybackedExternal: false,
+      cleanEventEnd: false,
+      hasWakingViewer: true,
+    });
+    assert.equal(interrupted.action, 'interrupted');
+    assert.match(interrupted.warnMsg, /remainingHold=18s/);
+
+    s.gotVideo = false;
+    s.getHold().setMotionUntil(0);
+    s.getHold().setViewUntil(0);
+    assert.equal(
+      s.evaluateExternalStop(t0 + 2000, {
+        stoppingP2p: false,
+        isPiggybackedExternal: false,
+        cleanEventEnd: false,
+        hasWakingViewer: true,
+      }).action,
+      'expired'
+    );
+
+    // 2. isLikelyRtspRpcEcho window
+    assert.equal(s.isLikelyRtspRpcEcho(t0), false);
+    s.markRtspStartCommandSent(t0);
+    assert.equal(s.isLikelyRtspRpcEcho(t0 + 5000), true);
+    s.markRtspStartCommandSettled(t0 + 5000);
+    assert.equal(s.isLikelyRtspRpcEcho(t0 + 6000), true);
+    assert.equal(s.isLikelyRtspRpcEcho(t0 + 6001), false);
+
+    // 3. promotePassiveProbeToViewer and clearViewerHold
+    const direct = makeSession({directRtsp: true});
+    assert.equal(direct.promotePassiveProbeToViewer(t0, 15_000), false);
+    direct.markRtspDirectProbeMeta();
+    direct.begin('rtsp', t0, true);
+    assert.equal(direct.promotePassiveProbeToViewer(t0 + 1000, 15_000), true);
+    assert.equal(direct.initiator, 'viewer');
+    assert.equal(direct.reason, 'live view opened');
+    assert.equal(direct.getHold().getViewSince(), t0 + 1000);
+    assert.equal(direct.getHold().getViewUntil(), t0 + 16_000);
+    direct.getHold().clearViewerHold();
+    assert.equal(direct.getHold().getViewSince(), 0);
+    assert.equal(direct.getHold().getViewUntil(), 0);
+
+    // 4. didMotionStreamFinishCleanly boundary checks
+    const cleanOpts = {holdMs: 20_000, settleMs: 5000, minVideoMs: 10_000};
+    s.begin('p2p', t0, true);
+    s.gotVideo = true;
+    s.firstVideoAt = t0 + 1000;
+    s.getHold().recordMotionTrigger(t0);
+    s.getHold().recordMotionCleared(t0 + 15_000);
+    assert.equal(s.didMotionStreamFinishCleanly(t0 + 20_000, cleanOpts), true);
+    assert.equal(s.didMotionStreamFinishCleanly(t0 + 19_999, cleanOpts), false, 'requires holdMs & settleMs');
+    assert.equal(
+      s.didMotionStreamFinishCleanly(t0 + 20_000, {holdMs: 10_000, settleMs: 5000, minVideoMs: 20_000}),
+      false,
+      'requires minVideoMs'
+    );
+    s.getHold().recordMotionCleared(t0);
+    assert.equal(s.didMotionStreamFinishCleanly(t0 + 30_000, cleanOpts), false, 'requires clear after lastMotionAt');
+    s.gotVideo = false;
+    s.getHold().recordMotionCleared(t0 + 15_000);
+    assert.equal(s.didMotionStreamFinishCleanly(t0 + 30_000, cleanOpts), false, 'requires gotVideo');
+
+    // 6. evaluateP2pHealth max-retry timeout clears motionUntil for initial and mid-session stalls
+    const p2p = makeSession();
+    p2p.begin('p2p', t0, true);
+    p2p.getHold().setMotionUntil(t0 + 60_000);
+    p2p.restarts = 3;
+    const initTimeout = p2p.evaluateP2pHealth(t0 + 10_000, {hasWakingViewer: true, isPiggybackedExternal: false});
+    assert.equal(initTimeout.action, 'timeout');
+    assert.equal(p2p.getHold().getMotionUntil(), 0);
+    assert.match(initTimeout.logMsg, /cause=no_initial_video_after_wake/);
+
+    p2p.gotVideo = true;
+    p2p.getHold().setMotionUntil(t0 + 60_000);
+    p2p.restarts = 3;
+    const midTimeout = p2p.evaluateP2pHealth(t0 + 10_000, {hasWakingViewer: true, isPiggybackedExternal: false});
+    assert.equal(midTimeout.action, 'timeout');
+    assert.equal(p2p.getHold().getMotionUntil(), 0);
+    assert.match(midTimeout.logMsg, /cause=stream_stalled_mid_session/);
   });
 });

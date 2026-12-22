@@ -12,10 +12,10 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {resolveServiceEndpoints, BridgeConfigBuilder, clampNum, validateConfig} = require('../../src/config');
-const {maskSecrets, formatLogLine} = require('../../src/logger');
+const {resolveServiceEndpoints, BridgeConfigBuilder, clampNum, validateConfig} = require('../../src/infra/config');
+const {maskSecrets, formatLogLine} = require('../../src/infra/logger');
 const {Camera} = require('../../src/domain/camera');
-const {FfmpegArgsBuilder} = require('../../src/media/ffmpeg-args');
+const {FfmpegArgsBuilder} = require('../../src/infra/ffmpeg-args');
 
 installDefaultFetchStub();
 

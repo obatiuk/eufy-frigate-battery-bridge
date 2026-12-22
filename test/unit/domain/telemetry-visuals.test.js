@@ -12,7 +12,14 @@ const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
 
-const {COLOR_WHITE, COLOR_RED, COLOR_GREY, COLOR_BLUE, COLOR_YELLOW, COLOR_PURPLE} = require('../../../src/config');
+const {
+  COLOR_WHITE,
+  COLOR_RED,
+  COLOR_GREY,
+  COLOR_BLUE,
+  COLOR_YELLOW,
+  COLOR_PURPLE,
+} = require('../../../src/infra/config');
 const visuals = require('../../../src/domain/telemetry-visuals');
 const telemetry = require('../../../src/domain/telemetry');
 

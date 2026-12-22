@@ -33,7 +33,7 @@
     ],
     "project": [
       "src/**/*.js",
-      "!src/services/mask-ui/app.js",
+      "!src/detection/ui/app.js",
       "test/**/*.js",
       "scripts/**/*.js"
     ],

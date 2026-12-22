@@ -26,16 +26,16 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------- |
 | [`docs/stream-lifecycle.md`](docs/stream-lifecycle.md)             | wake, arbitration, RTSP, P2P, backfill download, hold extension, HTTP wake API            |
 | [`docs/media-pipeline.md`](docs/media-pipeline.md)                 | `src/media/*`, `audio-queue.js`, `snapshot-cache.js`, FFmpeg args, `hwaccel`, hot buffers |
-| [`docs/upstream-integrations.md`](docs/upstream-integrations.md)   | `src/services/eufy/*`, Frigate, `go2rtc`, `HA_WEBHOOK_URL`, `service-versions.js`         |
-| [`docs/config-modes.md`](docs/config-modes.md)                     | `src/config/*`, `deploy/config.*.yaml` schema/examples, modes, timers, Power Manager      |
+| [`docs/upstream-integrations.md`](docs/upstream-integrations.md)   | `src/adapters/*`, Frigate, `go2rtc`, `HA_WEBHOOK_URL`, `service-versions.js`              |
+| [`docs/config-modes.md`](docs/config-modes.md)                     | `src/infra/config/*`, `deploy/config.*.yaml` schema/examples, modes, timers, Power Sync   |
 | [`docs/status-card-and-hud.md`](docs/status-card-and-hud.md)       | `src/domain/status-card.js`, `src/overlay/*`, Frigate mask sync, `hud` theme              |
-| [`docs/privacy-masks.md`](docs/privacy-masks.md)                   | `mask_tracking`, `privacy_masks`, `privacy-painter.js`, `mask-detector/*`, `/ui/masks`    |
+| [`docs/privacy-masks.md`](docs/privacy-masks.md)                   | `mask_tracking`, `privacy_masks`, `src/detection/*`, `/ui/masks`                          |
 | [`docs/architecture.md`](docs/architecture.md)                     | module layout, layer rules, state machines, immutable builders                            |
 | [`docs/logging-and-initiators.md`](docs/logging-and-initiators.md) | log lines, stop reasons, `initiator=...` values                                           |
 | [`docs/operations.md`](docs/operations.md)                         | build, test, publish, health check, trace CLI, `SIGUSR1`/`SIGUSR2` diagnostics            |
-| [`docs/INTEGRATION.md`](docs/INTEGRATION.md)                       | `test/integration/*`, `IT-01..IT-04` real `ffmpeg`, loopback `HTTP`, and startup tests    |
+| [`docs/INTEGRATION.md`](docs/INTEGRATION.md)                       | `test/integration/*`, `IT-01..IT-05` real `ffmpeg`, loopback `HTTP`, and startup tests    |
 | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-36` hot-path and `ffmpeg` benchmarks       |
-| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-76` index, or code listed in an entry's files list                |
+| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-86` index, or code listed in an entry's files list                |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)                         | mode matrix, `AT-01..AT-20` index, file map, and subsystem concern map                    |
 | [`docs/acceptance/AT-NN.md`](docs/acceptance/)                     | the behavior locked by acceptance test `AT-NN`                                            |
 | [`README.md`](README.md)                                           | user-facing setup, configuration reference, troubleshooting                               |
@@ -57,7 +57,7 @@ Do not add reference text to this file. Route it:
 ## Project Rules
 
 - Build configuration once at startup (`BridgeConfigBuilder`, `CameraConfig`, `resolveCameraConfig()` in
-  `src/config/`) into the frozen `cfg` singleton, and reuse the identity helpers and `Camera` accessors
+  `src/infra/config/`) into the frozen `cfg` singleton, and reuse the identity helpers and `Camera` accessors
   (`getName()`, `getSerial()`, `getScopeName()`, `getCacheFileName()`) everywhere.
 - Validate all required and unknown camera configuration keys in a single pass in `validateConfig()`; log one structured
   `[ERROR]` line and exit on missing/invalid `config.yaml` without a stack trace. Service endpoints and container

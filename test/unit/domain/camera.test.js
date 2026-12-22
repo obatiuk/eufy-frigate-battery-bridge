@@ -11,11 +11,12 @@ const {afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
-const {FRAME} = require('../../../src/config');
-const {initLogger} = require('../../../src/logger');
+const {FRAME} = require('../../../src/infra/config');
+const {initLogger} = require('../../../src/infra/logger');
 const {BackfillJob} = require('../../../src/domain/backfill-job');
 const {Camera, SESSION_STATES, WakeRequest} = require('../../../src/domain/camera');
-const {PrivacyMaskTracker} = require('../../../src/domain/privacy-mask');
+const {createPrivacyMaskTracker} = require('../../../src/detection');
+const {PrivacyMaskTracker} = require('../../../src/detection/tracker');
 const {WakeAdapters} = require('../../../src/domain/camera/wake-scheduler');
 const {renderCameraCards} = require('../../../src/overlay/card-renderer');
 
@@ -325,7 +326,10 @@ describe('Camera & Telemetry Domain Models', () => {
 
       const t0 = 1000000;
       cam1.beginSession('rtsp', t0, false);
-      cam1.getSession().setViewUntil(t0 + 20000);
+      cam1
+        .getSession()
+        .getHold()
+        .setViewUntil(t0 + 20000);
       cam1.setViewerWakingStatus('v1', true);
 
       assert.equal(
@@ -342,7 +346,10 @@ describe('Camera & Telemetry Domain Models', () => {
         'Must NOT re-wake RTSP on drop during post-viewer linger after viewer disconnected'
       );
 
-      cam1.getSession().setMotionUntil(t0 + 60000);
+      cam1
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 60000);
       cam1.queueEventBackfill(t0 + 15000, {eventName: 'motion detected', recordingActive: true});
       cam1.getBackfill().clearPending();
       assert.equal(
@@ -352,9 +359,12 @@ describe('Camera & Telemetry Domain Models', () => {
       );
 
       cam1.recordMotionCleared(t0 + 16000, {eventName: 'motion detected'});
-      cam1.getSession().setMotionUntil(0);
+      cam1.getSession().getHold().setMotionUntil(0);
       doorbell.beginSession('p2p', t0, false);
-      doorbell.getSession().setViewUntil(t0 + 20000);
+      doorbell
+        .getSession()
+        .getHold()
+        .setViewUntil(t0 + 20000);
       const p2pCam3 = new Camera({
         serial: 'T8214T3333333333',
         station_serial: 'T8030T9999999999',
@@ -376,7 +386,10 @@ describe('Camera & Telemetry Domain Models', () => {
         'P2P Live View camera on same station must yield when user opens another P2P camera (AT-14)'
       );
 
-      cam1.getSession().setMotionUntil(t0 + 60000);
+      cam1
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 60000);
       assert.equal(
         cam1.shouldYieldToNewStationViewer(cam2, t0 + 15000),
         false,
@@ -424,29 +437,47 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
 
     const t0 = Date.now();
     lowCam.beginSession('p2p', t0, false);
-    lowCam.getSession().setMotionUntil(t0 + 60000);
-    lowCam.getSession().setLastMotionAt(t0);
+    lowCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
+    lowCam.getSession().getHold().recordMotionTrigger(t0);
 
     highCam.beginSession('p2p', t0, false);
-    highCam.getSession().setMotionUntil(t0 + 60000);
-    highCam.getSession().setLastMotionAt(t0 + 500);
+    highCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
+    highCam
+      .getSession()
+      .getHold()
+      .recordMotionTrigger(t0 + 500);
 
     assert.equal(highCam.canPreempt(lowCam, t0 + 1000, {stallPreemptMs: 12000}), true);
     assert.equal(lowCam.canPreempt(highCam, t0 + 1000, {stallPreemptMs: 12000}), false);
     assert.equal(highCam.resolvePreemptInitiator(lowCam, t0 + 1000), 'bridge-arbitrator/higher-priority-event');
 
-    lowCam.getSession().setMotionUntil(0);
+    lowCam.getSession().getHold().setMotionUntil(0);
     assert.equal(highCam.resolvePreemptInitiator(lowCam, t0 + 1000), 'bridge-arbitrator/motion-over-viewer');
 
-    highCam.getSession().setMotionUntil(0);
-    highCam.getSession().setViewUntil(t0 + 20000);
+    highCam.getSession().getHold().setMotionUntil(0);
+    highCam
+      .getSession()
+      .getHold()
+      .setViewUntil(t0 + 20000);
     assert.equal(highCam.resolvePreemptInitiator(lowCam, t0 + 1000), 'bridge-arbitrator/newer-viewer');
 
     // Compare wanting order: motion beats viewer; higher effective priority beats lower priority
     lowCam.getSession().setActive(false);
     lowCam.getSession().setMode('');
-    lowCam.getSession().setMotionUntil(t0 + 60000);
-    highCam.getSession().setMotionUntil(t0 + 60000);
+    lowCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
+    highCam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
     const sorted = [lowCam, highCam].sort((a, b) => Camera.compareWanting(a, b));
     assert.equal(sorted[0], highCam);
   });
@@ -468,7 +499,10 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
       cam.getSession().setGotVideo(true);
       cam.getSession().setFirstFrameAt(t0 + 1000);
       cam.getSession().setFirstVideoAt(t0 + 1000);
-      cam.getSession().setMotionUntil(t0 + 60000);
+      cam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 60000);
 
       // Not near expiry yet (30s remaining > 4s window) -> no poll needed
       assert.deepEqual(
@@ -568,7 +602,6 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
           personName: '',
           reason: 'person detected',
         },
-        false,
         t0
       );
       backfillCam.recordDecodedFrame(frame, frame, {now: t0 + 300, lastSeenHm: '12:01', cancelBackfillMs: 5000});
@@ -653,8 +686,11 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
     assert.equal(cam.isMaskSectionAlreadySynced('objects', poly), false);
 
     // 4. Session wake & stop encapsulation
-    cam.getSession().setMotionUntil(t0 + 60000);
-    cam.getSession().setLastMotionAt(t0);
+    cam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
+    cam.getSession().getHold().recordMotionTrigger(t0);
     const rtspWakeLog = cam.beginRtspWakeSession(t0);
     assert.equal(cam.isSessionActive(), true);
     assert.match(rtspWakeLog, /WAKE \[RTSP\]/);
@@ -669,7 +705,10 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
 
     // 5. External livestream stop evaluation
     cam.endSession(t0 + 13000, {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
-    cam.getSession().setMotionUntil(t0 + 60000);
+    cam
+      .getSession()
+      .getHold()
+      .setMotionUntil(t0 + 60000);
     const p2pWake = cam.beginP2pWakeSession(t0 + 14000, 'T8030P0000000000');
     assert.equal(Object.isFrozen(p2pWake), true);
     assert.equal(p2pWake.shouldFileEvent, true);
@@ -709,7 +748,6 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
           personName: '',
           reason: 'motion detected',
         },
-        false,
         t0
       );
       const activeSid = cam.getSession().getId();
@@ -770,7 +808,10 @@ describe('Camera Arbitration, Hold Extension, Early Sleep & Watchdog Health', ()
       );
 
       // 3. shouldYieldToNewStationViewer & canAdoptExternalWake ternary predicates
-      otherCam.getSession().setViewUntil(t0 + 20000);
+      otherCam
+        .getSession()
+        .getHold()
+        .setViewUntil(t0 + 20000);
       assert.equal(otherCam.shouldYieldToNewStationViewer(cam, t0 + 10000), true);
       otherCam.setViewerWakingStatus('v1', true);
       assert.equal(
@@ -872,7 +913,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
       babyCam.markRtspFrameReceived(t0 + 600000);
       assert.equal(babyCam.hasReachedMaxDuration(t0 + 600000), false);
       assert.equal(babyCam.hasReachedViewMaxDuration(t0 + 600000), false);
-      assert.ok(babyCam.getSession().wantUntil() >= t0 + 630000);
+      assert.ok(babyCam.getSession().getHold().wantUntil() >= t0 + 630000);
       const liveTermOut = babyCam.terminateSession(t0 + 601000, 'direct RTSP stream ended', {
         preemptedByViewer: false,
         initiator: 'eufy/rtsp-end',
@@ -1262,7 +1303,7 @@ describe('Camera Offline Detection, Battery-Swap Recovery & Direct RTSP Lifecycl
   );
 });
 
-describe('API Wake Timer Replacement (Camera.scheduleApiWake)', () => {
+describe('Backfill Activity Cleared Logging (BackfillState.evaluateAfterMotionCleared)', () => {
   it('logs activity cleared before HomeBase backfill settle at debug level rather than info', () => {
     // Verify: logs activity cleared before HomeBase backfill settle at debug level rather than info.
     const cam = new Camera({serial: 'T8161T6666666668', name: 'bf_log_cam', mode: 'backfill'});
@@ -1355,20 +1396,26 @@ describe('Camera Read Accessors for Collaborating Modules', () => {
     cam.terminateSession(6000, 'done', {preemptedByViewer: false, initiator: 'eufy/download-finished'});
     assert.equal(cam.getBackfill().hasContinuation(), true);
 
-    assert.equal(cam.getSession().hasPendingVideoPackets(), false);
-    cam.getSession().attachDecoder({
-      stdin: {writable: true, writableNeedDrain: true, write() {}},
-      stdout: {pause() {}, resume() {}},
-    });
-    cam.getSession().enqueueOrWriteVideoPacket(Buffer.from([1]));
-    assert.equal(cam.getSession().hasPendingVideoPackets(), true);
+    assert.equal(cam.getSession().getDecoder().hasPendingVideoPackets(), false);
+    cam
+      .getSession()
+      .getDecoder()
+      .attach({
+        stdin: {writable: true, writableNeedDrain: true, write() {}},
+        stdout: {pause() {}, resume() {}},
+      });
+    cam
+      .getSession()
+      .getDecoder()
+      .enqueueOrWriteVideoPacket(Buffer.from([1]));
+    assert.equal(cam.getSession().getDecoder().hasPendingVideoPackets(), true);
     cam.detachDecoder();
 
     const decoderProc = {pid: 1};
-    assert.equal(cam.getSession().isDecoderProcess(decoderProc), false);
-    cam.getSession().attachDecoder(decoderProc);
-    assert.equal(cam.getSession().isDecoderProcess(decoderProc), true);
-    assert.equal(cam.getSession().isDecoderProcess({pid: 2}), false);
+    assert.equal(cam.getSession().getDecoder().isProcess(decoderProc), false);
+    cam.getSession().getDecoder().attach(decoderProc);
+    assert.equal(cam.getSession().getDecoder().isProcess(decoderProc), true);
+    assert.equal(cam.getSession().getDecoder().isProcess({pid: 2}), false);
 
     assert.equal(cam.getCard().hasSyncedMaskPolygon(), false);
     cam.getCard().markMaskSynced('0.1,0.1,0.2,0.1,0.2,0.2');
@@ -1418,7 +1465,7 @@ describe('Camera Log Scope Contract', () => {
 
   it('tags log lines of a Camera, a BackfillJob, and the Frigate event scope with their current state', () => {
     // Verify: tags log lines of a Camera, a BackfillJob, and the Frigate event scope with their current state.
-    const {formatLogLine} = require('../../../src/logger');
+    const {formatLogLine} = require('../../../src/infra/logger');
     const fixedDate = new Date(2026, 10, 5, 8, 4, 9);
     const stamp = '2026-11-05 08:04:09 - [INFO ] - ';
     const scopeCam = new Camera({serial: 'T8161T0000000063', name: 'log_scope_cam2', mode: 'rtsp'});
@@ -1437,7 +1484,7 @@ describe('Camera Log Scope Contract', () => {
 
   it('logs refused session, Frigate event, and decoder FSM transitions at DEBUG level', () => {
     // Verify: Camera wires refused-transition callbacks on SessionLifecycle, FrigateEventFiling, and StreamSession.
-    const {log} = require('../../../src/logger');
+    const {log} = require('../../../src/infra/logger');
     /** @type {string[]} */
     const debugLines = [];
     const origDebug = log.debug;
@@ -1449,7 +1496,7 @@ describe('Camera Log Scope Contract', () => {
       debugLines.length = 0;
       fsmCam.beginRtspRewake(1000);
       fsmCam.completeFrigateEventFiling(1000);
-      fsmCam.getSession().markDecoderDecoding();
+      fsmCam.getSession().getDecoder().markDecoding();
       assert.deepEqual(debugLines, [
         'refused session state: playing_backfill -> waking_rtsp (rtsp stream dropped, re-waking)',
         'refused frigate event state: idle -> cooldown (event filed)',
@@ -1642,8 +1689,8 @@ describe('Camera cross-sub-model coordination', () => {
     const nullWake = /** @type {ReturnType<WakeRequest['build']>} */ (/** @type {unknown} */ (null));
     assert.equal(WakeAdapters.dispatchCameraWakeRequest(a, nullWake, {now: Date.now(), allCams: []}).accepted, false);
 
-    aSession.setViewSince(2000);
-    bSession.setLastMotionAt(1000);
+    aSession.getHold().setViewSince(2000);
+    bSession.getHold().recordMotionTrigger(1000);
     assert.ok(Camera.compareWanting(a, b) > 0, 'Motion camera must sort ahead of viewer-only camera');
   });
 
@@ -1932,16 +1979,26 @@ describe('Camera cross-sub-model coordination', () => {
       mask_tracking: {enabled: false},
       privacy_masks: [{id: 'living_tv', target: 'region', approx_box: [0.2, 0.2, 0.3, 0.3], cover: 'black'}],
     });
-    const coveredCam = new Camera({
+    const coveredCfg = {
       name: 'covered_mask_cam',
       rtsp_url: 'rtsp://192.0.2.61:554/live0',
       privacy_masks: [{id: 'living_tv', target: 'region', approx_box: [0.2, 0.2, 0.3, 0.3], cover: 'frost'}],
+    };
+    const coveredCam = new Camera(coveredCfg, {
+      frame: null,
+      lastSeen: '',
+      privacyMasks: createPrivacyMaskTracker(coveredCfg),
     });
-    const coverNoneCam = new Camera({
+    const coverNoneCfg = {
       name: 'cover_none_cam',
       rtsp_url: 'rtsp://192.0.2.62:554/live0',
       mask_tracking: {debug_overlay: 'off'},
       privacy_masks: [{id: 'living_tv', target: 'region', approx_box: [0.2, 0.2, 0.3, 0.3], cover: 'none'}],
+    };
+    const coverNoneCam = new Camera(coverNoneCfg, {
+      frame: null,
+      lastSeen: '',
+      privacyMasks: createPrivacyMaskTracker(coverNoneCfg),
     });
 
     assert.equal(disabledDefaultCam.hasPrivacyMasks(), false);
@@ -1966,5 +2023,411 @@ describe('Camera cross-sub-model coordination', () => {
     noneTracker.setDebugOverlayOverride('outline', 5000, 10_000);
     assert.equal(coverNoneCam.hasActivePrivacyOverlay(12_000), true);
     assert.equal(coverNoneCam.hasActivePrivacyOverlay(15_000), false);
+  });
+
+  it(
+    'gates live Frigate event renewals on <=5s lead time and suppresses redundant renewals during ' +
+      'in-progress Frigate objects while preserving initial filings and upgrades',
+    () => {
+      // Verify: isFrigateEventRenewalDue, hasInProgressFrigateObject, and tryUpgradeOrQueueFrigateEvent gate live
+      // renewals to <=5s before evUntil, suppress post-evUntil renewals while a real Frigate object is in progress,
+      // and preserve initial session filings, label upgrades, person attachments, and shouldExtendFrigateEvent.
+      const t0 = 1_850_000_000_000;
+      const cam = new Camera({
+        serial: 'T8161T0000000180',
+        name: 'renewal_gate_cam',
+        mode: 'rtsp',
+        hold_secs: 20,
+        frigate_event_secs: 20,
+      });
+
+      assert.equal(cam.isFrigateEventRenewalDue(t0), true);
+      assert.equal(cam.hasInProgressFrigateObject(t0), false);
+
+      cam.applyMotionTrigger(t0, {reason: 'motion detected', ms: 20_000, initiator: 'eufy-event', evPriority: 10});
+      cam.beginSession('rtsp', t0, true);
+      cam.getSession().setGotVideo(true);
+
+      // Initial event queues even if Frigate already reports an in-progress object before the session filed once.
+      cam.evaluateFrigateEventsActivity([{id: 'obj-pre', data: {type: 'object'}, end_time: null}], t0 + 100);
+      assert.equal(cam.hasInProgressFrigateObject(t0 + 100), true);
+      assert.equal(cam.tryUpgradeOrQueueFrigateEvent('motion', '', t0 + 200).status, 'queued');
+      cam.getEventFiling().beginSnapshotWait();
+      cam.completeFrigateEventFiling(t0 + 1000, 15);
+      // evUntil = t0 + 21_000; extend hold to t0 + 30_000 so shouldExtendFrigateEvent is true.
+      cam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 30_000);
+
+      // Clear active object -> renewal still gated while >5s remain on evUntil (t0 + 10_000 => 11s left).
+      cam.evaluateFrigateEventsActivity([], t0 + 10_000);
+      assert.equal(cam.hasInProgressFrigateObject(t0 + 10_000), false);
+      assert.equal(cam.shouldExtendFrigateEvent(t0 + 10_000), true);
+      assert.equal(cam.isFrigateEventRenewalDue(t0 + 10_000), false);
+      assert.equal(cam.isFrigateEventRenewalDue(t0 + 10_000, 12_000), true);
+      assert.equal(cam.tryUpgradeOrQueueFrigateEvent('motion', '', t0 + 10_000).status, 'cooldown');
+
+      // Label upgrade ("motion" -> "person") bypasses the 5s lead gate immediately.
+      const upgradeRes = cam.tryUpgradeOrQueueFrigateEvent('person', '', t0 + 10_500);
+      assert.equal(upgradeRes.status, 'queued');
+      assert.equal(upgradeRes.upgradedLabel, true);
+      cam.getEventFiling().beginSnapshotWait();
+      cam.completeFrigateEventFiling(t0 + 11_000, 15);
+      // evUntil = t0 + 31_000; extend hold to t0 + 45_000.
+      cam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 45_000);
+
+      // Inside <=5s lead window with no real Frigate object -> renewal queues.
+      assert.equal(cam.isFrigateEventRenewalDue(t0 + 26_000), true);
+      assert.equal(cam.tryUpgradeOrQueueFrigateEvent('person', '', t0 + 26_000).status, 'queued');
+      cam.getEventFiling().beginSnapshotWait();
+      cam.completeFrigateEventFiling(t0 + 26_500, 15);
+      // evUntil = t0 + 46_500; extend hold to t0 + 70_000.
+      cam
+        .getSession()
+        .getHold()
+        .setMotionUntil(t0 + 70_000);
+
+      // Real in-progress object suppresses redundant same-label renewal even AFTER evUntil elapses (t0 + 50_000).
+      cam.evaluateFrigateEventsActivity([{id: 'obj-live', data: {type: 'object'}, end_time: null}], t0 + 50_000);
+      assert.equal(cam.hasInProgressFrigateObject(t0 + 50_000), true);
+      assert.equal(cam.tryUpgradeOrQueueFrigateEvent('person', '', t0 + 50_000).status, 'cooldown');
+
+      // Recognized person attachment ('' -> 'Alice') still bypasses suppression even during in-progress object.
+      const faceRes = cam.tryUpgradeOrQueueFrigateEvent('person', 'Alice', t0 + 50_500);
+      assert.equal(faceRes.status, 'queued');
+      cam.getEventFiling().beginSnapshotWait();
+      cam.completeFrigateEventFiling(t0 + 51_000, 15);
+      assert.equal(cam.getEventFiling().getPerson(), 'Alice');
+
+      // Once the real object finishes (end_time set), hasInProgressFrigateObject clears immediately.
+      cam.evaluateFrigateEventsActivity(
+        [{id: 'obj-live', data: {type: 'object'}, end_time: (t0 + 52_000) / 1000}],
+        t0 + 53_000
+      );
+      assert.equal(cam.hasInProgressFrigateObject(t0 + 53_000), false);
+    }
+  );
+
+  it(
+    're-wakes RTSP drops during active api-wake motion holds under end_early=true while respecting ' +
+      'stream_max_secs, post-clear motion, view holds, and SLEEP rewake summaries',
+    () => {
+      // Verify: shouldRewakeRtspOnDrop honors active api-wake motion holds under end_early=true up to
+      // stream_max_secs, returns false for view-only api-wake and post-clear Eufy motion, and terminateSession
+      // formats ", rewakes=N" in sleepMsg only when N > 0.
+      const t0 = 1_860_000_000_000;
+      const cam = new Camera({
+        serial: 'SN0000000181',
+        name: 'api_wake_rewake_cam',
+        mode: 'rtsp',
+        hold_secs: 20,
+        stream_max_secs: 90,
+        end_early: true,
+      });
+
+      // 1. Cold api-wake (create_event: true, 60s) re-wakes under end_early=true until hold or max_secs expires
+      cam.applyMotionTrigger(t0, {reason: 'Motion Sensor (on)', ms: 60_000, initiator: 'api-wake', evPriority: 250});
+      cam.beginRtspWakeSession(t0);
+      cam.markRtspFrameReceived(t0 + 1000);
+      assert.equal(cam.shouldRewakeRtspOnDrop(t0 + 2000), true);
+      assert.equal(cam.shouldRewakeRtspOnDrop(t0 + 59_000), true);
+      assert.equal(cam.shouldRewakeRtspOnDrop(t0 + 60_000), false);
+
+      // 2. Extend past stream_max_secs (90s) -> max_secs cap still blocks re-wake
+      cam.applyMotionTrigger(t0 + 50_000, {
+        reason: 'Door Sensor (on)',
+        ms: 60_000,
+        initiator: 'api-wake',
+        evPriority: 250,
+      });
+      assert.equal(cam.shouldRewakeRtspOnDrop(t0 + 89_000), true);
+      assert.equal(cam.shouldRewakeRtspOnDrop(t0 + 90_000), false);
+
+      // 3. Re-wake increments rewakeCount and terminateSession includes ", rewakes=1" before resetting to 0
+      cam.beginRtspRewake(t0 + 55_000, 20_000);
+      const termWithRewake = cam.terminateSession(t0 + 60_000, 'hold expired', {initiator: 'bridge-timer'});
+      assert.equal(termWithRewake.sleepMsg.includes(', rewakes=1,'), true);
+      assert.equal(cam.getSession().getRewakeCount(), 0);
+
+      // 4. Subsequent eufy-event cleared then extended by view-only api-wake stays false; 0-rewake SLEEP omits rewakes=
+      const t1 = t0 + 100_000;
+      cam.applyMotionTrigger(t1, {reason: 'motion detected', ms: 20_000, initiator: 'eufy-event', evPriority: 10});
+      cam.beginRtspWakeSession(t1);
+      cam.markRtspFrameReceived(t1 + 1000);
+      cam.recordMotionCleared(t1 + 12_000, {eventName: 'motion detected'});
+      assert.equal(cam.shouldRewakeRtspOnDrop(t1 + 13_000), false);
+
+      cam.applyViewTrigger(t1 + 14_000, {reason: 'api-view-hold', ms: 60_000, initiator: 'api-wake'});
+      assert.equal(cam.shouldRewakeRtspOnDrop(t1 + 15_000), false);
+
+      const termNoRewake = cam.terminateSession(t1 + 20_000, 'eufy ended RTSP livestream', {
+        initiator: 'eufy/rtsp-end',
+      });
+      assert.equal(termNoRewake.sleepMsg.includes('rewakes='), false);
+    }
+  );
+
+  it('refuses external P2P adoption when a sibling holds the station P2P live or backfill slot', () => {
+    // Verify: findStationP2pOccupant and adoptExternalP2pWake reject external P2P adoption when a sibling on the
+    // same HomeBase occupies P2P live or in-transfer backfill, while allowing RTSP, draining tail, and other stations.
+    const t0 = 1_870_000_000_000;
+    const cam1 = new Camera({
+      serial: 'SN0000000201',
+      name: 'hb1_cam1',
+      mode: 'p2p',
+      station_serial: 'HB0000000200',
+    });
+    const cam2 = new Camera({
+      serial: 'SN0000000202',
+      name: 'hb1_cam2',
+      mode: 'p2p',
+      station_serial: 'HB0000000200',
+    });
+    const rtspSibling = new Camera({
+      serial: 'SN0000000203',
+      name: 'hb1_rtsp',
+      mode: 'rtsp',
+      station_serial: 'HB0000000200',
+    });
+    const otherStationCam = new Camera({
+      serial: 'SN0000000204',
+      name: 'hb2_cam1',
+      mode: 'p2p',
+      station_serial: 'HB0000000201',
+    });
+    const allCams = [cam1, cam2, rtspSibling, otherStationCam];
+
+    // Free station: no occupant.
+    assert.equal(cam2.findStationP2pOccupant(allCams), null);
+
+    // Sibling in RTSP or on another HomeBase does not block P2P adoption.
+    rtspSibling.beginSession('rtsp', t0, true);
+    otherStationCam.beginSession('p2p', t0, true);
+    assert.equal(cam2.findStationP2pOccupant(allCams), null);
+
+    // Sibling in active P2P live session blocks adoption on HB1.
+    cam1.beginSession('p2p', t0, true);
+    assert.equal(cam2.findStationP2pOccupant(allCams), cam1);
+    assert.equal(cam2.adoptExternalP2pWake(t0 + 5000, 3000, allCams), false);
+    assert.equal(cam2.isSessionActive(), false);
+    // 2-arg legacy call remains backwards compatible when no allCams list is supplied.
+    assert.equal(otherStationCam.isSessionActive(), true);
+    cam1.endSession(t0 + 6000, {hadVideo: false, closedMode: 'p2p'});
+
+    // Sibling in in-transfer backfill download blocks adoption until downloadFinished=true.
+    cam1.beginBackfillDownload(
+      {
+        storagePath: '/zx/sib.zxvideo',
+        cipherId: 1,
+        clipMs: 10_000,
+        event: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+      },
+      t0 + 7000
+    );
+    assert.equal(cam2.findStationP2pOccupant(allCams), cam1);
+    assert.equal(cam2.adoptExternalP2pWake(t0 + 8000, 3000, allCams), false);
+
+    // Once transfer completes (RAM tail drain), station P2P slot is released and cam2 can adopt.
+    cam1.markDownloadFinished(t0 + 9000);
+    assert.equal(cam2.findStationP2pOccupant(allCams), null);
+    assert.equal(cam2.adoptExternalP2pWake(t0 + 10_000, 3000, allCams), true);
+    assert.equal(cam2.isSessionActive(), true);
+    cam2.endSession(t0 + 11_000, {hadVideo: false, closedMode: 'p2p'});
+
+    // 2-arg call without allCams still works cleanly.
+    assert.equal(cam2.adoptExternalP2pWake(t0 + 15_000, 3000), true);
+    assert.equal(cam2.isSessionActive(), true);
+  });
+
+  it('covers Camera facade methods for backfill selection, offline seed, probes, API errors, and wakes', () => {
+    // Verify: static backfill selectors rank priority cleanly, isActivelyStreamingForViewer excludes passive direct
+    // probes, scheduleOfflineSeedStop runs expiry, expireBlockedMotionHold clears newer motion only when preemption
+    // is disabled, promoteStartupProbeToViewerWake requires waking viewers, toApiWakeErrorResponse formats errors,
+    // acceptBackfillDecodedFrame decimates above 15 fps, and adoptExternalWake enforces mode/allow guards.
+    mock.timers.enable({apis: ['setTimeout']});
+    const t0 = 1_900_000_000_000;
+
+    // 1. Camera.selectReadyBackfillCam and Camera.selectQueryableBackfillCam
+    const bfLow = new Camera({serial: 'T8214T0000000301', name: 'bf_low', mode: 'backfill', priority: 10});
+    const bfHigh = new Camera({serial: 'T8214T0000000302', name: 'bf_high', mode: 'backfill', priority: 200});
+    bfLow.queueEventBackfill(t0, {eventName: 'motion detected', recordingActive: false});
+    bfHigh.queueEventBackfill(t0, {eventName: 'person detected', recordingActive: false});
+    assert.equal(
+      Camera.selectQueryableBackfillCam([bfLow, bfHigh], [bfLow, bfHigh], {
+        now: t0 + 10_000,
+        minEventAgeMs: 5000,
+        queryCooldownMs: 4000,
+        delayMs: 0,
+        stationLastQueryAt: 0,
+      }),
+      bfHigh
+    );
+    assert.equal(
+      Camera.selectQueryableBackfillCam([bfLow, bfHigh], [bfLow, bfHigh], {
+        now: t0 + 10_000,
+        minEventAgeMs: 5000,
+        queryCooldownMs: 4000,
+        delayMs: 0,
+        stationLastQueryAt: t0 + 9_000,
+      }),
+      undefined,
+      'station query cooldown blocks non-urgent backfill queries'
+    );
+    assert.equal(
+      bfLow.getBackfill().tryMatchCandidate({storagePath: '/low.zxvideo', cipherId: 1, clipMs: t0 + 1000}),
+      true
+    );
+    assert.equal(
+      bfHigh.getBackfill().tryMatchCandidate({storagePath: '/high.zxvideo', cipherId: 2, clipMs: t0 + 1000}),
+      true
+    );
+    assert.equal(
+      Camera.selectReadyBackfillCam([bfLow, bfHigh], [bfLow, bfHigh], {now: t0 + 10_000, delayMs: 0}),
+      bfHigh
+    );
+
+    // 2. isActivelyStreamingForViewer excludes passive direct-RTSP probes
+    const direct = new Camera({name: 'viewer_direct', rtsp_url: 'rtsp://127.0.0.1:8554/viewer_direct'});
+    assert.equal(direct.isActivelyStreamingForViewer(), false);
+    direct.prepareRtspDirectStart(t0);
+    assert.equal(direct.isActivelyStreamingForViewer(), false);
+    direct.promotePassiveRtspDirectProbeToViewer(t0 + 100);
+    assert.equal(direct.isActivelyStreamingForViewer(), true);
+    assert.equal(direct.toApiWakeErrorResponse('unsupported').status, 'unsupported');
+    assert.equal(direct.toApiWakeErrorResponse('offline', 'device offline').error, 'device offline');
+
+    // 3. scheduleOfflineSeedStop fires once after duration
+    let seedFired = 0;
+    bfLow.scheduleOfflineSeedStop(250, () => {
+      seedFired += 1;
+    });
+    assert.equal(bfLow.isSeedingOfflineSnapshot(), true);
+    mock.timers.tick(250);
+    assert.equal(seedFired, 1);
+    assert.equal(bfLow.isSeedingOfflineSnapshot(), false);
+
+    // 4. expireBlockedMotionHold clears newer blocked motion when preemptEnabled=false
+    const activeCam = new Camera({serial: 'T8161T0000000303', name: 'active_cam', mode: 'p2p'});
+    const blockedCam = new Camera({serial: 'T8161T0000000304', name: 'blocked_cam', mode: 'p2p'});
+    activeCam.getSession().getHold().recordMotionTrigger(t0);
+    blockedCam.applyMotionTrigger(t0 + 1000, {reason: 'motion detected', ms: 30_000, evPriority: 50});
+    blockedCam.expireBlockedMotionHold(activeCam, true);
+    assert.equal(blockedCam.getMotionUntil(), t0 + 31_000);
+    blockedCam.expireBlockedMotionHold(activeCam, false);
+    assert.equal(blockedCam.getMotionUntil(), 0);
+
+    // 5. promoteStartupProbeToViewerWake promotes only when a waking viewer exists
+    blockedCam.startStartupProbe();
+    assert.equal(blockedCam.promoteStartupProbeToViewerWake(), false);
+    blockedCam.setViewerWakingStatus('v1', true);
+    assert.equal(blockedCam.promoteStartupProbeToViewerWake(), true);
+
+    // 6. acceptBackfillDecodedFrame decimates 30 fps source clips while keeping Frame 0
+    bfHigh.beginBackfillDownload(
+      {
+        storagePath: '/high.zxvideo',
+        cipherId: 2,
+        clipMs: t0 + 1000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      t0 + 20_000
+    );
+    bfHigh.markP2pVideoPacketReceived(t0 + 20_050, 30);
+    bfHigh.markP2pVideoPacketReceived(t0 + 20_060, 30);
+    bfHigh.markP2pVideoPacketReceived(t0 + 20_070, 30);
+    assert.equal(bfHigh.acceptBackfillDecodedFrame(), true);
+    bfHigh.recordDecodedFrame(Buffer.alloc(FRAME, 0x11), Buffer.alloc(FRAME, 0x11), {
+      now: t0 + 20_100,
+      lastSeenHm: '12:00',
+    });
+    assert.equal(bfHigh.acceptBackfillDecodedFrame(), false);
+    assert.equal(bfHigh.acceptBackfillDecodedFrame(), true);
+
+    // 7. adoptExternalWake enforces allowed flag and RTSP capability / backfill-only guards
+    assert.equal(activeCam.adoptExternalWake(false, 'p2p', t0), false);
+    assert.equal(activeCam.adoptExternalWake(true, 'rtsp', t0), false, 'non-RTSP camera refuses RTSP external wake');
+    assert.equal(bfLow.adoptExternalWake(true, 'rtsp', t0), false, 'backfill-only camera refuses RTSP external wake');
+    assert.equal(activeCam.adoptExternalWake(true, 'p2p', t0), true);
+    assert.equal(activeCam.getWakeInitiator(), 'eufy-ws');
+    assert.equal(activeCam.isSessionActive(), true);
+  });
+
+  it('short-circuits cancelBackfillIfLiveConfirmed when no cancellable pending job exists', () => {
+    // Verify: returns false without pending job, for urgent backfill tests, and during download playback.
+    const t0 = 1_700_000_000_000;
+    const cam = new Camera({serial: 'T8161T0000000399', name: 'cancel_guard_cam', mode: 'p2p'});
+    cam.beginSession('p2p', t0, true);
+    cam.markP2pVideoPacketReceived(t0 + 100);
+    assert.equal(cam.cancelBackfillIfLiveConfirmed(t0 + 30_000, 1000), false);
+
+    cam.getBackfill().prepareSigUsr1Test(t0 + 1000);
+    assert.equal(cam.cancelBackfillIfLiveConfirmed(t0 + 30_000, 1000), false);
+
+    cam.beginBackfillDownload(
+      {
+        storagePath: '/urgent.zxvideo',
+        cipherId: 3,
+        clipMs: t0 + 1000,
+        event: 'person detected',
+        personName: '',
+        reason: 'person detected',
+      },
+      t0 + 2000
+    );
+    assert.equal(cam.cancelBackfillIfLiveConfirmed(t0 + 30_000, 1000), false);
+  });
+
+  it('exposes getAudioQueue byte queries and awaits encoder exit from stopEncoderProcess', async () => {
+    // Verify: getAudioQueue().getQueuedBytes() tracks queued PCM bytes across append/consume/detach without direct
+    // field access, and stopEncoderProcess() clears offline seed timers and returns a Promise resolving on exit.
+    const {EventEmitter} = require('node:events');
+    const cam = new Camera({serial: 'T8161T0000000401', name: 'enc_stop_cam', mode: 'rtsp'});
+
+    assert.equal(cam.getAudioQueue().getQueuedBytes(), 0);
+    cam.appendAudioChunk(Buffer.alloc(2048, 1), 8192);
+    assert.equal(cam.getAudioQueue().getQueuedBytes(), 2048);
+    cam.consumeAudioChunk(512, Buffer.alloc(512));
+    assert.equal(cam.getAudioQueue().getQueuedBytes(), 1536);
+    cam.detachDecoder();
+    assert.equal(cam.getAudioQueue().getQueuedBytes(), 0);
+
+    cam.scheduleOfflineSeedStop(5000, () => {});
+    assert.equal(cam.isSeedingOfflineSnapshot(), true);
+
+    let killedWith = '';
+    const fakeEnc = Object.assign(new EventEmitter(), {
+      exitCode: /** @type {number|null} */ (null),
+      signalCode: /** @type {NodeJS.Signals|null} */ (null),
+      stdin: {writable: false, writableNeedDrain: false, write: () => true, end() {}},
+      kill(/** @type {NodeJS.Signals|number} */ sig = 'SIGTERM') {
+        killedWith = String(sig);
+        return true;
+      },
+    });
+    cam.attachEncoder(fakeEnc, 1000);
+
+    let settled = false;
+    const stopPromise = cam.stopEncoderProcess();
+    assert.equal(cam.isSeedingOfflineSnapshot(), false, 'stopEncoderProcess must clear active offline seed timer');
+    assert.ok(stopPromise instanceof Promise, 'stopEncoderProcess must return a Promise<void>');
+    void stopPromise.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    assert.equal(killedWith, 'SIGTERM');
+    assert.equal(settled, false, 'stopEncoderProcess Promise must wait until encoder process closes');
+
+    fakeEnc.exitCode = 0;
+    fakeEnc.emit('close', 0, null);
+    await stopPromise;
+    assert.equal(settled, true);
   });
 });

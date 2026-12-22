@@ -9,32 +9,36 @@
 'use strict';
 
 const EventEmitter = require('node:events');
-const {afterEach, mock, describe, it} = require('node:test');
+const {beforeEach, afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {extractFfmpegStderrLines} = require('../../src/logger');
+const {extractFfmpegStderrLines} = require('../../src/infra/logger');
 const {Camera, SESSION_STATES} = require('../../src/domain/camera');
 const {stations} = require('../../src/domain/station');
 const {StreamSession} = require('../../src/domain/camera/stream-session');
-const {FfmpegArgsBuilder} = require('../../src/media/ffmpeg-args');
+const {FfmpegArgsBuilder} = require('../../src/infra/ffmpeg-args');
 const {configureEncoderHooks, stopEncoder} = require('../../src/media/encoder');
 const {configureDecoderHooks, startRtspDecoder} = require('../../src/media/decoder');
 const {
+  defaultEufyWsPlatform,
   configureEufyClientHooks,
   connectWs,
   stopWsClient,
   setCameraProperty,
-} = require('../../src/services/eufy-client');
+} = require('../../src/adapters/eufy/eufy-ws');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
 const {
+  configureOrchestratorPorts,
   initOrchestrator,
   onEvent,
   trigger,
   runHousekeepingTick,
   stop,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
@@ -63,7 +67,16 @@ const createFakeEncoderSpawn = () =>
     )
   );
 
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+});
+
 afterEach(() => {
+  resetFrigateClientHooks();
   mock.timers.reset();
   configureEncoderHooks({spawn: null});
   configureDecoderHooks({spawn: null});
@@ -77,7 +90,7 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
     /** @type {string[]} */
     const refused = [];
     const origDebug = console.log;
-    const {initLogger} = require('../../src/logger');
+    const {initLogger} = require('../../src/infra/logger');
     initLogger('debug');
     console.log = (/** @type {unknown} */ line) => {
       const text = String(line);
@@ -299,14 +312,15 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
       });
 
       try {
-        initOrchestrator(cams, bySerial, () => false);
+        initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams,
           bySerial,
           isShuttingDown: () => false,
           onEvent,
           onDeviceOnlineResume: () => {},
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockWedgedWs() {
                 const ws = new WedgedRtspWs();
@@ -710,14 +724,15 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
       });
 
       try {
-        initOrchestrator(cams, bySerial, () => false);
+        initOrchestrator(cams, bySerial, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams,
           bySerial,
           isShuttingDown: () => false,
           onEvent,
           onDeviceOnlineResume: () => {},
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockRewakeWs() {
                 const ws = new RewakeWs();
@@ -887,7 +902,7 @@ describe('RT-62: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Statu
 
       /** @type {string[]} */
       const debugLogs = [];
-      const {initLogger} = require('../../src/logger');
+      const {initLogger} = require('../../src/infra/logger');
       const origConsole = console.log;
       try {
         initLogger('debug');

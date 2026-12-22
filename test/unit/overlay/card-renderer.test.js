@@ -11,9 +11,25 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../../helpers/test-env');
-const {FRAME} = require('../../../src/config');
+const {FRAME, resolveCameraConfig} = require('../../../src/infra/config');
 const {Camera} = require('../../../src/domain/camera');
+const {PrivacyMaskTracker} = require('../../../src/detection/tracker');
 const {renderCameraCards, renderLiveFrameWithCard} = require('../../../src/overlay/card-renderer');
+
+/**
+ * Instantiates a Camera with an explicit PrivacyMaskTracker for overlay unit tests.
+ *
+ * @param {Record<string, unknown>} rawCfg - Camera configuration containing privacy_masks.
+ * @param {Uint8Array|null} frame - Initial clean snapshot buffer.
+ * @returns {Camera}
+ */
+function createMaskedOverlayCamera(rawCfg, frame) {
+  return new Camera(
+    rawCfg,
+    {frame, lastSeen: '12:00', privacyMasks: new PrivacyMaskTracker(resolveCameraConfig(rawCfg))},
+    renderCameraCards
+  );
+}
 
 describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
   it(
@@ -142,7 +158,6 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(minimalMarkerCam.getFrameMarker(), 'S');
       minimalMarkerCam.beginBackfillDownload(
         {storagePath: '/zx/min.zxvideo', cipherId: 0, event: 'motion', personName: '', reason: 'motion'},
-        false,
         1000
       );
       minimalMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, {now: 1000});
@@ -188,7 +203,6 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
 
       hudMarkerCam.beginBackfillDownload(
         {storagePath: '/zx/hud.zxvideo', cipherId: 0, event: 'motion', personName: '', reason: 'motion'},
-        false,
         1000
       );
       hudMarkerCam.recordDecodedFrame(cachedFrame, cachedFrame, {now: 1000});
@@ -987,7 +1001,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
 
     // 1. Deterministic paint order on live frames for black, frost, and pixelate covers + debug overlay.
     for (const cover of ['black', 'frost', 'pixelate']) {
-      const cam = new Camera(
+      const cam = createMaskedOverlayCamera(
         {
           name: 'order_' + cover,
           rtsp_url: 'rtsp://192.0.2.70:554/live0',
@@ -997,8 +1011,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
           mask_tracking: {debug_overlay: 'grid'},
           privacy_masks: [{id: 'corner_zone', target: 'region', approx_box: [0.0, 0.85, 0.35, 0.15], cover}],
         },
-        {frame: rawSnap, lastSeen: '12:00'},
-        renderCameraCards
+        rawSnap
       );
       cam.getSession().setActive(true);
       cam.getSession().setMode('rtsp');
@@ -1048,7 +1061,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     }
 
     // 2. Sleeping, waking, and busy snapshot cards paint covers + debug beneath StatusCard and keep lastFrame clean.
-    const sleepSnapCam = new Camera(
+    const sleepSnapCam = createMaskedOverlayCamera(
       {
         serial: 'T8161T0000000201',
         card_theme: 'minimal',
@@ -1057,8 +1070,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         mask_tracking: {debug_overlay: 'outline'},
         privacy_masks: [{id: 'corner_tv', target: 'region', approx_box: [0.0, 0.85, 0.35, 0.15], cover: 'black'}],
       },
-      {frame: rawSnap, lastSeen: '12:00'},
-      renderCameraCards
+      rawSnap
     );
     const asleepBuf = sleepSnapCam.getAsleepCardBuffer();
     const wakingBuf = sleepSnapCam.getCard().getWakingBuffer();
@@ -1084,7 +1096,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
 
     // 3. Solid black and slate sleep screens must SKIP privacy covers and debug overlays completely.
     for (const sleepScreen of ['black', 'slate']) {
-      const solidCam = new Camera(
+      const solidCam = createMaskedOverlayCamera(
         {
           serial: sleepScreen === 'black' ? 'T8161T0000000202' : 'T8161T0000000203',
           card_theme: 'none',
@@ -1092,8 +1104,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
           mask_tracking: {debug_overlay: 'full'},
           privacy_masks: [{id: 'center_tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'frost'}],
         },
-        {frame: rawSnap, lastSeen: '12:00'},
-        renderCameraCards
+        rawSnap
       );
       const expectedY = sleepScreen === 'black' ? 0x10 : 0x22;
       const solidBuf = solidCam.getAsleepCardBuffer();
@@ -1108,7 +1119,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     const brightFrame = Buffer.alloc(FRAME, 0xd0);
     brightFrame.fill(0x80, 1280 * 720);
 
-    const frostCam = new Camera(
+    const frostCam = createMaskedOverlayCamera(
       {
         name: 'frost_damping_cam',
         rtsp_url: 'rtsp://192.0.2.71:554/live0',
@@ -1116,8 +1127,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         sleep_screen: 'snapshot',
         privacy_masks: [{id: 'tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'frost'}],
       },
-      {frame: darkFrame, lastSeen: '12:00'},
-      renderCameraCards
+      darkFrame
     );
     const centerIdx = 360 * 1280 + 640;
     const liveFrostDark = Buffer.from(renderLiveFrameWithCard(frostCam, darkFrame, 30_000))[centerIdx];
@@ -1139,7 +1149,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
     );
 
     // 5. Dynamic HUD sleeping ticks paint undamped covers on snapshot screens and skip on solid black sleep screens.
-    const hudSnapCam = new Camera(
+    const hudSnapCam = createMaskedOverlayCamera(
       {
         serial: 'T8161T0000000204',
         card_theme: 'hud',
@@ -1147,13 +1157,12 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         sleep_screen: 'snapshot',
         privacy_masks: [{id: 'top_tv', target: 'region', approx_box: [0.25, 0.1, 0.5, 0.3], cover: 'black'}],
       },
-      {frame: rawSnap, lastSeen: '12:00'},
-      renderCameraCards
+      rawSnap
     );
     const hudSleepTick = Buffer.from(renderLiveFrameWithCard(hudSnapCam, hudSnapCam.getAsleepCardBuffer(), 40_000));
     assert.equal(hudSleepTick[180 * 1280 + 640], 16, 'Dynamic HUD sleeping snapshot tick must keep privacy cover');
 
-    const hudSolidCam = new Camera(
+    const hudSolidCam = createMaskedOverlayCamera(
       {
         serial: 'T8161T0000000205',
         card_theme: 'hud',
@@ -1162,8 +1171,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
         mask_tracking: {debug_overlay: 'outline'},
         privacy_masks: [{id: 'top_tv', target: 'region', approx_box: [0.25, 0.1, 0.5, 0.3], cover: 'frost'}],
       },
-      {frame: rawSnap, lastSeen: '12:00'},
-      renderCameraCards
+      rawSnap
     );
     const hudSolidTick = Buffer.from(renderLiveFrameWithCard(hudSolidCam, hudSolidCam.getAsleepCardBuffer(), 40_000));
     assert.equal(hudSolidTick[180 * 1280 + 640], 0x10, 'Dynamic HUD solid black sleep screen must skip covers');
@@ -1190,7 +1198,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(renderLiveFrameWithCard(disabledCam, rawFrame, 50_000), rawFrame);
 
       // B. Privacy masks enabled with cover: 'none' and debug_overlay: 'off' + card_show_on_live: false -> zero-copy!
-      const inactiveMaskCam = new Camera(
+      const inactiveMaskCam = createMaskedOverlayCamera(
         {
           name: 'inactive_mask_cam',
           rtsp_url: 'rtsp://192.0.2.72:554/live0',
@@ -1200,8 +1208,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
           mask_tracking: {debug_overlay: 'off'},
           privacy_masks: [{id: 'tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'none'}],
         },
-        {frame: rawFrame, lastSeen: '12:00'},
-        renderCameraCards
+        rawFrame
       );
       assert.equal(renderLiveFrameWithCard(inactiveMaskCam, rawFrame, 50_000), rawFrame);
 
@@ -1218,7 +1225,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(renderLiveFrameWithCard(inactiveMaskCam, rawFrame, 55_000), rawFrame);
 
       // C. Active cover + card_show_on_live: false -> alternates 2-slot liveOverlayBufs and omits StatusCard.
-      const coverOnlyCam = new Camera(
+      const coverOnlyCam = createMaskedOverlayCamera(
         {
           name: 'cover_only_live_cam',
           rtsp_url: 'rtsp://192.0.2.73:554/live0',
@@ -1227,8 +1234,7 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
           card_show_on_live: false,
           privacy_masks: [{id: 'tv', target: 'region', approx_box: [0.25, 0.25, 0.5, 0.5], cover: 'black'}],
         },
-        {frame: rawFrame, lastSeen: '12:00'},
-        renderCameraCards
+        rawFrame
       );
       const out1 = renderLiveFrameWithCard(coverOnlyCam, rawFrame, 60_000);
       const out2 = renderLiveFrameWithCard(coverOnlyCam, rawFrame, 60_066);
@@ -1239,6 +1245,100 @@ describe('Card Renderer, Themes & Embedded Glyphs (src/overlay/)', () => {
       assert.equal(out1[360 * 1280 + 640], 16, 'Cover-only live render must paint privacy cover');
       assert.equal(out1[690 * 1280 + 37], 0xc0, 'Cover-only live render must not draw StatusCard');
       assert.equal(rawFrame.equals(rawCopy), true, 'rawFrame must remain clean');
+    }
+  );
+
+  it(
+    'invalidates cached HUD backdrop on in-place snapshot edits, renders unknown battery badge, ' +
+      'and evicts the 64-entry clock hands cache',
+    (t) => {
+      // Verify: computeHudBackdropStamp detects in-place mutation of the same sleeping snapshot Buffer,
+      // powerBadge15.unknown renders when hasBat is false, and getClockHandsSprite / card-glyphs evict oldest entries
+      // past the 64-entry clock cache cap.
+      const yuvCanvas = require('../../../src/overlay/yuv-canvas');
+      const {getClockHandsSprite} = require('../../../src/overlay/ui-glyphs');
+      const drawSurfaceSpy = t.mock.method(yuvCanvas, 'drawHudSurface');
+
+      // 1. In-place mutation of sleeping snapshot Buffer invalidates HUD backdrop stamp.
+      const mutableSnap = Buffer.alloc(FRAME, 0x26);
+      mutableSnap.fill(0x80, 1280 * 720);
+      const hudCam = new Camera(
+        {serial: 'SN0000000230', card_theme: 'hud', card_position: 'bottom-left', sleep_screen: 'snapshot'},
+        {frame: mutableSnap, lastSeen: '10:00'},
+        renderCameraCards
+      );
+      const bounds = hudCam.getCard().getBounds();
+      assert.ok(bounds);
+      const scrimSampleIdx = (bounds.boxY + 4) * 1280 + (bounds.boxX + 40);
+      const outBefore = Buffer.from(renderLiveFrameWithCard(hudCam, mutableSnap, 10_000));
+      assert.equal(drawSurfaceSpy.mock.callCount(), 1);
+
+      // Mutate the exact same Buffer object in place inside the HUD blur region.
+      mutableSnap.fill(0xd2, 0, 1280 * 720);
+      const outAfter = Buffer.from(renderLiveFrameWithCard(hudCam, mutableSnap, 10_000));
+      assert.equal(drawSurfaceSpy.mock.callCount(), 2, 'In-place snapshot mutation must invalidate HUD backdrop stamp');
+      assert.notEqual(outBefore[scrimSampleIdx], outAfter[scrimSampleIdx]);
+
+      // 2. powerBadge15.unknown renders when hasBat is false (distinct from known battery and hidden battery slot).
+      const bg = Buffer.alloc(FRAME, 0x30);
+      bg.fill(0x80, 1280 * 720);
+      const unknownBatCam = new Camera(
+        {serial: 'SN0000000231', card_theme: 'glance', card_position: 'bottom-left'},
+        {frame: bg, lastSeen: '10:00'},
+        renderCameraCards
+      );
+      const knownBatCam = new Camera(
+        {serial: 'SN0000000232', card_theme: 'glance', card_position: 'bottom-left'},
+        {frame: bg, lastSeen: '10:00'},
+        renderCameraCards
+      );
+      const hiddenBatCam = new Camera(
+        {
+          serial: 'SN0000000233',
+          card_theme: 'glance',
+          card_position: 'bottom-left',
+          telemetry: {battery: false},
+        },
+        {frame: bg, lastSeen: '10:00'},
+        renderCameraCards
+      );
+      knownBatCam.applyTelemetryProperties({battery: 80, chargingStatus: 2, wifiRssi: -60});
+      renderCameraCards(unknownBatCam);
+      renderCameraCards(knownBatCam);
+      renderCameraCards(hiddenBatCam);
+      const unknownBuf = Buffer.from(unknownBatCam.getAsleepCardBuffer());
+      const knownBuf = Buffer.from(knownBatCam.getAsleepCardBuffer());
+      const hiddenBuf = Buffer.from(hiddenBatCam.getAsleepCardBuffer());
+      assert.equal(unknownBuf.equals(knownBuf), false, 'Unknown battery badge must differ from known battery');
+      assert.equal(unknownBuf.equals(hiddenBuf), false, 'Unknown battery badge must differ from disabled battery slot');
+
+      // 3. 64-entry clock cache FIFO eviction in getClockHandsSprite and card-glyphs slot position cache.
+      // Use 05:00..06:04 so hours % 12 does not collide with timestamps from earlier tests in this file.
+      const clockCam = new Camera(
+        {
+          serial: 'SN0000000234',
+          card_theme: 'glance',
+          card_position: 'bottom-left',
+          telemetry: {last_seen: true},
+        },
+        {frame: bg, lastSeen: '05:00'},
+        renderCameraCards
+      );
+      const firstClock = getClockHandsSprite('05:00', 24);
+      const secondClock = getClockHandsSprite('05:01', 24);
+      for (let i = 2; i < 64; i++) {
+        const hh = String(5 + Math.floor(i / 60)).padStart(2, '0');
+        const mm = String(i % 60).padStart(2, '0');
+        clockCam.getTelemetry().updateLastSeen(hh + ':' + mm);
+        renderCameraCards(clockCam);
+      }
+      assert.equal(getClockHandsSprite('05:00', 24), firstClock);
+      // 65th distinct HH:MM evicts '05:00' while keeping '05:01' (check '05:01' first so '05:00' re-insert does not
+      // evict '05:01').
+      clockCam.getTelemetry().updateLastSeen('06:04');
+      renderCameraCards(clockCam);
+      assert.equal(getClockHandsSprite('05:01', 24), secondClock);
+      assert.notEqual(getClockHandsSprite('05:00', 24), firstClock);
     }
   );
 });

@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME, LIVE_FPS} = require('../../src/config');
+const {FRAME, LIVE_FPS} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {renderCameraCards} = require('../../src/overlay/card-renderer');
 const {handleDecodedRtspFrame, buildScaleFilter, buildRtspDecoderArgs} = require('../../src/media/decoder');

@@ -7,27 +7,43 @@
  */
 'use strict';
 
-const {afterEach, mock, describe, it} = require('node:test');
+const {beforeEach, afterEach, mock, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {flushAsync} = require('../helpers/async');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
 const {createOfflineRecoveryHarness} = require('./helpers/offline-recovery');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera, SESSION_STATES} = require('../../src/domain/camera');
-const {applyDeviceProperties, configureEufyClientHooks} = require('../../src/services/eufy-client');
 const {
+  defaultEufyWsPlatform,
+  applyDeviceProperties,
+  configureEufyClientHooks,
+} = require('../../src/adapters/eufy/eufy-ws');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
+const {
+  configureOrchestratorPorts,
   onEvent,
   stop,
   processBackfillQueue,
   initOrchestrator,
   wakeCameraExternal,
-} = require('../../src/services/stream-orchestrator');
+} = require('../../src/session');
 
 installDefaultFetchStub();
 
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+});
+
 afterEach(() => {
+  resetFrigateClientHooks();
   mock.timers.reset();
 });
 
@@ -112,7 +128,6 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
           personName: '',
           reason: 'person detected',
         },
-        false,
         tClip1
       );
       const tailFrame = Buffer.alloc(FRAME, 0x33);
@@ -159,11 +174,12 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
   it(
     'RT-13: guards post-sleep video packets, wedged P2P radios, sequential set_property sync, ' +
       'spotlight tracking, stream adoption, and station wake pacing',
-    async () => {
+    async (t) => {
       // Regression RT-13: guards post-sleep video packets, wedged P2P radios, sequential set_property sync, spotlight
       // tracking, stream adoption, and station wake pacing.
-      const {onlineCam1, offlineDoorbell, cams, bySerial, sentCommands, wsInstance, armStopNotRunningOnce} =
-        await createOfflineRecoveryHarness();
+      const harness = await createOfflineRecoveryHarness();
+      t.after(() => harness.dispose());
+      const {onlineCam1, offlineDoorbell, cams, bySerial, sentCommands, wsInstance, armStopNotRunningOnce} = harness;
       offlineDoorbell.applyTelemetryProperties({state: 1, battery: 3, wifiRssi: -24, temperature: 30}, false);
 
       // 4. Trailing or unsolicited 'livestream video data' while inactive must never self-adopt
@@ -301,7 +317,7 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
           recordingRetriggerInterval: {value: 5},
           battery: {value: 83},
         },
-        false
+        {allowCardRebuild: false, fullSync: true}
       );
       await flushAsync();
       assert.deepEqual(setPropOrder, ['recordingClipLength=30', 'recordingEndClipMotionStops=true', 'rtspStream=true']);
@@ -388,7 +404,6 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
           personName: '',
           reason: 'person detected',
         },
-        false,
         Date.now()
       );
       offlineDoorbell.markDownloadFinished(Date.now());
@@ -482,7 +497,6 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
           personName: '',
           reason: 'person detected',
         },
-        false,
         b2bNow - 25000
       );
       const b2bFrame = Buffer.alloc(FRAME, 0x44);
@@ -523,7 +537,13 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
         mode: 'backfill',
         station_serial: 'T8030P1111111111',
       });
-      initOrchestrator([p2pDoorbell], new Map([[p2pDoorbell.getSerial(), p2pDoorbell]]), () => false);
+      initOrchestrator(
+        [p2pDoorbell],
+        new Map([[p2pDoorbell.getSerial(), p2pDoorbell]]),
+        () => false,
+        buildRealSessionPorts()
+      );
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       p2pDoorbell.beginP2pWakeSession(b2bNow);
       sentCommands.length = 0;
       setPropOrder.length = 0;
@@ -599,8 +619,10 @@ describe('RT-13: Two-Pipe Backfill Audio/Video EOF Deadlock & `RTSP` Re-Wake Loo
           [paceCam1.getSerial(), paceCam1],
           [paceCam2.getSerial(), paceCam2],
         ]),
-        () => false
+        () => false,
+        buildRealSessionPorts()
       );
+      configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
       const req1 = WakeRequest.motion('garage door opening', 30000)
         .withInitiator('api-wake')
         .withCreateEvent(true)

@@ -1,6 +1,6 @@
 # `RT-71`: Frost Privacy Cover `0.5 ms` Hot-Path Budget & Debug Label Memoization
 
-- **Scope:** `src/overlay/privacy-painter.js`, `AT-20`, `PT-35`
+- **Scope:** `src/overlay/privacy-painter.js`, `src/overlay/privacy-debug.js`, `AT-20`, `PT-35`
 - **Cause:** Two hot-path bottlenecks surfaced when verifying `PT-35`:
   1. `paintFrostCover()` downsampled `4x` via full nested pixel-averaging loops with per-cell division, ran `3`
      blur passes across `9500` cells (`125x76` for a `500x302` TV box), and performed per-pixel bilinear upsampling

@@ -11,7 +11,8 @@ require('./test-env');
 
 const {EventEmitter} = require('node:events');
 const {stations} = require('../../src/domain/station');
-const {configureEufyClientHooks} = require('../../src/services/eufy-client');
+const {configureEufyClientHooks} = require('../../src/adapters/eufy/eufy-ws');
+const {resetEufyWsSession} = require('../../src/adapters/eufy/eufy-ws/ws-transport');
 
 /**
  * Minimal deterministic WebSocket fake for testing JSON-RPC and handshake frames across Eufy service modules.
@@ -54,8 +55,12 @@ FakeWebSocket.lastInstance = null;
 /** @type {((sock: FakeWebSocket, msg: Record<string, unknown>) => void)|null} */
 FakeWebSocket.onSend = null;
 
+/** @type {typeof fetch|undefined} */
+let savedFetch;
+let hasSavedFetch = false;
+
 /**
- * Closes any active FakeWebSocket and resets Eufy client hooks and station registries after a test.
+ * Closes any active FakeWebSocket and resets Eufy WS session state, client hooks, and station registries after a test.
  */
 function resetFakeWebSocket() {
   if (FakeWebSocket.lastInstance && FakeWebSocket.lastInstance.readyState === 1) {
@@ -64,7 +69,7 @@ function resetFakeWebSocket() {
   }
   FakeWebSocket.lastInstance = null;
   FakeWebSocket.onSend = null;
-  configureEufyClientHooks({cams: [], bySerial: new Map(), isShuttingDown: () => false});
+  resetEufyWsSession();
   stations.resetRecovery();
   stations.resetOrchestration();
 }
@@ -74,6 +79,10 @@ function resetFakeWebSocket() {
  * tests never open real network sockets.
  */
 function installDefaultFetchStub() {
+  if (!hasSavedFetch) {
+    savedFetch = global.fetch;
+    hasSavedFetch = true;
+  }
   global.fetch = /** @type {typeof fetch} */ (
     async () =>
       /** @type {Response} */ (
@@ -91,8 +100,25 @@ function installDefaultFetchStub() {
   );
 }
 
+/**
+ * Restores the `global.fetch` value saved by the first active `installDefaultFetchStub()` call.
+ */
+function restoreFetchStub() {
+  if (!hasSavedFetch) {
+    return;
+  }
+  if (savedFetch === undefined) {
+    Reflect.deleteProperty(global, 'fetch');
+  } else {
+    global.fetch = savedFetch;
+  }
+  savedFetch = undefined;
+  hasSavedFetch = false;
+}
+
 module.exports = {
   FakeWebSocket,
   resetFakeWebSocket,
   installDefaultFetchStub,
+  restoreFetchStub,
 };

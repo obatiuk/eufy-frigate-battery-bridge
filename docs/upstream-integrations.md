@@ -1,13 +1,17 @@
 # Upstream integrations: `eufy-security-ws`, Frigate, `go2rtc`, and Home Assistant
 
-Read when: changing `src/services/eufy/*`, `src/services/frigate-client.js`, `src/services/frigate-masks.js`,
-`src/services/go2rtc-viewers.js`, `src/services/ha-notifier.js`, `src/services/service-versions.js`, or
-`src/services/upstream-health.js`.
+Read when: changing `src/adapters/eufy/*`, `src/adapters/frigate/*`, `src/adapters/go2rtc/viewers.js`,
+`src/adapters/notifier/*`, `src/domain/{frigate-states,link-outage}.js`, `src/infra/service-versions.js`, or
+`src/infra/upstream-health.js`.
+External integrations sit behind explicit contracts (`EufyPlatform`, `Notifier`, `StatusSources` injected via
+`setStatusSources` in `src/api/http-server.js` with `DISCONNECTED_STATUS_SOURCES` early-boot fallback so `src/api/*`
+never imports `src/adapters/*`, and optional `MaskLocator` under `src/detection/locators/`) wired statically in
+`src/app/wiring.js`.
 Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](status-card-and-hud.md),
 [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-03`, `AT-04`, `AT-07`, `AT-08`, `AT-09`, `AT-10`, `AT-14`, `AT-16`, `AT-17`,
 `AT-18`).
 
-## Startup API Version Soft Validation (`src/services/service-versions.js`)
+## Startup API Version Soft Validation (`src/infra/service-versions.js`)
 
 - **Minimum Supported Versions & Protocol Floors (`MIN_SUPPORTED_VERSIONS`):**
   - `Frigate >= 0.14.0` (`GET /api/version` plain text or JSON): required for `GET /api/review` detection-to-review ID
@@ -26,9 +30,12 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     logs one `[WARN ]` per outdated service (`EpisodeLogGate` signature deduplication across `eufy-security-ws`
     reconnect handshakes).
 
-## `eufy-security-ws` Transport, Property Sync & Station Recovery (`src/services/eufy/*`)
+## `eufy-security-ws` Transport, Property Sync & Station Recovery (`src/adapters/eufy/*`)
 
-- **WebSocket Lifecycle & JSON-RPC (`ws-transport.js`):**
+- **WebSocket Lifecycle, Protocol Parsing & JSON-RPC (`ws-transport.js`, `ws-protocol.js`):**
+  - `ws-protocol.js` owns pure inbound frame JSON decoding and narrowing (`version`, `result`, `event`, `invalid`), RPC
+    error formatting, and bounded jittered exponential reconnect backoff math (`10s` initial up to `60s` max),
+    re-exported by `ws-transport.js`.
   - Skips connection completely when all configured cameras specify direct `rtsp_url` (`isRtspDirect()`).
   - Connects with a `10s` `handshakeTimeout` plus a `10s` post-open `'version'` frame watchdog, and runs a `30s`
     WebSocket `ping` keepalive loop (`10s` `pong`/inbound-message timeout) that terminates half-open dead sockets.
@@ -83,16 +90,19 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   - Direct `rtsp_url` cameras stream directly from local `LAN` targets, ignore `HomeBase` station disconnect events,
     and sync `Frigate` masks immediately at startup (`syncStartupFrigateMasks`) and periodically every `60s` even while
     `eufy-security-ws` is offline.
-  - `event-router.js` handles `driver` `disconnect`, `connect`, `push disconnect`, and `push connect` events with
-    edge-triggered `EpisodeLogGate` warnings (one `WARN` per outage episode, one `INFO` on recovery) and updates
-    `cloudDriverOffline` so local `HomeBase` `P2P` / `RTSP` wakes continue cleanly during `WAN` outages.
+  - `src/session/event-router.js` handles `driver` `disconnect`, `connect`, `push disconnect`, and `push connect` events
+    through `OrchestratorContext`'s deduplicated `EpisodeLogGate` outage gates (`src/session/context.js`, one `WARN` per
+    outage episode, one `INFO` on recovery) and updates `cloudDriverOffline` so local `HomeBase` `P2P` / `RTSP` wakes
+    continue cleanly during `WAN` outages, while `LinkOutageTracker` (`src/domain/link-outage.js`, composed by
+    `Telemetry`) tracks sustained `HomeBase` station disconnects across `offline_grace_secs` without pausing encoders
+    during `eufy-security-ws` outages.
   - Recommended `eufy-security-ws` container settings for `LAN`-first `HomeBase` resilience:
     `STATION_IP_ADDRESSES="SN0000000001:192.0.2.10"` (static `HomeBase` `LAN` `IP`), `P2P_CONNECTION_SETUP=0` (prefer
     local `LAN` `P2P`), and `NODE_OPTIONS=--dns-result-order=ipv4first`. Note that `HomeBase` firmware runs periodic
     `ICMP` canary pings to `8.8.8.8` / `1.1.1.1`; `VLAN` firewall rules that silently drop or isolate `HomeBase`
     `WAN` traffic should account for that firmware behavior when testing offline operation.
 
-## `Frigate` HTTP Integration (`src/services/frigate-client.js`, `src/services/frigate-masks.js`)
+## `Frigate` HTTP Integration (`src/adapters/frigate/client.js`, `src/adapters/frigate/masks.js`)
 
 - **External Events, Clean Snapshot Fallback & Review Lookup (`frigateEvent`):**
   - Coalesces companion triggers over `600ms` (`EVENT_DISPATCH_DELAY_MS`, upgrading `"motion"` -> `"person"` / `"car"` /
@@ -106,10 +116,10 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     optional `sub_label` face name, rolling back event cooldown to `IDLE` if the `POST` fails and releasing clean
     snapshot card suppression immediately after the `POST`), then waits `1.5s` (`REVIEW_LOOKUP_DELAY_MS`) and queries
     `GET /api/review?cameras=<cam>&limit=5` to match `data.detections` and forward `review_id` to Home Assistant.
-- **Active Object Hold Polling (`isFrigateCameraIdle`, `FRIGATE_CAMERA_STATES`):** Queries
-  `GET /api/events?cameras=<cam>&limit=10` (`2.5s` `FRIGATE_FAST_QUERY_TIMEOUT_MS`) and returns `'idle'`, `'active'`, or
-  `'unknown'` (on timeout, non-`2xx`, or malformed JSON) so outages neither extend holds to `stream_max_secs` nor
-  confirm early battery-saver sleep (`AT-11`, `AT-12`).
+- **Active Object Hold Polling (`isFrigateCameraIdle`, `FRIGATE_CAMERA_STATES` in `src/domain/frigate-states.js`):**
+  Queries `GET /api/events?cameras=<cam>&limit=10` (`2.5s` `FRIGATE_FAST_QUERY_TIMEOUT_MS`) and returns `'idle'`,
+  `'active'`, or `'unknown'` (on timeout, non-`2xx`, or malformed JSON; re-exported by `src/adapters/frigate`) so
+  outages neither extend holds to `stream_max_secs` nor confirm early battery-saver sleep (`AT-11`, `AT-12`).
 - **Named Auto-Mask Sync (`syncFrigateMotionMasks`):**
   - Runs immediately on startup (`syncStartupFrigateMasks` before `connectWs()`), on initial telemetry load, every
     `60s` (`MASK_SYNC_INTERVAL_MS`, independent of `eufy-security-ws` readiness), and `6s` after encoder drop recovery.
@@ -123,7 +133,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     user-defined masks untouched (`AT-17`). When `Frigate` recovers from an outage, re-verifies masks and calls
     `seedOfflineCameraSnapshots()`.
 
-## `go2rtc` Viewer Polling (`src/services/go2rtc-viewers.js`) & `HA_WEBHOOK_URL` (`src/services/ha-notifier.js`)
+## `go2rtc` Viewer Polling (`src/adapters/go2rtc/viewers.js`) & `HA_WEBHOOK_URL` (`src/adapters/notifier/ha-webhook.js`)
 
 - **Bulk Stream Poll & Viewer Classification (`pollViewers`, every `750ms`):**
   - Queries `GET /api/streams` once per tick (`2.5s` timeout) for all cameras, tracking `go2rtcConnected` health and

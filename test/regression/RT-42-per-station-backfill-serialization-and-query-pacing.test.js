@@ -7,17 +7,42 @@
  */
 'use strict';
 
-const {describe, it} = require('node:test');
+const {beforeEach, afterEach, describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
+const {buildRealSessionPorts} = require('../helpers/session-ports');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {configureEufyClientHooks, connectWs} = require('../../src/services/eufy-client');
-const {initOrchestrator, processBackfillQueue, onEvent, stop} = require('../../src/services/stream-orchestrator');
+const {
+  defaultEufyWsPlatform,
+  configureEufyClientHooks,
+  connectWs,
+  stopWsClient,
+} = require('../../src/adapters/eufy/eufy-ws');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
+const {
+  configureOrchestratorPorts,
+  initOrchestrator,
+  processBackfillQueue,
+  onEvent,
+  stop,
+} = require('../../src/session');
 
 installDefaultFetchStub();
+
+beforeEach(() => {
+  configureFrigateClientHooks({
+    onPushFrame: () => {},
+    onEventPending: () => {},
+    onEventCreated: () => {},
+  });
+});
+
+afterEach(() => {
+  resetFrigateClientHooks();
+});
 
 describe('RT-42: Per-Station Backfill Serialization & HomeBase Database Query Pacing', () => {
   it(
@@ -223,12 +248,13 @@ describe('RT-42: Per-Station Backfill Serialization & HomeBase Database Query Pa
         );
 
       try {
-        initOrchestrator(testCams, testBySn, () => false);
+        initOrchestrator(testCams, testBySn, () => false, buildRealSessionPorts());
+        configureOrchestratorPorts({eufyPlatform: defaultEufyWsPlatform});
         configureEufyClientHooks({
           cams: testCams,
           bySerial: testBySn,
           isShuttingDown: () => false,
-          WebSocket: /** @type {import('../../src/services/eufy/ws-transport').WsSocketConstructor} */ (
+          WebSocket: /** @type {import('../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
             /** @type {unknown} */ (
               function MockWs() {
                 wsInst = new ControlledBackfillWs();
@@ -408,6 +434,7 @@ describe('RT-42: Per-Station Backfill Serialization & HomeBase Database Query Pa
           stop(c, 'cleanup', {preemptedByViewer: false, initiator: 'bridge-test'});
         }
         configureEufyClientHooks({isShuttingDown: () => true});
+        stopWsClient();
       }
     }
   );

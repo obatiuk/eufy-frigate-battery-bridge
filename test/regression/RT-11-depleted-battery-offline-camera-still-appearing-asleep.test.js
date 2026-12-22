@@ -11,7 +11,7 @@ const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
-const {FRAME, STREAM_MODES, PROCESS_SIGNALS} = require('../../src/config');
+const {FRAME, STREAM_MODES, PROCESS_SIGNALS} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
 const {EUFY_DEVICE_STATES} = require('../../src/domain/telemetry');
 
@@ -67,7 +67,10 @@ describe('RT-11: Depleted Battery Camera Still Appearing Asleep & Deep-Standby F
       assert.equal(doorbell.getTelemetry().getOfflineReason(), 'battery depleted (0%)');
 
       const now = 50000;
-      doorbell.getSession().setViewUntil(now + 20000);
+      doorbell
+        .getSession()
+        .getHold()
+        .setViewUntil(now + 20000);
       const snapProbeCam = new Camera(
         {serial: 'T8214T2222222299', sleep_screen: 'snapshot', startup_snapshot: true},
         {frame: null, lastSeen: ''}

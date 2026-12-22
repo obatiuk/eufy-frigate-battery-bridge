@@ -10,12 +10,15 @@
 .tmp/
 .venv/
 node_modules/
+__pycache__/
+.pytest_cache/
 *.iml
 *.md
 *.log
 docs/
 Makefile
 deploy/docker-compose.example.yml
+deploy/examples/
 test/performance/
 scripts/
 !scripts/test-reporter.js

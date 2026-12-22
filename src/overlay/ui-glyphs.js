@@ -11,7 +11,7 @@
 'use strict';
 
 const zlib = require('node:zlib');
-const {H} = require('../config');
+const {H} = require('../infra/config');
 const {blendYuvPixel} = require('./yuv-canvas');
 
 const NIBBLE_SHIFT = 4;

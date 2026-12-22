@@ -13,10 +13,13 @@ const assert = require('node:assert/strict');
 require('../../../helpers/test-env');
 
 const {
-  DOWNLOAD_FRAME_HIGH_WATERMARK,
+  DOWNLOAD_COMPLETED_INITIATOR,
+  MAX_BACKFILL_CLIP_QUEUE,
   MAX_DOWNLOADED_PATHS_HISTORY,
+  isCompletedDownloadStop,
   BackfillState,
 } = require('../../../../src/domain/camera/backfill-state');
+const {log} = require('../../../../src/infra/logger');
 
 /**
  * Builds a BackfillState instance with default test parameters.
@@ -180,9 +183,8 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     assert.equal(bf.pending.followUpQueried, true);
   });
 
-  it('bounds downloadedPaths FIFO history and signals decoder pause at high watermark', () => {
-    // Verify: recordDownloadedPath caps Set size at MAX_DOWNLOADED_PATHS_HISTORY and bufferFrame triggers pause at
-    // DOWNLOAD_FRAME_HIGH_WATERMARK.
+  it('bounds downloadedPaths FIFO history', () => {
+    // Verify: recordDownloadedPath caps Set size at MAX_DOWNLOADED_PATHS_HISTORY in FIFO order.
     const bf = makeBackfill();
     for (let i = 0; i < MAX_DOWNLOADED_PATHS_HISTORY + 5; i++) {
       bf.recordDownloadedPath('/clip_' + i + '.zxvideo');
@@ -190,15 +192,6 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     assert.equal(bf.downloadedPaths.size, MAX_DOWNLOADED_PATHS_HISTORY);
     assert.equal(bf.downloadedPaths.has('/clip_0.zxvideo'), false);
     assert.equal(bf.downloadedPaths.has('/clip_' + (MAX_DOWNLOADED_PATHS_HISTORY + 4) + '.zxvideo'), true);
-
-    assert.equal(bf.bufferFrame(false, Buffer.alloc(4), 50).buffered, false, 'Frame 0 commits directly');
-    let paused = false;
-    for (let i = 0; i < DOWNLOAD_FRAME_HIGH_WATERMARK; i++) {
-      const res = bf.bufferFrame(true, Buffer.alloc(4), 50);
-      paused = paused || res.shouldPauseDecoder;
-    }
-    assert.equal(paused, true);
-    assert.equal(bf.decodedFrames, DOWNLOAD_FRAME_HIGH_WATERMARK);
   });
 
   it('preserves active download and promotes queuedBackfillJob when pendingBackfill exhausts queries', () => {
@@ -253,9 +246,11 @@ describe('BackfillState clip matching, download retries, and bounded history', (
       cipherId: 1,
       clipMs: 1000,
     });
+    const playback = bf.getPlayback();
+    assert.equal(bf.getPlayback(), playback, 'BackfillPlayback is composed once per BackfillState');
     assert.ok(bf.clip);
     bf.prepareDownload(bf.clip, 2000);
-    bf.bufferFrame(true, Buffer.alloc(4), 10);
+    playback.bufferFrame(true, Buffer.alloc(4), 10);
     bf.markTransferFinished(3000, 0);
     bf.continuation = true;
 
@@ -263,7 +258,7 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     bf.resetTransferState();
     assert.equal(bf.finished, false);
     assert.equal(bf.finishedAt, 0);
-    assert.equal(bf.frames.length, 0);
+    assert.equal(playback.getBufferedFrames().length, 0);
 
     bf.clearActiveForLiveSession();
     assert.equal(bf.active, null);
@@ -275,206 +270,37 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     assert.equal(bf.hasContinuation(), false);
   });
 
-  it(
-    'tracks source videoFPS for 10 fps night-vision pacing, 20/30 fps Bresenham decimation, ' +
-      'and wallclock deadlines',
-    () => {
-      // Verify: BackfillState paces < LIVE_FPS clips natively (e.g. 10 fps night vision), decimates > LIVE_FPS clips
-      // (20/30 fps -> 15 fps) from Frame 0 without inflating remaining frame estimates, and computes drift-free
-      // wallclock target timestamps that re-anchor cleanly after transfer pauses.
-      const bf10 = makeBackfill({alwaysBackfill: true});
-      bf10.prepareDownload(
-        {
-          storagePath: '/night_10fps.zxvideo',
-          cipherId: 1,
-          clipMs: 1000,
-          event: 'motion detected',
-          personName: '',
-          reason: 'motion detected',
-        },
-        5000
-      );
-      for (let i = 0; i < 60; i++) {
-        bf10.recordVideoPacket(10);
-      }
-      assert.equal(bf10.getPlaybackFps(), 10);
-      assert.equal(bf10.getFramePaceMs(), 96);
-      bf10.markPlaybackStarted(10_000);
-      bf10.recordFirstActiveFrame();
-      bf10.bufferFrame(true, Buffer.alloc(4), 100);
-      bf10.bufferFrame(true, Buffer.alloc(4), 100);
-      assert.equal(bf10.resolveNextFrameAt(10_005), 10_100, 'Frame 1 on 10 fps clip targets +100ms');
-      assert.equal(
-        bf10.formatTransferCompleteLog(59, 0, {sessionId: 1}).includes('at 10 fps') &&
-          bf10.formatTransferCompleteLog(59, 0, {sessionId: 1}).includes('estClipDuration=6.0s'),
-        true,
-        'Transfer complete log on 10 fps 60-packet clip must report 10 fps and 6.0s duration'
-      );
-
-      // Re-anchoring after a >2-frame transfer stall prevents fast-forwarding buffered frames
-      assert.equal(bf10.resolveNextFrameAt(10_800), 10_800);
-      bf10.consumeBufferedFrame(10_800);
-      assert.equal(bf10.resolveNextFrameAt(10_810), 10_900, 'Subsequent frame steps +100ms from re-anchored clock');
-
-      // 20 fps source clip (120 frames = 6.0s) decimates cleanly to 90 frames at 15 fps (Frame 0 always kept)
-      const bf20 = makeBackfill({alwaysBackfill: true});
-      bf20.prepareDownload(
-        {
-          storagePath: '/day_20fps.zxvideo',
-          cipherId: 2,
-          clipMs: 2000,
-          event: 'person detected',
-          personName: '',
-          reason: 'person detected',
-        },
-        6000
-      );
-      for (let i = 0; i < 120; i++) {
-        bf20.recordVideoPacket(20);
-      }
-      assert.equal(bf20.getPlaybackFps(), 15);
-      let kept = 0;
-      for (let i = 0; i < 120; i++) {
-        const hasCurrent = i > 0;
-        if (bf20.acceptDecodedFrame(hasCurrent)) {
-          kept++;
-          if (!hasCurrent) {
-            bf20.markPlaybackStarted(20_000);
-            bf20.recordFirstActiveFrame();
-          } else {
-            bf20.bufferFrame(true, Buffer.alloc(4), 200);
-          }
-        }
-      }
-      assert.equal(kept, 90, '120 frames at 20 fps must Bresenham-decimate to 90 frames at 15 fps');
-      assert.equal(bf20.decodedFrames, 90);
-      while (bf20.consumeBufferedFrame()) {
-        // Drain all 89 buffered frames so playedFrames === 90.
-      }
-      assert.equal(
-        bf20.computeRemainingFrames(0),
-        1,
-        'computeRemainingFrames must scale 20 fps packet count to 15 fps output frames (0 buffered + 1 active, not 30)'
-      );
-    }
-  );
-
-  it('queues per-frame playback FPS across mid-clip metadata.videoFPS transitions and re-anchors deadlines', () => {
-    // Verify: mid-clip metadata.videoFPS transitions (15 fps -> 10 fps and 10 fps -> 15 fps) during 6x burst arrival
-    // preserve the earlier segment's playbackFps while queued frames drain and re-anchor playbackAnchorAt /
-    // playbackAnchorFrame at consumption time without jumping +2s into the future or fast-forwarding.
+  it('projects composed BackfillPlayback counters and clip FPS into status, transfer, and sleep logs', () => {
+    // Verify: BackfillState reads composed BackfillPlayback state for toStatusSummary, formatTransferCompleteLog,
+    // and formatSleepSummary without pass-through methods.
     const bf = makeBackfill({alwaysBackfill: true});
     bf.prepareDownload(
       {
-        storagePath: '/mixed_15_to_10fps.zxvideo',
-        cipherId: 3,
-        clipMs: 3000,
-        event: 'person detected',
-        personName: '',
-        reason: 'person detected',
-      },
-      9000
-    );
-
-    // 60 packets arrive at 15 fps; Frame 0 + 9 frames play out while 20 frames sit buffered and 30 remain in decoder
-    for (let i = 0; i < 60; i++) {
-      bf.recordVideoPacket(15);
-    }
-    for (let i = 0; i < 30; i++) {
-      const hasCurrent = i > 0;
-      assert.equal(bf.acceptDecodedFrame(hasCurrent), true);
-      if (!hasCurrent) {
-        bf.markPlaybackStarted(10_000);
-        bf.recordFirstActiveFrame();
-      } else {
-        bf.bufferFrame(true, Buffer.alloc(4, i), 200);
-      }
-    }
-    for (let step = 1; step <= 9; step++) {
-      const tickNow = 10_000 + Math.round((step * 1000) / 15);
-      bf.consumeBufferedFrame(tickNow);
-    }
-    assert.equal(bf.playedFrames, 10);
-    assert.equal(bf.frames.length, 20);
-    assert.equal(bf.getPlaybackFps(), 15);
-
-    // Now 60 IR night-vision packets arrive in a 6x burst with videoFPS = 10 while 50 15-fps frames remain unplayed!
-    for (let i = 0; i < 60; i++) {
-      bf.recordVideoPacket(10);
-    }
-    assert.equal(
-      bf.getPlaybackFps(),
-      15,
-      'Arrival of 10 fps burst packets must not overwrite playbackFps while 15 fps frames remain queued'
-    );
-    assert.equal(bf.getFramePaceMs(), 62);
-
-    // Decode remaining 30 15-fps frames + first 20 10-fps frames into bf.frames
-    for (let i = 30; i < 80; i++) {
-      assert.equal(bf.acceptDecodedFrame(true), true);
-      bf.bufferFrame(true, Buffer.alloc(4, i), 200);
-    }
-    assert.equal(bf.getPlaybackFps(), 15);
-
-    // Consume remaining 50 15-fps frames (playedFrames 10 -> 60, ending at t = 13_933)
-    let last15At = 10_600;
-    for (let step = 10; step < 60; step++) {
-      const expectedAt = 10_000 + Math.round((step * 1000) / 15);
-      assert.equal(bf.getPlaybackFps(), 15, 'Frame ' + step + ' must still pace at 15 fps');
-      assert.equal(bf.resolveNextFrameAt(expectedAt - 20), expectedAt);
-      bf.consumeBufferedFrame(expectedAt);
-      last15At = expectedAt;
-    }
-    assert.equal(bf.playedFrames, 60);
-    assert.equal(last15At, 13_933);
-
-    // Frame 60 (first 10 fps frame) is now at the head of bf.frames: playbackFps switches to 10 and re-anchors cleanly
-    assert.equal(bf.getPlaybackFps(), 10, 'Head of queue at Frame 60 must switch playbackFps to 10');
-    assert.equal(bf.getFramePaceMs(), 96);
-    assert.equal(
-      bf.resolveNextFrameAt(13_935),
-      14_033,
-      'Re-anchored 10 fps deadline must step +100ms from 13_933 (14_033), never jumping +2s to 16_000'
-    );
-    bf.consumeBufferedFrame(14_033);
-    assert.equal(bf.resolveNextFrameAt(14_040), 14_133);
-
-    // Reverse transition: 10 fps -> 15 fps after 30 frames re-anchors without fast-forwarding past frames
-    const bfRev = makeBackfill({alwaysBackfill: true});
-    bfRev.prepareDownload(
-      {
-        storagePath: '/mixed_10_to_15fps.zxvideo',
-        cipherId: 4,
-        clipMs: 4000,
+        storagePath: '/night_10fps.zxvideo',
+        cipherId: 1,
+        clipMs: 1000,
         event: 'motion detected',
         personName: '',
         reason: 'motion detected',
       },
-      9500
+      5000
     );
-    for (let i = 0; i < 30; i++) bfRev.recordVideoPacket(10);
-    for (let i = 0; i < 30; i++) bfRev.recordVideoPacket(15);
+    const pb = bf.getPlayback();
     for (let i = 0; i < 60; i++) {
-      const hasCurrent = i > 0;
-      assert.equal(bfRev.acceptDecodedFrame(hasCurrent), true);
-      if (!hasCurrent) {
-        bfRev.markPlaybackStarted(20_000);
-        bfRev.recordFirstActiveFrame();
-      } else {
-        bfRev.bufferFrame(true, Buffer.alloc(4, i), 200);
-      }
+      pb.recordVideoPacket(10);
     }
-    assert.equal(bfRev.getPlaybackFps(), 10);
-    let last10At = 20_000;
-    for (let step = 1; step < 30; step++) {
-      const expectedAt = 20_000 + step * 100;
-      assert.equal(bfRev.getPlaybackFps(), 10);
-      bfRev.consumeBufferedFrame(expectedAt);
-      last10At = expectedAt;
-    }
-    assert.equal(last10At, 22_900);
-    assert.equal(bfRev.getPlaybackFps(), 15);
-    assert.equal(bfRev.resolveNextFrameAt(22_905), 22_967);
+    pb.markPlaybackStarted(10_000);
+    pb.recordFirstActiveFrame();
+    pb.bufferFrame(true, Buffer.alloc(4), 100);
+    pb.bufferFrame(true, Buffer.alloc(4), 100);
+
+    const status = bf.toStatusSummary(true, 'idle');
+    assert.equal(status.played_frames, 1);
+    assert.equal(status.decoded_frames, 3);
+    const transferLog = bf.formatTransferCompleteLog(59, 0, {sessionId: 1});
+    assert.equal(transferLog.includes('at 10 fps') && transferLog.includes('estClipDuration=6.0s'), true);
+    const sleepLog = bf.formatSleepSummary(18_500, 16_000);
+    assert.equal(sleepLog.includes('decodedFrames=3, playedFrames=1, packets=60, playbackSpan=6.0s'), true);
   });
 
   it('yields queued event pre-roll clips during follow-up queries while matching own split clips', () => {
@@ -543,5 +369,165 @@ describe('BackfillState clip matching, download retries, and bounded history', (
     assert.equal(bf.pending?.getTriggerAt(), t0 + 57_000);
     assert.equal(bf.tryMatchCandidate(event2PreRollClip), true);
     assert.equal(bf.clip?.storagePath, '/event2_preroll.zxvideo');
+  });
+
+  it('caps clipQueue at MAX_BACKFILL_CLIP_QUEUE (64), dropping oldest clips and logging drops', () => {
+    // Verify: clipQueue never exceeds MAX_BACKFILL_CLIP_QUEUE when matching new candidates or requeueing a failed
+    // download, dropping the oldest queued clip and logging a warning.
+    assert.equal(MAX_BACKFILL_CLIP_QUEUE, 64);
+    const bf = makeBackfill({alwaysBackfill: true});
+    bf.queueEvent(1000, {
+      eventName: 'motion detected',
+      personName: '',
+      reason: 'motion detected',
+      evPriority: 10,
+      recordingActive: false,
+      activeEvents: [],
+      isLiveWithVideo: false,
+      runtimeExtended: false,
+    });
+
+    /** @type {string[]} */
+    const warnings = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+    try {
+      for (let i = 0; i < 70; i++) {
+        assert.equal(
+          bf.tryMatchCandidate({
+            devSn: 'SN1',
+            storagePath: '/clip_' + i + '.zxvideo',
+            cipherId: i + 1,
+            clipMs: 1000 + i * 1000,
+          }),
+          true
+        );
+      }
+      const job = bf.getPendingJob();
+      assert.ok(job);
+      assert.equal(bf.clipQueue.length, 64);
+      assert.equal(bf.clip?.storagePath, '/clip_6.zxvideo');
+      assert.equal(bf.clipQueue[63].storagePath, '/clip_69.zxvideo');
+      assert.deepEqual(
+        job.getMatchedClipPaths(),
+        bf.clipQueue.map((c) => c.storagePath)
+      );
+      assert.equal(warnings.length, 6);
+
+      // A clip older than every queued clip is immediately dropped without displacing newer clips.
+      assert.equal(
+        bf.tryMatchCandidate({
+          devSn: 'SN1',
+          storagePath: '/clip_too_old.zxvideo',
+          cipherId: 999,
+          clipMs: 500,
+        }),
+        false
+      );
+      assert.equal(bf.clipQueue.length, 64);
+      assert.equal(bf.clip?.storagePath, '/clip_6.zxvideo');
+      assert.equal(job.hasMatchedClipPath('/clip_too_old.zxvideo'), false);
+      assert.equal(job.getMatchedClipPaths().length, 64);
+      assert.equal(warnings.length, 7);
+
+      // Requeueing an active clip when clipQueue is already at capacity preserves activeClip at index 0.
+      bf.prepareDownload(
+        {
+          storagePath: '/clip_retry.zxvideo',
+          cipherId: 1000,
+          clipMs: 2000,
+          downloadAttempts: 0,
+          event: 'motion detected',
+          personName: '',
+          reason: 'motion detected',
+        },
+        80_000
+      );
+      bf.finalizeDownloadEnd(80_000, false, false);
+      assert.equal(bf.clipQueue.length, 64);
+      assert.equal(bf.clip?.storagePath, '/clip_retry.zxvideo');
+      assert.equal(bf.clipQueue[1].storagePath, '/clip_7.zxvideo');
+      assert.equal(job.hasMatchedClipPath('/clip_6.zxvideo'), false);
+      assert.equal(job.getMatchedClipPaths().length, 63);
+      assert.equal(warnings.length, 8);
+
+      while (job.shiftNextClipForDownload()) {
+        // Drain all kept clips.
+      }
+      assert.equal(job.completeCurrentDownload(), 'completed');
+    } finally {
+      log.warn = origWarn;
+    }
+  });
+
+  it('drops an unrecoverable clip once downloadAttempts reaches 3 and honors viewer preemption', () => {
+    // Verify: a clip failing on attempt 3 is not re-queued (remains in downloadedPaths), viewer preemption never
+    // re-queues or starts continuation, and isCompletedDownloadStop recognizes DOWNLOAD_COMPLETED_INITIATOR.
+    assert.equal(DOWNLOAD_COMPLETED_INITIATOR, 'eufy/download-finished');
+    assert.equal(isCompletedDownloadStop(true, 'bridge-timer'), true);
+    assert.equal(isCompletedDownloadStop(false, 'eufy/download-finished'), true);
+    assert.equal(isCompletedDownloadStop(false, 'bridge-timer'), false);
+
+    const bf = makeBackfill({alwaysBackfill: true});
+    bf.queueEvent(1000, {
+      eventName: 'motion detected',
+      personName: '',
+      reason: 'motion detected',
+      evPriority: 10,
+      recordingActive: false,
+      activeEvents: [],
+      isLiveWithVideo: false,
+      runtimeExtended: false,
+    });
+    assert.equal(bf.tryMatchCandidate({devSn: 'SN1', storagePath: '/bad.zxvideo', cipherId: 1, clipMs: 1200}), true);
+    assert.ok(bf.clip);
+
+    // Attempt 1 and 2 re-queue; attempt 3 drops the clip permanently
+    const a1 = bf.prepareDownload(bf.clip, 2000);
+    assert.equal(a1.downloadAttempts, 1);
+    bf.finalizeDownloadEnd(2500, false, false);
+    assert.equal(bf.clip?.storagePath, '/bad.zxvideo');
+
+    const a2 = bf.prepareDownload(bf.clip, 7000);
+    assert.equal(a2.downloadAttempts, 2);
+    bf.finalizeDownloadEnd(7500, false, false);
+    assert.equal(bf.clip?.storagePath, '/bad.zxvideo');
+
+    const a3 = bf.prepareDownload(bf.clip, 12000);
+    assert.equal(a3.downloadAttempts, 3);
+    bf.finalizeDownloadEnd(12500, false, false);
+    assert.equal(bf.clip, null);
+    assert.equal(bf.clipQueue.length, 0);
+    assert.equal(bf.hasDownloadedPath('/bad.zxvideo'), true);
+    assert.equal(bf.continuation, false);
+
+    // Preempted failed download does not re-queue, does not set continuation, and does not schedule follow-up query
+    const bfPreempt = makeBackfill({alwaysBackfill: true});
+    bfPreempt.queueEvent(10_000, {
+      eventName: 'person detected',
+      personName: '',
+      reason: 'person detected',
+      evPriority: 200,
+      recordingActive: false,
+      activeEvents: [],
+      isLiveWithVideo: false,
+      runtimeExtended: false,
+    });
+    assert.ok(bfPreempt.pending);
+    bfPreempt.pending.lastActivityAt = 40_000;
+    assert.equal(
+      bfPreempt.tryMatchCandidate({devSn: 'SN1', storagePath: '/preempt.zxvideo', cipherId: 2, clipMs: 11_000}),
+      true
+    );
+    assert.ok(bfPreempt.clip);
+    bfPreempt.prepareDownload(bfPreempt.clip, 15_000);
+    bfPreempt.finalizeDownloadEnd(16_000, false, true);
+    assert.equal(bfPreempt.activeClip, null);
+    assert.equal(bfPreempt.clip, null);
+    assert.equal(bfPreempt.clipQueue.length, 0);
+    assert.equal(bfPreempt.lastDownloadFailedAt, 0);
+    assert.equal(bfPreempt.continuation, false);
+    assert.equal(bfPreempt.pending, null);
+    assert.equal(bfPreempt.active, null);
   });
 });

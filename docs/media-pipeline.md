@@ -1,13 +1,13 @@
 # Media pipeline: FFmpeg encoders, decoders, hardware acceleration, and buffers
 
-Read when: changing `src/media/encoder.js`, `src/media/decoder.js`, `src/media/ffmpeg-args.js`,
-`src/domain/camera/frame-pipeline.js`, `src/domain/camera/audio-queue.js`, `src/overlay/snapshot-cache.js`, or hot-path
-frame/audio buffers.
+Read when: changing `src/media/encoder/*`, `src/media/decoder/*`, `src/infra/ffmpeg-args.js`,
+`src/domain/camera/{decoder-link,frame-pipeline,backfill-playback,audio-queue}.js`, `src/infra/snapshot-cache.js`, or
+hot-path frame/audio buffers.
 Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecycle.md),
 [status-card-and-hud.md](status-card-and-hud.md), [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-05`, `AT-06`, `AT-07`, `AT-08`,
 `AT-14`, `AT-16`, `AT-18`).
 
-## Persistent Per-Camera `RTSP` Encoder (`src/media/encoder.js`, `src/media/ffmpeg-args.js`)
+## Persistent Per-Camera `RTSP` Encoder (`src/media/encoder/*`, `src/infra/ffmpeg-args.js`)
 
 - **Continuous `RTSP` Restream Architecture (`startEncoder`, `buildEncoderArgs`, `FfmpegArgsBuilder`):** Each
   non-offline camera runs one persistent `ffmpeg` child process pushing TCP `RTSP` (`-max_delay 0 -f rtsp
@@ -48,12 +48,12 @@ Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecy
     `15.00 fps` CFR output (`RT-68`).
   - While asleep, `shouldWriteEncoderFrame()` writes at `idle_fps` (`5` default, matching Frigate's `detect.fps` so
     identical frames compress to `~20-40 kbps`). Live streams pace at `live_fps` (`15` default, with a `200ms`
-    `LIVE_HEARTBEAT_WRITE_MS` keepalive when source frames pause), while `.zxvideo` backfill playback anchors frame
-    advancement and post-drain wakeups to cumulative `1000 / playbackFps` wallclock deadlines (`resolveNextFrameAt`,
-    `resolveEncoderWakeDelayMs`, `RT-65`), queuing per-frame `metadata.videoFPS` runs and re-anchoring deadlines across
-    mid-clip framerate shifts, pacing `<= LIVE_FPS` clips (such as `10 fps` night vision) natively, and decimating
-    `> LIVE_FPS` clips (`20/25/30 fps`) via zero-copy Bresenham selection (`acceptDecodedFrame`) before pool
-    buffer acquisition.
+    `LIVE_HEARTBEAT_WRITE_MS` keepalive when source frames pause), while `.zxvideo` backfill playback
+    (`BackfillPlayback` in `src/domain/camera/backfill-playback.js`) anchors frame advancement and post-drain wakeups to
+    cumulative `1000 / playbackFps` wallclock deadlines (`resolveNextFrameAt`, `resolveEncoderWakeDelayMs`, `RT-65`),
+    queuing per-frame `metadata.videoFPS` runs and re-anchoring deadlines across mid-clip framerate shifts, pacing
+    `<= LIVE_FPS` clips (such as `10 fps` night vision) natively, and decimating `> LIVE_FPS` clips (`20/25/30 fps`) via
+    zero-copy Bresenham selection (`acceptDecodedFrame`) before pool buffer acquisition.
   - Whenever a viewer connects (`registerNewViewer`) or the standby card transitions (`triggerKeyframeBurst`), `inBurst`
     temporarily forces `15 fps` output (`-g max(4, LIVE_FPS)`) so `go2rtc` `MSE` and `WebRTC` consumers receive an
     immediate `IDR` keyframe without multi-second startup lag.
@@ -102,14 +102,15 @@ Related: [architecture.md](architecture.md), [stream-lifecycle.md](stream-lifecy
   shutdown, `stopEncoderProcess()` sends `SIGTERM` followed by a `2s` `SIGKILL` escalation timer if `ffmpeg` does not
   exit promptly.
 
-## Per-Session `P2P` & `RTSP` Decoders (`src/media/decoder.js`)
+## Per-Session `P2P` & `RTSP` Decoders (`src/media/decoder/*`)
 
-- **Decoder Backpressure FSM & Detached Backfill Queue (`DECODER_STATES`):** Each `Camera` tracks its active session
-  decoder across `DETACHED -> HANDSHAKING -> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` (plus
-  `* -> DETACHED`). Compressed `P2P` packets queue and drain via `enqueueOrWriteVideoPacket`,
-  `enqueueOrWriteAudioPacket`, and `drainPendingDecoderInput` (also queueing detached backfill `pendingVideoPackets` and
-  preserving `EOF` flushing across `EAGAIN` spawn backoff, `RT-66`), while backfill RAM backpressure pauses/resumes
-  `decoder.stdout` (`pauseDecoderStdout`, `resumeDecoderStdout`) so fast `.zxvideo` bursts never drop decoded frames.
+- **Decoder Backpressure FSM & Detached Backfill Queue (`DECODER_STATES`, `DecoderLink`):** Each `StreamSession`
+  composes a `DecoderLink` (`session.getDecoder()`) tracking its active session decoder across
+  `DETACHED -> HANDSHAKING -> DECODING (<-> PAUSED_BACKPRESSURE) -> FLUSHING_EOF -> DETACHED` (plus `* -> DETACHED`).
+  Compressed `P2P` packets queue and drain in place via `enqueueOrWriteVideoPacket`, `enqueueOrWriteAudioPacket`, and
+  `drainPendingInput` (also queueing detached backfill `pendingVideoPackets` and preserving `EOF` flushing across
+  `EAGAIN` spawn backoff, `RT-66`), while backfill RAM backpressure pauses/resumes `decoder.stdout` (`pauseStdout`,
+  `resumeStdout`) so fast `.zxvideo` bursts never drop decoded frames.
 - **Decoupled `P2P` Annex-B & Backfill Video + `AAC` Audio Decoders (`startDecoder`, `buildP2pDecoderArgs`,
   `buildP2pAudioDecoderArgs`):**
   - Spawns a dedicated video `ffmpeg` child (`stdio: ['pipe', 'pipe', 'pipe']`: `pipe:0` compressed `h264`/`hevc` video,
@@ -131,9 +132,9 @@ explode` (dropping damaged mid-GOP P-slices instead of smearing them, while deli
   - If `videoEvent.metadata.videoCodec` switches mid-session (`H264` <-> `H265`), `onVideo()` stops and respawns the
     decoder (`initiator=camera-stream`); in-band resolution changes update `updateStreamFormat` without restarting.
   - On `'download finished'`, `flushDecoderInput()` closes the video `stdin` and audio `audioStdin` pipes
-    (`markDecoderInputEnded`) so `ffmpeg` flushes trailing reorder-buffer frames to `pipe:1` before exiting. If
+    (`markInputEnded`) so `ffmpeg` flushes trailing reorder-buffer frames to `pipe:1` before exiting. If
     `decoder.stdout` is still open or paused or standalone `AAC` `EOF` audio is still draining when video `'exit'` fires
-    (`shouldDeferDecoderDetachOnExit`, `P2pDecoderPair.shouldWaitForAudioEof`), `handleP2pDecoderExit()` resumes
+    (`shouldDeferDetachOnExit`, `P2pDecoderPair.shouldWaitForAudioEof`), `handleP2pDecoderExit()` resumes
     `stdout` and waits for both outputs to close (with a `5s` audio flush cap) before detaching. Forced `stopDecoder()`
     calls signal both children with `SIGTERM` followed by a `2s` `SIGKILL` timer (`DECODER_SIGKILL_DELAY_MS`).
 - **`HomeBase` & Direct `RTSP` Pull Decoder (`startRtspDecoder`, `buildRtspDecoderArgs`, `buildRtspVideoFilter`):**
@@ -162,20 +163,21 @@ explode`, `-rtsp_transport tcp -timeout 5000000` on `HomeBase` `RTSP` (or `-time
   is backpressured with a card buffer in flight, `acquireRenderTarget` renders into a lazy `_spareCardBuf` and
   `setRenderedFrames` swaps references so in-flight pipe writes are never mutated before `'drain'`. `yuv-canvas.js`
   reuses module-level `blurScratch`, `regionScratch`, and `bgCanvasScratch` planes.
-- **Decoder & Playback Frame Pools (`src/domain/camera/frame-pipeline.js`, `backfill-state.js`):**
+- **Decoder & Playback Frame Pools (`src/domain/camera/frame-pipeline.js`, `backfill-playback.js`):**
   `attachDecoderStreams()` chunks `pipe:1` reads into one reusable `1.38 MB` `decoderReadBuf` per camera inside
   `FramePipeline`; live frames alternate across a 2-slot `liveFrameRing`, Wi-Fi/TCP decode bursts queue up to `45`
   frames (`3.0s` at `15 fps`, `MAX_LIVE_BURST_FRAMES`) in `liveFrames` backed by `downloadFramePool` (capped at `47`
   reusable buffers, `DOWNLOAD_POOL_MAX_BUFFERS`), and `resetActiveFrames()` copies `lastFrame` into a lazy
   `snapshotHoldBuf` (reallocating if an in-flight backpressured `lastSent` aliases it) while recycling queued
-  `liveFrames` into `downloadFramePool` (`RT-67`). `.zxvideo` downloads (up to `120s` / `MAX_DOWNLOAD_BUFFER_SECS`)
-  share the same pool so steady-state streaming performs zero `1.38 MB` heap allocations.
+  `liveFrames` into `downloadFramePool` (`RT-67`). `.zxvideo` downloads (up to `120s` / `MAX_DOWNLOAD_BUFFER_SECS`,
+  queued in `BackfillPlayback.frames` between `30`/`10` high/low decoder watermarks) share the same pool so steady-state
+  streaming performs zero `1.38 MB` heap allocations.
 - **O(1) PCM `AudioQueue` (`src/domain/camera/audio-queue.js`):** Caps queued PCM at `1s` for live streams (`120s`
   during backfill downloads), slices exact `AUDIO_CHUNK` subarrays from the head chunk without `Buffer.concat`, and
   when a `64ms` tick straddles two chunks copies into a pre-sliced `32`-slot contiguous ring (`outRingBuf` / `outRing`,
   `64 KB` at `2,048 B`/tick matching the `pipe:3` `highWaterMark`) so in-flight writes are never overwritten before
   drain (returning `SILENCE` while muted before backfill Frame `0` or when underflowed).
-- **Async Snapshot Cache (`src/overlay/snapshot-cache.js`, `FfmpegArgsBuilder`):** Decodes the newest timestamped `JPEG`
+- **Async Snapshot Cache (`src/infra/snapshot-cache.js`, `FfmpegArgsBuilder`):** Decodes the newest timestamped `JPEG`
   file per camera (`<name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg`, or
   `<name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg` when `name !== serial`, migrating pre-rename same-serial
   snapshots and legacy `last_*.jpg` files while pruning superseded snapshots) in parallel background `ffmpeg` processes

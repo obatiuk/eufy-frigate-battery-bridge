@@ -12,9 +12,10 @@ const assert = require('node:assert/strict');
 
 require('../helpers/test-env');
 const {installDefaultFetchStub} = require('../helpers/service-mocks');
-const {FRAME} = require('../../src/config');
+const {FRAME} = require('../../src/infra/config');
 const {Camera} = require('../../src/domain/camera');
-const {frigateEvent} = require('../../src/services/frigate-client');
+const {frigateEvent} = require('../../src/adapters/frigate');
+const {configureFrigateClientHooks, resetFrigateClientHooks} = require('../../src/adapters/frigate/client');
 
 installDefaultFetchStub();
 
@@ -73,6 +74,11 @@ describe('RT-41: In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When Session
       };
 
       try {
+        configureFrigateClientHooks({
+          onPushFrame: () => {},
+          onEventPending: () => {},
+          onEventCreated: () => {},
+        });
         // 1. Backfill download attempt 1 enters WAITING_SNAPSHOT at 600ms, then fails before Frame 0 at 900ms
         cam.queueEventBackfill(Date.now() - 15000, {
           eventName: 'person detected',
@@ -94,7 +100,7 @@ describe('RT-41: In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When Session
 
         const abortSnapClip = cam.getBackfill().getNextClip();
         assert.ok(abortSnapClip);
-        cam.beginBackfillDownload(abortSnapClip, false, Date.now());
+        cam.beginBackfillDownload(abortSnapClip, Date.now());
         frigateEvent(cam, 'person detected', 'Alice');
         assert.equal(cam.getEventFiling().peekEffectiveState(Date.now()), 'queued');
 
@@ -124,7 +130,7 @@ describe('RT-41: In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When Session
         assert.equal(cam.isReadyForBackfillDownload(Date.now()), true);
         const retrySnapClip = cam.getBackfill().getNextClip();
         assert.ok(retrySnapClip);
-        cam.beginBackfillDownload(retrySnapClip, false, Date.now());
+        cam.beginBackfillDownload(retrySnapClip, Date.now());
         frigateEvent(cam, 'person detected', 'Alice');
         const realFrame = Buffer.alloc(FRAME, 0x99);
         cam.recordDecodedFrame(realFrame, realFrame, {now: Date.now() + 100, lastSeenHm: '11:31'});
@@ -165,6 +171,7 @@ describe('RT-41: In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When Session
         cam.endSession(Date.now(), {hadVideo: false, preemptedByViewer: false, closedMode: 'rtsp'});
         await advanceFakeClock(2000, 200);
       } finally {
+        resetFrigateClientHooks();
         global.fetch = origFetch;
       }
     }
