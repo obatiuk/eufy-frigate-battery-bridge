@@ -1876,9 +1876,12 @@ class Telemetry {
       };
     }
     if (stateChanged) {
+      const noBatteryRestore = !this.hasBatteryReading() && !nowOffline && summary.offlineChanged;
       return {
         logLevel: nowOffline ? 'warn' : 'info',
-        logMsg: this.formatStateChangeLog(prevBattery, nowLowBat),
+        logMsg: noBatteryRestore
+          ? 'device online status restored (battery telemetry unavailable)'
+          : this.formatStateChangeLog(prevBattery, nowLowBat),
       };
     }
     if (minorTelemetryChanged) {
@@ -2365,15 +2368,12 @@ class Telemetry {
    * @param {ReturnType<typeof parseTelemetryProperties>} parsed - Normalized property values.
    */
   _reconcileOfflineRecovery(prev, parsed) {
-    const batteryIncreased =
-      prev.prevBattery !== null && this.battery !== null && this.battery > prev.prevBattery && this.battery > 0;
-    const batteryRiseSwapped =
-      batteryIncreased &&
-      this.battery !== null &&
-      prev.prevBattery !== null &&
-      this.battery - prev.prevBattery >= BATTERY_SWAP_DELTA_PCT;
-    const canClearLowBatteryOffline = batteryRiseSwapped || !this.isLowBattery();
-    const healthyOnline = !this.isReportedOfflineByState() && !this.isBatteryDepleted();
+    const curBat = this.battery;
+    const batDelta = prev.prevBattery !== null && curBat !== null && curBat > 0 ? curBat - prev.prevBattery : 0;
+    const batteryIncreased = batDelta > 0;
+    const canClearLowBatteryOffline = batDelta >= BATTERY_SWAP_DELTA_PCT || !this.isLowBattery();
+    const healthyOnline =
+      (this.deviceState !== null || curBat !== null) && !this.isReportedOfflineByState() && !this.isBatteryDepleted();
     const shouldClearTimeout =
       this.charging ||
       batteryIncreased ||
