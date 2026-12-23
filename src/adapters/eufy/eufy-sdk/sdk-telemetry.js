@@ -56,6 +56,7 @@ const {syncSdkPtzCapabilities} = require('./sdk-ptz');
  */
 
 const RTSP_STREAM_PROP = 'rtspStream';
+const SKIPPED_CONTAINER_KEYS = Object.freeze(new Set(['properties', 'props', 'decodedState', 'decodedProperties']));
 const SDK_TRACKED_PROPERTY_NAMES = Object.freeze(
   new Set([
     'state',
@@ -76,6 +77,10 @@ const SDK_TRACKED_PROPERTY_NAMES = Object.freeze(
     'streamingQuality',
     'videoStreamingQuality',
     'powerWorkingMode',
+    'workingMode',
+    'recordDuration',
+    'recordAutoStop',
+    'systemVersion',
     'motionDetection',
     'soundDetection',
     'cryingDetection',
@@ -129,14 +134,16 @@ function resolveSdkEventTrigger(eventName) {
 }
 
 /**
- * Copies own properties of `src` into `dest`, unwrapping `{value}` envelopes when present.
+ * Copies own properties of `src` into `dest`, unwrapping `{value}` envelopes when present
+ * and skipping nested container bags (`props`, `properties`, `decodedState`, `decodedProperties`,
+ * and object-shaped `state`).
  *
  * @param {Record<string, unknown>} dest - Normalized target object.
  * @param {Record<string, unknown>} src - Source property dictionary.
  */
 function copyUnwrappedProperties(dest, src) {
   for (const [key, value] of Object.entries(src)) {
-    if (key === 'properties' || key === 'props') {
+    if (SKIPPED_CONTAINER_KEYS.has(key) || (key === 'state' && isPlainSdkObject(value))) {
       continue;
     }
     dest[key] = unwrapProperty(value);
@@ -144,8 +151,9 @@ function copyUnwrappedProperties(dest, src) {
 }
 
 /**
- * Unwraps nested `properties`/`props` bags and `{value}` envelopes from a `ha-eufy-sdk-bridge`
- * device or property payload, mapping known aliases without fabricating missing properties.
+ * Unwraps nested `state`/`properties`/`props` bags and `{value}` envelopes from a
+ * `ha-eufy-sdk-bridge` device or property payload, mapping verified aliases without fabricating
+ * missing properties or guessing `powerSourceInfo` enum values.
  *
  * @param {unknown} rawDeviceOrProps - Raw device record or property dictionary.
  * @returns {Record<string, unknown>}
@@ -157,6 +165,9 @@ function normalizeSdkDeviceProperties(rawDeviceOrProps) {
   /** @type {Record<string, unknown>} */
   const normalized = {};
   copyUnwrappedProperties(normalized, rawDeviceOrProps);
+  if (isPlainSdkObject(rawDeviceOrProps.state)) {
+    copyUnwrappedProperties(normalized, rawDeviceOrProps.state);
+  }
   if (isPlainSdkObject(rawDeviceOrProps.props)) {
     copyUnwrappedProperties(normalized, rawDeviceOrProps.props);
   }
@@ -174,6 +185,18 @@ function normalizeSdkDeviceProperties(rawDeviceOrProps) {
   }
   if (normalized.videoStreamingQuality === undefined && normalized.streamingQuality !== undefined) {
     normalized.videoStreamingQuality = normalized.streamingQuality;
+  }
+  if (normalized.softwareVersion === undefined && normalized.systemVersion !== undefined) {
+    normalized.softwareVersion = normalized.systemVersion;
+  }
+  if (normalized.powerWorkingMode === undefined && normalized.workingMode !== undefined) {
+    normalized.powerWorkingMode = normalized.workingMode;
+  }
+  if (normalized.recordingClipLength === undefined && normalized.recordDuration !== undefined) {
+    normalized.recordingClipLength = normalized.recordDuration;
+  }
+  if (normalized.recordingEndClipMotionStops === undefined && normalized.recordAutoStop !== undefined) {
+    normalized.recordingEndClipMotionStops = normalized.recordAutoStop;
   }
   return normalized;
 }

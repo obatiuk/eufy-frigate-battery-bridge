@@ -169,6 +169,18 @@ function extractPresetArray(payload) {
 }
 
 /**
+ * Returns true when a raw preset descriptor explicitly marks the slot disabled/empty.
+ *
+ * @param {Record<string, unknown>} item - Raw preset list entry.
+ * @returns {boolean}
+ */
+function isDisabledPresetEntry(item) {
+  const raw = isPlainSdkObject(item.raw) ? item.raw : null;
+  const flag = raw && Object.hasOwn(raw, 'enable') ? raw.enable : item.enable;
+  return flag === 0 || flag === false;
+}
+
+/**
  * Converts one raw preset item (slot number, string, or descriptor object) into a frozen `PtzPreset`.
  *
  * @param {unknown} item - Raw preset list entry.
@@ -179,7 +191,7 @@ function normalizePresetItem(item) {
     const slot = parseSdkPresetSlot(item);
     return slot === null ? null : Object.freeze({token: String(slot), name: 'Preset ' + slot});
   }
-  if (!isPlainSdkObject(item)) {
+  if (!isPlainSdkObject(item) || isDisabledPresetEntry(item)) {
     return null;
   }
   const slot = parseSdkPresetSlot(item.slot ?? item.index ?? item.position ?? item.id ?? item.token);
