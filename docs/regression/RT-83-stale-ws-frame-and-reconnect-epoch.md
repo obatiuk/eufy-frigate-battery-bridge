@@ -1,6 +1,6 @@
 # `RT-83`: Stale WebSocket Frames & Reconnect Epoch Guards
 
-- **Scope:** `src/services/eufy/ws-transport.js`, `src/services/eufy/telemetry-sync.js`, `AT-05`, `AT-08`, `AT-10`
+- **Scope:** `src/services/eufy/ws-transport.js`, `src/services/eufy/ws-telemetry.js`, `AT-05`, `AT-08`, `AT-10`
 - **Cause:** Three WebSocket reconnect races could leak stale frames or side effects into a newer connection:
   1. `handleSocketMessage()` did not verify `socket === this.ws` before updating keepalive tracking, decoding frames,
      dispatching `onEvent`, resolving `pendingRpcMap`, or starting `handleVersionMessage()`, unlike `open`, `close`,

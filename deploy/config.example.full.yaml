@@ -1,4 +1,18 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/obatiuk/eufy-frigate-battery-bridge/main/deploy/config.schema.json
+#
+# Full example config.yaml showing all camera options for eufy-ws, eufy-sdk, or direct RTSP cameras.
+# - Set BRIDGE_EUFY_ADAPTER ("eufy-ws" or "eufy-sdk") and service URLs in docker-compose.yml; they are
+#   not allowed inside config.yaml. Leave BRIDGE_EUFY_ADAPTER unset only if every camera sets rtsp_url.
+# - For eufy-ws (since v0.0.7, see docs/upgrading.md):
+#   * Set use_rtsp: false on doorbells and cameras that only support P2P (for example, T8214).
+#   * Set station_serial on every camera when you have more than one HomeBase station.
+#   * power_mode, streaming_quality, and the recording_* settings below only work with eufy-ws.
+# - For eufy-sdk (experimental; full support requires local ha-eufy-sdk-bridge and @mega-yfue/eufy-sdk patches):
+#   leave power_mode and streaming_quality at "keep" (other values log one warning and are ignored). Positional
+#   PTZ preset goto/save/delete are enabled; motor calibration is unsupported.
+# - For direct rtsp_url cameras: these skip the Eufy backend completely. Add serial and ptz.enabled: true
+#   only if you want pan-and-tilt control over a direct RTSP stream.
+# - More details: docs/config-modes.md, docs/adapter-eufy-ws.md, docs/adapter-eufy-sdk.md, docs/upgrading.md.
 
 # Stream output dimensions, frame rates, and audio
 width: 1280
@@ -33,9 +47,9 @@ view_has_priority: true
 use_rtsp: true
 backfill_enabled: true
 backfill_delay_secs: 2
-power_mode: keep
+power_mode: keep # Only works with eufy-ws. With eufy-sdk, any value other than "keep" logs a warning once and is ignored.
 track_stuck_spotlight: false
-streaming_quality: keep
+streaming_quality: keep # Only works with eufy-ws. With eufy-sdk, any value other than "keep" logs a warning once and is ignored.
 low_battery_threshold: 30
 critical_battery_threshold: 5
 low_battery_hold_secs: 20
@@ -114,9 +128,9 @@ cameras:
   - name: front_doorbell
     title: Front Doorbell
     serial: SN0000000002
-    station_serial: SN0000000000 # Explicit HomeBase 3 serial for multi-station setups
+    station_serial: SN0000000000 # Required on every camera when using eufy-ws with multiple HomeBase stations.
     mode: backfill
-    use_rtsp: false # Set false for P2P-only doorbells (such as T8214); true for RTSP-capable cameras
+    use_rtsp: false # Set to false for P2P-only doorbells (such as T8214), or true for RTSP-capable cameras.
     hold_secs: 20
     frigate_event_secs: 20
     end_early: true
@@ -145,12 +159,12 @@ cameras:
     critical_battery_threshold: 5
     low_battery_hold_secs: 20
     low_battery_wake_on_view: false
-    power_mode: custom
+    power_mode: custom # Only works with eufy-ws; eufy-sdk logs a warning once and ignores it.
     track_stuck_spotlight: false
-    recording_clip_length: 60
-    recording_end_early: false
-    recording_retrigger_interval: 5
-    streaming_quality: medium
+    recording_clip_length: 60 # Only works with eufy-ws when power_mode is set to "custom".
+    recording_end_early: false # Only works with eufy-ws when power_mode is set to "custom".
+    recording_retrigger_interval: 5 # Only works with eufy-ws when power_mode is set to "custom".
+    streaming_quality: medium # Only works with eufy-ws; eufy-sdk logs a warning once and ignores it.
     trigger_events:
       - motion
       - person

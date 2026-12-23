@@ -1,8 +1,8 @@
 # `RT-62`: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Status Spacing
 
 - **Scope:** `src/domain/camera/states.js`, `src/domain/camera/stream-session.js`, `src/domain/camera.js`,
-  `src/media/decoder.js`, `src/logger.js`, `src/services/eufy/station-recovery.js`,
-  `src/services/eufy/telemetry-sync.js`, `src/services/orchestrator/context.js`,
+  `src/media/decoder.js`, `src/logger.js`, `src/services/eufy/ws-station-recovery.js`,
+  `src/services/eufy/ws-telemetry.js`, `src/services/orchestrator/context.js`,
   `src/services/orchestrator/event-router.js`, `src/services/orchestrator/housekeeping.js`,
   `src/services/orchestrator/wake.js`, `AT-03`, `AT-05`, `AT-07`, `AT-08`, `AT-09`, `AT-10`, `AT-11`, `AT-12`, `AT-15`
 - **Cause:** Three defects combined during a `HomeBase` `RTSP` mid-stream stall and subsequent wakes: (1) After a camera

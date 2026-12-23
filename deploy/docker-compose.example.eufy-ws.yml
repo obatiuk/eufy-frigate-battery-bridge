@@ -1,3 +1,11 @@
+# Docker Compose example for the eufy-ws adapter (eufy-security-ws 1.9.9 or newer, API schema 18+).
+# - Set BRIDGE_EUFY_ADAPTER=eufy-ws and EUFY_WS_HOST (or EUFY_WS_URL).
+# - Leave out BRIDGE_EUFY_ADAPTER and EUFY_WS_* if every camera uses a direct rtsp_url.
+# - Do not add EUFY_SDK_* variables here; unused adapter settings log a warning at startup.
+# - If upgrading from before v0.0.7, set use_rtsp: false on P2P-only doorbells (such as T8214) and set
+#   station_serial on every camera when you have more than one HomeBase station.
+# - See docs/adapter-eufy-ws.md and docs/upgrading.md for full details.
+
 services:
   eufy-frigate-battery-bridge:
     # Prebuilt GHCR image (:latest for latest releases, :dev for main branch builds)
@@ -36,9 +44,12 @@ services:
       # BRIDGE_TRACE_MAX_MB: 64
       # BRIDGE_TRACE_KEEP_RUNS: 5
       # BRIDGE_TRACE_REDACT: default
+      # Eufy backend adapter (required when any camera uses Eufy; omit for direct rtsp_url-only configs)
+      BRIDGE_EUFY_ADAPTER: eufy-ws
       # External service endpoints (ports default to 3000 for EUFY_WS_PORT and 5000 for FRIGATE_PORT)
       EUFY_WS_HOST: eufy-security-ws
       # EUFY_WS_PORT: 3000
+      # EUFY_WS_URL: ws://eufy-security-ws:3000
       FRIGATE_HOST: frigate
       # FRIGATE_PORT: 5000
       # go2rtc defaults to FRIGATE_HOST on :1984 (API) and :8554 (RTSP); set only when standalone or authenticated

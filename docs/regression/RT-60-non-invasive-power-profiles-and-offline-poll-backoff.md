@@ -2,7 +2,7 @@
 
 - **Scope:** `src/config/constants.js`, `src/config/camera-config.js`, `src/config/validation.js`,
   `src/config/resolvers.js`, `src/config/builder.js`, `src/domain/telemetry.js`, `src/domain/camera.js`,
-  `src/services/eufy/telemetry-sync.js`, `src/services/api-payloads.js`, `AT-07`, `AT-10`, `AT-12`, `AT-19`
+  `src/services/eufy/ws-telemetry.js`, `src/services/api-payloads.js`, `AT-07`, `AT-10`, `AT-12`, `AT-19`
 - **Cause:** `sync_power: true` and `enforce_streaming_quality: true` defaulted to overwriting every Eufy camera into
   `powerWorkingMode: 2` (`Customize Recording`, `60s`, `end_early: false` in live modes) and `videoStreamingQuality: 7`
   (`Medium`), disabling Eufy's firmware-level adaptive PIR backoff, forcing `60s` hardware `RTSP` transmission plus a

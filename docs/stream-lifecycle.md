@@ -33,7 +33,7 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   (`initiator=error/rtsp-wake-timeout`) without falling back to `P2P`.
 - **Standalone Direct RTSP Ingestion (`rtsp_url`, `beginRtspDirectProbeSession`, `recordRtspDirectProbeFailure`):**
   When explicit `rtsp_url` is set on a camera (`mode: "rtsp"` or `"auto"`), pulls `RTSP` video/audio directly from
-  `rtsp_url` without `eufy-security-ws` RPCs or WS event subscriptions,
+  `rtsp_url` without Eufy backend RPCs or event subscriptions (`eufy-ws` or `eufy-sdk`),
   passively probing every `5s` while idle (`initiator=rtsp-direct-probe`, or reconnecting after `1s` when an
   established live session ends before resuming `5s` probe pacing) and immediately connecting or promoting an in-flight
   passive probe on viewer attach (`connecting direct RTSP stream`, never ignored or logged as
@@ -48,7 +48,7 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
   by `LinkOutageTracker` in `src/domain/link-outage.js`) so Frigate marks the camera offline while `5s` passive probes
   continue, and automatically restarting the encoder once a probe reaches `404` standby or sustains `>= 10s` of decoded
   video (with the same `offline_grace_secs` pause and automatic reconnect recovery on `HomeBase` station disconnects,
-  while keeping encoders running during `eufy-security-ws` outages).
+  while keeping encoders running during active Eufy backend outages).
 - **Post-Event Clip Download Backfill (`backfill_enabled`, `backfill_only`, `processBackfillQueue`,
   `handleDatabaseQueryResult`):**
   - **Queueing & Priority Upgrade:** Triggered when a camera's station P2P slot is busy, an RTSP wake fails, a live
@@ -70,7 +70,8 @@ Related: [ACCEPTANCE.md](ACCEPTANCE.md) section 3.1 concern map (`AT-01`..`AT-04
     (`compareBackfillPriority`), and scoping station P2P idle and `backfill_delay_secs` (`2s`) cooldown checks per
     station (`isStationIdleForBackfill`). The post-viewer cooldown (`view_cooldown_secs`) only guards pure viewer
     re-wakes and is bypassed whenever an unexpired Eufy hardware trigger (`<= 130s`) is active.
-  - **Chronological Multi-Clip Query & Paced Playback:** Connects via `station.connect`, queries
+  - **Chronological Multi-Clip Query & Paced Playback (`eufy-ws`; `GET /recordings/<sn>`, `GET /recording/<sn>/<name>`
+    MP4 on `eufy-sdk`):** Connects via `station.connect`, queries
     `station.database_query_by_date` and `station.database_query_latest_info` (via `needsLatestInfoBackfillQuery()`, up
     to `10` attempts / `BACKFILL_MAX_QUERY_ATTEMPTS`, including in the background while a previous clip is draining from
     RAM in `DRAINING_BACKFILL_TAIL`), queues matching `.zxvideo` clips chronologically (`oldest -> newest`, scheduling a
@@ -135,8 +136,9 @@ targetAt)`) once the `1.38 MB` raw `YUV420p` pipe drains.
   container restarts never need to wake cameras that already have a cached snapshot. While
   `cam.isSessionActive() && cam.hasGotVideo()`, the encoder holds the current session frame or cached `lastFrame` so
   preempted or stopping streams never flash the pre-stream `waking` card.
-- **External Stream Adoption (`initiator=eufy-ws`) & HTTP Server (`BRIDGE_HTTP_PORT`, `startHttpServer`,
-  `wakeCameraExternal`):** `RTSP` and `P2P` wakes initiated externally through `eufy-security-ws` while inactive
+- **External Stream Adoption (`initiator=eufy-ws` / `initiator=eufy-sdk`) & HTTP Server (`BRIDGE_HTTP_PORT`,
+  `startHttpServer`, `wakeCameraExternal`):** `RTSP` and `P2P` wakes initiated externally through the active Eufy
+  backend (`eufy-security-ws` or `ha-eufy-sdk-bridge`) while inactive
   outside the `3s` post-sleep guard (`adoptExternalRtspWake`, `adoptExternalP2pWake`) are adopted for
   `getEventHoldMs()` / `holdMs` with Frigate event recording (`eventActive = true`, except in `"backfill"` mode where
   `'rtsp livestream started'` and trigger-paired `'livestream started'` backfill instead). The HTTP server exposes
@@ -156,7 +158,8 @@ targetAt)`) once the `1.38 MB` raw `YUV420p` pipe drains.
   immediately on startup and returning fixed-length `200` `{"ok":true}` while running or `503` `{"ok":false}` only on
   shutdown, with zero external service checks or camera scans; upstream `eufy_connected` and `uptime_secs` live on
   `GET /api/status`).
-- **HomeBase Reboot & Wi-Fi Outage Self-Healing:** On initial `start_listening`, the bridge verifies `driver` and
+- **HomeBase Reboot & Wi-Fi Outage Self-Healing (`eufy-ws`; `ha-eufy-sdk-bridge` owns station recovery internally):**
+  On initial `start_listening`, the bridge verifies `driver` and
   `station` connectivity (`driver.is_connected`, `station.is_connected`) and dispatches `driver.connect` and
   `station.connect` whenever disconnected. `onEvent` in `src/session/event-router.js` routes `source === 'station'`,
   `source === 'driver'`, trigger, and property-change events while delegating live `RTSP`/`P2P` stream lifecycle,

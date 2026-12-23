@@ -760,7 +760,7 @@
         "rtsp_url": {
           "type": "string",
           "pattern": "^(?:\\$\\{[^}]+\\}|rtsps?://.+)$",
-          "description": "Direct camera RTSP stream URL (for standalone/non-HomeBase RTSP cameras; bypasses eufy-security-ws completely)."
+          "description": "Direct camera RTSP stream URL (for standalone/non-HomeBase RTSP cameras; bypasses the Eufy backend completely)."
         },
         "priority": {
           "type": "integer",

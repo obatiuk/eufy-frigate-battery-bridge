@@ -3,12 +3,9 @@
 > [!IMPORTANT]
 > **Non-Negotiable System Invariants for Agents & Contributors:**
 >
-> 1. **Read the Matrix, Index, and Relevant Criteria First:** Read sections 1 and 3 below, then every
->    `docs/acceptance/AT-NN.md` listed for the files and concern you change. `make check` runs all 20 locked tests.
-> 2. **1:1 Executable Acceptance Suite (`test/acceptance/AT-NN.test.js`):** Each `AT-01`..`AT-20` entry pairs
->    `docs/acceptance/AT-NN.md` `1:1` with a locked `test/acceptance/AT-NN.test.js` test titled `AT-NN: ...`.
-> 3. **Never Modify or Weaken Acceptance Tests Without Explicit User Approval:** Never delete, skip, or weaken any
->    `test/acceptance/` test unless asked to change the requirement (`docs/acceptance/AT-NN.md` + test together).
+> 1. **Read First:** Check sections 1 and 3, then each listed `docs/acceptance/AT-NN.md`. `make check` runs all 20.
+> 2. **1:1 Suite:** Each `AT-01..AT-20` pairs `docs/acceptance/AT-NN.md` with locked `test/acceptance/AT-NN.test.js`.
+> 3. **Locked Tests:** Never edit, skip, or weaken `test/acceptance/` unless asked to change the requirement.
 
 ---
 
@@ -16,17 +13,17 @@
 
 Every camera resolves one of five operating modes (`"backfill"`, `"rtsp"`, `"p2p"`, `"auto"`, or `"custom"`, where
 `"custom"` follows `"backfill"` when `backfill_only: true` and otherwise `"rtsp"` or `"p2p"` per `use_rtsp`, and an
-explicit `rtsp_url` resolves `"rtsp"` directly without `eufy-security-ws`). Enforced behavior across event and wake
+explicit `rtsp_url` resolves `"rtsp"` directly without a Eufy backend). Enforced behavior across event and wake
 sources:
 
-| Mode           | Hardware Type                    | Motion / AI / Ring Event While `IDLE` (`handleTriggerEvent`)            | Hardware `'rtsp livestream started'` / `'livestream started'` While `IDLE`                                                     | Human Frigate Live View (`pollViewers`)                                                     | `POST /api/wake/:cameras` (`wakeCameraExternal`) While `IDLE`                                         |
-| :------------- | :------------------------------- | :---------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------- |
-| **`backfill`** | **`RTSP`-capable camera**        | **Backfill only** (queues `BackfillJob`, stays `IDLE`, shows `Yellow`)  | `'rtsp'` or trigger-paired `'livestream'`: **Backfill only**; Eufy app `'livestream'` outside `3s` post-sleep guard: **`P2P`** | Wakes live **`RTSP`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**   | Wakes live **`RTSP`** if no Eufy trigger/backfill active; else **Backfill only**                      |
-| **`backfill`** | **`P2P`-only camera / doorbell** | **Backfill only** (queues `BackfillJob`, stays `IDLE`, shows `Yellow`)  | `'rtsp'` or trigger-paired `'livestream'`: **Backfill only**; Eufy app `'livestream'` outside `3s` post-sleep guard: **`P2P`** | Wakes live **`P2P`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**    | Wakes live **`P2P`** if no Eufy trigger/backfill active; else **Backfill only**                       |
-| **`rtsp`**     | **`RTSP`-capable camera**        | Wakes live **`RTSP`** (`eventActive: true`)                             | Adopts external **`RTSP`** or **`P2P`** wake outside `3s` post-sleep guard                                                     | Wakes live **`RTSP`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**   | Wakes live **`RTSP`**                                                                                 |
-| **`rtsp`**     | **Direct `rtsp_url` camera**     | N/A (passively probes `rtsp_url` every `5s` without `eufy-security-ws`) | N/A (no `eufy-security-ws` RPCs; keeps sleeping card until Frame 0 decodes)                                                    | Pulls direct **`RTSP`** (`rtsp_url`, zero stream timeouts; never ignored by dashboard grid) | Unsupported (`422` when targeted directly; skipped as `status: "unsupported"` in `all`/mixed targets) |
-| **`p2p`**      | **Any camera or doorbell**       | Wakes live **`P2P`** (`eventActive: true`)                              | Adopts external **`P2P`** wake outside `3s` post-sleep guard                                                                   | Wakes live **`P2P`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**    | Wakes live **`P2P`**                                                                                  |
-| **`auto`**     | **`RTSP` or `P2P`**              | Same as **`rtsp`** if `RTSP`-capable, else **`p2p`**                    | Adopts **`RTSP`** (if capable) or **`P2P`** outside `3s` post-sleep guard                                                      | Live **`RTSP`** if capable, else **`P2P`**; **blocked (`Yellow`) if `BackfillJob` set**     | Live **`RTSP`** if `RTSP`-capable, else **`P2P`**                                                     |
+| Mode           | Hardware Type                    | Motion / AI / Ring Event While `IDLE` (`handleTriggerEvent`)           | Hardware `'rtsp livestream started'` / `'livestream started'` While `IDLE`                                                     | Human Frigate Live View (`pollViewers`)                                                     | `POST /api/wake/:cameras` (`wakeCameraExternal`) While `IDLE`                                         |
+| :------------- | :------------------------------- | :--------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------- |
+| **`backfill`** | **`RTSP`-capable camera**        | **Backfill only** (queues `BackfillJob`, stays `IDLE`, shows `Yellow`) | `'rtsp'` or trigger-paired `'livestream'`: **Backfill only**; Eufy app `'livestream'` outside `3s` post-sleep guard: **`P2P`** | Wakes live **`RTSP`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**   | Wakes live **`RTSP`** if no Eufy trigger/backfill active; else **Backfill only**                      |
+| **`backfill`** | **`P2P`-only camera / doorbell** | **Backfill only** (queues `BackfillJob`, stays `IDLE`, shows `Yellow`) | `'rtsp'` or trigger-paired `'livestream'`: **Backfill only**; Eufy app `'livestream'` outside `3s` post-sleep guard: **`P2P`** | Wakes live **`P2P`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**    | Wakes live **`P2P`** if no Eufy trigger/backfill active; else **Backfill only**                       |
+| **`rtsp`**     | **`RTSP`-capable camera**        | Wakes live **`RTSP`** (`eventActive: true`)                            | Adopts external **`RTSP`** or **`P2P`** wake outside `3s` post-sleep guard                                                     | Wakes live **`RTSP`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**   | Wakes live **`RTSP`**                                                                                 |
+| **`rtsp`**     | **Direct `rtsp_url` camera**     | N/A (passively probes `rtsp_url` every `5s` without a Eufy backend)    | N/A (no Eufy backend RPCs; keeps sleeping card until Frame 0 decodes)                                                          | Pulls direct **`RTSP`** (`rtsp_url`, zero stream timeouts; never ignored by dashboard grid) | Unsupported (`422` when targeted directly; skipped as `status: "unsupported"` in `all`/mixed targets) |
+| **`p2p`**      | **Any camera or doorbell**       | Wakes live **`P2P`** (`eventActive: true`)                             | Adopts external **`P2P`** wake outside `3s` post-sleep guard                                                                   | Wakes live **`P2P`** (`eventActive: false`); **blocked (`Yellow`) if `BackfillJob` set**    | Wakes live **`P2P`**                                                                                  |
+| **`auto`**     | **`RTSP` or `P2P`**              | Same as **`rtsp`** if `RTSP`-capable, else **`p2p`**                   | Adopts **`RTSP`** (if capable) or **`P2P`** outside `3s` post-sleep guard                                                      | Live **`RTSP`** if capable, else **`P2P`**; **blocked (`Yellow`) if `BackfillJob` set**     | Live **`RTSP`** if `RTSP`-capable, else **`P2P`**                                                     |
 
 ---
 
@@ -105,6 +102,7 @@ The matrix in section 1 always applies. `AT-NN` links are in the index above.
 | `src/session/housekeeping.js`                  | AT-05, AT-06, AT-08, AT-10, AT-11, AT-12, AT-16, AT-17, AT-20                                    |
 | `src/adapters/eufy/contract.js`                | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-16                                           |
 | `src/adapters/eufy/eufy-ws/*`                  | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-16, AT-18                                    |
+| `src/adapters/eufy/eufy-sdk/*`                 | AT-01, AT-02, AT-05, AT-06, AT-07, AT-08, AT-10, AT-16, AT-18                                    |
 | `src/adapters/frigate/*`                       | AT-07, AT-08, AT-11, AT-12, AT-16, AT-17, AT-18, AT-19, AT-20                                    |
 | `src/adapters/go2rtc/viewers.js`               | AT-03, AT-04, AT-09, AT-14                                                                       |
 | `src/adapters/notifier/*`                      | AT-17                                                                                            |

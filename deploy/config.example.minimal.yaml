@@ -1,6 +1,12 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/obatiuk/eufy-frigate-battery-bridge/main/deploy/config.schema.json
+#
+# Minimal example config.yaml (works with eufy-ws, eufy-sdk, or direct RTSP cameras).
+# - Choose the Eufy backend with BRIDGE_EUFY_ADAPTER in docker-compose.yml (service URLs are not allowed here).
+# - Since v0.0.7, set use_rtsp: false on P2P-only doorbells (such as T8214), and set station_serial on every
+#   camera if you use eufy-ws with multiple HomeBase stations.
+# - See docs/adapter-eufy-ws.md, docs/adapter-eufy-sdk.md, and docs/upgrading.md for details.
 
-# Cameras managed by the bridge (service endpoints, runtime, and hardware acceleration live in environment variables)
+# Cameras managed by the bridge (service URLs, runtime options, and hardware acceleration use environment variables)
 cameras:
   - name: garage
     title: Garage Camera
@@ -11,4 +17,4 @@ cameras:
     title: Front Doorbell
     serial: SN0000000002
     mode: backfill
-    use_rtsp: false # Set false for P2P-only doorbells (such as T8214); true for RTSP-capable cameras
+    use_rtsp: false # Set to false for P2P-only doorbells (such as T8214), or true for RTSP-capable cameras.

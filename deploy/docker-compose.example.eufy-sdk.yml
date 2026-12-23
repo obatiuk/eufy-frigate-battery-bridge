@@ -1,0 +1,91 @@
+# Docker Compose example for the eufy-sdk adapter (ha-eufy-sdk-bridge 0.8.0 or newer, schema version 1+).
+# - Set BRIDGE_EUFY_ADAPTER=eufy-sdk and EUFY_SDK_HOST (or EUFY_SDK_URL; "/ws" is added automatically).
+# - Before starting ha-eufy-sdk-bridge, set these four flags on that container so this bridge stays in charge
+#   of streams and avoids placeholder wake frames: GO2RTC_ENABLE=0, RTSP_IDLE_OFF_MS=0, STREAM_IDLE_MS=0, and
+#   STREAM_INSTANT_START=0.
+# - Leave out BRIDGE_EUFY_ADAPTER and EUFY_SDK_* if every camera uses a direct rtsp_url.
+# - Do not add EUFY_WS_* variables here; unused adapter settings log a warning at startup.
+# - Experimental: full eufy-sdk support (device.rtspUrl, PTZ_ROTATE stall fix, HomeBase 3 HDD recording retry)
+#   requires local patches in ha-eufy-sdk-bridge and @mega-yfue/eufy-sdk until upstream PRs merge.
+# - Good to know: power_mode and streaming_quality values other than "keep" only work with eufy-ws (they log a
+#   warning once and are ignored here), preset.goto/save/delete use positional slots, and calibrate is unsupported.
+# - See docs/adapter-eufy-sdk.md for full details.
+
+services:
+  eufy-frigate-battery-bridge:
+    # Prebuilt GHCR image (:latest for latest releases, :dev for main branch builds)
+    image: ghcr.io/obatiuk/eufy-frigate-battery-bridge:latest
+    # Optional: uncomment below to build locally from source instead
+    # build:
+    #   context: .
+    #   dockerfile: deploy/Dockerfile
+    container_name: eufy-frigate-battery-bridge
+    restart: unless-stopped
+    environment:
+      # Local timezone for structured log lines and status card clock display
+      TZ: UTC
+      # Optional bridge runtime overrides (defaults shown)
+      # BRIDGE_CONFIG: /config/config.yaml
+      # BRIDGE_LOG_LEVEL: info
+      # BRIDGE_HTTP_PORT: 8080
+      # Optional Bearer token protecting /api/* (/healthz and /health stay open for container probes)
+      # BRIDGE_HTTP_TOKEN: ${BRIDGE_HTTP_TOKEN}
+      # BRIDGE_CACHE_DIR: /config/cache
+      # Optional hardware-accelerated encoding (uncomment devices/group_add below when enabled)
+      # BRIDGE_HWACCEL: vaapi
+      # BRIDGE_HWACCEL_DEVICE: /dev/dri/renderD128
+      # Optional custom Layer 1 ONNX model overriding the built-in privacy-mask detector
+      # BRIDGE_MASK_MODEL_PATH: /config/models/custom-nanodet.onnx
+      # Experimental Layer 2 external HTTP privacy-mask detector (used with detector: http)
+      # Set BRIDGE_MASK_DETECTOR_MODEL to call an OpenAI-compatible VLM (Ollama/oMLX/vLLM) directly without a sidecar,
+      # or omit BRIDGE_MASK_DETECTOR_MODEL to call a custom v1 POST /detect sidecar (e.g. http://mask-detector:8090/detect)
+      # BRIDGE_MASK_DETECTOR_URL: http://192.0.2.30:11434/v1
+      # BRIDGE_MASK_DETECTOR_MODEL: qwen3-vl:8b
+      # BRIDGE_MASK_DETECTOR_TOKEN: ${BRIDGE_MASK_DETECTOR_TOKEN}
+      # BRIDGE_MASK_DETECTOR_TIMEOUT_MS: 5000
+      # Optional zero-overhead binary flight recorder (.ebtr); unset by default
+      # BRIDGE_TRACE_DIR: /traces
+      # BRIDGE_TRACE_MODE: adaptive
+      # BRIDGE_TRACE_MAX_MB: 64
+      # BRIDGE_TRACE_KEEP_RUNS: 5
+      # BRIDGE_TRACE_REDACT: default
+      # Eufy backend adapter (required when any camera uses Eufy; omit for direct rtsp_url-only configs)
+      BRIDGE_EUFY_ADAPTER: eufy-sdk
+      # External service endpoints (ports default to 3000 for EUFY_SDK_PORT with /ws appended, and 5000 for FRIGATE_PORT)
+      # Required companion flags on ha-eufy-sdk-bridge before first boot:
+      #   GO2RTC_ENABLE=0 RTSP_IDLE_OFF_MS=0 STREAM_IDLE_MS=0 STREAM_INSTANT_START=0
+      EUFY_SDK_HOST: ha-eufy-sdk-bridge
+      # EUFY_SDK_PORT: 3000
+      # EUFY_SDK_URL: ws://ha-eufy-sdk-bridge:3000/ws
+      FRIGATE_HOST: frigate
+      # FRIGATE_PORT: 5000
+      # go2rtc defaults to FRIGATE_HOST on :1984 (API) and :8554 (RTSP); set only when standalone or authenticated
+      # GO2RTC_HOST: go2rtc
+      # GO2RTC_API_PORT: 1984
+      # GO2RTC_RTSP_PORT: 8554
+      # GO2RTC_RTSP_USER: ${GO2RTC_RTSP_USER}
+      # GO2RTC_RTSP_PASSWORD: ${GO2RTC_RTSP_PASSWORD}
+      # HA_WEBHOOK_URL: http://homeassistant:8123/api/webhook/eufy_frigate_bridge
+    # Bind to host loopback by default; set BRIDGE_HTTP_TOKEN above if exposing port 8080 beyond localhost
+    ports:
+      - '127.0.0.1:8080:8080'
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      # Persists last camera frames across container restarts
+      - ./cache:/config/cache
+      # Optional: mount host directory when BRIDGE_TRACE_DIR=/traces is enabled
+      # - ./traces:/traces
+    # Optional: uncomment below to enable hardware-accelerated encoding (BRIDGE_HWACCEL=vaapi or qsv)
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "video"
+    #   - "render"
+    # Attach to the container network shared with ha-eufy-sdk-bridge and Frigate/go2rtc
+    networks:
+      - frigate_net
+
+networks:
+  frigate_net:
+    name: frigate_default
+    external: true

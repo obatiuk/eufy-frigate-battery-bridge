@@ -11,7 +11,7 @@
 > configuration and use it at your own risk.
 >
 > The project is under active development, so you can expect [breaking changes](#breaking-changes) until the first minor
-> release, `v0.1.0`. After that, I'll do my best to stay backward compatible.
+> release, `v0.1.0`. After that, I'll do my best to keep changes backward compatible.
 
 > [!NOTE]
 > This project was originally forked from
@@ -25,10 +25,10 @@ Battery-powered Eufy cameras and video doorbells are built to stay asleep and wa
 **[Frigate](https://frigate.video/)**, on the other hand, expects a steady 24/7 video feed like a wired security
 camera. Pointing Frigate at a sleeping battery camera drains its battery in days or fills logs with stream errors.
 
-This bridge sits between your Eufy system via [`eufy-security-ws`](https://github.com/bropat/eufy-security-ws) and
-`HomeBase`, and Frigate's [`go2rtc`](https://github.com/AlexxIT/go2rtc) server. While idle, cameras sleep while Frigate
-receives a standby picture with a live status card. On motion, rings, or Live View, the feed switches to real video and
-audio without changing your Eufy app settings unless you opt in.
+This bridge connects Eufy via [`eufy-security-ws`](https://github.com/bropat/eufy-security-ws) or `ha-eufy-sdk-bridge`
+and `HomeBase` to Frigate's [`go2rtc`](https://github.com/AlexxIT/go2rtc) server. While idle, cameras sleep behind a
+standby image with a live status card; motion, rings, or Live View switch to live video and audio without changing your
+Eufy app settings unless you opt in.
 
 ## How It Works in Everyday Use
 
@@ -82,6 +82,7 @@ Read straight through from top to bottom for a first-time setup, or jump directl
   - [5. Transport, Clip Backfill, Power Manager &
     Custom Hardware Settings](#5-transport-clip-backfill-power-manager--custom-hardware-settings)
   - [6. Dynamic Privacy Masks & Auto-Tracking](#6-dynamic-privacy-masks--auto-tracking)
+- [Implemented Features](#implemented-features)
 - [Reference Guides](#reference-guides)
 - [Acknowledgments](#acknowledgments)
 - [License](#license)
@@ -108,17 +109,17 @@ Eufy cameras can bring video into Frigate in three ways, controlled per camera v
 
 Pick the `mode` value that fits each camera best:
 
-| Mode                  | Best For                                                     | What Happens on Motion vs. Live View                                                                                                       | Default Event Length              |
-| :-------------------- | :----------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------- |
-| `"auto"` (default)    | Most setups when you want zero guesswork                     | Uses `"rtsp"` on cameras with `HomeBase` `RTSP` or `rtsp_url`, and `"p2p"` with `HomeBase 3` clip backup on everything else                | Mirrors Eufy app (`30s` fallback) |
-| `"backfill"`          | Battery doorbells (`T8214`, `use_rtsp: false`) & walkways    | **Best battery life & zero missed walk-bys.** Replays `HomeBase 3` clips after motion or rings; still wakes live when you open Live View   | Mirrors Eufy app (`20s` fallback) |
-| `"rtsp"`              | Battery, solar, or wired cameras with `NAS (RTSP)` (`T8161`) | Wakes a live `HomeBase` `RTSP` stream on motion or Live View and goes back to sleep as soon as activity clears                             | Mirrors Eufy app (`30s` fallback) |
-| `"rtsp"` + `rtsp_url` | Standalone `RTSP` cameras without `HomeBase` (`E20` / `E21`) | Connects straight to `rtsp_url` without `eufy-security-ws`, streaming continuously while powered on and showing the sleep screen when off  | Continuous while camera is on     |
-| `"p2p"`               | Non-`RTSP` cameras when you prefer live motion streams       | Wakes a live `P2P` stream on motion or Live View, and automatically replays the `HomeBase 3` clip if another `P2P` camera was already busy | Mirrors Eufy app (`30s` fallback) |
-| `"custom"`            | Advanced per-camera tuning                                   | Mixes settings such as clip replay on motion + `RTSP` Live View or custom hardware clip lengths with automatic conflict checks             | `30s` unless overridden           |
+| Mode                  | Best For                        | Behavior on Motion vs. Live View                           | Default Hold            |
+| :-------------------- | :------------------------------ | :--------------------------------------------------------- | :---------------------- |
+| `"auto"` (default)    | Most setups                     | `RTSP` or `rtsp_url` when available, else `P2P` + backfill | Mirrors app (`30s` fb)  |
+| `"backfill"`          | Doorbells (`T8214`) & walkways  | Replays `HomeBase 3` clips on motion; live on Live View    | Mirrors app (`20s` fb)  |
+| `"rtsp"`              | `NAS (RTSP)` cameras (`T8161`)  | Live `HomeBase` `RTSP` on motion or Live View              | Mirrors app (`30s` fb)  |
+| `"rtsp"` + `rtsp_url` | Standalone `RTSP` (`E20`/`E21`) | Direct continuous stream; no Eufy backend                  | Continuous while on     |
+| `"p2p"`               | Non-`RTSP` live preference      | Live `P2P`; replays `HomeBase 3` clip if busy              | Mirrors app (`30s` fb)  |
+| `"custom"`            | Per-camera tuning               | Combines backfill, `RTSP`, or custom clip rules            | `30s` unless overridden |
 
 **Choosing a camera `mode`:** Leave `mode` out so `"auto"` picks the transport. Set `use_rtsp: true` or
-`use_rtsp: false` explicitly on `eufy-security-ws` cameras in `"auto"`, `"backfill"`, or `"custom"` mode, especially
+`use_rtsp: false` explicitly on Eufy backend cameras in `"auto"`, `"backfill"`, or `"custom"` mode, especially
 `use_rtsp: false` on `P2P`-only `T8214` doorbells. Use `mode: backfill` on `HomeBase 3` for maximum battery life or
 missed walk-bys, `mode: rtsp` after enabling `NAS (RTSP)`, or `"backfill"` in dark rooms where live wakes turn on LEDs.
 
@@ -157,8 +158,8 @@ and Frigate stream names line up:
 ### Component Data & Control Flow
 
 ```text
-Eufy Cameras / Doorbells ──► HomeBase ──► eufy-security-ws (:3000)
-                                                 │ WebSocket events, P2P, clip backfill
+Eufy Cameras / Doorbells ──► HomeBase ──► eufy-security-ws | ha-eufy-sdk-bridge (:3000)
+                                                 │ WebSocket, media, P2P, clip backfill
                                                  ▼
 Standalone RTSP Cameras ───────────────► eufy-frigate-battery-bridge (:8080)
   rtsp_url, no HomeBase                     │          │             ▲
@@ -173,7 +174,7 @@ Standalone RTSP Cameras ───────────────► eufy-fr
 
 ```text
 eufy-bridge/
-├── docker-compose.yml                                 # Service endpoints, ports, HW accel, tokens
+├── docker-compose.yml                                 # Copied from eufy-ws or eufy-sdk template
 ├── config.yaml                                        # Mounted read-only at /config/config.yaml
 ├── cache/                                             # Owned by UID/GID 1000 → /config/cache
 │   ├── <name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg      # Standby snapshot when name equals serial
@@ -203,30 +204,28 @@ optional [Dynamic Privacy Masks](#dynamic-privacy-masks-for-tvs-windows--private
 
 Make sure these prerequisites are in place before starting the container:
 
-1. **A second Eufy account shared from your main Eufy app:** Eufy only lets one device stay logged into an account at a
-   time. In the Eufy mobile app, open **Settings -> Family & Guests** and invite a second email address for
-   `eufy-security-ws` so your phone never gets logged out. On that second account, keep **Motion Detection** and **Push
-   Notifications** turned **ON**; mute the app in your phone's OS settings instead, because Eufy only sends motion
-   alerts when push notifications are enabled.
-2. **`eufy-security-ws` `>= 1.9.9`, API schema `>= 18`, tested on `3.1.0+` / schema `21`:** Running on the same
-   container network as Frigate and logged into your secondary Eufy account. You can skip `eufy-security-ws` when every
-   camera uses a direct `rtsp_url`.
+1. **A second Eufy account:** Eufy allows one login per account, so invite a second email under **Settings -> Family &
+   Guests**; credentials and 2FA stay in the companion daemon, not this bridge. Keep **Motion Detection** and **Push
+   Notifications** **ON** and mute phone OS alerts so motion events arrive.
+2. **One Eufy backend on the Frigate network:** Run `eufy-ws` or `eufy-sdk` below, or skip both when every camera uses
+   direct `rtsp_url`.
 3. **`Frigate` `>= 0.14.0`, tested on `0.18.x`, with bundled `go2rtc` `>= 1.9.0`:** Receives camera streams, masks the
    status card, and records events. Do not run a second standalone `go2rtc` server on host ports `1984` or `8554`, or
    Home Assistant and browsers will connect to the wrong `go2rtc` instance.
-4. **Disable competing Home Assistant `eufy_security` camera streaming if installed:** If you run
-   [`fuatakgun/eufy_security`](https://github.com/fuatakgun/eufy_security) against the same `eufy-security-ws` server,
-   you **must disable either the entire `eufy_security` integration or all of its `camera.*` entities**, along with
-   periodic cloud/station polling and stream preloads, and expose cameras in Home Assistant through
-   [`frigate-hass-integration`](https://github.com/blakeblackshear/frigate-hass-integration) instead. Leaving
-   `eufy_security` cameras enabled opens competing `P2P` or `RTSP` sessions that break Frigate video and drain
-   batteries.
-5. **Supported Eufy station or camera:** `HomeBase 3` firmware `>= 3.5.x`, tested on `3.8.7.4`, is required for
+4. **Supported Eufy station or camera:** `HomeBase 3` firmware `>= 3.5.x`, tested on `3.8.7.4`, is required for
    `"backfill"` clip replay and facial recognition. `HomeBase 2` and standalone Wi-Fi cameras work in `"rtsp"` and
    `"p2p"` modes; set `backfill_enabled: false` on `HomeBase 2`.
-6. **[`Docker`](https://docs.docker.com/) `>= 24.0` with [Docker Compose](https://docs.docker.com/compose/), or
-   [`Podman`](https://podman.io/) `>= 4.5`:** Runs the container. On startup, the bridge checks `Frigate`, `go2rtc`, and
-   `eufy-security-ws` versions in the background and logs a warning without stopping if any service is outdated.
+5. **[`Docker`](https://docs.docker.com/) `>= 24.0` with [Docker Compose](https://docs.docker.com/compose/), or
+   [`Podman`](https://podman.io/) `>= 4.5`:** Runs the container. Startup checks `Frigate`, `go2rtc`, and the active
+   Eufy backend and logs a warning without stopping if outdated.
+
+> **`eufy-ws`:** Requires `eufy-security-ws >= 1.9.9` with API schema `>= 18`, tested on `3.1.0+` / schema `21`. If
+> Home Assistant runs [`fuatakgun/eufy_security`](https://github.com/fuatakgun/eufy_security) against the same server,
+> disable it or all `camera.*` entities, polling, and preloads, and expose cameras via
+> [`frigate-hass-integration`](https://github.com/blakeblackshear/frigate-hass-integration).
+
+> **`eufy-sdk`:** Requires `ha-eufy-sdk-bridge >= 0.8.0` with `schemaVersion >= 1`, started with `GO2RTC_ENABLE=0`,
+> `RTSP_IDLE_OFF_MS=0`, `STREAM_IDLE_MS=0`, and `STREAM_INSTANT_START=0`.
 
 ### Step 1: Prepare Your Folder and `docker-compose.yml`
 
@@ -241,8 +240,15 @@ chown 1000:1000 eufy-bridge/cache
 cd eufy-bridge
 ```
 
-Copy [`deploy/docker-compose.example.yml`](deploy/docker-compose.example.yml) into that folder as `docker-compose.yml`
-and verify the three main environment lines `TZ`, `EUFY_WS_HOST`, and `FRIGATE_HOST`:
+Copy a template below as `docker-compose.yml` and set `TZ`, `FRIGATE_HOST`, and your backend host; ports default to
+`3000` for the Eufy backend, `5000` for Frigate, and `1984` / `8554` for `go2rtc`. Keep port `8080` on localhost or
+set `BRIDGE_HTTP_TOKEN` for `/api/*`. See [Section 1](#1-container-environment-variables) for every variable.
+
+> **`eufy-ws`:** Copy [`deploy/docker-compose.example.eufy-ws.yml`](deploy/docker-compose.example.eufy-ws.yml) and set
+> `BRIDGE_EUFY_ADAPTER: eufy-ws` and `EUFY_WS_HOST`; see [docs/adapter-eufy-ws.md](docs/adapter-eufy-ws.md).
+
+> **`eufy-sdk`:** Copy [`deploy/docker-compose.example.eufy-sdk.yml`](deploy/docker-compose.example.eufy-sdk.yml) and
+> set `BRIDGE_EUFY_ADAPTER: eufy-sdk` and `EUFY_SDK_HOST`; see [docs/adapter-eufy-sdk.md](docs/adapter-eufy-sdk.md).
 
 ```yaml
 services:
@@ -252,6 +258,7 @@ services:
     restart: unless-stopped
     environment:
       TZ: America/New_York
+      BRIDGE_EUFY_ADAPTER: eufy-ws
       EUFY_WS_HOST: eufy-security-ws
       FRIGATE_HOST: frigate
     ports:
@@ -268,17 +275,11 @@ networks:
     external: true
 ```
 
-Ports default automatically to `3000` for `eufy-security-ws`, `5000` for Frigate, and `1984` / `8554` for `go2rtc`. Keep
-`127.0.0.1:8080:8080` bound to host loopback; if you expose port `8080` beyond localhost, set `BRIDGE_HTTP_TOKEN` to
-require `Authorization: Bearer <token>` on `/api/*`, while `/healthz` remains open for container probes. See
-[Section 1 of the Complete Settings Reference](#1-container-environment-variables) for every container environment
-variable, including hardware-accelerated encoding and optional webhooks.
-
 ### Step 2: Create `config.yaml`
 
 Start with the simplest config below and add options only when you need them. Find each camera's serial number in the
-Eufy mobile app under **Camera Settings -> General -> About Device** or in the startup logs of `eufy-security-ws`. You
-can also copy [`deploy/config.example.minimal.yaml`](deploy/config.example.minimal.yaml) or
+Eufy mobile app under **Camera Settings -> General -> About Device** or in `eufy-security-ws` / `ha-eufy-sdk-bridge`
+logs. You can also copy [`deploy/config.example.minimal.yaml`](deploy/config.example.minimal.yaml) or
 [`deploy/config.example.full.yaml`](deploy/config.example.full.yaml), and editors supporting
 [`deploy/config.schema.json`](deploy/config.schema.json) validate keys inline.
 
@@ -333,7 +334,7 @@ cameras:
 
 #### Option C: Standalone `RTSP` Cameras Such as Eufy Baby Monitors
 
-If you have a standalone `RTSP` camera that streams directly over Wi-Fi without `HomeBase` or `eufy-security-ws`, such
+If you have a standalone `RTSP` camera that streams directly over Wi-Fi without `HomeBase` or a Eufy backend, such
 as the Eufy Baby Monitor `E20` or `E21`, set `name`, `mode: rtsp`, and `rtsp_url`. Reference environment variables so
 passwords stay out of `config.yaml`:
 
@@ -427,6 +428,10 @@ pacing hold-to-move steps with instant stop, and re-aligning dynamic privacy mas
 `POST /api/ptz/<camera>` for Home Assistant scripts. Hybrid direct `rtsp_url` cameras with an explicit `serial` and
 `ptz.enabled: true` dispatch PTZ commands without waking video or toggling `rtspStream`.
 
+> **`eufy-sdk`:** Experimental adapter supporting positional `preset.goto`, `preset.save`, and `preset.delete` slots
+> with fast-ACK step dispatch; motor calibration is unsupported, and avoiding `30s` `command 1700` stalls requires the
+> local `PTZ_ROTATE` patch in `@mega-yfue/eufy-sdk`.
+
 ### Step 4: Start the Bridge
 
 Launch the bridge container and inspect the initial startup logs:
@@ -519,14 +524,14 @@ You can usually **leave `detector` out** and let the bridge pick automatically: 
 [ONNX Runtime](https://onnxruntime.ai/) for `tv` or `laptop` targets, and `static` for `region` areas. Here is what each
 option does:
 
-| Tracking Option | Best For                                                        | How It Works                                                                                                                               |
-| :-------------- | :-------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- |
-| **Omitted**     | Almost everyone; recommended starting point                     | Picks offline `onnx` AI tracking for `tv` or `laptop`, and a fixed `static` cover for `region` windows or walls                            |
-| `static`        | Fixed mounted cameras (`target: region`)                        | Holds your exact box or polygon in place with zero extra CPU or memory                                                                     |
-| `scene_shift`   | Fixed cameras that occasionally get bumped (`target: region`)   | Watches the room's background edges without AI and shifts your window or mirror mask if the camera moves slightly                          |
-| `onnx`          | TVs or screens on pan/tilt or portable cameras (`target: tv`)   | Runs the built-in offline detector whenever the camera finishes moving, tracks the TV anywhere in view, and unloads after `5` min idle     |
-| `hybrid`        | TVs that turn off often or sit in rooms with night-vision glare | Combines `scene_shift` and `onnx` so the TV stays covered smoothly even when the screen turns off or infrared night vision activates       |
-| `http` (exp)    | **Experimental:** open-vocabulary objects (`mirror`, `window`)  | Sends one clean `JPEG` on settle to your external Layer 2 endpoint via `BRIDGE_MASK_DETECTOR_URL`; holds existing masks fail-safe on error |
+| Tracking Option | Best For                            | How It Works                                                 |
+| :-------------- | :---------------------------------- | :----------------------------------------------------------- |
+| **Omitted**     | Recommended default                 | `onnx` for `tv`/`laptop`; `static` for `region`              |
+| `static`        | Fixed cameras (`region`)            | Holds box or polygon with zero AI or extra memory            |
+| `scene_shift`   | Fixed cameras bumped occasionally   | Shifts `region` mask from background edges without AI        |
+| `onnx`          | TVs on pan/tilt or portable cameras | Offline detector on settle; unloads after `5` min idle       |
+| `hybrid`        | TVs turning off or IR glare         | Combines `scene_shift` and `onnx` across power or IR changes |
+| `http` (exp)    | Open-vocab (`mirror`, `window`)     | Calls `BRIDGE_MASK_DETECTOR_URL`; holds masks on error       |
 
 **Cover styles and verifying alignment:**
 
@@ -595,14 +600,14 @@ You can also customize where the card sits and what appears behind it while the 
   normal temperatures stay **Calm White** so the indicator blends quietly into the corner, while `"hud"` uses a
   **Green** `S` badge when asleep. Indicators shift color only when something is happening or needs attention:
 
-| Color      | Status Icon / Pill                                                     | Battery Icon / Dot 1                       | Wi-Fi Icon / Dot 2             | Temperature (`glance` / `pebbles`) |
-| :--------- | :--------------------------------------------------------------------- | :----------------------------------------- | :----------------------------- | :--------------------------------- |
-| **White**  | `Asleep` or `Asleep (Low Battery)`; standby crescent moon or pill      | `Healthy` (`> 30%` unplugged)              | `Good / Strong` (`2-4` bars)   | `Normal` (`6°C - 35°C`)            |
-| **Red**    | `Live` play contour or solid pill; `Backfill` rewind contour or ring   | -                                          | -                              | -                                  |
-| **Blue**   | `Waking Up...` connecting                                              | `Charging / Solar / Plugged` sky-blue fill | -                              | `Cold` (`<= 5°C`)                  |
-| **Yellow** | `Waiting` `•••`; `HomeBase` busy or recording/preparing clip backfill  | `Low` (`6% - 30%` unplugged)               | `Weak` (`1` bar, `<= -81 dBm`) | `Warm` (`36°C - 44°C`)             |
-| **Purple** | -                                                                      | `Critical` (`<= 5%` unplugged)             | -                              | `Hot` (`>= 45°C`)                  |
-| **Grey**   | `Disconnected`; `eufy-security-ws`, `HomeBase`, `Frigate`, or `go2rtc` | `Not available`                            | `Not available`                | `Not available`                    |
+| Color      | Status Icon / Pill                                                    | Battery Icon / Dot 1                       | Wi-Fi Icon / Dot 2             | Temperature (`glance` / `pebbles`) |
+| :--------- | :-------------------------------------------------------------------- | :----------------------------------------- | :----------------------------- | :--------------------------------- |
+| **White**  | `Asleep` or `Asleep (Low Battery)`; standby crescent moon or pill     | `Healthy` (`> 30%` unplugged)              | `Good / Strong` (`2-4` bars)   | `Normal` (`6°C - 35°C`)            |
+| **Red**    | `Live` play contour or solid pill; `Backfill` rewind contour or ring  | -                                          | -                              | -                                  |
+| **Blue**   | `Waking Up...` connecting                                             | `Charging / Solar / Plugged` sky-blue fill | -                              | `Cold` (`<= 5°C`)                  |
+| **Yellow** | `Waiting` `•••`; `HomeBase` busy or recording/preparing clip backfill | `Low` (`6% - 30%` unplugged)               | `Weak` (`1` bar, `<= -81 dBm`) | `Warm` (`36°C - 44°C`)             |
+| **Purple** | -                                                                     | `Critical` (`<= 5%` unplugged)             | -                              | `Hot` (`>= 45°C`)                  |
+| **Grey**   | `Disconnected`; Eufy backend, `HomeBase`, `Frigate`, or `go2rtc`      | `Not available`                            | `Not available`                | `Not available`                    |
 
 ## What the Bridge Takes Care of Automatically
 
@@ -621,7 +626,7 @@ Once running, you do not need to babysit camera states, Wi-Fi hiccups, or batter
   stops the Frigate stream when a battery dies or a camera goes offline, skips background `HomeBase` refreshes for
   cameras turned off in the Eufy app, and spaces unforced offline refreshes `60` minutes apart so one flat battery
   never wakes your other healthy battery cameras every `5` minutes.
-- **Self-heals dropped connections:** Reconnects wedged `HomeBase` links and `eufy-security-ws` sessions after Wi-Fi
+- **Self-heals dropped connections:** Reconnects wedged `HomeBase` links and Eufy backend sessions after Wi-Fi
   outages, regenerates missing `RTSP` stream addresses, and sends a clean stop command if a camera's wireless radio
   stays stuck awake after a session ends.
 
@@ -678,21 +683,21 @@ automation:
 - **Success `200 OK` response:** Returns `{ "ok": true, "results": [...] }` containing `camera`, `title`, `status`,
   `mode`, `hold_secs`, and `delay_ms`.
 
-| `HTTP` Status | `error_code`              | When Returned                                                                                       |
-| :------------ | :------------------------ | :-------------------------------------------------------------------------------------------------- |
-| `200`         | -                         | At least one wakeable camera was woken, scheduled, extended, or queued for backfill                 |
-| `400`         | `INVALID_TARGET_ENCODING` | Malformed percent-encoding in the URL camera target (e.g. `/api/wake/%`)                            |
-| `400`         | `INVALID_REQUEST`         | Invalid or non-object `JSON` body, invalid `duration`, or invalid `create_event` / `reason`         |
-| `401`         | `UNAUTHORIZED`            | Missing or invalid `Authorization: Bearer <token>` when `BRIDGE_HTTP_TOKEN` is configured           |
-| `404`         | `CAMERA_NOT_FOUND`        | No camera matched or any comma-separated target is unknown; returns `unknown` and `available` lists |
-| `405`         | `METHOD_NOT_ALLOWED`      | Unsupported `HTTP` method on `/api/wake*`; response includes `Allow: POST, GET`                     |
-| `408`         | `REQUEST_TIMEOUT`         | `POST` request body upload stalled for more than `5` seconds; closes the connection                 |
-| `413`         | `PAYLOAD_TOO_LARGE`       | `POST` request body exceeds `16384` bytes; rejected immediately and closes the connection           |
-| `415`         | `UNSUPPORTED_MEDIA_TYPE`  | `POST` request includes a body without `Content-Type: application/json`                             |
-| `422`         | `UNSUPPORTED_OPERATION`   | Targeted exclusively at direct `rtsp_url` cameras; results report `status: "unsupported"`           |
-| `503`         | `EUFY_DISCONNECTED`       | `eufy-security-ws` is disconnected while targeting Eufy cameras                                     |
-| `503`         | `BRIDGE_SHUTTING_DOWN`    | Bridge is shutting down                                                                             |
-| `503`         | `CAMERA_OFFLINE`          | All wakeable targets are offline; still triggers an immediate `HomeBase` telemetry refresh          |
+| `HTTP` Status | `error_code`              | When Returned                                       |
+| :------------ | :------------------------ | :-------------------------------------------------- |
+| `200`         | -                         | Woken, scheduled, extended, or queued for backfill  |
+| `400`         | `INVALID_TARGET_ENCODING` | Malformed percent-encoding in target                |
+| `400`         | `INVALID_REQUEST`         | Bad `JSON`, `duration`, `create_event`, or `reason` |
+| `401`         | `UNAUTHORIZED`            | Missing or invalid Bearer token                     |
+| `404`         | `CAMERA_NOT_FOUND`        | Unknown target; returns `unknown` and `available`   |
+| `405`         | `METHOD_NOT_ALLOWED`      | Unsupported method (`Allow: POST, GET`)             |
+| `408`         | `REQUEST_TIMEOUT`         | `POST` body stalled over `5s`                       |
+| `413`         | `PAYLOAD_TOO_LARGE`       | `POST` body over `16384` bytes                      |
+| `415`         | `UNSUPPORTED_MEDIA_TYPE`  | Body without `Content-Type: application/json`       |
+| `422`         | `UNSUPPORTED_OPERATION`   | Only direct `rtsp_url` cameras targeted             |
+| `503`         | `EUFY_DISCONNECTED`       | Active Eufy backend disconnected                    |
+| `503`         | `BRIDGE_SHUTTING_DOWN`    | Bridge shutting down                                |
+| `503`         | `CAMERA_OFFLINE`          | All targets offline; triggers telemetry refresh     |
 
 ### Instant Event & Snapshot Notifications
 
@@ -713,10 +718,10 @@ for every event so your phone gets an instant alert first and the event picture 
 
 - **Nothing happens when I walk in front of a camera:**
   Check that **Motion Detection** - along with matching detection types such as _Human_, _Vehicle_, _Pet_, or _All Other
-  Motions_ - and **Push Notifications** are turned **ON** in the Eufy app on the secondary account used by
-  `eufy-security-ws`. The bridge logs a `[WARN ]` at startup if Motion Detection or any active `trigger_events` category
-  is disabled on the camera. Eufy only sends alerts when push notifications are enabled; mute the app in your phone's OS
-  settings if you do not want phone popups.
+  Motions_ - and **Push Notifications** are turned **ON** in the Eufy app on the secondary account used by your Eufy
+  backend. The bridge logs a `[WARN ]` at startup if Motion Detection or any active `trigger_events` category is
+  disabled. Eufy sends alerts only when push notifications are enabled; mute the app in phone OS settings to avoid
+  popups.
 - **My battery doorbell or walkway camera misses fast walk-bys:**
   Waking a sleeping battery camera over `P2P` takes `3 - 6` seconds. Set `mode: backfill` on that camera in
   `config.yaml`, which requires `HomeBase 3`. The camera records its clip - including the pre-roll moments before motion
@@ -756,11 +761,9 @@ for every event so your phone gets an instant alert first and the event picture 
 ### Battery Life, Offline Cameras & GPU Encoding
 
 - **A camera's battery drains faster than expected, or streams drop unexpectedly in Home Assistant:**
-  - **Competing `eufy_security` integration or duplicate `go2rtc`:** If you run Home Assistant's `eufy_security`
-    integration on the same `eufy-security-ws` server, disable the integration - or disable all of its `camera.*`
-    entities, stream preloads, and periodic cloud/station polling - so only Frigate and the bridge manage camera
-    streams. Also verify that no standalone `go2rtc` container is bound to ports `1984` or `8554` ahead of Frigate's
-    built-in `go2rtc`.
+  - **`eufy-ws` competing `eufy_security` or duplicate `go2rtc`:** Disable Home Assistant's `eufy_security` integration
+    or all `camera.*` entities, preloads, and polling on the same `eufy-security-ws` server or account, and confirm no
+    standalone `go2rtc` uses ports `1984` or `8554`.
   - **Dark indoor or garage `RTSP` wakes, or busy streets:** On non-solar cameras in dark spaces where every live wake
     runs infrared or spotlight LEDs, switch `mode` to `"backfill"`, and filter busy outdoor cameras with
     `trigger_events: [person, package, ring]`.
@@ -782,11 +785,11 @@ for every event so your phone gets an instant alert first and the event picture 
 
 - **`curl http://127.0.0.1:8080/healthz`:** Fast container liveness check returning `200` with `{"ok":true}` whenever
   the bridge is running with a valid config, and `503` only during shutdown. External outages are excluded so Docker or
-  Podman never restart-loops the bridge while `Frigate` or `eufy-security-ws` restarts.
-- **`curl http://127.0.0.1:8080/api/status`:** Full live `JSON` snapshot of upstream connections to `eufy-security-ws`,
-  `Frigate`, and `go2rtc`, `HomeBase` `P2P` slots, encoder codecs, viewers, backfill queues, and each camera's battery,
-  Wi-Fi, temperature, hardware recording settings, and Eufy app motion-detection toggles.
-- **`curl http://127.0.0.1:8080/api/config`:** Shows the bridge version, Git commit, and active settings with URL
+  Podman never restart-loops the bridge while `Frigate` or the Eufy backend restarts.
+- **`curl http://127.0.0.1:8080/api/status`:** Live `JSON` snapshot of `eufy_adapter`, connections to the Eufy backend,
+  `Frigate`, and `go2rtc`, `HomeBase` `P2P` slots, codecs, viewers, backfill queues, and per-camera battery, Wi-Fi,
+  temperature, recording settings, and Eufy motion-detection toggles.
+- **`curl http://127.0.0.1:8080/api/config`:** Bridge version, Git commit, `eufy_adapter`, and active settings with URL
   passwords masked as `***` and inapplicable fields set to `null`.
 - **`http://127.0.0.1:8080/ui/masks` and `/api/masks`:** Read-only browser box picker, live tracking status, on-demand
   probes, and timed `debug_overlay` calibration for dynamic privacy masks; see
@@ -801,7 +804,7 @@ Breaking changes by release, with [docs/upgrading.md](docs/upgrading.md) links w
 
 ### v0.0.7
 
-Config changes apply only to the `eufy-security-ws` backend, not direct `rtsp_url` cameras or future adapters.
+Config changes apply only to the `eufy-security-ws` backend, not direct `rtsp_url` cameras or the `eufy-sdk` adapter.
 
 - **Set `use_rtsp: false` on `P2P`-only `T8214` doorbells:** `T8214` prefix checks were removed. Omitting `use_rtsp`
   defaults to `true` in `"backfill"`, `"auto"`, and `"custom"` mode, which can break Live View and `/api/wake` if
@@ -821,8 +824,9 @@ If you are upgrading from an older
 [ljlongwing/eufy-frigate-battery-bridge](https://github.com/ljlongwing/eufy-frigate-battery-bridge/commit/1d8f9f1fdb3879c8b610607c2f7f5b8db9baf577)
 setup, follow these four steps to convert your `config.json`:
 
-1. **Move service URLs to `docker-compose.yml` environment variables:** Remove `eufy_ws`, `frigate_api`, `go2rtc_api`,
-   `rtsp_publish`, and `ha_webhook` from your config file and set `EUFY_WS_HOST` and `FRIGATE_HOST` in Compose.
+1. **Move service URLs to `docker-compose.yml` env vars:** Remove `eufy_ws`, `frigate_api`, `go2rtc_api`,
+   `rtsp_publish`, and `ha_webhook` from your config file and set `BRIDGE_EUFY_ADAPTER`, `EUFY_WS_HOST` or
+   `EUFY_SDK_HOST`, and `FRIGATE_HOST` in Compose.
 2. **Convert `config.json` to `config.yaml`:** Mount `./config.yaml:/config/config.yaml:ro`.
 3. **Update renamed keys where used:** Replace `max_secs` with `stream_max_secs`, `viewer_cooldown_secs` with
    `view_cooldown_secs`, `event_secs` with `frigate_event_secs`, `snapshot_delay_secs` with
@@ -852,6 +856,7 @@ setup, follow these four steps to convert your `config.json`:
 ```yaml
 # docker-compose.yml service environment and volumes
 environment:
+  BRIDGE_EUFY_ADAPTER: eufy-ws
   EUFY_WS_HOST: eufy-security-ws
   FRIGATE_HOST: frigate
 volumes:
@@ -882,51 +887,78 @@ cameras:
 
 Settings are split cleanly between two places so container networking stays separate from your camera list:
 
-- **Container environment variables in `docker-compose.yml`:** Service addresses `EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`,
-  and `HA_WEBHOOK_URL`, GPU encoding via `BRIDGE_HWACCEL`, log level, cache folder, and `HTTP` port. Placing these keys
-  inside `config.yaml` is rejected at startup so typos are caught right away.
-- **Camera and stream settings in `config.yaml`:** Your `cameras` list plus optional global or per-camera overrides.
-  Settings marked **`Both`** work either at the top of `config.yaml` for all cameras or inside a single entry in
-  `cameras[]`; settings marked **`custom`** apply per camera only when `mode: custom`.
-- **Keeping passwords out of `config.yaml`:** Any string in `config.yaml` can reference environment variables with
-  `${ENV_VAR}` or `${ENV_VAR:-default}`, or write a literal `${...}` with `$${LITERAL}`. Startup fails immediately if a
-  referenced variable is missing or empty, and `GET /api/config` masks URL passwords as `***`.
+- **Container env vars in `docker-compose.yml`:** `BRIDGE_EUFY_ADAPTER`, `EUFY_WS_*`, `EUFY_SDK_*`, `FRIGATE_*`,
+  `GO2RTC_*`, `HA_WEBHOOK_URL`, GPU encoding, log level, cache, and `HTTP` port. Rejected in `config.yaml`.
+- **Camera settings in `config.yaml`:** `cameras[]` plus global or per-camera overrides. **`Both`** applies globally
+  or per camera; **`custom`** applies only when `mode: custom`.
+- **Secrets via env expansion:** Any string in `config.yaml` accepts `${ENV_VAR}`, `${ENV_VAR:-default}`, or escaped
+  `$${LITERAL}`. Missing or empty variables fail startup; `GET /api/config` masks URL passwords as `***`.
 
 ### 1. Container Environment Variables
 
-Set these variables in `docker-compose.yml` - see [Step 1](#step-1-prepare-your-folder-and-docker-composeyml),
-[`deploy/docker-compose.example.yml`](deploy/docker-compose.example.yml),
-[Dynamic Privacy Masks](#dynamic-privacy-masks-for-tvs-windows--private-areas), and
-[Instant Event & Snapshot Notifications](#instant-event--snapshot-notifications) for usage examples:
+Settings are grouped by scope. Leave `BRIDGE_EUFY_ADAPTER` unset when every camera uses a direct `rtsp_url`; setting
+variables for an inactive Eufy adapter logs a startup `[WARN ]` message. See
+[Step 1](#step-1-prepare-your-folder-and-docker-composeyml) and the
+[`eufy-ws`](deploy/docker-compose.example.eufy-ws.yml) or [`eufy-sdk`](deploy/docker-compose.example.eufy-sdk.yml)
+Compose example.
 
-| Variable                          |        Default        | Meaning                                                                               |
-| :-------------------------------- | :-------------------: | :------------------------------------------------------------------------------------ |
-| `BRIDGE_CONFIG`                   | `/config/config.yaml` | Path to `config.yaml`; falls back to `./config.yaml` when absent                      |
-| `BRIDGE_LOG_LEVEL`                |        `info`         | Log verbosity: `info`, `debug`, `warn`, `warning`, or `error`                         |
-| `BRIDGE_HTTP_PORT`                |        `8080`         | `HTTP` port (`0-65535`, `0` disables) for `/healthz`, `/api/*`, and `/ui/masks`       |
-| `BRIDGE_HTTP_TOKEN`               |           -           | Optional Bearer token required on `/api/*`; `/healthz` and `/health` stay open        |
-| `BRIDGE_CACHE_DIR`                |    `/config/cache`    | Folder where clean `JPEG` camera snapshots are saved across restarts                  |
-| `BRIDGE_HWACCEL`                  |           -           | GPU encoding: empty (`libx264` CPU), `vaapi`, `qsv`, `nvenc`, or `v4l2m2m`            |
-| `BRIDGE_HWACCEL_DEVICE`           | `/dev/dri/renderD128` | GPU device node used when `BRIDGE_HWACCEL` is `vaapi` or `qsv`                        |
-| `BRIDGE_MASK_MODEL_PATH`          |           -           | Optional mounted custom Layer 1 `.onnx` model overriding the built-in detector        |
-| `BRIDGE_MASK_DETECTOR_URL`        |           -           | **Experimental:** Layer 2 `HTTP`/`HTTPS` `POST /detect` sidecar or OpenAI `/v1` URL   |
-| `BRIDGE_MASK_DETECTOR_MODEL`      |           -           | **Experimental:** Vision LLM model ID; calls `<URL>/chat/completions` directly        |
-| `BRIDGE_MASK_DETECTOR_TOKEN`      |           -           | **Experimental:** Optional Bearer token or API key sent to `BRIDGE_MASK_DETECTOR_URL` |
-| `BRIDGE_MASK_DETECTOR_TIMEOUT_MS` |        `5000`         | **Experimental:** Request timeout (`100-60000` ms) for Layer 2 `HTTP` detector probes |
-| `EUFY_WS_HOST`                    |  `eufy-security-ws`   | Hostname of `eufy-security-ws`; skipped automatically when all cameras use `rtsp_url` |
-| `EUFY_WS_PORT`                    |        `3000`         | `WebSocket` port of `eufy-security-ws`                                                |
-| `EUFY_WS_URL`                     |           -           | Optional full `ws://` or `wss://` override for `eufy-security-ws`                     |
-| `FRIGATE_HOST`                    |       `frigate`       | Hostname of Frigate; also defaults `GO2RTC_HOST` when omitted                         |
-| `FRIGATE_PORT`                    |        `5000`         | Frigate `HTTP` API port                                                               |
-| `FRIGATE_URL`                     |           -           | Optional full `HTTP` or `HTTPS` override for Frigate API                              |
-| `GO2RTC_HOST`                     |    `FRIGATE_HOST`     | Hostname of `go2rtc`; inherits host from `FRIGATE_URL` or `FRIGATE_HOST`              |
-| `GO2RTC_API_PORT`                 |        `1984`         | `go2rtc` `HTTP` API port                                                              |
-| `GO2RTC_RTSP_PORT`                |        `8554`         | `go2rtc` `RTSP` publish port                                                          |
-| `GO2RTC_RTSP_USER`                |           -           | Optional `RTSP` publish username, URL-encoded into the publish URL                    |
-| `GO2RTC_RTSP_PASSWORD`            |           -           | Optional `RTSP` publish password, URL-encoded into the publish URL                    |
-| `GO2RTC_URL`                      |           -           | Optional full `HTTP` or `HTTPS` override for `go2rtc` API                             |
-| `GO2RTC_RTSP_URL`                 |           -           | Optional full `rtsp://` or `rtsps://` publish URL override; auto-appends `/{name}`    |
-| `HA_WEBHOOK_URL`                  |           -           | Optional Home Assistant webhook URL for instant event and snapshot notifications      |
+**Shared Bridge, Frigate, `go2rtc` & Home Assistant Variables:**
+
+| Variable                          |        Default        | Meaning                                               |
+| :-------------------------------- | :-------------------: | :---------------------------------------------------- |
+| `BRIDGE_CONFIG`                   | `/config/config.yaml` | Config path; fallback `./config.yaml`                 |
+| `BRIDGE_LOG_LEVEL`                |        `info`         | `info`, `debug`, `warn`, `warning`, `error`           |
+| `BRIDGE_HTTP_PORT`                |        `8080`         | `HTTP` port `0-65535`; `0` disables                   |
+| `BRIDGE_HTTP_TOKEN`               |           -           | Bearer token for `/api/*` (`/health*` open)           |
+| `BRIDGE_CACHE_DIR`                |    `/config/cache`    | Standby snapshot `JPEG` folder                        |
+| `BRIDGE_HWACCEL`                  |           -           | Empty (`libx264`), `vaapi`, `qsv`, `nvenc`, `v4l2m2m` |
+| `BRIDGE_HWACCEL_DEVICE`           | `/dev/dri/renderD128` | Device node for `vaapi`/`qsv`                         |
+| `BRIDGE_MASK_MODEL_PATH`          |           -           | Custom Layer 1 `.onnx` override                       |
+| `BRIDGE_MASK_DETECTOR_URL`        |           -           | Exp: Layer 2 `POST /detect` or OpenAI `/v1`           |
+| `BRIDGE_MASK_DETECTOR_MODEL`      |           -           | Exp: Vision LLM ID for `/chat/completions`            |
+| `BRIDGE_MASK_DETECTOR_TOKEN`      |           -           | Exp: Bearer token for detector URL                    |
+| `BRIDGE_MASK_DETECTOR_TIMEOUT_MS` |        `5000`         | Exp: Layer 2 timeout (`100-60000` ms)                 |
+| `BRIDGE_TRACE_DIR`                |           -           | Flight-recorder `.ebtr` output folder                 |
+| `BRIDGE_TRACE_MODE`               |      `adaptive`       | Trace capture mode                                    |
+| `BRIDGE_TRACE_MAX_MB`             |         `64`          | Max trace storage (`MiB`)                             |
+| `BRIDGE_TRACE_KEEP_RUNS`          |          `5`          | Retained trace runs                                   |
+| `BRIDGE_TRACE_REDACT`             |       `default`       | Trace PII redaction profile                           |
+| `FRIGATE_HOST`                    |       `frigate`       | Frigate host; defaults `GO2RTC_HOST`                  |
+| `FRIGATE_PORT`                    |        `5000`         | Frigate `HTTP` API port                               |
+| `FRIGATE_URL`                     |           -           | Full `HTTP`/`HTTPS` Frigate override                  |
+| `GO2RTC_HOST`                     |    `FRIGATE_HOST`     | `go2rtc` host                                         |
+| `GO2RTC_API_PORT`                 |        `1984`         | `go2rtc` `HTTP` API port                              |
+| `GO2RTC_RTSP_PORT`                |        `8554`         | `go2rtc` `RTSP` publish port                          |
+| `GO2RTC_RTSP_USER`                |           -           | Optional `RTSP` user, URL-encoded                     |
+| `GO2RTC_RTSP_PASSWORD`            |           -           | Optional `RTSP` password, URL-encoded                 |
+| `GO2RTC_URL`                      |           -           | Full `HTTP`/`HTTPS` `go2rtc` override                 |
+| `GO2RTC_RTSP_URL`                 |           -           | Full `rtsp://`/`rtsps://` publish override            |
+| `HA_WEBHOOK_URL`                  |           -           | Home Assistant webhook URL                            |
+
+**Adapter Selector:**
+
+| Variable              | Default | Meaning                                             |
+| :-------------------- | :-----: | :-------------------------------------------------- |
+| `BRIDGE_EUFY_ADAPTER` |    -    | Required with Eufy cameras: `eufy-ws` or `eufy-sdk` |
+
+**`eufy-ws`-Specific Environment Variables:**
+
+| Variable       |      Default       | Meaning                                                   |
+| :------------- | :----------------: | :-------------------------------------------------------- |
+| `EUFY_WS_HOST` | `eufy-security-ws` | `eufy-security-ws` hostname; ignored on direct `rtsp_url` |
+| `EUFY_WS_PORT` |       `3000`       | `eufy-security-ws` `WebSocket` port                       |
+| `EUFY_WS_URL`  |         -          | Full `ws://` or `wss://` override for `eufy-security-ws`  |
+
+**`eufy-sdk`-Specific Environment Variables - Experimental:**
+
+| Variable        |       Default        | Meaning                                                      |
+| :-------------- | :------------------: | :----------------------------------------------------------- |
+| `EUFY_SDK_HOST` | `ha-eufy-sdk-bridge` | `ha-eufy-sdk-bridge` hostname when `eufy-sdk` is active      |
+| `EUFY_SDK_PORT` |        `3000`        | `ha-eufy-sdk-bridge` `WebSocket` port                        |
+| `EUFY_SDK_URL`  |          -           | Full `ws://` or `wss://` override; `/ws` appended by default |
+
+Required flags on the `ha-eufy-sdk-bridge` container itself: `GO2RTC_ENABLE=0`, `RTSP_IDLE_OFF_MS=0`,
+`STREAM_IDLE_MS=0`, and `STREAM_INSTANT_START=0`.
 
 ### 2. Core Camera, Status Card & Snapshot Settings
 
@@ -943,30 +975,30 @@ Configure these options in `config.yaml` - see [Step 2](#step-2-create-configyam
 - **Clean Frigate event thumbnails via `instant_event_snapshot: true`:** Waits for `1` second of real video, or `0.8s`
   on clip backfill, before creating a Frigate event so thumbnails show live action instead of the standby screen.
 
-| Key                           | Scope  |     Default     |               Valid Values                | Meaning                                                                                           |
-| :---------------------------- | :----: | :-------------: | :---------------------------------------: | :------------------------------------------------------------------------------------------------ |
-| `cameras`                     | Global |  **Required**   |              List of cameras              | Managed cameras; `serial` required unless `name` and `rtsp_url` are set                           |
-| `serial`                      | Camera |  **Required**   |              `SN0000000001`               | Camera serial from Eufy app; optional when `name` and `rtsp_url` are set                          |
-| `name`                        | Camera |    `serial`     |             Safe name string              | Camera stream name in Frigate; defaults to `serial` when omitted                                  |
-| `title`                       | Camera |    Eufy name    |                Any string                 | Friendly display name for logs and Home Assistant notifications                                   |
-| `mode`                        | Camera |    `"auto"`     |  `auto`/`rtsp`/`backfill`/`p2p`/`custom`  | Operating mode for events and Live View; see [Section 1](#1-camera-streaming-modes)               |
-| `rtsp_url`                    | Camera |        -        |         `rtsp://...` / `rtsps://`         | Direct `RTSP` URL (`"rtsp"` or `"auto"` only); streams continuously without `eufy-security-ws`    |
-| `width` / `height`            | Global | `1280` / `720`  |          `320-3840` / `240-2160`          | Output `RTSP` stream resolution in even pixels                                                    |
-| `audio`                       | Global |     `true`      |             `true` or `false`             | Include camera audio in the output `RTSP` stream                                                  |
-| `preserve_aspect_ratio`       |  Both  |     `true`      |             `true` or `false`             | Keep native camera proportions (`4:3`, portrait doorbells) with dark sidebars                     |
-| `card_theme`                  |  Both  |   `"minimal"`   | `minimal`/`glance`/`pebbles`/`hud`/`none` | Status card style; see [Status Card Styles & Colors](#status-card-styles--colors)                 |
-| `card_position`               |  Both  | `"bottom-left"` |        7 corners/edges or `center`        | `bottom-left`, `bottom-center`, `bottom-right`, `top-left`, `top-center`, `top-right`, `center`   |
-| `sleep_screen`                |  Both  |  `"snapshot"`   |        `snapshot`/`slate`/`black`         | Sleeping backdrop: `"snapshot"` last frame, `"slate"` `#222222`, or `"black"` `#101010`           |
-| `card_show_on_live`           |  Both  |     `true`      |             `true` or `false`             | Keep non-`center` status cards visible with `Red` indicator on live streams; `"hud"` always on    |
-| `card_frigate_mask`           |  Both  |     `true`      |             `true` or `false`             | Automatically sync the corner status card mask `eufy_bridge_card` into Frigate                    |
-| `mask_tracking`               |  Both  |  Auto-enabled   |                  Object                   | Privacy-mask tracking defaults; see [Section 6](#6-dynamic-privacy-masks--auto-tracking)          |
-| `privacy_masks`               | Camera |      `[]`       |               List of masks               | Per-camera privacy masks; see [Section 6](#6-dynamic-privacy-masks--auto-tracking)                |
-| `telemetry`                   |  Both  |     `true`      |        `true`, `false`, or object         | Toggle `enabled`/`battery`/`power_source`/`wifi`/`rssi`/`temperature`/`last_seen`; off `rtsp_url` |
-| `telemetry_poll_secs`         | Global |      `300`      |         `0-86400` (`0` disables)          | Interval in seconds to refresh sleeping battery, Wi-Fi, and temperature readings                  |
-| `offline_grace_secs`          |  Both  |      `300`      |         `0-86400` (`0` disables)          | Seconds `rtsp_url` or `HomeBase` can fail before stopping encoder so Frigate marks offline        |
-| `startup_snapshot`            |  Both  |     `true`      |        `true`, `false`, `"always"`        | Wake briefly on startup if `sleep_screen: "snapshot"` has no saved file; `"always"` refreshes     |
-| `instant_event_snapshot`      | Global |     `true`      |             `true` or `false`             | File Frigate events after `1s` live or `0.8s` backfill; falls back to clean snapshot on timeout   |
-| `snapshot_capture_delay_secs` | Global |       `3`       |                  `0-60`                   | Seconds of live video to wait before creating a Frigate event when `instant_event_snapshot` off   |
+| Key                           | Scope  |     Default     |               Valid Values                | Meaning                                                           |
+| :---------------------------- | :----: | :-------------: | :---------------------------------------: | :---------------------------------------------------------------- |
+| `cameras`                     | Global |  **Required**   |              List of cameras              | Managed cameras; `serial` optional with `name` + `rtsp_url`       |
+| `serial`                      | Camera |  **Required**   |              `SN0000000001`               | Eufy serial; optional with `name` + `rtsp_url`                    |
+| `name`                        | Camera |    `serial`     |             Safe name string              | Frigate stream name                                               |
+| `title`                       | Camera |    Eufy name    |                Any string                 | Friendly name for logs and webhooks                               |
+| `mode`                        | Camera |    `"auto"`     |  `auto`/`rtsp`/`backfill`/`p2p`/`custom`  | Stream mode; see [Section 1](#1-camera-streaming-modes)           |
+| `rtsp_url`                    | Camera |        -        |         `rtsp://...` / `rtsps://`         | Direct `RTSP` (`rtsp`/`auto` only); skips Eufy backend            |
+| `width` / `height`            | Global | `1280` / `720`  |          `320-3840` / `240-2160`          | Even output `RTSP` dimensions                                     |
+| `audio`                       | Global |     `true`      |             `true` or `false`             | Include audio in `RTSP` output                                    |
+| `preserve_aspect_ratio`       |  Both  |     `true`      |             `true` or `false`             | Pad non-`16:9` feeds with dark sidebars                           |
+| `card_theme`                  |  Both  |   `"minimal"`   | `minimal`/`glance`/`pebbles`/`hud`/`none` | Card theme; see [Status Card Styles](#status-card-styles--colors) |
+| `card_position`               |  Both  | `"bottom-left"` |        7 corners/edges or `center`        | `bottom/top-left/center/right`, or `center`                       |
+| `sleep_screen`                |  Both  |  `"snapshot"`   |        `snapshot`/`slate`/`black`         | Backdrop: last frame, `#222222`, or `#101010`                     |
+| `card_show_on_live`           |  Both  |     `true`      |             `true` or `false`             | Show non-`center` card live (`hud` always on)                     |
+| `card_frigate_mask`           |  Both  |     `true`      |             `true` or `false`             | Sync `eufy_bridge_card` mask into Frigate                         |
+| `mask_tracking`               |  Both  |  Auto-enabled   |                  Object                   | See [Section 6](#6-dynamic-privacy-masks--auto-tracking)          |
+| `privacy_masks`               | Camera |      `[]`       |               List of masks               | See [Section 6](#6-dynamic-privacy-masks--auto-tracking)          |
+| `telemetry`                   |  Both  |     `true`      |        `true`, `false`, or object         | Sensor toggles; disabled on direct `rtsp_url`                     |
+| `telemetry_poll_secs`         | Global |      `300`      |         `0-86400` (`0` disables)          | Sleeping telemetry refresh interval (`s`)                         |
+| `offline_grace_secs`          |  Both  |      `300`      |         `0-86400` (`0` disables)          | Outage grace (`s`) before marking Frigate offline                 |
+| `startup_snapshot`            |  Both  |     `true`      |        `true`, `false`, `"always"`        | Wake if no cached snapshot; `"always"` refreshes                  |
+| `instant_event_snapshot`      | Global |     `true`      |             `true` or `false`             | File after `1s` live / `0.8s` backfill; clean fallback            |
+| `snapshot_capture_delay_secs` | Global |       `3`       |                  `0-60`                   | Live wait (`s`) when `instant_event_snapshot` is off              |
 
 ### 3. Event Triggers, Priorities & Face Recognition
 
@@ -1011,22 +1043,22 @@ See [Option D in Step 2](#option-d-full-custom-power-manager-timers--card-themes
   battery icon - or purple at or below `critical_battery_threshold` of `5%` - shorten motion holds to `20` seconds, and
   block Live View wakes unless `low_battery_wake_on_view: true` is set.
 
-| Key                          | Scope  |          Default          |              Valid Values               | Meaning                                                                                         |
-| :--------------------------- | :----: | :-----------------------: | :-------------------------------------: | :---------------------------------------------------------------------------------------------- |
-| `hold_secs`                  |  Both  | `30` (`20` in `backfill`) |                `5-86400`                | Base hold (`s`); `60` in `power_mode: surveillance`, or mirrors Eufy app when omitted in `keep` |
-| `end_early`                  |  Both  |          `true`           |            `true` or `false`            | End live streams cleanly once motion clears while continuing across clip boundaries if active   |
-| `frigate_event_secs`         |  Both  |        `hold_secs`        |                `1-3600`                 | Frigate event duration in seconds; defaults to matching `hold_secs`                             |
-| `stream_max_secs`            |  Both  |           `900`           |       `10-86400` (`>= hold_secs`)       | Max continuous live motion session (`15` min); never cuts off `HomeBase 3` backfill playback    |
-| `idle_timeout_secs`          |  Both  |            `0`            |         `0-3600` (`0` disables)         | Battery saver: close live motion streams early after Frigate sees `0` tracked objects for `N` s |
-| `view_linger_secs`           |  Both  |           `20`            |                `5-86400`                | Seconds to keep the stream warm after you close Frigate Live View                               |
-| `view_max_secs`              |  Both  |           `300`           |   `10-86400` (`>= view_linger_secs`)    | Max duration in seconds for a forgotten manual Live View session (`5` min)                      |
-| `view_cooldown_secs`         | Global |            `5`            |                `0-3600`                 | Brief pause after sleep before a pure viewer re-wake; bypassed during active Eufy triggers      |
-| `live_fps`                   | Global |           `15`            |                 `5-60`                  | Output frame rate while streaming live or replaying a recorded clip                             |
-| `idle_fps`                   | Global |            `5`            |         `1-30` (`<= live_fps`)          | Output frame rate while asleep; match Frigate's `detect.fps`                                    |
-| `low_battery_threshold`      |  Both  |           `30`            | `2-99` (`> critical_battery_threshold`) | Battery `%` at or below which unplugged cameras enter Low-Battery Saver Mode (yellow icon)      |
-| `critical_battery_threshold` |  Both  |            `5`            |   `1-98` (`< low_battery_threshold`)    | Battery `%` at or below which unplugged cameras show a critical purple indicator                |
-| `low_battery_hold_secs`      |  Both  |           `20`            |        `5-3600` (`<= hold_secs`)        | Shorter live motion hold duration in seconds when Low-Battery Saver Mode is active              |
-| `low_battery_wake_on_view`   |  Both  |          `false`          |            `true` or `false`            | Allow manual Frigate Live View to wake a camera while its battery is low                        |
+| Key                          | Scope  |          Default          |              Valid Values               | Meaning                                                 |
+| :--------------------------- | :----: | :-----------------------: | :-------------------------------------: | :------------------------------------------------------ |
+| `hold_secs`                  |  Both  | `30` (`20` in `backfill`) |                `5-86400`                | Base hold (`s`); `60` in `surveillance`, mirrors `keep` |
+| `end_early`                  |  Both  |          `true`           |            `true` or `false`            | End live streams early when motion clears               |
+| `frigate_event_secs`         |  Both  |        `hold_secs`        |                `1-3600`                 | Frigate event duration (`s`)                            |
+| `stream_max_secs`            |  Both  |           `900`           |       `10-86400` (`>= hold_secs`)       | Max live motion session (`15` min); skips backfill      |
+| `idle_timeout_secs`          |  Both  |            `0`            |         `0-3600` (`0` disables)         | Sleep after `N` s with `0` Frigate objects              |
+| `view_linger_secs`           |  Both  |           `20`            |                `5-86400`                | Warm keepalive (`s`) after Live View closes             |
+| `view_max_secs`              |  Both  |           `300`           |   `10-86400` (`>= view_linger_secs`)    | Max forgotten Live View duration (`5` min)              |
+| `view_cooldown_secs`         | Global |            `5`            |                `0-3600`                 | Viewer re-wake pause (`s`); bypassed by triggers        |
+| `live_fps`                   | Global |           `15`            |                 `5-60`                  | Live or backfill output FPS                             |
+| `idle_fps`                   | Global |            `5`            |         `1-30` (`<= live_fps`)          | Sleeping FPS; match Frigate `detect.fps`                |
+| `low_battery_threshold`      |  Both  |           `30`            | `2-99` (`> critical_battery_threshold`) | Yellow Low-Battery Saver threshold (`%`)                |
+| `critical_battery_threshold` |  Both  |            `5`            |   `1-98` (`< low_battery_threshold`)    | Purple critical battery threshold (`%`)                 |
+| `low_battery_hold_secs`      |  Both  |           `20`            |        `5-3600` (`<= hold_secs`)        | Short hold (`s`) in Low-Battery Saver                   |
+| `low_battery_wake_on_view`   |  Both  |          `false`          |            `true` or `false`            | Allow manual Live View while battery is low             |
 
 ### 5. Transport, Clip Backfill, Power Manager & Custom Hardware Settings
 
@@ -1042,21 +1074,25 @@ Use these options for `HomeBase 2` with `backfill_enabled: false`, multi-station
   `recording_clip_length` is shorter than `hold_secs`, the bridge raises it to `hold_secs` up to `120s` so camera
   hardware does not cut off mid-hold. Native `"battery"` and `"surveillance"` presets sync only preset `0` or `1` and
   never switch your camera into _Customize Recording_ mode `2`.
+- **Adapter differences:** `power_mode` other than `"keep"`, `streaming_quality` other than `"keep"`, and
+  `recording_*` apply only to `eufy-ws`; `eufy-sdk` logs one `[WARN ]` and skips non-`"keep"` overrides. Backfill
+  no-video timeouts are `10s` on `eufy-ws` and `45s` on `eufy-sdk`, alongside `5s` metadata, `20s` live header, and
+  `30s` recording header timeouts on `eufy-sdk`.
 
-| Key                            | Scope  |     Default     |                    Valid Values                    | Meaning                                                                                        |
-| :----------------------------- | :----: | :-------------: | :------------------------------------------------: | :--------------------------------------------------------------------------------------------- |
-| `use_rtsp`                     |  Both  |     `true`      |                 `true` or `false`                  | `HomeBase` `RTSP` (`true`) or `P2P` (`false`); set explicitly on `eufy-security-ws` cameras    |
-| `station_serial`               | Camera | Auto-discovered |                   `SN0000000000`                   | Explicit `HomeBase` station serial number for multi-station `P2P` setups                       |
-| `backfill_enabled`             |  Both  |     `true`      |                 `true` or `false`                  | Replay `HomeBase 3` clips when `P2P` is busy or in `"backfill"` mode; `false` on `HomeBase 2`  |
-| `backfill_delay_secs`          | Global |       `2`       |                      `2-120`                       | Pause in seconds after a `HomeBase` `P2P` stream ends before downloading a recorded clip       |
-| `backfill_only`                | custom |     `false`     |                 `true` or `false`                  | Replay `HomeBase 3` clips on motion without waking a live stream in `mode: custom`             |
-| `power_mode`                   |  Both  |    `"keep"`     |      `keep`/`battery`/`surveillance`/`custom`      | Eufy Power Manager profile: `"keep"` mirrors untouched; `"custom"` requires `mode: custom`     |
-| `streaming_quality`            |  Both  |    `"keep"`     | `keep`/`auto`/`low`/`medium`/`high`/`ultra`/`0-10` | Live `P2P` quality: `"keep"` leaves Eufy untouched; named tiers fit model; `0-10` in `custom`  |
-| `recording_clip_length`        | custom |   `hold_secs`   |                      `5-120`                       | Camera hardware clip length (`s`); honored with `mode: custom` and `power_mode: custom`        |
-| `recording_end_early`          | custom |   `end_early`   |                 `true` or `false`                  | Camera hardware stop-early toggle; honored with `mode: custom` and `power_mode: custom`        |
-| `recording_retrigger_interval` | custom |       `5`       |                       `0-60`                       | Min pause (`s`) between hardware motion triggers; honored with `mode` and `power_mode: custom` |
-| `track_stuck_spotlight`        |  Both  |     `false`     |                 `true` or `false`                  | **Experimental:** Turn off a spotlight left stuck on for `> 130s` idle; disabled by default    |
-| `ptz`                          |  Both  | `auto` enabled  | Object (`enabled`, `step_ms`, `max_steps`, `home`) | Pan-and-tilt tuning (`step_ms: 700`, `max_steps: 15`, `presets: 4`, `home_preset`, calibrate)  |
+| Key                            | Scope  |     Default     |                    Valid Values                    | Meaning                                            |
+| :----------------------------- | :----: | :-------------: | :------------------------------------------------: | :------------------------------------------------- |
+| `use_rtsp`                     |  Both  |     `true`      |                 `true` or `false`                  | `HomeBase` `RTSP` or `P2P`; set explicitly         |
+| `station_serial`               | Camera | Auto-discovered |                   `SN0000000000`                   | Explicit `HomeBase` serial (multi-station)         |
+| `backfill_enabled`             |  Both  |     `true`      |                 `true` or `false`                  | `HomeBase 3` backfill; `false` on `HomeBase 2`     |
+| `backfill_delay_secs`          | Global |       `2`       |                      `2-120`                       | Pause (`s`) after `P2P` before download            |
+| `backfill_only`                | custom |     `false`     |                 `true` or `false`                  | Backfill only on motion in `mode: custom`          |
+| `power_mode`                   |  Both  |    `"keep"`     |      `keep`/`battery`/`surveillance`/`custom`      | Power Manager sync (`eufy-ws` only)                |
+| `streaming_quality`            |  Both  |    `"keep"`     | `keep`/`auto`/`low`/`medium`/`high`/`ultra`/`0-10` | Live `P2P` quality (`eufy-ws` only)                |
+| `recording_clip_length`        | custom |   `hold_secs`   |                      `5-120`                       | Hardware clip (`s`; `eufy-ws` + `custom`)          |
+| `recording_end_early`          | custom |   `end_early`   |                 `true` or `false`                  | Hardware stop-early (`eufy-ws` + `custom`)         |
+| `recording_retrigger_interval` | custom |       `5`       |                       `0-60`                       | Retrigger pause (`s`; `eufy-ws` + `custom`)        |
+| `track_stuck_spotlight`        |  Both  |     `false`     |                 `true` or `false`                  | Exp: turn off spotlight past `130s` idle           |
+| `ptz`                          |  Both  | `auto` enabled  |               Object (`enabled`...)                | Exp: PTZ (`step_ms: 700`, `max_steps: 15`, `home`) |
 
 ### 6. Dynamic Privacy Masks & Auto-Tracking
 
@@ -1068,38 +1104,75 @@ with `mask_tracking.enabled: false`, skip tracking completely with zero overhead
 
 **Tracking & Night-Vision Defaults in `mask_tracking` - Both Global & Camera:**
 
-| Key                       | Scope |    Default     |                 Valid Values                  | Meaning                                                                                       |
-| :------------------------ | :---: | :------------: | :-------------------------------------------: | :-------------------------------------------------------------------------------------------- |
-| `enabled`                 | Both  |  Auto-enabled  |               `true` or `false`               | Auto-enables when `privacy_masks` is non-empty; set `false` to pause masks without deleting   |
-| `detector`                | Both  | Auto by target | `static`/`scene_shift`/`onnx`/`hybrid`/`http` | Default backend: `static` for `region`, `onnx` for objects, `hybrid`, or experimental `http`  |
-| `fallback_detector`       | Both  |    `"none"`    |          `none`/`onnx`/`scene_shift`          | **Experimental:** Outage fallback for `http`: `none` holds covers; `onnx`/`scene_shift` retry |
-| `probe_interval_secs`     | Both  |      `5`       |     `0` or `1-3600` (`0` = event-driven)      | Steady-state probe interval (`s`); `0` probes only on startup, scene change/drift, or manual  |
-| `settle_secs`             | Both  |      `2`       |                   `0.5-60`                    | Seconds the camera must sit still after moving before running a fresh detection probe         |
-| `miss_threshold`          | Both  |      `3`       |                    `1-20`                     | Consecutive empty probes after a real move before clearing; avoids uncovering off TVs         |
-| `worker_idle_unload_secs` | Both  |     `300`      |          `0-86400` (`0` keeps warm)           | Idle seconds before offline `onnx` worker exits to free `~210 MB`; auto-restarts on motion    |
-| `ir_mode`                 | Both  |   `"boost"`    |      `off`/`boost`/`scene_shift`/`hold`       | Night-vision mode for `onnx`/`hybrid`: `boost` raises confidence, `scene_shift`, or `hold`    |
-| `ir_confidence_boost`     | Both  |     `0.15`     |                    `0-0.5`                    | Extra confidence added to `min_confidence` during night vision when `ir_mode` is `"boost"`    |
-| `debug_overlay`           | Both  |    `"off"`     |         `off`/`outline`/`grid`/`full`         | Draws boxes, rulers, or motion tiles beneath the status card; toggleable live on `/ui/masks`  |
-| `debug_color`             | Both  |   `"yellow"`   |           `yellow`/`magenta`/`cyan`           | Outline color used when `debug_overlay` is active                                             |
+| Key                       | Scope |    Default     |                 Valid Values                  | Meaning                                       |
+| :------------------------ | :---: | :------------: | :-------------------------------------------: | :-------------------------------------------- |
+| `enabled`                 | Both  |  Auto-enabled  |               `true` or `false`               | Auto-enables when `privacy_masks` non-empty   |
+| `detector`                | Both  | Auto by target | `static`/`scene_shift`/`onnx`/`hybrid`/`http` | Default backend (`http` experimental)         |
+| `fallback_detector`       | Both  |    `"none"`    |          `none`/`onnx`/`scene_shift`          | Exp: outage fallback for `http`               |
+| `probe_interval_secs`     | Both  |      `5`       |     `0` or `1-3600` (`0` = event-driven)      | Probe interval (`s`); `0` = scene-change only |
+| `settle_secs`             | Both  |      `2`       |                   `0.5-60`                    | Still delay (`s`) before fresh probe          |
+| `miss_threshold`          | Both  |      `3`       |                    `1-20`                     | Empty probes after move before clearing       |
+| `worker_idle_unload_secs` | Both  |     `300`      |          `0-86400` (`0` keeps warm)           | Unload `onnx` worker (`~210 MB`) when idle    |
+| `ir_mode`                 | Both  |   `"boost"`    |      `off`/`boost`/`scene_shift`/`hold`       | Night-vision behavior for `onnx`/`hybrid`     |
+| `ir_confidence_boost`     | Both  |     `0.15`     |                    `0-0.5`                    | Extra IR confidence when `ir_mode` is `boost` |
+| `debug_overlay`           | Both  |    `"off"`     |         `off`/`outline`/`grid`/`full`         | Mask debug overlay (live on `/ui/masks`)      |
+| `debug_color`             | Both  |   `"yellow"`   |           `yellow`/`magenta`/`cyan`           | Outline color for `debug_overlay`             |
 
 **Individual Mask Entries in `privacy_masks[]` - Camera:**
 
-| Key                      | Scope  |    Default     |                 Valid Values                  | Meaning                                                                                                 |
-| :----------------------- | :----: | :------------: | :-------------------------------------------: | :------------------------------------------------------------------------------------------------------ |
-| `id`                     | Camera |  **Required**  |          Letters, numbers, `-`, `_`           | Short unique mask identifier; also forms Frigate's `eufy_bridge_mask_<id>` key                          |
-| `target`                 | Camera |  **Required**  |      Prompt (e.g. `"tv"`) or `"region"`       | COCO object (`"tv"`, `"laptop"`), free-text prompt for experimental `http`, or `"region"`               |
-| `detector`               | Camera | Auto by target | `static`/`scene_shift`/`onnx`/`hybrid`/`http` | Overrides `mask_tracking.detector`; `http` is experimental; `region` uses `static`/`scene_shift`        |
-| `approx_box`             | Camera |       -        |            `[x, y, w, h]` in `0-1`            | Box from `/ui/masks`; required without `polygon` for `region`/`static`/`scene_shift`/`hint`             |
-| `polygon`                | Camera |       -        |        `>= 3` `[x, y]` points in `0-1`        | Multi-corner shape from `/ui/masks` for angled windows or walls; auto-computes `approx_box`             |
-| `cover`                  | Camera |   `"frost"`    |       `none`/`black`/`frost`/`pixelate`       | In-stream cover: `frost` blur, `black` solid, `pixelate` blocks, or `none` (video untouched)            |
-| `frigate_mask`           | Camera |    `"none"`    |       `none`/`motion`/`objects`/`both`        | Optional Frigate mask sync `eufy_bridge_mask_<id>`, separate from `card_frigate_mask`                   |
-| `search_scope`           | Camera | `"full_frame"` |         `full_frame` or `hint_region`         | Where `onnx`/`hybrid`/`http` searches: full frame (`full_frame`) or around `approx_box` (`hint_region`) |
-| `min_confidence`         | Camera |     `0.4`      |                  `0.05-1.0`                   | Confidence threshold for `onnx`/`hybrid`/`http` lock; raise to cut false matches or lower for recall    |
-| `max_instances`          | Camera |      `1`       |              `0-20` (`0` = all)               | Max matching objects covered at once: `1` covers best match, `0` covers every match in view             |
-| `padding`                | Camera |     `0.04`     |                    `0-0.5`                    | Extra margin (`4%` default) added around detected boxes so TV edges stay cleanly covered                |
-| `frigate_bottom_pad`     | Camera |      `0`       |                    `0-0.5`                    | Extra downward margin added only to Frigate `objects` masks for elevated TVs                            |
-| `max_aspect_ratio_drift` | Camera |     `1.8`      |             `0-10` (`0` disables)             | Rejects `onnx`/`hybrid`/`http` matches whose aspect ratio drifts too far from your hint                 |
-| `max_area_ratio_drift`   | Camera |     `2.8`      |             `0-20` (`0` disables)             | Rejects `onnx`/`hybrid`/`http` matches whose area drifts too far from your hint                         |
+| Key                      | Scope  |    Default     |                 Valid Values                  | Meaning                                             |
+| :----------------------- | :----: | :------------: | :-------------------------------------------: | :-------------------------------------------------- |
+| `id`                     | Camera |  **Required**  |          Letters, numbers, `-`, `_`           | Unique mask ID (`eufy_bridge_mask_<id>`)            |
+| `target`                 | Camera |  **Required**  |      Prompt (e.g. `"tv"`) or `"region"`       | COCO class, exp `http` prompt, or `"region"`        |
+| `detector`               | Camera | Auto by target | `static`/`scene_shift`/`onnx`/`hybrid`/`http` | Overrides `mask_tracking.detector`                  |
+| `approx_box`             | Camera |       -        |            `[x, y, w, h]` in `0-1`            | Hint box; required without `polygon` for fixed/hint |
+| `polygon`                | Camera |       -        |        `>= 3` `[x, y]` points in `0-1`        | Angled shape; auto-computes `approx_box`            |
+| `cover`                  | Camera |   `"frost"`    |       `none`/`black`/`frost`/`pixelate`       | In-stream mask style (`none` leaves video)          |
+| `frigate_mask`           | Camera |    `"none"`    |       `none`/`motion`/`objects`/`both`        | Sync `eufy_bridge_mask_<id>` into Frigate           |
+| `search_scope`           | Camera | `"full_frame"` |         `full_frame` or `hint_region`         | Search full frame or near `approx_box`              |
+| `min_confidence`         | Camera |     `0.4`      |                  `0.05-1.0`                   | Match threshold for `onnx`/`hybrid`/`http`          |
+| `max_instances`          | Camera |      `1`       |              `0-20` (`0` = all)               | Max objects covered (`0` = all)                     |
+| `padding`                | Camera |     `0.04`     |                    `0-0.5`                    | Margin around detected boxes (`4%` default)         |
+| `frigate_bottom_pad`     | Camera |      `0`       |                    `0-0.5`                    | Extra downward Frigate `objects` margin             |
+| `max_aspect_ratio_drift` | Camera |     `1.8`      |             `0-10` (`0` disables)             | Reject matches with excessive aspect drift          |
+| `max_area_ratio_drift`   | Camera |     `2.8`      |             `0-20` (`0` disables)             | Reject matches with excessive area drift            |
+
+## Implemented Features
+
+The bridge works with two Eufy backends alongside adapter-free direct `RTSP` cameras. The matrix below compares
+`eufy-ws` and `eufy-sdk` across each capability: `Stable` features work out of the box, `Experimental` items are opt-in
+or under soak testing, and `Deferred` items stay open in [docs/TODO.md](docs/TODO.md).
+
+| Feature                                   | Status       |  `eufy-ws`   |     `eufy-sdk`      | Notes                                                           |
+| :---------------------------------------- | :----------- | :----------: | :-----------------: | :-------------------------------------------------------------- |
+| Continuous `RTSP` standby & status card   | Stable       |     Yes      |         Yes         | Pushes `idle_fps` feed to `go2rtc` while asleep                 |
+| `HomeBase` `RTSP` live streaming          | Stable       |     Yes      |  Yes (local patch)  | `device.rtspUrl` patch (`15s`); `auto` falls back to `P2P`      |
+| `P2P` live video & audio                  | Stable       |     Yes      | Yes (experimental)  | `eufy-sdk`: `5s` metadata, `20s` live headers (`RT-89`)         |
+| Direct `rtsp_url` standalone cameras      | Stable       | Adapter-free |    Adapter-free     | No adapter env; `serial` + `ptz.enabled: true` adds PTZ         |
+| `HomeBase 3` clip backfill                | Stable       |     Yes      |  Yes (local patch)  | `eufy-ws`: `10s`; `eufy-sdk`: `?cipher`, `30s`/`45s`, HDD patch |
+| `HomeBase 3` face recognition forwarding  | Stable       |     Yes      |         No          | `supportsFaceRecognition: false` on `eufy-sdk`                  |
+| Event triggers & priority arbitration     | Stable       |     Yes      |         Yes         | Read-only trigger checks run on `eufy-ws`                       |
+| Power Manager sync via `power_mode`       | Stable       |     Yes      |         No          | `eufy-sdk` warns once and skips non-`keep` values               |
+| Streaming quality sync                    | Stable       |     Yes      |         No          | `eufy-sdk` warns once and skips non-`keep` values               |
+| Hardware telemetry & offline grace        | Stable       |     Yes      |       Partial       | `eufy-sdk` uses `device.state`; `powerSourceInfo` unmapped      |
+| `HomeBase` recycle & `WAN` resilience     | Stable       |     Yes      |  Managed upstream   | `ha-eufy-sdk-bridge` owns station recovery                      |
+| Startup backend version check             | Stable       |     Yes      |         Yes         | `eufy-ws`: WS `version`; `eufy-sdk`: `GET /healthz`             |
+| Stuck-spotlight watchdog                  | Experimental |    Opt-in    |       Opt-in        | `track_stuck_spotlight: false` default; `130s` idle grace       |
+| `eufy-sdk` adapter                        | Experimental |      -       | Yes (local patches) | Requires local `ha-eufy-sdk-bridge` and `@mega-yfue/eufy-sdk`   |
+| Pan-and-tilt control via `ONVIF` & `REST` | Experimental |     Yes      |  Yes (local patch)  | `eufy-ws`: Schema 21; `eufy-sdk`: `PTZ_ROTATE`, no calibrate    |
+| Dynamic privacy masks                     | Stable       |     Yes      |         Yes         | `static`, `scene_shift`, `onnx`, `hybrid`, `/ui/masks`          |
+| External `HTTP` privacy-mask detector     | Experimental |    Opt-in    |       Opt-in        | `detector: "http"` + `BRIDGE_MASK_DETECTOR_*`                   |
+| Status card themes & diagnostic `HUD`     | Stable       |     Yes      |         Yes         | `minimal`, `glance`, `pebbles`, `hud`, `none`                   |
+| Wake, status, config APIs & `HA` webhook  | Stable       |     Yes      |         Yes         | `/api/wake`, `/api/status`, `/api/config` (`eufy_adapter`)      |
+| Flight recorder `.ebtr` traces            | Stable       |     Yes      |         Yes         | Optional `BRIDGE_TRACE_*` and `eufyAdapter` header              |
+| Passive startup snapshot seeding          | Deferred     |      No      |         No          | Open in `docs/TODO.md`; `/last-screen/<sn>` has `x-saved-at`    |
+| `powerSourceInfo.power_source` enum map   | Deferred     |     N/A      |      Unmapped       | Open in `docs/TODO.md`; raw `6445` enum undocumented            |
+
+> [!NOTE]
+> Both **pan-and-tilt control** and the **`eufy-sdk` adapter** are **Experimental**. Full `eufy-sdk` functionality
+> depends on local patches to `ha-eufy-sdk-bridge` and `@mega-yfue/eufy-sdk` covering `device.rtspUrl`, the
+> `PTZ_ROTATE` unanswered stall fix, and `HomeBase 3` HDD recording fallback. Upstream pull request links will be added
+> here after submission.
 
 ## Reference Guides
 
@@ -1116,8 +1189,10 @@ Deep-dive technical documentation lives under `docs/`:
   diagnostic overlay.
 - [docs/privacy-masks.md](docs/privacy-masks.md) - dynamic privacy masks, `ONNX` tracking, `/ui/masks`, and the
   experimental Layer 2 `HTTP` detector contract.
-- [docs/upstream-integrations.md](docs/upstream-integrations.md) - `eufy-security-ws`, `Frigate`, `go2rtc`, and
-  `HA_WEBHOOK_URL` protocol details.
+- [docs/upstream-integrations.md](docs/upstream-integrations.md) - shared `EufyPlatform` contract, `Frigate`, `go2rtc`,
+  and `HA_WEBHOOK_URL` protocol details.
+- [docs/adapter-eufy-ws.md](docs/adapter-eufy-ws.md) - `eufy-security-ws` transport, recovery, and Schema 21 PTZ.
+- [docs/adapter-eufy-sdk.md](docs/adapter-eufy-sdk.md) - `ha-eufy-sdk-bridge` flags, media, fast-ACK PTZ, and checks.
 - [docs/operations.md](docs/operations.md) - local builds, test suites, performance benchmarks, flight-recorder traces,
   and diagnostic signals.
 
@@ -1130,7 +1205,7 @@ Deep-dive technical documentation lives under `docs/`:
   **Baby Monitor E20** `T8352`, and **Baby Monitor E21** `T8354`.
 - Built to integrate [Frigate NVR](https://frigate.video/) and [`go2rtc`](https://github.com/AlexxIT/go2rtc) by
   [AlexxIT](https://github.com/AlexxIT) with [`eufy-security-ws`](https://github.com/bropat/eufy-security-ws) by
-  [bropat](https://github.com/bropat).
+  [bropat](https://github.com/bropat) or `ha-eufy-sdk-bridge` using `@mega-yfue/eufy-sdk`.
 
 ## License
 

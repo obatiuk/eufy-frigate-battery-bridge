@@ -1,7 +1,7 @@
 # `RT-69`: WAN-Outage Direct RTSP Continuity & HomeBase LAN Preservation
 
 - **Scope:** `src/app.js`, `src/services/orchestrator/housekeeping.js`, `src/services/eufy/ws-transport.js`,
-  `src/services/eufy/station-recovery.js`, `src/services/eufy/telemetry-sync.js`, `src/services/eufy-client.js`,
+  `src/services/eufy/ws-station-recovery.js`, `src/services/eufy/ws-telemetry.js`, `src/services/eufy-client.js`,
   `src/services/orchestrator/context.js`, `src/services/orchestrator/event-router.js`, `AT-05`, `AT-08`, `AT-17`,
   `AT-18`
 - **Cause:** During an internet (`WAN`) outage while the local `LAN` remained healthy, five gaps degraded local direct
@@ -40,5 +40,5 @@
      episode, toggle `cloudDriverOffline`, refresh telemetry on `driver connect`, and log `push connect` recovery once.
 - **Tests:** `test/regression/RT-69-wan-outage-rtsp-and-homebase-lan-preservation.test.js`,
   `test/unit/services/frigate-masks.test.js`, `test/unit/services/orchestrator/housekeeping.test.js`,
-  `test/unit/services/eufy/station-recovery.test.js`, `test/unit/services/eufy/telemetry-sync.test.js`,
+  `test/unit/services/eufy/ws-station-recovery.test.js`, `test/unit/services/eufy/ws-telemetry.test.js`,
   `test/unit/services/orchestrator/event-router.test.js`.

@@ -2,6 +2,36 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
+## dev
+
+- Add an implemented features matrix to the README, label pan-and-tilt control and the Eufy SDK adapter as
+  experimental with local patch notes, segregate shared and adapter-specific settings, and update stale preset notes
+- Rename Eufy WebSocket adapter helper modules and unit tests to consistent WebSocket prefixes without changing
+  behavior, exports, or locked acceptance tests
+- Extend Eufy SDK live video and audio header wait timeouts to 20s for sleeping-camera wakes, raise Eufy SDK buffered
+  backfill no-video timeouts to 45s while keeping WebSocket downloads at 10s, and gate RTSP discovery and automatic
+  enabling on active adapter RTSP capability so automatic mode falls back to peer-to-peer when unsupported
+- Re-enable RTSP pull capability for the Eufy SDK adapter using companion reported RTSP URL discovery with a 15s
+  timeout and masked logging, and document disabling instant placeholder wake frames on `ha-eufy-sdk-bridge`
+- Align Eufy SDK single-device refresh, positional pan-and-tilt preset commands, encrypted recording queries, and
+  offline recovery logging with the live SDK bridge contract, and disable unsupported calibrate commands
+- Fix Eufy SDK nested device telemetry parsing, ignore schema metadata and unverified power source enums, and skip
+  disabled empty pan-and-tilt preset slots
+- Add live HTTP video and audio streaming with codec detection, bounded temporary-file MP4 backfill demuxing, full
+  callback wiring, periodic telemetry polling, and a loopback HTTP and FFmpeg integration test for the Eufy SDK adapter
+- Split Eufy WebSocket and Eufy SDK adapter guides and Compose examples, clarify example config comments in plain
+  English, and align repository docs with the dual-adapter layout
+- Add a separate Eufy SDK platform adapter targeting standalone `ha-eufy-sdk-bridge` for discovery, live video and
+  audio, telemetry, HomeBase 3 recording backfill, and pan-and-tilt control without extra dependencies or credentials
+- Require explicit Eufy adapter selection when any camera uses Eufy while keeping direct RTSP setups adapter-free,
+  validate only the active adapter endpoint settings, and warn when inactive adapter variables are set
+- Report the active Eufy adapter in configuration and status API responses, enforce startup capability checks and
+  one-time tuning warnings, and soft-validate the SDK bridge health endpoint and schema version on startup
+- Emit adapter-specific wake initiators and backend labels across stream logs, record the optional Eufy adapter in
+  flight-recorder segment headers, and mark SDK sessions ready for packet ingest before stream start settles
+- Parameterize the shared acceptance scenario driver by adapter and add a dual-adapter parity test without duplicating
+  locked acceptance suites
+
 ## v0.0.7
 
 - **BREAKING:** Remove `T8214` doorbell and `T8030` `HomeBase 3` serial-prefix detection so streaming decisions rely on

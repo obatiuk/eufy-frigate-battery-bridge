@@ -117,7 +117,8 @@ Frigate Live View or recorded clips.
   - `[S]` (**Snapshot / Sleeping / Waking Frame**): Shown whenever the encoder is outputting the cached sleeping
     snapshot (while idle, waiting, or waking before `gotVideo` is set on the session). The square background color
     reflects the current non-live status: **Green** (`Asleep` and `Asleep (Low Battery)`, standby & ready), **Grey**
-    (`Disconnected` when `eufy-security-ws`, `HomeBase`/camera, `Frigate`, or `go2rtc` is down/unavailable), **Blue**
+    (`Disconnected` when the active Eufy backend, `HomeBase`/camera, `Frigate`, or `go2rtc` is down/unavailable),
+    **Blue**
     (`Waking Up...`), or **Yellow** (`Waiting` for station slot or `BackfillJob`).
   - `[FB]` (**First Backfill Frame `0`**, **Yellow** background with dark block letters): Shown on the very first
     decoded frame (`Frame 0`, while `downloadPlayedFrames <= 1`) of a newly started `.zxvideo` backfill download so you
@@ -167,7 +168,7 @@ Frigate Live View or recorded clips.
    - `TRIG:ACTIVE <age>  Q:<live>/<dl>` / `TRIG:CLEAR  <age>  Q:<live>/<dl>`: Whether Eufy hardware trigger state
      (`HardwareTriggerLedger`) is currently active or cleared, for how long, and queued frames in `liveFrames` /
      `BackfillPlayback.frames` (`downloadFrames`) RAM buffers.
-   - `STOP:<N|P2P>`: Whether an in-flight `device.stop_livestream` (`P2P`) is currently active.
+   - `STOP:<N|P2P>`: Whether an in-flight `device.stop_livestream` / `stream.stop` (`P2P`) is currently active.
 4. **Row 4 - Frigate Event Lifecycle & Backfill Clip Progress:**
    - `EV:<state> <rem>/<id>`: Frigate event state (`IDLE`, `QUEUED`, `WAIT_S`, `RECORD`), remaining event window seconds
      (`evUntil`), and the `6`-char Frigate event ID suffix.
@@ -177,4 +178,4 @@ Frigate Live View or recorded clips.
    - `CONT:<Y|N>`: Whether back-to-back clip continuation (`backfillContinuation`) is active.
    - `CLIP:<played>/<decoded>f`: Backfill frames played vs total frames decoded (e.g. `0450/0450f`).
    - `INIT:<initiator>`: `8`-char wake initiator (`none`, `eufy-eve`, `viewer`, `frigate-`, `backfill`, `api-wake`,
-     `eufy-ws`, `bridge-p`, `rtsp-dir`).
+     `eufy-ws`, `eufy-sdk`, `bridge-p`, `rtsp-dir`).

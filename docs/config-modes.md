@@ -13,56 +13,42 @@ Sync targets when adding, renaming, or changing any option default or bound: `sr
 
 ## Camera Modes (`resolveCameraMode`) & Defensive Validation
 
-When loading `config.yaml` from disk (`BRIDGE_CONFIG`, defaulting to `/config/config.yaml` or `./config.yaml`),
-`loadConfigFile()` parses YAML via `js-yaml`, expands `${ENV_VAR}` and `${ENV_VAR:-default}` placeholders across all
-string values via `expandConfigEnvVars()` (escaping literal `$${...}` and failing in a single pass when any required
-variable is unset or empty or any unescaped placeholder is malformed or unclosed), and validates the camera topology in
-one pass via `validateConfig()`. External service
-endpoints (`EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and container runtime settings (`BRIDGE_LOG_LEVEL`,
-`BRIDGE_HTTP_PORT`, `BRIDGE_HTTP_TOKEN`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`, `BRIDGE_HWACCEL_DEVICE`,
-`BRIDGE_TRACE_*`, `BRIDGE_MASK_MODEL_PATH`, `BRIDGE_MASK_DETECTOR_URL`,
-`BRIDGE_MASK_DETECTOR_MODEL`, `BRIDGE_MASK_DETECTOR_TOKEN`,
-`BRIDGE_MASK_DETECTOR_TIMEOUT_MS`, `BRIDGE_VERSION`, `BRIDGE_COMMIT`) are resolved exclusively from environment
-variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Each camera in `cameras[]` runs through
-`resolveCameraConfig(rawCam, bridgeDefaults)`, which normalizes its identity via `CameraConfig.normalizeIdentity()`
-(`name` defaults to `serial` when omitted), resolves its operating mode via `resolveCameraMode(camConfig)` alongside
-ordered timer, trigger, card, telemetry, hardware recording, and privacy-mask stages, emits deduplicated ignored-option
-warnings, and stamps an immutable `CameraCapabilities` trait object (`usesEufyWs`, `supportsApiWake`,
-`supportsBackfill`, `backfillOnlyOnEvent`, `supportsRtspPull`, `supportsPowerSync`, `supportsTelemetry`,
-`supportsPrivacyMasks`) via `resolveCameraCapabilities()` onto the frozen `CameraConfig`:
+When loading `config.yaml` (`BRIDGE_CONFIG`, default `/config/config.yaml` or `./config.yaml`), `loadConfigFile()`
+parses YAML via `js-yaml`, expands `${ENV_VAR}` and `${ENV_VAR:-default}` (literal `$${...}`; fails once on unset,
+malformed, or unclosed placeholders), and runs `validateConfig()` in one pass. Service endpoints
+(`BRIDGE_EUFY_ADAPTER`, `EUFY_WS_*`, `EUFY_SDK_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and runtime settings
+(`BRIDGE_LOG_LEVEL`, `BRIDGE_HTTP_PORT`, `BRIDGE_HTTP_TOKEN`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`,
+`BRIDGE_HWACCEL_DEVICE`, `BRIDGE_TRACE_*`, `BRIDGE_MASK_MODEL_PATH`, `BRIDGE_MASK_DETECTOR_*`, `BRIDGE_VERSION`,
+`BRIDGE_COMMIT`) come solely from environment variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Any
+Eufy camera requires `BRIDGE_EUFY_ADAPTER` (`"eufy-ws"` or `"eufy-sdk"`; `null` on direct `rtsp_url`-only configs); only
+active vars validate (`EUFY_SDK_HOST`, `EUFY_SDK_PORT=3000`, `EUFY_SDK_URL`), inactive ones `[WARN]`, and `/api/config`
+and `/api/status` expose `eufy_adapter`. Each camera runs through `resolveCameraConfig(rawCam, bridgeDefaults)` to build
+immutable `CameraCapabilities` via `resolveCameraCapabilities()`:
 
 - `"auto"` (default): Uses HomeBase native `RTSP` (`rtspStreamUrl`) when supported by the camera (unless `use_rtsp:
 false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or uses live `P2P` otherwise, with
   automatic HomeBase clip backfill when busy or interrupted (default `hold_secs: 30`, `end_early: true`, or mirrored
   from Eufy hardware telemetry under `power_mode: "keep"`).
 - `"rtsp"`: Uses HomeBase native `RTSP` (`useRtsp: true`, `alwaysBackfill: false`, default `hold_secs: 30`,
-  `end_early: true`) auto-discovered via `eufy-security-ws` `rtspStreamUrl` when `rtsp_url` is omitted. When explicit
+  `end_early: true`) auto-discovered via the active Eufy backend when `rtsp_url` is omitted. When explicit
   `rtsp_url` (`rtsp://` or `rtsps://`) is configured on an `"rtsp"` or `"auto"` camera (for Eufy Baby cameras such as
   Baby Monitor E20 `T8352` / E21 `T8354` or standalone `RTSP` cameras), the bridge pulls directly from `rtsp_url` and
-  never queries `eufy-security-ws` (`backfillDownloads: false`, `powerMode: null`, `streamingQuality: null`, `telemetry`
+  never queries the Eufy backend (`backfillDownloads: false`, `powerMode: null`, `streamingQuality: null`, `telemetry`
   disabled with `enabled: false`, `serial` optional when `name` is set, active streams flowing continuously with all
   session/hold/idle/viewer timeouts bypassed, and `validateConfig()` rejecting `rtsp_url` combined with `"p2p"`,
   `"backfill"`, or `"custom"`).
 - `"p2p"`: Uses live `P2P` on events (`useRtsp: false`, `alwaysBackfill: false`, default `hold_secs: 30`,
   `end_early: true`).
-- `"backfill"`: Battery-saver clip replay mode for battery doorbells and high-traffic cameras (`useRtsp: true` by
-  default when supported, `alwaysBackfill: true`, default `hold_secs: 20`, `end_early: true`). **Never** wakes a live
-  `RTSP` or `P2P` stream on Eufy motion/person/ring events or hardware `'rtsp livestream started'` / trigger-paired
-  `'livestream started'` notifications regardless of camera type (`RTSP`-capable or `P2P`-only); instead, it queues a
-  `BackfillJob` (displaying a **Yellow** `Waiting` / `card.busy` status indicator across all card themes and the Debug
-  HUD) so the camera records its brief native clip (with `t=0` pre-roll) to HomeBase 3 and immediately returns to sleep,
-  then downloads and plays out the `.zxvideo` recording at `live_fps` (`15 fps` default, `STREAM_MODES.DOWNLOAD`,
-  **Red** `Backfill` / `FB` -> `B`) into Frigate once activity clears. While a `BackfillJob` is pending
-  (`hasPendingBackfill()`), single-camera Frigate Live View (`pollViewers`) is **blocked** from waking a live stream so
-  the pending clip is never canceled or truncated, and `POST /api/wake/:cameras` stays in `IDLE` with
-  `status: 'backfill'`. Live streaming in `"backfill"` mode occurs when no Eufy hardware trigger or `BackfillJob` is
-  active and: (1) a human opens Frigate Live View (`pollViewers` wakes live `RTSP` on `RTSP`-capable cameras or `P2P`
-  on `P2P`-only cameras/doorbells), (2) an external automation calls `POST /api/wake/:cameras` while `IDLE`
-  (`wakeCameraExternal` wakes live `RTSP` or `P2P` and creates a Frigate event because `HomeBase 3` does not record a
-  `.zxvideo` clip on HTTP calls alone), or (3) a standalone `'livestream started'` event arrives outside the `3s`
-  post-sleep guard with no active trigger/backfill (Eufy mobile app Live View, which the bridge piggybacks on as `P2P`
-  without sending `device.start_livestream` and stops immediately on `'livestream stopped'`). If the camera is already
-  streaming live, `/api/wake` or motion triggers extend the active hold (`status: 'extended'`).
+- `"backfill"`: Battery-saver clip replay mode (`useRtsp: true` when supported, `alwaysBackfill: true`, default
+  `hold_secs: 20`, `end_early: true`). **Never** wakes live `RTSP` or `P2P` on Eufy triggers or trigger-paired stream
+  starts regardless of camera type; instead it queues a `BackfillJob` (Yellow `Waiting` / `card.busy`) so the camera
+  saves its native clip (`t=0` pre-roll) to HomeBase 3 and sleeps, then replays the `.zxvideo` clip at `live_fps`
+  (`15 fps`, `STREAM_MODES.DOWNLOAD`, Red `Backfill` / `FB` -> `B`) once activity clears. Pending backfill blocks
+  single-camera Live View (`pollViewers`) and keeps `POST /api/wake/:cameras` in `IDLE` (`status: 'backfill'`). Live
+  streaming runs only when no trigger or `BackfillJob` is active: (1) Frigate Live View (`pollViewers`), (2) `IDLE`
+  `POST /api/wake/:cameras` (`wakeCameraExternal`, creating a Frigate event), or (3) a standalone `'livestream started'`
+  event outside the `3s` post-sleep guard (Eufy app piggyback over `P2P`, stopping on `'livestream stopped'`). Active
+  live sessions extend on `/api/wake` or motion (`status: 'extended'`).
 - `"custom"`: Advanced per-camera tuning mode enabling `backfill_only` (`alwaysBackfill: true`, inheriting `20s` hold,
   `end_early: true`, and `backfillDownloads = true` when `backfill_only: true`), `power_mode: "custom"` (custom hardware
   clip controls `recording_clip_length`, `recording_end_early`, and `recording_retrigger_interval`), and raw integer
@@ -87,27 +73,23 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
   5. Native grouped presets (`power_mode: "battery"` -> `powerWorkingMode: 0`, `power_mode: "surveillance"` ->
      `powerWorkingMode: 1`) are never silently promoted to `2` (`Customize Recording`), even when `hold_secs` or
      `end_early` is customized on the bridge.
-  6. Ignored-option startup warnings & `null`-filtered `/api/config` (`warnIgnoredCameraModeOptions`,
-     `warnIgnoredCameraCardOptions`, `warnIgnoredTopLevelOptions`, `buildConfigPayload`, `Camera.toConfigSummary`):
-     Logs a `[WARN ]` message whenever any explicitly specified top-level or per-camera option is ignored (such as
-     session timeout, Eufy WS, telemetry, backfill, `power_mode`, `streaming_quality`, or `ptz` options when `rtsp_url`
-     is set or when all cameras specify `rtsp_url`, `backfill_only`, `power_mode: "custom"`, or integer
-     `streaming_quality` outside `"custom"` mode, `recording_*` clip options when `power_mode !== "custom"`, `use_rtsp`
-     when overridden by `"rtsp"`/`"p2p"` mode, `idle_timeout_secs` in backfill-only mode, card/telemetry options when
-     `card_theme: "none"`, `card_position: "center"`, `card_theme: "minimal"`, or `telemetry.enabled: false`,
-     `startup_snapshot` when `sleep_screen` is `"slate"` or `"black"`, `BRIDGE_HWACCEL_DEVICE` when `BRIDGE_HWACCEL`
-     does not use a device node, `BRIDGE_MASK_DETECTOR_*` env vars and root/per-camera
-     `mask_tracking.fallback_detector` when no camera (or that camera) uses enabled `detector: "http"`, and
-     `BRIDGE_MASK_DETECTOR_{MODEL,TOKEN,TIMEOUT_MS}` when `BRIDGE_MASK_DETECTOR_URL` is unset), and sets those
-     inapplicable fields to `null` in `GET /api/config`.
+  6. Ignored-option warnings & `null`-filtered `/api/config`: Logs `[WARN ]` and sets inapplicable fields to `null` in
+     `GET /api/config` whenever explicit options are ignored (`warnIgnoredCameraModeOptions`,
+     `warnIgnoredCameraCardOptions`, `warnIgnoredTopLevelOptions`), including Eufy/session/telemetry/backfill/power/
+     quality/`ptz` options on direct `rtsp_url` cameras, `backfill_only`/`power_mode: "custom"`/integer
+     `streaming_quality` outside `"custom"`, `recording_*` when `power_mode !== "custom"`, `use_rtsp` on
+     `"rtsp"`/`"p2p"`, `idle_timeout_secs` in backfill-only mode, card/telemetry fields under `card_theme: "none"` /
+     `"minimal"`, `card_position: "center"`, or `telemetry.enabled: false`, `startup_snapshot` on `"slate"`/`"black"`,
+     unused `BRIDGE_HWACCEL_DEVICE`, unused `BRIDGE_MASK_DETECTOR_*` / `fallback_detector` when no enabled `http`
+     detector is active, and `BRIDGE_MASK_DETECTOR_{MODEL,TOKEN,TIMEOUT_MS}` without `BRIDGE_MASK_DETECTOR_URL`.
 
 ## Non-Invasive `power_mode`, `streaming_quality` & Telemetry Auto-Mirroring
 
 - `power_mode` (global and per-camera: `"keep"` default, `"battery"`, `"surveillance"`, or `"custom"` in
   `mode: "custom"`):
-  - `"keep"` (default): Sends **zero** Power Manager `device.set_property` writes so Eufy app schedules and battery
-    modes stay untouched. When `hold_secs` / `end_early` (or `frigate_event_secs`) are omitted in `config.yaml`,
-    `Camera` mirrors the camera's reported telemetry (`powerWorkingMode === 0 -> 20s, end_early: true`;
+  - `"keep"` (default): Sends **zero** Power Manager writes (`eufy-ws` only; `eufy-sdk` warns once on non-`"keep"`) so
+    Eufy app schedules and battery modes stay untouched. When `hold_secs` / `end_early` (or `frigate_event_secs`) are
+    omitted, `Camera` mirrors telemetry (`powerWorkingMode === 0 -> 20s, end_early: true`;
     `1 -> 60s, end_early: true`; `2 -> recordingClipLength` clamped `5..120s` and `recordingEndClipMotionStops`, falling
     back to `30s` live / `20s` backfill and `end_early: true` before telemetry arrives or on schedule/geofence modes
     `>= 3`). Explicit `hold_secs` or `end_early` in `config.yaml` always wins.
@@ -161,7 +143,23 @@ false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or 
   `telemetry_poll_secs` (`300s` default, `0` disables) refreshes sleeping telemetry periodically. `offline_grace_secs`
   (`300s` default globally and per-camera, `0` disables) pauses a camera's persistent `RTSP` encoder so Frigate marks it
   offline after sustained direct `rtsp_url` unreachability/flapping or `HomeBase` station disconnects (keeping encoders
-  running during `eufy-security-ws` outages).
+  running during `eufy-security-ws` or `ha-eufy-sdk-bridge` outages).
+
+## Adapter-Specific Configuration
+
+- **Shared settings:** `BRIDGE_*` (except `BRIDGE_EUFY_ADAPTER`), `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`, and shared
+  camera YAML keys apply across backends; leave `BRIDGE_EUFY_ADAPTER` unset (`null`) on direct `rtsp_url`-only setups.
+  Inactive adapter env vars emit `[WARN ]`.
+- **`eufy-ws`:** `BRIDGE_EUFY_ADAPTER=eufy-ws`, `EUFY_WS_{HOST,PORT,URL}` ([adapter-eufy-ws.md](adapter-eufy-ws.md)).
+  Supports `power_mode`, `streaming_quality`, `recording_*`, face recognition, station recycle, and Schema 21 PTZ
+  (`calibrate` included); uses `10s` `DOWNLOAD_NO_VIDEO_TIMEOUT_MS`. Set `use_rtsp: false` on `P2P`-only `T8214`
+  doorbells and `station_serial` on multi-station setups.
+- **`eufy-sdk` (experimental; requires local upstream patches):** `BRIDGE_EUFY_ADAPTER=eufy-sdk`,
+  `EUFY_SDK_{HOST,PORT,URL}` ([adapter-eufy-sdk.md](adapter-eufy-sdk.md)). Set `GO2RTC_ENABLE=0`, `RTSP_IDLE_OFF_MS=0`,
+  `STREAM_IDLE_MS=0`, and `STREAM_INSTANT_START=0` on `ha-eufy-sdk-bridge`. Non-`"keep"` `power_mode` /
+  `streaming_quality` warn once and are skipped; `supportsRtsp: true` uses `device.rtspUrl` (`15s` lookup;
+  `evaluateDiscoveredRtspConfig()` / `shouldEnableRtspProperty()` fall back to `p2p` if `supportsRtsp: false`);
+  timeouts are `5s` metadata, `20s` live (`RT-89`), `30s` recording headers, and `45s` backfill no-video.
 
 ## Dynamic Privacy Masks & Tracking (`mask_tracking`, `privacy_masks`)
 
@@ -185,23 +183,20 @@ camera.mask_tracking.detector -> root.mask_tracking.detector -> target` (`"stati
   normalized `approx_box: [x, y, w, h]` or `polygon` (`>= 3` normalized `[x, y]` pairs with non-zero area inside
   `[0, 1]`) whenever `target: "region"`, `detector` is `"static"` or `"scene_shift"`, or `search_scope: "hint_region"`.
 - **Model override, experimental Layer 2 HTTP env vars & `/api/config`:** `BRIDGE_MASK_MODEL_PATH` overrides the Layer 1
-  ONNX model path (rejecting control characters). Experimental Layer 2 `detector: "http"` is strictly opt-in and reads
-  `BRIDGE_MASK_DETECTOR_URL` (`http://`/`https://`), optional `BRIDGE_MASK_DETECTOR_MODEL` (enables direct
-  OpenAI-compatible VLM mode without a sidecar), optional `BRIDGE_MASK_DETECTOR_TOKEN` (no whitespace/control chars),
-  and `BRIDGE_MASK_DETECTOR_TIMEOUT_MS` (`100..60000`, default `5000`); placing any `BRIDGE_MASK_DETECTOR_*` key in
-  `config.yaml` is rejected at startup, and unused env vars or `fallback_detector` settings emit secret-free startup
-  warnings. `GET /api/config` exposes root `mask_tracking`, `mask_model_path` (`null` when unset), `mask_detector_url`
-  (credentials masked as `***`, `null` when unset), `mask_detector_model` (`null` when URL or model unset),
-  `mask_detector_token_configured` (`false` when URL or token unset, never exposing raw tokens), and
-  `mask_detector_timeout_ms` (`null` when URL unset), plus per-camera `mask_tracking` (`null` when `privacy_masks` is
-  empty) and `privacy_masks` (`[]` when unconfigured) across both Eufy WS and direct `rtsp_url` cameras.
+  ONNX model path (no control characters). Opt-in `detector: "http"` uses `BRIDGE_MASK_DETECTOR_URL`
+  (`http://`/`https://`), optional `BRIDGE_MASK_DETECTOR_MODEL` (direct OpenAI-compatible VLM mode), optional
+  `BRIDGE_MASK_DETECTOR_TOKEN` (no whitespace/control chars), and `BRIDGE_MASK_DETECTOR_TIMEOUT_MS` (`100..60000`,
+  default `5000`); these keys are rejected in `config.yaml`, and unused values emit secret-free warnings.
+  `GET /api/config` exposes `mask_tracking`, `mask_model_path`, masked `mask_detector_url`, `mask_detector_model`,
+  `mask_detector_token_configured`, `mask_detector_timeout_ms`, and per-camera `mask_tracking` (`null` when empty) and
+  `privacy_masks` (`[]` when unset).
 
 ## Pan-and-Tilt Control (`ptz`)
 
-- **Top-level and per-camera `ptz` (`src/infra/config/ptz-config.js`):** Optional mapping inherited by Eufy WS cameras
+- **Top-level and per-camera `ptz` (`src/infra/config/ptz-config.js`):** Optional mapping inherited by Eufy cameras
   from top-level `ptz` defaults (`enabled: "auto"` in `"auto" | true | false`, `step_ms: 700` integer `250..5000`,
   `max_steps: 15` integer `1..60`, `presets: 4` integer `1..8`, `home_preset: null` integer `1..8` or `null`, and
   `expose_calibrate: false` boolean). `"auto"` enables ONVIF Profile S (`/onvif/*`) and `POST /api/ptz/:camera` only
-  when `eufy-security-ws` telemetry reports pan-and-tilt support without serial-prefix heuristics; `true` forces PTZ
-  exposure on Eufy WS cameras, and `false` disables it. Specifying `ptz` on a direct `rtsp_url` camera (or at top level
-  when all cameras use `rtsp_url`) logs a startup `[WARN ]` and resolves `ptz: null` in `GET /api/config`.
+  when the active Eufy backend reports PTZ support without serial-prefix heuristics; `true` forces PTZ and `false`
+  disables it. Hybrid `rtsp_url` + `serial` cameras with `ptz.enabled: true` dispatch PTZ without waking video or
+  writing `rtspStream`. Setting `ptz` on serial-less `rtsp_url` cameras warns and resolves `ptz: null` in `/api/config`.

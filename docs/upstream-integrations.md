@@ -1,15 +1,30 @@
-# Upstream integrations: `eufy-security-ws`, Frigate, `go2rtc`, and Home Assistant
+# Upstream integrations: `EufyPlatform`, Frigate, `go2rtc`, and Home Assistant
 
-Read when: changing `src/adapters/eufy/*`, `src/adapters/frigate/*`, `src/adapters/go2rtc/viewers.js`,
+Read when: changing `src/adapters/eufy/contract.js`, `src/adapters/frigate/*`, `src/adapters/go2rtc/viewers.js`,
 `src/adapters/notifier/*`, `src/domain/{frigate-states,link-outage}.js`, `src/infra/service-versions.js`, or
 `src/infra/upstream-health.js`.
 External integrations sit behind explicit contracts (`EufyPlatform`, `Notifier`, `StatusSources` injected via
 `setStatusSources` in `src/api/http-server.js` with `DISCONNECTED_STATUS_SOURCES` early-boot fallback so `src/api/*`
 never imports `src/adapters/*`, and optional `MaskLocator` under `src/detection/locators/`) wired statically in
 `src/app/wiring.js`.
+Adapter internals live in separate docs: [adapter-eufy-ws.md](adapter-eufy-ws.md) and
+[adapter-eufy-sdk.md](adapter-eufy-sdk.md).
 Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](status-card-and-hud.md),
 [ACCEPTANCE.md](ACCEPTANCE.md) (`AT-03`, `AT-04`, `AT-07`, `AT-08`, `AT-09`, `AT-10`, `AT-14`, `AT-16`, `AT-17`,
 `AT-18`).
+
+## Eufy Adapter Contract & Selection
+
+| Adapter    | Companion Daemon             | Status                     | Floor                             | Details                                    |
+| :--------- | :--------------------------- | :------------------------- | :-------------------------------- | :----------------------------------------- |
+| `eufy-ws`  | `eufy-security-ws`           | Stable                     | `>= 1.9.9` / API schema `>= 18`   | [adapter-eufy-ws.md](adapter-eufy-ws.md)   |
+| `eufy-sdk` | `ha-eufy-sdk-bridge`         | Experimental (local patch) | `>= 0.8.0` / `schemaVersion >= 1` | [adapter-eufy-sdk.md](adapter-eufy-sdk.md) |
+| none       | direct `rtsp_url` only (`-`) | Stable                     | -                                 | `BRIDGE_EUFY_ADAPTER` stays `null`         |
+
+- `src/adapters/eufy/contract.js` defines `EufyPlatform`, gating `PTZ_CONTROL_METHODS` (`ptzMove`, `ptzGotoPreset`,
+  `ptzSavePreset`, `ptzDeletePreset`, `ptzCalibrate`) behind `capabilities.supportsPtzControl`.
+- Each adapter slice is contained by `scripts/check-layers.js` so `eufy-ws/*` and `eufy-sdk/*` never cross-import or
+  leak outside `src/adapters/eufy/` and `src/app/`.
 
 ## Startup API Version Soft Validation (`src/infra/service-versions.js`)
 
@@ -18,8 +33,10 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     lookups (introduced in `0.14.0`) and `PUT /api/config/set` mask updates.
   - `go2rtc >= 1.9.0` (`GET /api` -> `version`): required for the `GET /api/streams` `core.Connection` consumer schema
     providing numeric `consumer.id` and `format_name` (`<= 1.8.5` omitted `id`).
-  - `eufy-security-ws >= 1.9.9` and `maxSchemaVersion >= 18` (initial WebSocket `type: "version"` frame): required for
-    `station.database_query_latest_info` (added in schema `18`) and `station.database_query_by_date` (`1.9.9`).
+  - `eufy-security-ws >= 1.9.9` and `maxSchemaVersion >= 18`: checked when `BRIDGE_EUFY_ADAPTER=eufy-ws`; see
+    [adapter-eufy-ws.md](adapter-eufy-ws.md).
+  - `ha-eufy-sdk-bridge >= 0.8.0` and `schemaVersion >= 1`: checked via `GET /healthz` when
+    `BRIDGE_EUFY_ADAPTER=eufy-sdk`; see [adapter-eufy-sdk.md](adapter-eufy-sdk.md).
   - `HA_WEBHOOK_URL` is a fire-and-forget trigger webhook with no unauthenticated version endpoint.
 - **Non-Disruptive Startup Guarantees (`verifyUpstreamServiceVersions`, `validateEufyWsVersion`):**
   - Runs asynchronously in `startServices()` after `startHttpServer()` and `markBridgeReady()`, so `/healthz` and
@@ -27,80 +44,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   - Reads at most `64 KB` (`MAX_VERSION_RESPONSE_BYTES`, cancelling streaming bodies immediately), retries transient
     network/`5xx` failures up to `6` times (`10s` `.unref()` timer) for only the unverified service, aborts in-flight
     `fetch` calls immediately on `stopUpstreamVersionChecks()` (`SIGTERM`), ignores non-semver builds (`"dev"`), and
-    logs one `[WARN ]` per outdated service (`EpisodeLogGate` signature deduplication across `eufy-security-ws`
-    reconnect handshakes).
-
-## `eufy-security-ws` Transport, Property Sync & Station Recovery (`src/adapters/eufy/*`)
-
-- **WebSocket Lifecycle, Protocol Parsing & JSON-RPC (`ws-transport.js`, `ws-protocol.js`):**
-  - `ws-protocol.js` owns pure inbound frame JSON decoding and narrowing (`version`, `result`, `event`, `invalid`), RPC
-    error formatting, and bounded jittered exponential reconnect backoff math (`10s` initial up to `60s` max),
-    re-exported by `ws-transport.js`.
-  - Skips connection completely when all configured cameras specify direct `rtsp_url` (`isRtspDirect()`).
-  - Connects with a `10s` `handshakeTimeout` plus a `10s` post-open `'version'` frame watchdog, and runs a `30s`
-    WebSocket `ping` keepalive loop (`10s` `pong`/inbound-message timeout) that terminates half-open dead sockets.
-  - On `'version'`, calls `validateEufyWsVersion(m)`, negotiates `set_api_schema` (`Math.min(m.maxSchemaVersion, 21)`,
-    scheduling a reconnect without calling `start_listening` if rejected), and sends `start_listening`. Each `call()`
-    assigns `messageId: "b<seq>"` with a `20s` `.unref()` timeout (`WS_RPC_TIMEOUT_MS`, catching synchronous `ws.send`
-    throws and resolving `{success: false, errorCode}` without rejecting).
-  - On `close`, marks `wsReady = false`, fails pending RPCs, stops active Eufy streams (`error/eufy-disconnect`),
-    updates camera `wsConnected` health (`Grey` `Disconnected` card), and retries with jittered exponential backoff
-    (`10s` initial up to `60s` max, routing outage/recovery state and error deduplication through
-    `UpstreamHealthTracker` and `EpisodeLogGate` while `/healthz` stays `200 OK` per `AT-08`).
-- **Property Unwrapping & Serialized Hardware Sync (`telemetry-sync.js`):**
-  - `unwrapProperty()` normalizes both `{value}` metadata objects and raw scalars across `eufy-security-ws` schemas,
-    while `DETECTION_PROPERTY_EVENT_MAP` maps boolean `'property changed'` updates (`motionDetected`, `personDetected`,
-    `ringing`, etc.) to canonical trigger names.
-  - `setCameraProperty()` chains `device.set_property` calls per camera serial (`propertySyncChains`) so `HomeBase`
-    never drops concurrent `P2P` `CMD_SET_PAYLOAD` writes, while `runEpochGuardedSync()` guards in-flight
-    `power_mode` (`powerWorkingMode` or `recording*`), `streaming_quality` (`videoStreamingQuality` resolved via
-    `device.get_properties_metadata` `states`), and `rtspStream` syncs against duplicate passes and `propertySyncEpoch`
-    resets (`AT-10`). Default `power_mode: "keep"` and `streaming_quality: "keep"` send zero writes; whenever
-    an opted-in `power_mode` or `streaming_quality` differs from the camera's reported settings, the bridge logs `WARN`
-    with the camera's existing settings and target overrides before writing. Permanent device rejections
-    (`device_invalid_property`, `device_invalid_property_value`, `device_not_supported`,
-    `device_property_not_supported`, `read_only_property`) log once at `WARN` and latch the per-camera check flag so
-    unsupported properties never retry on subsequent polls, while transient `no_reply` / `ws_closed` failures retry.
-    Enabling `rtspStream: true` when `rtspStreamUrl` is empty immediately follows up with `device.get_properties`.
-  - `applyDeviceProperties()` inspects reported Eufy Motion Detection properties (`motionDetection`,
-    `motionDetectionType*`, `petDetection`, `loiteringDetection`, `soundDetection`, `cryingDetection`) strictly
-    read-only (never calling `device.set_property` on them), exposes them under `telemetry.motion_detection` in
-    `GET /api/status`, and logs a deduplicated `WARN` when `motionDetection` is `false` or active `trigger_events`
-    categories are disabled in the Eufy app (`AT-10`).
-- **Telemetry Refresh & `HomeBase` Station Self-Healing (`telemetry-sync.js`, `station-recovery.js`):**
-  - `fetchAllCameraTelemetry()` coalesces concurrent callers onto one active pass (queuing one forced follow-up if
-    `forceRefresh=true` arrives mid-flight) and issues `driver.poll_refresh` (`2s` `POLL_REFRESH_SETTLE_MS`) when
-    forced or at most once per `60` minutes (`OFFLINE_POLL_REFRESH_COOLDOWN_MS`) while any Eufy camera is offline due to
-    a recoverable power/link/timeout condition (`shouldPollRefreshWhileOffline()`, skipping `state: 2/4/5` manually
-    disabled or unpaired cameras) before querying `device.get_properties` per camera.
-  - `ensureInitialDriverAndStationsConnected()` checks `driver.is_connected` and `station.is_connected` after
-    `start_listening`, firing `driver.connect` non-blocking so `LAN` `HomeBase` `station.connect` never stalls for
-    `20s` when cloud login is unreachable.
-  - If `driver.poll_refresh` times out (`no_reply`), `station.is_connected` times out (`no_reply`), a `P2P` wake
-    stalls to retry `>= 2` with zero device events, or an `RTSP` wake retry toggle (`rtspStream: false -> true`) still
-    yields an empty `rtspStreamUrl`, `recoverUnresponsiveStation()` recycles wedged station sessions via
-    `station.disconnect -> station.connect` (`60s` `STATION_RECOVERY_COOLDOWN_MS`, skipped whenever any camera on that
-    station is actively decoding video), resets per-camera hardware sync flags (`resetStationSyncFlags`), and guards
-    in-flight `RTSP`/`P2P` recovery steps with `SessionAttempt` (`cam.captureSessionAttempt`) tokens.
-  - Non-timeout `driver.poll_refresh` errors (such as `driver_not_connected` during a `WAN` outage) keep healthy
-    `connected: true` `HomeBase` `LAN` sessions intact without calling `station.disconnect`, load cached
-    `device.get_properties` for non-offline cameras (preserving `wakeTimedOutOffline` per `RT-22`), mark initial
-    telemetry loaded, and suppress unforced `driver.poll_refresh` polls until the cloud driver reconnects (`RT-69`).
-- **`WAN` Outages & Local `HomeBase` `LAN` Resilience (`AT-05`, `AT-08`, `RT-69`):**
-  - Direct `rtsp_url` cameras stream directly from local `LAN` targets, ignore `HomeBase` station disconnect events,
-    and sync `Frigate` masks immediately at startup (`syncStartupFrigateMasks`) and periodically every `60s` even while
-    `eufy-security-ws` is offline.
-  - `src/session/event-router.js` handles `driver` `disconnect`, `connect`, `push disconnect`, and `push connect` events
-    through `OrchestratorContext`'s deduplicated `EpisodeLogGate` outage gates (`src/session/context.js`, one `WARN` per
-    outage episode, one `INFO` on recovery) and updates `cloudDriverOffline` so local `HomeBase` `P2P` / `RTSP` wakes
-    continue cleanly during `WAN` outages, while `LinkOutageTracker` (`src/domain/link-outage.js`, composed by
-    `Telemetry`) tracks sustained `HomeBase` station disconnects across `offline_grace_secs` without pausing encoders
-    during `eufy-security-ws` outages.
-  - Recommended `eufy-security-ws` container settings for `LAN`-first `HomeBase` resilience:
-    `STATION_IP_ADDRESSES="SN0000000001:192.0.2.10"` (static `HomeBase` `LAN` `IP`), `P2P_CONNECTION_SETUP=0` (prefer
-    local `LAN` `P2P`), and `NODE_OPTIONS=--dns-result-order=ipv4first`. Note that `HomeBase` firmware runs periodic
-    `ICMP` canary pings to `8.8.8.8` / `1.1.1.1`; `VLAN` firewall rules that silently drop or isolate `HomeBase`
-    `WAN` traffic should account for that firmware behavior when testing offline operation.
+    logs one `[WARN ]` per outdated service (`EpisodeLogGate` signature deduplication across reconnect handshakes).
 
 ## `Frigate` HTTP Integration (`src/adapters/frigate/client.js`, `src/adapters/frigate/masks.js`)
 
@@ -121,8 +65,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   `'active'`, or `'unknown'` (on timeout, non-`2xx`, or malformed JSON; re-exported by `src/adapters/frigate`) so
   outages neither extend holds to `stream_max_secs` nor confirm early battery-saver sleep (`AT-11`, `AT-12`).
 - **Named Auto-Mask Sync (`syncFrigateMotionMasks`):**
-  - Runs immediately on startup (`syncStartupFrigateMasks` before `connectWs()`), on initial telemetry load, every
-    `60s` (`MASK_SYNC_INTERVAL_MS`, independent of `eufy-security-ws` readiness), and `6s` after encoder drop recovery.
+  - Runs immediately on startup (`syncStartupFrigateMasks` before connecting the active Eufy backend), on initial
+    telemetry load, every `60s` (`MASK_SYNC_INTERVAL_MS`, independent of Eufy backend readiness), and `6s` after encoder
+    drop recovery.
   - Fetches `GET /api/config` (`5s` timeout) to track `frigateConnected` service health via `UpstreamHealthTracker`
     (`AT-08`, `AT-18`) and inspect each camera's `motion.mask` and `objects.mask`.
   - Applies normalized card polygons (`6px` chroma safety margin) via JSON `PUT /api/config/set` (`8s` timeout,
@@ -154,16 +99,11 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
   adding `event_id`, `review_id`, and `no_video`, logging `[WARN ]` with a `1 KB`-bounded error snippet on failure
   without interrupting Frigate event creation (`AT-17`).
 
-## Single-Port `ONVIF` Profile S (`/onvif/*`), `POST /api/ptz/:camera` & Schema 21 PTZ
+## Single-Port `ONVIF` Profile S (`/onvif/*`), `POST /api/ptz/:camera` & Session PTZ (Experimental)
 
-- **Vendor-Neutral `EufyPlatform` PTZ Contract & Schema 21 RPCs (`contract.js`, `eufy-ws/ptz-control.js`):**
-  - `EufyPlatform` gates `PTZ_CONTROL_METHODS` (`ptzMove`, `ptzGotoPreset`, `ptzSavePreset`, `ptzDeletePreset`,
-    `ptzCalibrate`) behind `capabilities.supportsPtzControl`.
-  - `ptz-control.js` discovers PTZ support dynamically from `eufy-security-ws` device properties, command metadata, and
-    preset lists (`panAndTilt`, `panTilt`, `commands`, `presets`) with zero hardcoded serial-prefix rules, and maps
-    commands to Schema 21 RPCs: `device.pan_and_tilt` (`rotate360 -> 0`, `left -> 1`, `right -> 2`, `up -> 3`,
-    `down -> 4`), `device.preset_position`, `device.save_preset_position`, `device.delete_preset_position`, and
-    `device.calibrate`.
+- Adapter-specific RPC mappings live in
+  [adapter-eufy-ws.md](adapter-eufy-ws.md#schema-21-ptz-rpc-mapping-eufy-wsws-ptzjs---experimental) and
+  [adapter-eufy-sdk.md](adapter-eufy-sdk.md#ptz-control-sdk-ptzjs---experimental).
 - **Single-Port Multi-Camera `ONVIF` Profile S Server (`src/api/routes/onvif-soap.js` on `:8080`):**
   - Zero-dependency `SOAP` 1.1/1.2 XML parser/responder compatible with Frigate (`python-onvif-zeep`). Allows
     unauthenticated `GetSystemDateAndTime` pre-auth per the `ONVIF` Core Specification, and verifies WS-Security
@@ -181,8 +121,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     `"move"`, `"stop"`, `"preset"`, `"save_preset"`, `"delete_preset"`, `"calibrate"`, and `"home"` with optional
     `direction`, `pan`, `tilt`, and `preset` fields.
 - **Session PTZ Coordinator (`src/session/ptz.js`, `src/domain/ptz.js`):**
-  - Rejects unsupported cameras (`PTZ_NOT_SUPPORTED`), disconnected `eufy-security-ws` (`EUFY_DISCONNECTED`), and
-    unplugged cameras at or below `critical_battery_threshold` (`CRITICAL_BATTERY`).
+  - Rejects unsupported cameras (`PTZ_NOT_SUPPORTED`), disconnected Eufy backend (`EUFY_DISCONNECTED`), and unplugged
+    cameras at or below `critical_battery_threshold` (`CRITICAL_BATTERY`).
   - **Wake-on-PTZ & Hold Extension:** Wakes sleeping, cooldown, or backfill-playing cameras live (`initiator=onvif-ptz`,
     bypassing viewer cooldown) while coalescing rapid clicks into one deferred command replayed automatically on live
     readiness, and extends active holds on every move or preset recall.

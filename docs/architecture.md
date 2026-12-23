@@ -2,7 +2,8 @@
 
 Read when: adding a module, moving code between layers, or touching a state machine.
 Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-pipeline.md),
-[upstream-integrations.md](upstream-integrations.md), [config-modes.md](config-modes.md).
+[upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.md](adapter-eufy-ws.md),
+[adapter-eufy-sdk.md](adapter-eufy-sdk.md), [config-modes.md](config-modes.md).
 
 ## Repository layout
 
@@ -22,7 +23,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
 │   ├── config.example.minimal.yaml         # Minimal configuration example
 │   ├── config.example.full.yaml            # Full configuration example with all options
-│   ├── docker-compose.example.yml          # Example Docker Compose deployment
+│   ├── docker-compose.example.eufy-ws.yml  # Example Compose file for eufy-security-ws
+│   ├── docker-compose.example.eufy-sdk.yml # Example Compose file for ha-eufy-sdk-bridge
 │   └── examples/mask-detector/             # Experimental Layer 2 YOLO-World sidecar example
 ├── src/
 │   ├── app.js                              # Thin process entrypoint invoking app/{wiring,bootstrap,shutdown}.js
@@ -45,7 +47,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 │   │                                       # decoder/ (p2p-decoder, rtsp-decoder)
 │   ├── detection/                          # geometry, guards, scene-change-gate, locators/, ui/,
 │   │                                       # {box-store,mask-matching,tracker,probe-runner}.js
-│   ├── adapters/                           # eufy/{contract,eufy-ws/*}, frigate/*, go2rtc/viewers, notifier/*
+│   ├── adapters/                           # eufy/{contract,eufy-ws/*,eufy-sdk/*}, frigate/*,
+│   │                                       # go2rtc/viewers, notifier/*
 │   ├── api/                                # http-server, payloads, responses, routes/{wake,masks,ptz,onvif-soap}.js
 │   └── session/                            # context, wake, arbitrator, backfill, event-router, ptz,
 │                                           # {livestream,download}-events.js, housekeeping, manager, index
@@ -54,8 +57,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     │                                       # test-env
     ├── unit/                               # 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
     ├── integration/                        # IT-01..IT-06.test.js: real ffmpeg & loopback HTTP/ONVIF (INTEGRATION.md)
-    ├── acceptance/                         # AT-01..AT-20.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
-    ├── regression/                         # RT-01..RT-86-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    ├── acceptance/                         # AT-01..AT-20.test.js & helpers/{scenario-driver,sdk-scenario-backend}.js
+    ├── regression/                         # RT-01..RT-89-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
     └── performance/                        # PT-01..PT-36.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
@@ -65,7 +68,8 @@ Runtime `require(...)` and JSDoc `import(...)` dependencies follow a closed, acy
 (`ALLOWED_LAYER_DEPS`, same-layer imports allowed subject to `SLICE_ORDER`, unclassified files and unresolved relative
 `require(...)` or JSDoc `import(...)` specifiers rejected), an empty `TRANSITION_ALLOWLIST` (`0` remaining transition
 edges, plus `checkJsdocLayerBoundaries` enforcing `ALLOWED_LAYER_DEPS` and adapter containment across JSDoc
-`import(...)` with `0` allowlist exemptions; `adapters/eufy/eufy-ws/*` is contained to `adapters/eufy/**` and `root`),
+`import(...)` with `0` allowlist exemptions; `adapters/eufy/{eufy-ws,eufy-sdk}/*` are contained to `adapters/eufy/**`
+and `root`),
 `adapters/frigate/*` isolation from `notifier` and `go2rtc`, runtime `Camera` sub-model encapsulation (outside
 `domain/camera.js` and `domain/camera/*`, only `domain/camera/states.js` and `domain/camera/frame-pipeline.js` may be
 `require`d), a shrinking `750` non-comment, non-blank code-line ratchet (`MAX_CODE_LINES`, `CODE_LINE_ALLOWLIST`), and
@@ -129,9 +133,10 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   config/HUD/status builders (`BridgeConfigBuilder`, `DebugHudBuilder`, `HudRowBuilder`, `CameraStatusBuilder`),
   `COLOR_*` palettes, `BackfillJob` clips, `WakeRequest`, `SessionAttempt`, and `FfmpegArgsBuilder` all return frozen
   objects.
-- **Encapsulated Contexts, Port Wiring & Spec Tables:** Mutable WS and session state live inside `EufyWsSession` and
-  `OrchestratorContext` behind concrete adapters (`EufyPlatform` / `EufyWsPlatform`, `Notifier` / `HaWebhookNotifier`,
-  `MaskLocator`) wired statically in `src/app/wiring.js`; timers and backoff use `ManagedTimer` and `computeBackoffMs`;
+- **Encapsulated Contexts, Port Wiring & Spec Tables:** Mutable Eufy and session state live in `EufyWsSession` /
+  `EufySdkSession` and `OrchestratorContext` behind concrete adapters (`EufyPlatform` / `EufyWsPlatform` /
+  `EufySdkPlatform`, `Notifier` / `HaWebhookNotifier`, `MaskLocator`) wired statically in `src/app/wiring.js`; timers
+  and backoff use `ManagedTimer` and `computeBackoffMs`;
   property syncs use `runEpochGuardedSync`; upstream health and warning dedup use `UpstreamHealthTracker` and
   `EpisodeLogGate` ([upstream-integrations.md](upstream-integrations.md)); wakes use `SessionAttempt` and
   `callStartLivestreamGuarded`; and channels, option warnings, viewer blocks, DB keys, and HTTP routes run over frozen
@@ -162,7 +167,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   backpressure watermarks, VFR decimation, and wallclock pacing); and `Telemetry` (`getTelemetry()`) composes
   `LinkOutageTracker` (`src/domain/link-outage.js`) for `offline_grace_secs` outage tracking.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-06`, `RT-01..RT-86`, `PT-01..PT-36`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-06`, `RT-01..RT-89`, `PT-01..PT-36`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 
@@ -175,4 +180,4 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
 - **Runtime:** Multi-stage `node:22-alpine3.23` container under `Podman` Quadlet, using `Mesa 25.2+`
   (`mesa-va-gallium`), `tini` as `PID 1`, non-root `node` user (`UID 1000`), default `128 MB` V8 `old_space` ceiling
   (`NODE_OPTIONS="--max-old-space-size=128"`), `ffmpeg`, `go2rtc`, `Frigate 0.18`, and `eufy-security-ws` (API schema
-  `21`).
+  `21`; `ha-eufy-sdk-bridge >= 0.8.0` adapter pending live verification).

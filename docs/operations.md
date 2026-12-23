@@ -19,12 +19,12 @@ Read when: you need a build, test, performance benchmark, publish, health check,
 - **Run Unit Tests Only:** `make test-unit` (runs pure in-memory `1:1` `src/` unit tests in `test/unit/**/*.test.js`
   with `0` subprocesses or sockets and no ID prefix; reload env-bound `src/` modules or inject temporary module stubs
   via `test/helpers/fresh-modules.js`)
-- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-05` real `ffmpeg` pipe and
+- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-06` real `ffmpeg` pipe and
   loopback `127.0.0.1:0` `HTTP` / startup boundary suite in `test/integration/IT-NN.test.js`; see
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-20` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-86` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-89` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, `layers-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
@@ -77,10 +77,11 @@ Read when: you need a build, test, performance benchmark, publish, health check,
 - **Trigger Test Frigate Event:** `podman kill -s USR2 eufy-frigate-battery-bridge` (files a `"test"` event on the first
   non-direct Eufy camera without waking it, and sends an `HA_WEBHOOK_URL` notification if configured)
 - **Trigger Test Backfill Download:** `podman kill -s USR1 eufy-frigate-battery-bridge` (picks the first non-`RTSP` Eufy
-  camera, or last Eufy camera, queries `HomeBase 3`, and replays its latest `.zxvideo` clip at `live_fps` into Frigate)
+  camera, or last Eufy camera, queries recordings (`.zxvideo` on `eufy-ws`, `MP4` on `eufy-sdk`), and replays the latest
+  clip at `live_fps` into Frigate)
 
 <details>
-<summary><strong>Diagnostic Script 1: Inspect Hardware Models, Serials & Firmware</strong></summary>
+<summary><strong>Diagnostic Script 1 (eufy-ws): Inspect Hardware Models, Serials & Firmware</strong></summary>
 
 ```shell
 podman exec eufy-frigate-battery-bridge node -e '
@@ -124,7 +125,7 @@ podman exec eufy-frigate-battery-bridge node -e '
 </details>
 
 <details>
-<summary><strong>Diagnostic Script 2: Inspect Power Manager, RTSP & Telemetry State</strong></summary>
+<summary><strong>Diagnostic Script 2 (eufy-ws): Inspect Power Manager, RTSP & Telemetry State</strong></summary>
 
 ```shell
 podman exec eufy-frigate-battery-bridge node -e '
@@ -177,7 +178,7 @@ podman exec eufy-frigate-battery-bridge node -e '
 </details>
 
 <details>
-<summary><strong>Diagnostic Script 3: Inspect Latest HomeBase 3 Clips</strong></summary>
+<summary><strong>Diagnostic Script 3 (eufy-ws): Inspect Latest HomeBase 3 Clips</strong></summary>
 
 ```shell
 podman exec eufy-frigate-battery-bridge node -e '
@@ -220,6 +221,40 @@ podman exec eufy-frigate-battery-bridge node -e '
 
 </details>
 
+<details>
+<summary><strong>Diagnostic Script 4 (eufy-sdk): Inspect Health, Devices & Recordings</strong></summary>
+
+```shell
+podman exec eufy-frigate-battery-bridge node -e '
+  const WS = require("ws");
+  const wsUrl = process.env.EUFY_SDK_URL ||
+    ("ws://" + (process.env.EUFY_SDK_HOST || "ha-eufy-sdk-bridge") + ":" + (process.env.EUFY_SDK_PORT || "3000") + "/ws");
+  const httpBase = wsUrl.replace(/^ws/, "http").replace(/\/ws\/?$/, "");
+  const ws = new WS(wsUrl);
+  fetch(httpBase + "/healthz").then((r) => r.text()).then((t) => console.log("healthz:", t));
+  ws.on("message", async (raw) => {
+    const m = JSON.parse(raw);
+    if (m.event === "hello") {
+      console.log("hello:", { schemaVersion: m.schemaVersion, auth: m.auth?.state });
+      ws.send(JSON.stringify({ id: "1", cmd: "devices.list" }));
+    } else if (m.id === "1") {
+      const devices = m.devices || [];
+      for (const d of devices) {
+        console.log(d.sn, "| caps=" + JSON.stringify(d.capabilities || []), "| state=" + JSON.stringify(d.state));
+        if (d.sn) {
+          const r = await fetch(httpBase + "/recordings/" + encodeURIComponent(d.sn));
+          console.log("  recordings HTTP " + r.status + ":", (await r.text()).slice(0, 200));
+        }
+      }
+      process.exit(0);
+    }
+  });
+  setTimeout(() => process.exit(0), 5000);
+'
+```
+
+</details>
+
 ## Runtime status diagnostics
 
 Each camera entry in `GET /api/status` preserves existing `encoder.codec` and `encoder.hwaccel_fallback` fields and
@@ -238,8 +273,9 @@ Set `BRIDGE_TRACE_DIR` to enable the zero-allocation `.ebtr` binary flight recor
 diagnostic hooks when unset):
 
 - `BRIDGE_TRACE_DIR=/traces`: target directory inside the container for `trace-0.ebtr..trace-3.ebtr` and optional
-  `trace-N.strings.jsonl` sidecars. Availability-first I/O logs one `[WARN]`, latches `active_error` in
-  `GET /api/trace/summary`, and keeps camera streaming running if the mount is unwritable or hits `ENOSPC`.
+  `trace-N.strings.jsonl` sidecars; headers record optional `eufyAdapter` (`eufy-ws`/`eufy-sdk`, omitted when unset).
+  Availability-first I/O logs one `[WARN]`, latches `active_error` in `GET /api/trace/summary`, and keeps streaming on
+  unwritable mounts or `ENOSPC`.
 - `BRIDGE_TRACE_MODE=adaptive|full` (default `adaptive`): `adaptive` writes `1s` runtime/CPU rollups, HTTP/Undici/`GC`
   events, and a `64 KB` (`2,048`-record) pre-wake circular ring that flushes on camera wakes (`40s` window + `10s`
   post-session tail), viewer attaches, `stdin` backpressure, or `>= 50ms` stalls; `full` records every tick
@@ -294,8 +330,9 @@ make trace-replay TRACE=.tmp/replay.json PERF_TRACE_SESSION=1
   / `S-NN` brain, audit, and `Makefile` spine IDs), cross-file `*T-NN` token validation, zero-legacy `S-NN` /
   unprefixed `Regression` bans, and `prettier --check` tables.
 - `make layers-check`: validate `src/` CommonJS and JSDoc dependency acyclicity, the nine-layer allowlist matrix,
-  intra-layer slice orders, `eufy-ws` and `Camera` sub-model boundaries, `domain/` and `overlay/` I/O purity, `750`
-  non-comment code-line ratchets, and `configure*Hooks`, module-level `let`, and stateful singleton ratchets outside
+  intra-layer slice orders, `eufy-ws`, `eufy-sdk`, `frigate` isolation, and `Camera` sub-model boundaries,
+  `domain/` and `overlay/` I/O purity, `750` non-comment code-line ratchets, and `configure*Hooks`, module-level `let`,
+  and stateful singleton ratchets outside
   `src/app/` via `scripts/check-layers.js`.
 - `make format-docs`: `prettier --write` for `AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/`, and `.agents/`.
 - `make commit-msg-check MSG=<file>`: validate a commit message (`<= 6` bullets, `<= 8` lines total, `<= 120` columns,

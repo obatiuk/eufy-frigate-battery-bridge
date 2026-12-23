@@ -17,7 +17,8 @@ __pycache__/
 *.log
 docs/
 Makefile
-deploy/docker-compose.example.yml
+deploy/docker-compose.example.eufy-ws.yml
+deploy/docker-compose.example.eufy-sdk.yml
 deploy/examples/
 test/performance/
 scripts/

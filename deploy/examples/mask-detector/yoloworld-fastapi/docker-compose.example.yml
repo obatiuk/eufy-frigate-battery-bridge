@@ -1,5 +1,5 @@
-# Experimental Layer 2 YOLO-World sidecar example for eufy-frigate-battery-bridge.
-# Place on the same container network as the bridge and set BRIDGE_MASK_DETECTOR_URL on the bridge container.
+# Experimental YOLO-World privacy-mask detector sidecar (works with eufy-ws, eufy-sdk, and direct RTSP cameras).
+# Run on the same container network as the bridge and set BRIDGE_MASK_DETECTOR_URL on the bridge container.
 
 services:
   mask-detector-yoloworld:

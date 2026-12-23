@@ -1,6 +1,6 @@
 # `RT-54`: Sync Eufy Hardware Properties Only from Full Property Sets & Retry Failed Writes
 
-- **Scope:** `src/services/eufy/telemetry-sync.js`, `src/services/orchestrator/event-router.js`,
+- **Scope:** `src/services/eufy/ws-telemetry.js`, `src/services/orchestrator/event-router.js`,
   `src/domain/telemetry.js`, `src/domain/camera.js`, `src/services/orchestrator/housekeeping.js`, `AT-05`, `AT-07`,
   `AT-08`, `AT-10`, `AT-18`
 - **Cause:** `handlePropertyChanged()` passed single-key `{[e.name]: e.value}` payloads into `applyDeviceProperties()`,

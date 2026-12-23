@@ -26,7 +26,9 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------- |
 | [`docs/stream-lifecycle.md`](docs/stream-lifecycle.md)             | wake, arbitration, RTSP, P2P, backfill download, hold extension, HTTP wake API            |
 | [`docs/media-pipeline.md`](docs/media-pipeline.md)                 | `src/media/*`, `audio-queue.js`, `snapshot-cache.js`, FFmpeg args, `hwaccel`, hot buffers |
-| [`docs/upstream-integrations.md`](docs/upstream-integrations.md)   | `src/adapters/*`, Frigate, `go2rtc`, `HA_WEBHOOK_URL`, `service-versions.js`              |
+| [`docs/upstream-integrations.md`](docs/upstream-integrations.md)   | `EufyPlatform` contract, Frigate, `go2rtc`, `HA_WEBHOOK_URL`, `service-versions.js`       |
+| [`docs/adapter-eufy-ws.md`](docs/adapter-eufy-ws.md)               | `src/adapters/eufy/eufy-ws/*`, `eufy-security-ws` protocol, recovery, Schema 21 PTZ       |
+| [`docs/adapter-eufy-sdk.md`](docs/adapter-eufy-sdk.md)             | `src/adapters/eufy/eufy-sdk/*`, `ha-eufy-sdk-bridge`, `command 1700` PTZ, hybrid guards   |
 | [`docs/config-modes.md`](docs/config-modes.md)                     | `src/infra/config/*`, `deploy/config.*.yaml` schema/examples, modes, timers, Power Sync   |
 | [`docs/upgrading.md`](docs/upgrading.md)                           | version upgrade guides, breaking changes, migration rationale, and before/after examples  |
 | [`docs/status-card-and-hud.md`](docs/status-card-and-hud.md)       | `src/domain/status-card.js`, `src/overlay/*`, Frigate mask sync, `hud` theme              |
@@ -36,7 +38,7 @@ This file holds only what is specific to this project. Step-by-step procedures l
 | [`docs/operations.md`](docs/operations.md)                         | build, test, publish, health check, trace CLI, `SIGUSR1`/`SIGUSR2` diagnostics            |
 | [`docs/INTEGRATION.md`](docs/INTEGRATION.md)                       | `test/integration/*`, `IT-01..IT-05` real `ffmpeg`, loopback `HTTP`, and startup tests    |
 | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)                       | `test/performance/*`, `make perf*`, `PT-01..PT-36` hot-path and `ffmpeg` benchmarks       |
-| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-86` index, or code listed in an entry's files list                |
+| [`docs/REGRESSION.md`](docs/REGRESSION.md)                         | any bug fix, `RT-01..RT-89` index, or code listed in an entry's files list                |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)                         | mode matrix, `AT-01..AT-20` index, file map, and subsystem concern map                    |
 | [`docs/acceptance/AT-NN.md`](docs/acceptance/)                     | the behavior locked by acceptance test `AT-NN`                                            |
 | [`README.md`](README.md)                                           | user-facing setup, configuration reference, troubleshooting                               |
@@ -62,8 +64,8 @@ Do not add reference text to this file. Route it:
   (`getName()`, `getSerial()`, `getScopeName()`, `getCacheFileName()`) everywhere.
 - Validate all required and unknown camera configuration keys in a single pass in `validateConfig()`; log one structured
   `[ERROR]` line and exit on missing/invalid `config.yaml` without a stack trace. Service endpoints and container
-  runtime settings live in prefixed environment variables (`BRIDGE_*`, `EUFY_WS_*`, `FRIGATE_*`, `GO2RTC_*`,
-  `HA_WEBHOOK_URL`) and are rejected as unknown if placed in `config.yaml`.
+  runtime settings live in prefixed environment variables (`BRIDGE_*`, `EUFY_WS_*`, `EUFY_SDK_*`, `FRIGATE_*`,
+  `GO2RTC_*`, `HA_WEBHOOK_URL`) and are rejected as unknown if placed in `config.yaml`.
 - Use exported constant groups and frozen lookup maps instead of magic numbers or strings. Inline strings are allowed
   only in `log.*()` calls, FFmpeg argument builders, and HTTP headers.
 - Mutate buffers in place only for the pre-allocated hot-path media buffers (`StatusCard` frame buffers,
