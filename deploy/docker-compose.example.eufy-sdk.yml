@@ -1,5 +1,5 @@
 # Docker Compose example for the eufy-sdk adapter (ha-eufy-sdk-bridge 0.8.0 or newer, schema version 1+).
-# - Set BRIDGE_EUFY_ADAPTER=eufy-sdk and EUFY_SDK_HOST (or EUFY_SDK_URL; "/ws" is added automatically).
+# - Set BRIDGE_EUFY_ADAPTER=eufy-sdk and EUFY_SDK_HOST (or full EUFY_SDK_URL including "/ws").
 # - Before starting ha-eufy-sdk-bridge, set these four flags on that container so this bridge stays in charge
 #   of streams and avoids placeholder wake frames: GO2RTC_ENABLE=0, RTSP_IDLE_OFF_MS=0, STREAM_IDLE_MS=0, and
 #   STREAM_INSTANT_START=0.

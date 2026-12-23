@@ -800,23 +800,22 @@ for every event so your phone gets an instant alert first and the event picture 
 
 ## Breaking Changes
 
-Breaking changes by release, with [docs/upgrading.md](docs/upgrading.md) links where applicable.
+See [docs/upgrading.md](docs/upgrading.md) for full details, before/after examples, and verification steps.
+
+### Unreleased, next release `v0.0.8`
+
+- **Set `BRIDGE_EUFY_ADAPTER`:** Required as `eufy-ws` or `eufy-sdk` whenever any camera uses Eufy, including hybrid
+  direct `rtsp_url` pan-and-tilt cameras; leave unset for pure direct `rtsp_url` setups. See
+  [UG-03](docs/upgrading.md#ug-03-require-explicit-bridge_eufy_adapter-selection).
 
 ### v0.0.7
 
-Config changes apply only to the `eufy-security-ws` backend, not direct `rtsp_url` cameras or the `eufy-sdk` adapter.
-
-- **Set `use_rtsp: false` on `P2P`-only `T8214` doorbells:** `T8214` prefix checks were removed. Omitting `use_rtsp`
-  defaults to `true` in `"backfill"`, `"auto"`, and `"custom"` mode, which can break Live View and `/api/wake` if
-  `eufy-security-ws` reports a boolean `rtspStream` property.
-- **Set `station_serial` on multi-station setups:** `T8030` prefix fallback was removed; omitted `station_serial` now
-  picks the first sibling camera with any station serial.
+- **`use_rtsp: false` for `P2P`-only `T8214` doorbells:** Required on `eufy-security-ws` after prefix check removal;
+  set `station_serial` on multi-station setups. See
+  [UG-01](docs/upgrading.md#ug-01-remove-t8214-and-t8030-serial-prefix-detection).
 - **Renamed API, HUD, and error names:** `ws_connected` -> `eufy_connected`, `WS_DISCONNECTED` -> `EUFY_DISCONNECTED`,
-  HUD `WS:` -> `EF:`, and disconnect wording -> `Eufy backend`.
-
-Upgrade guides: [UG-01](docs/upgrading.md#ug-01-remove-t8214-and-t8030-serial-prefix-detection),
-[UG-02](docs/upgrading.md#ug-02-rename-websocket-specific-api-hud-and-error-names). Non-breaking log-only rename:
-`bridge/eufy-ws` -> `bridge/stale-stream` and `error/ws-disconnect` -> `error/eufy-disconnect`.
+  HUD `WS:` -> `EF:`, disconnect wording -> `Eufy backend`. See
+  [UG-02](docs/upgrading.md#ug-02-rename-websocket-specific-api-hud-and-error-names).
 
 ## Migrating from the Original Configuration
 
@@ -951,11 +950,11 @@ Compose example.
 
 **`eufy-sdk`-Specific Environment Variables - Experimental:**
 
-| Variable        |       Default        | Meaning                                                      |
-| :-------------- | :------------------: | :----------------------------------------------------------- |
-| `EUFY_SDK_HOST` | `ha-eufy-sdk-bridge` | `ha-eufy-sdk-bridge` hostname when `eufy-sdk` is active      |
-| `EUFY_SDK_PORT` |        `3000`        | `ha-eufy-sdk-bridge` `WebSocket` port                        |
-| `EUFY_SDK_URL`  |          -           | Full `ws://` or `wss://` override; `/ws` appended by default |
+| Variable        |       Default        | Meaning                                                    |
+| :-------------- | :------------------: | :--------------------------------------------------------- |
+| `EUFY_SDK_HOST` | `ha-eufy-sdk-bridge` | `ha-eufy-sdk-bridge` hostname when `eufy-sdk` is active    |
+| `EUFY_SDK_PORT` |        `3000`        | `ha-eufy-sdk-bridge` `WebSocket` port                      |
+| `EUFY_SDK_URL`  |          -           | Full `ws://` or `wss://` override; `/ws` not auto-appended |
 
 Required flags on the `ha-eufy-sdk-bridge` container itself: `GO2RTC_ENABLE=0`, `RTSP_IDLE_OFF_MS=0`,
 `STREAM_IDLE_MS=0`, and `STREAM_INSTANT_START=0`.

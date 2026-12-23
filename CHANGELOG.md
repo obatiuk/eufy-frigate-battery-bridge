@@ -4,6 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
+- **BREAKING:** Require explicit Eufy adapter selection when any camera uses Eufy while keeping direct RTSP setups
+  adapter-free, validate only the active adapter endpoint settings, and warn when inactive adapter variables are set
+  ([UG-03](docs/upgrading.md#ug-03-require-explicit-bridge_eufy_adapter-selection))
 - Add an implemented features matrix to the README, label pan-and-tilt control and the Eufy SDK adapter as
   experimental with local patch notes, segregate shared and adapter-specific settings, and update stale preset notes
 - Rename Eufy WebSocket adapter helper modules and unit tests to consistent WebSocket prefixes without changing
@@ -23,14 +26,15 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
   English, and align repository docs with the dual-adapter layout
 - Add a separate Eufy SDK platform adapter targeting standalone `ha-eufy-sdk-bridge` for discovery, live video and
   audio, telemetry, HomeBase 3 recording backfill, and pan-and-tilt control without extra dependencies or credentials
-- Require explicit Eufy adapter selection when any camera uses Eufy while keeping direct RTSP setups adapter-free,
-  validate only the active adapter endpoint settings, and warn when inactive adapter variables are set
+- Clean up Eufy SDK spool overflow failures automatically with HTTP chunk backpressure and a 2-minute FFmpeg demux
+  timeout, latch permanent RTSP property rejections while retrying transient failures, emit adapter-accurate wake and
+  disconnect labels, warn instead of failing on invalid adapter values in direct RTSP-only configs, and fix URL
+  override documentation plus parallel test isolation
+- Skip pan-and-tilt home auto-park state updates on hybrid direct RTSP cameras when no stop teardown RPC runs
 - Report the active Eufy adapter in configuration and status API responses, enforce startup capability checks and
   one-time tuning warnings, and soft-validate the SDK bridge health endpoint and schema version on startup
 - Emit adapter-specific wake initiators and backend labels across stream logs, record the optional Eufy adapter in
   flight-recorder segment headers, and mark SDK sessions ready for packet ingest before stream start settles
-- Parameterize the shared acceptance scenario driver by adapter and add a dual-adapter parity test without duplicating
-  locked acceptance suites
 
 ## v0.0.7
 

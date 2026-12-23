@@ -14,6 +14,7 @@ or squash before tagging); add an optional `Commit` row only after a tag is publ
 | :------------------------------------------------------------------ | :------------------- | :--------- | :------------------------- | :------------------------------------- | :------------------------------------------------------------ |
 | [`UG-01`](#ug-01-remove-t8214-and-t8030-serial-prefix-detection)    | `v0.0.6` -> `v0.0.7` | 2026-12-21 | Breaking - action required | `eufy-security-ws` backend only        | Remove `T8214` doorbell and `T8030` `HomeBase` prefix checks  |
 | [`UG-02`](#ug-02-rename-websocket-specific-api-hud-and-error-names) | `v0.0.6` -> `v0.0.7` | 2026-12-21 | Breaking - API / UI only   | HTTP API, `hud` card theme, error text | Rename `ws_connected`, `WS_DISCONNECTED`, `WS:`, and log text |
+| [`UG-03`](#ug-03-require-explicit-bridge_eufy_adapter-selection)    | `v0.0.7` -> `v0.0.8` | 2026-12-23 | Breaking - action required | Eufy backend container env             | Require explicit `BRIDGE_EUFY_ADAPTER` for Eufy cameras       |
 
 ## `UG-01`: Remove `T8214` and `T8030` Serial-Prefix Detection
 
@@ -177,3 +178,68 @@ remaining adapter-neutral for future Eufy backends.
 
 - Query `GET /api/status` and confirm the JSON response contains `eufy_connected` (and no `ws_connected`).
 - If `card_theme: hud` is enabled, confirm the status bar renders `EF:`.
+
+## `UG-03`: Require Explicit `BRIDGE_EUFY_ADAPTER` Selection
+
+> [!IMPORTANT]
+> **Scope - Eufy backend container environment:** This entry applies if any camera uses Eufy (including hybrid direct
+> `rtsp_url` + `serial` PTZ cameras). Setups where every camera uses a standalone direct `rtsp_url` need no changes.
+
+| Field            | Value                                                                                         |
+| :--------------- | :-------------------------------------------------------------------------------------------- |
+| **ID**           | `UG-03`                                                                                       |
+| **From -> To**   | `v0.0.7` -> `v0.0.8`                                                                          |
+| **Date**         | `2026-12-23`                                                                                  |
+| **Severity**     | Breaking - action required                                                                    |
+| **Scope**        | Eufy backend container environment (`docker-compose.yml`)                                     |
+| **Affected**     | `BRIDGE_EUFY_ADAPTER`, `EUFY_WS_*`, `EUFY_SDK_*`                                              |
+| **Applies if**   | Any camera uses Eufy, including hybrid direct `rtsp_url` + `serial` PTZ cameras               |
+| **Not affected** | Pure direct `rtsp_url` configs with zero Eufy cameras (leave `BRIDGE_EUFY_ADAPTER` unset)     |
+| **Rollback**     | Safe; `v0.0.7` ignores `BRIDGE_EUFY_ADAPTER` and always connects via `eufy-security-ws`       |
+| **Related**      | `AT-19`, [adapter-eufy-ws.md](adapter-eufy-ws.md), [adapter-eufy-sdk.md](adapter-eufy-sdk.md) |
+
+### Why
+
+Adding a second Eufy adapter (`eufy-sdk`) alongside `eufy-ws` removed the implicit default backend. Requiring an
+explicit `BRIDGE_EUFY_ADAPTER` prevents silent connections to the wrong companion container and validates only the
+active adapter's environment variables.
+
+### Impact
+
+Upgrading a configuration with any Eufy camera without setting `BRIDGE_EUFY_ADAPTER` causes startup to exit with an
+`[ERROR]` line: `BRIDGE_EUFY_ADAPTER must be set to "eufy-ws" or "eufy-sdk" when any camera uses Eufy`. On pure
+direct `rtsp_url` configs, any `BRIDGE_EUFY_ADAPTER`, `EUFY_WS_*`, or `EUFY_SDK_*` variables log an ignored-option
+`[WARN ]` line instead of failing startup.
+
+### Action Required
+
+- Existing `eufy-security-ws` deployments: add `BRIDGE_EUFY_ADAPTER: eufy-ws` to the bridge container environment.
+- Experimental `ha-eufy-sdk-bridge` deployments: add `BRIDGE_EUFY_ADAPTER: eufy-sdk`, set `EUFY_SDK_HOST` (or a full
+  `EUFY_SDK_URL` including `/ws`, because trailing slashes are stripped without auto-appending `/ws`), and remove
+  unused `EUFY_WS_*` variables.
+- Pure direct `rtsp_url` deployments: leave `BRIDGE_EUFY_ADAPTER` unset (and remove unused `EUFY_WS_*` / `EUFY_SDK_*`
+  variables to keep startup logs warning-free).
+
+### Before / After
+
+Before (`v0.0.7`):
+
+```yaml
+environment:
+  EUFY_WS_HOST: eufy-security-ws
+  FRIGATE_HOST: frigate
+```
+
+After (`v0.0.8`):
+
+```yaml
+environment:
+  BRIDGE_EUFY_ADAPTER: eufy-ws
+  EUFY_WS_HOST: eufy-security-ws
+  FRIGATE_HOST: frigate
+```
+
+### Verification
+
+- Confirm startup logs contain no `BRIDGE_EUFY_ADAPTER` error and no `ignoring inactive Eufy env var(s)` warnings.
+- Query `GET /api/config` and `GET /api/status` and confirm `eufy_adapter` reports `"eufy-ws"` (or `"eufy-sdk"`).
