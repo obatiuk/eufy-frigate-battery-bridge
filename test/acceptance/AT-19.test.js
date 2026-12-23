@@ -291,13 +291,20 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
         capturedWarnings.push({scope: String(scope), msg: args.join(' ')});
       };
       try {
+        const defaultEufyBuilt = new BridgeConfigBuilder(
+          {cameras: [{serial: 'T8161T0000000039', name: 'default_adapter_cam', mode: 'rtsp'}]},
+          {}
+        ).build();
+        assert.equal(defaultEufyBuilt.eufy_adapter, 'eufy-ws');
+        assert.equal(defaultEufyBuilt.eufy_security_ws_url, 'ws://eufy-security-ws:3000');
+        assert.equal(defaultEufyBuilt.eufy_sdk_url, '');
         assert.throws(
           () =>
             new BridgeConfigBuilder(
-              {cameras: [{serial: 'T8161T0000000039', name: 'missing_adapter_cam', mode: 'rtsp'}]},
-              {}
+              {cameras: [{serial: 'T8161T0000000039', name: 'missing_sdk_adapter_cam', mode: 'rtsp'}]},
+              {EUFY_SDK_HOST: 'ha-eufy-sdk-bridge'}
             ).withEndpoints(),
-          /BRIDGE_EUFY_ADAPTER/
+          /BRIDGE_EUFY_ADAPTER.*eufy-sdk.*EUFY_SDK_HOST/
         );
         const directBuilt = new BridgeConfigBuilder(
           {
@@ -319,6 +326,7 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
             BRIDGE_HWACCEL: 'nvenc',
             BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD128',
             EUFY_WS_HOST: 'stale-ws',
+            EUFY_SDK_HOST: 'stale-sdk',
           }
         ).build();
         assert.equal(directBuilt.eufy_adapter, null);

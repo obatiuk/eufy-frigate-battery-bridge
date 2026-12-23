@@ -8,7 +8,8 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-sdk
 
 ## Startup Selection & Compatibility
 
-- Activated with `BRIDGE_EUFY_ADAPTER=eufy-ws` and `EUFY_WS_HOST` / `EUFY_WS_PORT=3000` / `EUFY_WS_URL` (template:
+- Active when `BRIDGE_EUFY_ADAPTER=eufy-ws` or omitted (when no `EUFY_SDK_*` var is set), with `EUFY_WS_HOST` /
+  `EUFY_WS_PORT=3000` / `EUFY_WS_URL` (template:
   [docker-compose.example.eufy-ws.yml](../deploy/docker-compose.example.eufy-ws.yml)).
 - Soft-validated on WebSocket `type: "version"`: requires `eufy-security-ws >= 1.9.9` and `maxSchemaVersion >= 18`
   (`station.database_query_latest_info` added in schema `18`, `station.database_query_by_date` in `1.9.9`).

@@ -106,6 +106,11 @@ describe('Configuration Entry Point & Workspace Isolation (src/infra/config/inde
       assert.equal(defaults.rtsp_publish_url, 'rtsp://frigate:8554/{name}');
       assert.equal(defaults.ha_webhook_url, '');
 
+      const requiredDefaults = resolveServiceEndpoints({}, {requireEufyAdapter: true});
+      assert.equal(requiredDefaults.eufy_adapter, 'eufy-ws');
+      assert.equal(requiredDefaults.eufy_security_ws_url, 'ws://eufy-security-ws:3000');
+      assert.equal(requiredDefaults.eufy_sdk_url, '');
+
       const splitHostPort = resolveServiceEndpoints({
         BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         EUFY_WS_HOST: 'eufy-ws.internal',

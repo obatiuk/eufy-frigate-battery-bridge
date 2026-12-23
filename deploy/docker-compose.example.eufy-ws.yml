@@ -1,5 +1,5 @@
 # Docker Compose example for the eufy-ws adapter (eufy-security-ws 1.9.9 or newer, API schema 18+).
-# - Set BRIDGE_EUFY_ADAPTER=eufy-ws and EUFY_WS_HOST (or EUFY_WS_URL).
+# - BRIDGE_EUFY_ADAPTER defaults to "eufy-ws" when omitted without EUFY_SDK_* vars; set EUFY_WS_HOST (or EUFY_WS_URL).
 # - Leave out BRIDGE_EUFY_ADAPTER and EUFY_WS_* if every camera uses a direct rtsp_url.
 # - Do not add EUFY_SDK_* variables here; unused adapter settings log a warning at startup.
 # - If upgrading from before v0.0.7, set use_rtsp: false on P2P-only doorbells (such as T8214) and set
@@ -44,7 +44,7 @@ services:
       # BRIDGE_TRACE_MAX_MB: 64
       # BRIDGE_TRACE_KEEP_RUNS: 5
       # BRIDGE_TRACE_REDACT: default
-      # Eufy backend adapter (required when any camera uses Eufy; omit for direct rtsp_url-only configs)
+      # Eufy backend adapter (defaults to eufy-ws without EUFY_SDK_*; omit for direct rtsp_url-only configs)
       BRIDGE_EUFY_ADAPTER: eufy-ws
       # External service endpoints (ports default to 3000 for EUFY_WS_PORT and 5000 for FRIGATE_PORT)
       EUFY_WS_HOST: eufy-security-ws

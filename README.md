@@ -802,12 +802,6 @@ for every event so your phone gets an instant alert first and the event picture 
 
 See [docs/upgrading.md](docs/upgrading.md) for full details, before/after examples, and verification steps.
 
-### Unreleased, next release `v0.0.8`
-
-- **Set `BRIDGE_EUFY_ADAPTER`:** Required as `eufy-ws` or `eufy-sdk` whenever any camera uses Eufy, including hybrid
-  direct `rtsp_url` pan-and-tilt cameras; leave unset for pure direct `rtsp_url` setups. See
-  [UG-03](docs/upgrading.md#ug-03-require-explicit-bridge_eufy_adapter-selection).
-
 ### v0.0.7
 
 - **`use_rtsp: false` for `P2P`-only `T8214` doorbells:** Required on `eufy-security-ws` after prefix check removal;
@@ -824,8 +818,8 @@ If you are upgrading from an older
 setup, follow these four steps to convert your `config.json`:
 
 1. **Move service URLs to `docker-compose.yml` env vars:** Remove `eufy_ws`, `frigate_api`, `go2rtc_api`,
-   `rtsp_publish`, and `ha_webhook` from your config file and set `BRIDGE_EUFY_ADAPTER`, `EUFY_WS_HOST` or
-   `EUFY_SDK_HOST`, and `FRIGATE_HOST` in Compose.
+   `rtsp_publish`, and `ha_webhook` from your config file and set `EUFY_WS_HOST`, or `BRIDGE_EUFY_ADAPTER: eufy-sdk`
+   with `EUFY_SDK_HOST`, and `FRIGATE_HOST` in Compose.
 2. **Convert `config.json` to `config.yaml`:** Mount `./config.yaml:/config/config.yaml:ro`.
 3. **Update renamed keys where used:** Replace `max_secs` with `stream_max_secs`, `viewer_cooldown_secs` with
    `view_cooldown_secs`, `event_secs` with `frigate_event_secs`, `snapshot_delay_secs` with
@@ -895,8 +889,10 @@ Settings are split cleanly between two places so container networking stays sepa
 
 ### 1. Container Environment Variables
 
-Settings are grouped by scope. Leave `BRIDGE_EUFY_ADAPTER` unset when every camera uses a direct `rtsp_url`; setting
-variables for an inactive Eufy adapter logs a startup `[WARN ]` message. See
+Settings are grouped by scope. When any camera uses Eufy, omitting `BRIDGE_EUFY_ADAPTER` defaults to `eufy-ws` unless
+an `EUFY_SDK_*` variable is set, which fails startup until `BRIDGE_EUFY_ADAPTER: eufy-sdk` is added. Leave
+`BRIDGE_EUFY_ADAPTER` unset when every camera uses a direct `rtsp_url`; setting variables for an inactive Eufy adapter
+logs a startup `[WARN ]` message. See
 [Step 1](#step-1-prepare-your-folder-and-docker-composeyml) and the
 [`eufy-ws`](deploy/docker-compose.example.eufy-ws.yml) or [`eufy-sdk`](deploy/docker-compose.example.eufy-sdk.yml)
 Compose example.
@@ -936,9 +932,9 @@ Compose example.
 
 **Adapter Selector:**
 
-| Variable              | Default | Meaning                                             |
-| :-------------------- | :-----: | :-------------------------------------------------- |
-| `BRIDGE_EUFY_ADAPTER` |    -    | Required with Eufy cameras: `eufy-ws` or `eufy-sdk` |
+| Variable              |  Default  | Meaning                                                                 |
+| :-------------------- | :-------: | :---------------------------------------------------------------------- |
+| `BRIDGE_EUFY_ADAPTER` | `eufy-ws` | Eufy backend: `eufy-ws` or `eufy-sdk`; `null` on direct `rtsp_url` only |
 
 **`eufy-ws`-Specific Environment Variables:**
 

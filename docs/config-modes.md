@@ -19,11 +19,13 @@ malformed, or unclosed placeholders), and runs `validateConfig()` in one pass. S
 (`BRIDGE_EUFY_ADAPTER`, `EUFY_WS_*`, `EUFY_SDK_*`, `FRIGATE_*`, `GO2RTC_*`, `HA_WEBHOOK_URL`) and runtime settings
 (`BRIDGE_LOG_LEVEL`, `BRIDGE_HTTP_PORT`, `BRIDGE_HTTP_TOKEN`, `BRIDGE_CACHE_DIR`, `BRIDGE_HWACCEL`,
 `BRIDGE_HWACCEL_DEVICE`, `BRIDGE_TRACE_*`, `BRIDGE_MASK_MODEL_PATH`, `BRIDGE_MASK_DETECTOR_*`, `BRIDGE_VERSION`,
-`BRIDGE_COMMIT`) come solely from environment variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. Any
-Eufy camera requires `BRIDGE_EUFY_ADAPTER` (`"eufy-ws"` or `"eufy-sdk"`; `null` on direct `rtsp_url`-only configs); only
-active vars validate (`EUFY_SDK_HOST`, `EUFY_SDK_PORT=3000`, `EUFY_SDK_URL`), inactive ones `[WARN]`, and `/api/config`
-and `/api/status` expose `eufy_adapter`. Each camera runs through `resolveCameraConfig(rawCam, bridgeDefaults)` to build
-immutable `CameraCapabilities` via `resolveCameraCapabilities()`:
+`BRIDGE_COMMIT`) come solely from environment variables via `resolveServiceEndpoints()` and `resolveRuntimeEnv()`. When
+any camera uses Eufy, `BRIDGE_EUFY_ADAPTER` defaults to `"eufy-ws"` when omitted and no `EUFY_SDK_*` var is set (failing
+startup if any `EUFY_SDK_*` var is set without `"eufy-sdk"`, and resolving `null` on direct `rtsp_url`-only configs);
+only active vars validate (`EUFY_SDK_HOST`, `EUFY_SDK_PORT=3000`, `EUFY_SDK_URL`), inactive ones `[WARN]`, and
+`/api/config` and `/api/status` expose `eufy_adapter`. Each camera runs through
+`resolveCameraConfig(rawCam, bridgeDefaults)` to build immutable `CameraCapabilities` via
+`resolveCameraCapabilities()`:
 
 - `"auto"` (default): Uses HomeBase native `RTSP` (`rtspStreamUrl`) when supported by the camera (unless `use_rtsp:
 false` is set), resolves to `"rtsp"` when explicit `rtsp_url` is configured, or uses live `P2P` otherwise, with

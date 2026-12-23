@@ -1069,7 +1069,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
     }
   });
 
-  it('Verify: pure direct rtsp_url config warns instead of throwing on invalid BRIDGE_EUFY_ADAPTER', () => {
+  it('Verify: pure direct rtsp_url warns instead of throwing on invalid adapter or EUFY_SDK_*', () => {
     /** @type {Array<{ scope: string, msg: string }>} */
     const warns = [];
     const origWarn = log.warn;
@@ -1077,15 +1077,37 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
     try {
       const built = new BridgeConfigBuilder(
         {cameras: [{name: 'direct_only_cam', rtsp_url: 'rtsp://127.0.0.1:8554/direct'}]},
-        {BRIDGE_EUFY_ADAPTER: 'invalid'}
+        {BRIDGE_EUFY_ADAPTER: 'invalid', EUFY_SDK_HOST: 'sdk'}
       ).build();
       assert.equal(built.eufy_adapter, null);
     } finally {
       log.warn = origWarn;
     }
     assert.equal(
-      warns.some((w) => w.scope === 'bridge' && w.msg.includes('BRIDGE_EUFY_ADAPTER')),
+      warns.some(
+        (w) => w.scope === 'bridge' && w.msg.includes('BRIDGE_EUFY_ADAPTER') && w.msg.includes('EUFY_SDK_HOST')
+      ),
       true
+    );
+  });
+
+  it('Verify: hybrid PTZ camera defaults to eufy-ws when unset and rejects omitted adapter with EUFY_SDK_*', () => {
+    const hybridRaw = {
+      cameras: [
+        {
+          name: 'hybrid_ptz_cam',
+          serial: 'SN0000000490',
+          rtsp_url: 'rtsp://127.0.0.1:8554/hybrid',
+          ptz: {enabled: true},
+        },
+      ],
+    };
+    const defaultBuilt = new BridgeConfigBuilder(hybridRaw, {}).build();
+    assert.equal(defaultBuilt.eufy_adapter, 'eufy-ws');
+    assert.equal(defaultBuilt.eufy_security_ws_url, 'ws://eufy-security-ws:3000');
+    assert.throws(
+      () => new BridgeConfigBuilder(hybridRaw, {EUFY_SDK_URL: 'ws://sdk:3000/ws'}).withEndpoints(),
+      /BRIDGE_EUFY_ADAPTER must be set to "eufy-sdk" when using EUFY_SDK_URL/
     );
   });
 });

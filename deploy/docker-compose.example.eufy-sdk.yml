@@ -49,7 +49,7 @@ services:
       # BRIDGE_TRACE_MAX_MB: 64
       # BRIDGE_TRACE_KEEP_RUNS: 5
       # BRIDGE_TRACE_REDACT: default
-      # Eufy backend adapter (required when any camera uses Eufy; omit for direct rtsp_url-only configs)
+      # Eufy backend adapter (required when EUFY_SDK_* vars are set; omit for direct rtsp_url-only configs)
       BRIDGE_EUFY_ADAPTER: eufy-sdk
       # External service endpoints (ports default to 3000 for EUFY_SDK_PORT with /ws appended, and 5000 for FRIGATE_PORT)
       # Required companion flags on ha-eufy-sdk-bridge before first boot:

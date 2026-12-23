@@ -342,13 +342,21 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
     }
   });
 
-  it('Verify: resolveEufyAdapter and warnInactiveEufyEnvVars enforce strict D1 adapter rules', () => {
+  it('Verify: resolveEufyAdapter and warnInactiveEufyEnvVars enforce default eufy-ws and SDK guard rules', () => {
     assert.equal(resolveEufyAdapter({}), null);
+    assert.equal(resolveEufyAdapter({EUFY_SDK_HOST: 'sdk'}), null);
+    assert.equal(resolveEufyAdapter({}, {required: true}), 'eufy-ws');
+    assert.equal(resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: '   ', EUFY_WS_HOST: 'ws'}, {required: true}), 'eufy-ws');
+    assert.equal(resolveEufyAdapter({EUFY_SDK_HOST: '   '}, {required: true}), 'eufy-ws');
     assert.equal(resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: '  EUFY-WS '}), 'eufy-ws');
     assert.equal(resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: 'eufy-sdk'}, {required: true}), 'eufy-sdk');
     assert.throws(
-      () => resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: '   '}, {required: true}),
-      /BRIDGE_EUFY_ADAPTER must be set to "eufy-ws" or "eufy-sdk" when any camera uses Eufy/
+      () => resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: '   ', EUFY_SDK_HOST: 'sdk'}, {required: true}),
+      /BRIDGE_EUFY_ADAPTER must be set to "eufy-sdk" when using EUFY_SDK_HOST/
+    );
+    assert.throws(
+      () => resolveEufyAdapter({EUFY_SDK_PORT: '3000', EUFY_SDK_URL: 'ws://sdk:3000/ws'}, {required: true}),
+      /BRIDGE_EUFY_ADAPTER must be set to "eufy-sdk" when using EUFY_SDK_PORT, EUFY_SDK_URL/
     );
     assert.throws(
       () => resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: 'bogus'}),

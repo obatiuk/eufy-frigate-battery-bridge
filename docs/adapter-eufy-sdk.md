@@ -27,7 +27,8 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.
 
 ## Adapter-Specific Settings & Timeouts
 
-- **Required bridge env vars:** `BRIDGE_EUFY_ADAPTER=eufy-sdk`, `EUFY_SDK_HOST` (default `ha-eufy-sdk-bridge`),
+- **Required bridge env vars:** `BRIDGE_EUFY_ADAPTER=eufy-sdk` (startup fails if any `EUFY_SDK_*` var is set without
+  it on a Eufy setup), `EUFY_SDK_HOST` (default `ha-eufy-sdk-bridge`),
   `EUFY_SDK_PORT` (default `3000`, `/ws` appended), or full `EUFY_SDK_URL` (trailing slashes stripped; `/ws` is not
   appended automatically). Inactive `EUFY_WS_*` vars log `[WARN ]`.
 - **Ignored `eufy-ws`-only YAML behavior:** `power_mode` and `streaming_quality` values other than `"keep"` log one

@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/obatiuk/eufy-frigate-battery-bridge/main/deploy/config.schema.json
 #
 # Full example config.yaml showing all camera options for eufy-ws, eufy-sdk, or direct RTSP cameras.
-# - Set BRIDGE_EUFY_ADAPTER ("eufy-ws" or "eufy-sdk") and service URLs in docker-compose.yml; they are
-#   not allowed inside config.yaml. Leave BRIDGE_EUFY_ADAPTER unset only if every camera sets rtsp_url.
+# - Set BRIDGE_EUFY_ADAPTER ("eufy-ws", the default, or "eufy-sdk") and service URLs in docker-compose.yml; they
+#   are not allowed inside config.yaml. Omitting BRIDGE_EUFY_ADAPTER fails startup if any EUFY_SDK_* var is set.
 # - For eufy-ws (since v0.0.7, see docs/upgrading.md):
 #   * Set use_rtsp: false on doorbells and cameras that only support P2P (for example, T8214).
 #   * Set station_serial on every camera when you have more than one HomeBase station.

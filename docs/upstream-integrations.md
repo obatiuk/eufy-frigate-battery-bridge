@@ -33,7 +33,8 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [status-card-and-hud.md](st
     lookups (introduced in `0.14.0`) and `PUT /api/config/set` mask updates.
   - `go2rtc >= 1.9.0` (`GET /api` -> `version`): required for the `GET /api/streams` `core.Connection` consumer schema
     providing numeric `consumer.id` and `format_name` (`<= 1.8.5` omitted `id`).
-  - `eufy-security-ws >= 1.9.9` and `maxSchemaVersion >= 18`: checked when `BRIDGE_EUFY_ADAPTER=eufy-ws`; see
+  - `eufy-security-ws >= 1.9.9` and `maxSchemaVersion >= 18`: checked when `BRIDGE_EUFY_ADAPTER=eufy-ws` (or omitted
+    without `EUFY_SDK_*`); see
     [adapter-eufy-ws.md](adapter-eufy-ws.md).
   - `ha-eufy-sdk-bridge >= 0.8.0` and `schemaVersion >= 1`: checked via `GET /healthz` when
     `BRIDGE_EUFY_ADAPTER=eufy-sdk`; see [adapter-eufy-sdk.md](adapter-eufy-sdk.md).

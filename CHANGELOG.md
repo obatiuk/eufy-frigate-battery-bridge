@@ -4,9 +4,9 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## dev
 
-- **BREAKING:** Require explicit Eufy adapter selection when any camera uses Eufy while keeping direct RTSP setups
-  adapter-free, validate only the active adapter endpoint settings, and warn when inactive adapter variables are set
-  ([UG-03](docs/upgrading.md#ug-03-require-explicit-bridge_eufy_adapter-selection))
+- Default the Eufy adapter to the WebSocket backend when omitted, reject omitted adapter selection when Eufy SDK
+  settings are present, keep direct RTSP setups adapter-free, validate only the active adapter endpoint settings,
+  and warn when inactive adapter variables are set
 - Add an implemented features matrix to the README, label pan-and-tilt control and the Eufy SDK adapter as
   experimental with local patch notes, segregate shared and adapter-specific settings, and update stale preset notes
 - Rename Eufy WebSocket adapter helper modules and unit tests to consistent WebSocket prefixes without changing

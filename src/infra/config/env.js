@@ -244,19 +244,25 @@ function validateEndpointUrlScheme(envKey, candidateUrl, allowedProtocols) {
 
 /**
  * Resolves and validates `BRIDGE_EUFY_ADAPTER` (`"eufy-ws"` or `"eufy-sdk"`).
+ * When `required` is true and `BRIDGE_EUFY_ADAPTER` is omitted, defaults to `"eufy-ws"`
+ * unless any `EUFY_SDK_*` environment variable is set.
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
- * @param {{ required?: boolean }} [opts={}] - Whether missing `BRIDGE_EUFY_ADAPTER` should throw.
+ * @param {{ required?: boolean }} [opts={}] - Resolve default adapter or guard on EUFY_SDK_* when unset.
  * @returns {'eufy-ws'|'eufy-sdk'|null}
  */
 function resolveEufyAdapter(env = process.env, {required = false} = {}) {
   const raw = readEnvString(env, 'BRIDGE_EUFY_ADAPTER');
   const normalized = raw.toLowerCase();
   if (!normalized) {
-    if (required) {
-      throw new Error('BRIDGE_EUFY_ADAPTER must be set to "eufy-ws" or "eufy-sdk" when any camera uses Eufy');
+    if (!required) {
+      return null;
     }
-    return null;
+    const sdkKeys = EUFY_SDK_ENV_KEYS.filter((key) => readEnvString(env, key) !== '');
+    if (sdkKeys.length > 0) {
+      throw new Error('BRIDGE_EUFY_ADAPTER must be set to "eufy-sdk" when using ' + sdkKeys.join(', '));
+    }
+    return EUFY_ADAPTERS.EUFY_WS;
   }
   if (normalized === EUFY_ADAPTERS.EUFY_WS || normalized === EUFY_ADAPTERS.EUFY_SDK) {
     return normalized;
