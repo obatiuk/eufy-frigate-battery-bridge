@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Unit tests for dynamic Eufy PTZ capability discovery (zero serial-prefix heuristics) and Schema 21
- * pan/tilt, preset, and calibrate RPC dispatch (src/adapters/eufy/eufy-ws/ptz-control.js).
+ * pan/tilt, preset, and calibrate RPC dispatch (src/adapters/eufy/eufy-ws/ws-ptz.js).
  */
 'use strict';
 
@@ -23,12 +23,12 @@ const {
   ptzSavePreset,
   ptzDeletePreset,
   ptzCalibrate,
-} = require('../../../../../src/adapters/eufy/eufy-ws/ptz-control');
+} = require('../../../../../src/adapters/eufy/eufy-ws/ws-ptz');
 
 /** @typedef {import('../../../../../src/adapters/eufy/eufy-ws/ws-transport').RpcResponse} RpcResponse */
-/** @typedef {import('../../../../../src/adapters/eufy/eufy-ws/ptz-control').RpcCallerPort} RpcCallerPort */
+/** @typedef {import('../../../../../src/adapters/eufy/eufy-ws/ws-ptz').RpcCallerPort} RpcCallerPort */
 
-describe('Eufy WS PTZ Control & Dynamic Discovery (src/adapters/eufy/eufy-ws/ptz-control.js)', () => {
+describe('Eufy WS PTZ Control & Dynamic Discovery (src/adapters/eufy/eufy-ws/ws-ptz.js)', () => {
   it('discovers PTZ capabilities from properties, presets, and command lists without serial-prefix heuristics', () => {
     const fixedCam = new Camera({serial: 'SN0000001001', name: 'fixed_cam', mode: 'p2p', startup_snapshot: false});
     syncPtzCapabilitiesFromProperties(fixedCam, {state: {value: 1}, battery: {value: 92}}, true);

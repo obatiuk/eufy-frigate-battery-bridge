@@ -1,12 +1,12 @@
 // Verify: HomeBase station P2P recovery, activity tracking, and SessionAttempt wake guards
-// in src/adapters/eufy/eufy-ws/station-recovery.js.
+// in src/adapters/eufy/eufy-ws/ws-station-recovery.js.
 // @ts-check
 /**
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
  * Unit tests for HomeBase station P2P recovery, activity tracking, and SessionAttempt wake guards
- * (src/adapters/eufy/eufy-ws/station-recovery.js).
+ * (src/adapters/eufy/eufy-ws/ws-station-recovery.js).
  */
 'use strict';
 
@@ -25,7 +25,7 @@ const {
   connectWs,
   stopWsClient,
 } = require('../../../../../src/adapters/eufy/eufy-ws/ws-transport');
-const {applyDeviceProperties} = require('../../../../../src/adapters/eufy/eufy-ws/telemetry-sync');
+const {applyDeviceProperties} = require('../../../../../src/adapters/eufy/eufy-ws/ws-telemetry');
 const {
   isStationRecycling,
   updateStationHealth,
@@ -40,15 +40,15 @@ const {
   scheduleStationReconnect,
   recoverDriverAndStations,
   ensureInitialDriverAndStationsConnected,
-} = require('../../../../../src/adapters/eufy/eufy-ws/station-recovery');
+} = require('../../../../../src/adapters/eufy/eufy-ws/ws-station-recovery');
 
-describe('HomeBase Station Recovery & Wake Attempt Guards (src/adapters/eufy/eufy-ws/station-recovery.js)', () => {
+describe('HomeBase Station Recovery & Wake Attempt Guards (src/adapters/eufy/eufy-ws/ws-station-recovery.js)', () => {
   afterEach(() => {
     resetFakeWebSocket();
   });
 
-  it('reconnects disconnected HomeBase stations and tracks activity in station-recovery.js', async () => {
-    // Verify station-recovery sends station.connect when station.is_connected reports connected=false.
+  it('reconnects disconnected HomeBase stations and tracks activity in ws-station-recovery.js', async () => {
+    // Verify ws-station-recovery sends station.connect when station.is_connected reports connected=false.
     /** @type {Array<{command: string, serialNumber: string|undefined}>} */
     const sentCommands = [];
     FakeWebSocket.onSend = (sock, msg) => {
@@ -96,8 +96,9 @@ describe('HomeBase Station Recovery & Wake Attempt Guards (src/adapters/eufy/euf
     assert.equal(stations.get('SN0000000010').known, true);
   });
 
-  it('passes 2-arg (cam, attempt) SessionAttempt guards through station-recovery.js helpers', async () => {
-    // Verify station-recovery RTSP/P2P wake helpers take (cam, attempt) instead of 3-arg triples and abort when stale.
+  it('passes 2-arg (cam, attempt) SessionAttempt guards through ws-station-recovery.js helpers', async () => {
+    // Verify ws-station-recovery RTSP/P2P wake helpers take (cam, attempt) instead of 3-arg triples and abort
+    // when stale.
     assert.equal(ensureStationReadyForP2pRetry.length, 2);
     assert.equal(prepareRtspWakeAttempt.length, 2);
     assert.equal(ensureRtspUrlAfterWakeStart.length, 2);
@@ -135,8 +136,8 @@ describe('HomeBase Station Recovery & Wake Attempt Guards (src/adapters/eufy/euf
     assert.deepEqual(FakeWebSocket.lastInstance.sent, []);
   });
 
-  it('routes station-recovery.js and telemetry-sync.js session checks via Camera.getSession()', async (t) => {
-    // Verify: station-recovery.js and telemetry-sync.js reach StreamSession directly via Camera.getSession().
+  it('routes ws-station-recovery.js and ws-telemetry.js session checks via Camera.getSession()', async (t) => {
+    // Verify: ws-station-recovery.js and ws-telemetry.js reach StreamSession directly via Camera.getSession().
     const cam = new Camera({
       serial: 'SN0000000840',
       name: 'station_active_cam',

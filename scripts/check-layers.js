@@ -151,7 +151,7 @@ const TRANSITION_ALLOWLIST = Object.freeze({});
  * @type {Readonly<Record<string, number>>}
  */
 const CODE_LINE_ALLOWLIST = Object.freeze({
-  'adapters/eufy/eufy-ws/telemetry-sync.js': 771,
+  'adapters/eufy/eufy-ws/ws-telemetry.js': 771,
   'adapters/eufy/eufy-ws/ws-transport.js': 1000,
   'detection/ui/app.js': 1493,
   'domain/camera.js': 2025,

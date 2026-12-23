@@ -41,7 +41,7 @@ const {
   startTelemetryPoller,
   stopTelemetryPoller,
   extractRecognizedPerson,
-} = require('./telemetry-sync');
+} = require('./ws-telemetry');
 const {
   isStationRecycling,
   updateStationHealth,
@@ -56,9 +56,9 @@ const {
   scheduleStationReconnect,
   recoverDriverAndStations,
   ensureInitialDriverAndStationsConnected,
-} = require('./station-recovery');
-const {parseDatabaseQueryEvent: parseRawDatabaseQueryEvent, toRecordingRecord} = require('./recording-parser');
-const {ptzMove, ptzGotoPreset, ptzSavePreset, ptzDeletePreset, ptzCalibrate} = require('./ptz-control');
+} = require('./ws-station-recovery');
+const {parseDatabaseQueryEvent: parseRawDatabaseQueryEvent, toRecordingRecord} = require('./ws-recording-parser');
+const {ptzMove, ptzGotoPreset, ptzSavePreset, ptzDeletePreset, ptzCalibrate} = require('./ws-ptz');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
 /** @typedef {import("../../../domain/camera/stream-session").SessionAttempt} SessionAttempt */

@@ -23,7 +23,7 @@ const {
   isInitialTelemetryLoaded,
   stopWsClient,
 } = require('../../src/adapters/eufy/eufy-ws/ws-transport');
-const {fetchAllCameraTelemetry} = require('../../src/adapters/eufy/eufy-ws/telemetry-sync');
+const {fetchAllCameraTelemetry} = require('../../src/adapters/eufy/eufy-ws/ws-telemetry');
 
 describe('RT-83: Stale WebSocket frames and reconnect epoch guards', () => {
   afterEach(() => {

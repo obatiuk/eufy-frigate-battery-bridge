@@ -890,7 +890,7 @@ describe('EufyWsPlatform Adapter (src/adapters/eufy/eufy-ws/index.js)', () => {
     assert.equal(emptyNull.eventLog.includes('records=0'), true);
   });
 
-  it('Verify: exposes event-routing helper methods delegating to telemetry-sync helpers', () => {
+  it('Verify: exposes event-routing helper methods delegating to ws-telemetry helpers', () => {
     const cam = new Camera({
       serial: 'SN0000000971',
       name: 'ws_event_helpers',

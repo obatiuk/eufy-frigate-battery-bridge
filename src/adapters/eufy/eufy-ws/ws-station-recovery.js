@@ -19,7 +19,7 @@ const {
   setCameraProperty,
   setRtspToggleInFlight,
   waitForRtspStreamEnabled,
-} = require('./telemetry-sync');
+} = require('./ws-telemetry');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
 /** @typedef {import("../../../domain/camera/stream-session").SessionAttempt} SessionAttempt */

@@ -1,12 +1,12 @@
 // Verify: HomeBase database record parsing and RecordingRecord normalization
-// in src/adapters/eufy/eufy-ws/recording-parser.js.
+// in src/adapters/eufy/eufy-ws/ws-recording-parser.js.
 // @ts-check
 /**
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
  * Unit tests for HomeBase database record parsing and canonical RecordingRecord conversion
- * (src/adapters/eufy/eufy-ws/recording-parser.js).
+ * (src/adapters/eufy/eufy-ws/ws-recording-parser.js).
  */
 'use strict';
 
@@ -18,9 +18,9 @@ const {
   extractDatabaseRecordCandidate,
   parseDatabaseQueryEvent,
   toRecordingRecord,
-} = require('../../../../../src/adapters/eufy/eufy-ws/recording-parser');
+} = require('../../../../../src/adapters/eufy/eufy-ws/ws-recording-parser');
 
-describe('Eufy WS Recording Parser (src/adapters/eufy/eufy-ws/recording-parser.js)', () => {
+describe('Eufy WS Recording Parser (src/adapters/eufy/eufy-ws/ws-recording-parser.js)', () => {
   it('Verify: extracts candidates from storage_path, crop_local_path, and thumb_path via RECORD_KEY_SPECS', () => {
     assert.equal(typeof RECORD_KEY_SPECS, 'object');
     assert.equal(Object.isFrozen(RECORD_KEY_SPECS), true);

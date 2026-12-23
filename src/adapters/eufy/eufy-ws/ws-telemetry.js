@@ -29,7 +29,7 @@ const {
   call,
   ensureCameraEncodersStarted,
 } = require('./ws-transport');
-const {PTZ_TRACKED_PROPERTY_NAMES, syncPtzCapabilitiesFromProperties} = require('./ptz-control');
+const {PTZ_TRACKED_PROPERTY_NAMES, syncPtzCapabilitiesFromProperties} = require('./ws-ptz');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
 

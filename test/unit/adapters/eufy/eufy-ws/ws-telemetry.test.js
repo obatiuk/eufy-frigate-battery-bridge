@@ -1,12 +1,12 @@
 // Verify: Eufy device property classification, epoch-guarded sync, coalesced telemetry fetches,
-// and face name extraction in src/adapters/eufy/eufy-ws/telemetry-sync.js.
+// and face name extraction in src/adapters/eufy/eufy-ws/ws-telemetry.js.
 // @ts-check
 /**
  * Copyright (c) 2026 obatiuk
  * SPDX-License-Identifier: MIT
  *
  * Unit tests for Eufy device property classification, epoch-guarded sync, coalesced telemetry fetches,
- * and face name extraction (src/adapters/eufy/eufy-ws/telemetry-sync.js).
+ * and face name extraction (src/adapters/eufy/eufy-ws/ws-telemetry.js).
  */
 'use strict';
 
@@ -45,15 +45,15 @@ const {
   startTelemetryPoller,
   stopTelemetryPoller,
   extractRecognizedPerson,
-} = require('../../../../../src/adapters/eufy/eufy-ws/telemetry-sync');
+} = require('../../../../../src/adapters/eufy/eufy-ws/ws-telemetry');
 
-describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/telemetry-sync.js)', () => {
+describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/ws-telemetry.js)', () => {
   afterEach(() => {
     resetFakeWebSocket();
   });
 
-  it('classifies tracked properties, detection triggers, and face names in telemetry-sync.js', () => {
-    // Verify telemetry-sync maps detection properties and filters unknown/stranger face placeholders.
+  it('classifies tracked properties, detection triggers, and face names in ws-telemetry.js', () => {
+    // Verify ws-telemetry maps detection properties and filters unknown/stranger face placeholders.
     assert.equal(isTrackedPropertyEvent('battery'), true);
     assert.equal(isTrackedPropertyEvent('panAndTilt'), true);
     assert.equal(isTrackedPropertyEvent('untrackedProp'), false);
@@ -67,7 +67,7 @@ describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/telemetry-sy
     assert.equal(extractRecognizedPerson({person: 'Alice'}, false), '');
   });
 
-  it('serializes concurrent fetchAllCameraTelemetry calls in telemetry-sync.js', async () => {
+  it('serializes concurrent fetchAllCameraTelemetry calls in ws-telemetry.js', async () => {
     // Verify concurrent telemetry polls coalesce into a single device.get_properties pass per camera.
     const cam = new Camera({serial: 'T8161T0000000099', name: 'patio', station_serial: 'T8030P0000000010'});
     cam.applyTelemetryProperties({state: 1, battery: 90, chargingStatus: 2, wifiRssi: -60}, false);
@@ -878,7 +878,7 @@ describe('Eufy Telemetry & Property Sync (src/adapters/eufy/eufy-ws/telemetry-sy
   });
 
   it('invokes injected overlay and media hooks during applyDeviceProperties lifecycle transitions', () => {
-    // Verify: telemetry-sync invokes onStopDecoder, onStartRtspDecoder, onRenderCards, onPushFrame,
+    // Verify: ws-telemetry invokes onStopDecoder, onStartRtspDecoder, onRenderCards, onPushFrame,
     // onStopEncoder, and onSeedOfflineSnapshot with (cam) instead of importing overlay/ or media/.
     /** @type {Camera[]} */
     const renderCalls = [];

@@ -46,7 +46,7 @@ const {
   connectWs,
   stopWsClient,
 } = require('../../../../../src/adapters/eufy/eufy-ws/ws-transport');
-const {stopTelemetryPoller} = require('../../../../../src/adapters/eufy/eufy-ws/telemetry-sync');
+const {stopTelemetryPoller} = require('../../../../../src/adapters/eufy/eufy-ws/ws-telemetry');
 const eufyClient = require('../../../../../src/adapters/eufy/eufy-ws');
 
 describe('Eufy WebSocket Transport & Session (src/adapters/eufy/eufy-ws/ws-transport.js)', () => {
