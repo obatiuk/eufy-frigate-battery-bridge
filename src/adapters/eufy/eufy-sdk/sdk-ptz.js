@@ -13,9 +13,11 @@ const {log, formatErrorMessage} = require('../../../infra/logger');
 const {PTZ_VIRTUAL_TOKENS} = require('../../../domain/ptz');
 const {EUFY_ERROR_CODES, PTZ_DIRECTIONS} = require('../contract');
 const {
+  OK_SDK_ACTION_RESULT,
   isPlainSdkObject,
-  formatSdkError,
   mapSdkErrorCode,
+  extractSdkOutcomeDetail,
+  toSdkActionResult,
   isBenignPtzTimeoutError,
   normalizeSdkCapabilities,
 } = require('./sdk-protocol');
@@ -70,47 +72,12 @@ const VALID_PTZ_DIRECTIONS = Object.freeze(new Set(Object.values(PTZ_DIRECTIONS)
 /** @type {readonly PtzPreset[]} */
 const EMPTY_PRESETS = Object.freeze([]);
 /** @type {EufyActionResult} */
-const OK_ACTION_RESULT = Object.freeze({ok: true});
-/** @type {EufyActionResult} */
 const CALIBRATE_UNSUPPORTED_RESULT = Object.freeze({
   ok: false,
   errorCode: EUFY_ERROR_CODES.NOT_SUPPORTED,
   detail: 'SDK calibrate unsupported: no calibrate method exists on PTZ_MEMBERS',
   permanentRejection: true,
 });
-
-/**
- * Extracts a concise diagnostic string from an SDK RPC outcome.
- *
- * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
- * @returns {string}
- */
-function extractOutcomeDetail(res) {
-  if (res && typeof res.error === 'string' && res.error.trim()) {
-    return res.error.trim();
-  }
-  return formatSdkError(res && isPlainSdkObject(res.response) ? res.response : null);
-}
-
-/**
- * Normalizes a failed or succeeded SDK RPC outcome into a frozen `EufyActionResult`.
- *
- * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
- * @returns {EufyActionResult}
- */
-function toSdkActionResult(res) {
-  if (res && res.ok) {
-    return OK_ACTION_RESULT;
-  }
-  const detail = extractOutcomeDetail(res);
-  const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
-  return Object.freeze({
-    ok: false,
-    errorCode,
-    detail,
-    ...(errorCode === EUFY_ERROR_CODES.NOT_SUPPORTED ? {permanentRejection: true} : {}),
-  });
-}
 
 /**
  * Parses an integer SDK preset slot (`0..9`), returning `null` when out of range or invalid.
@@ -306,12 +273,12 @@ async function sdkPtzListPresets(session, cam) {
  */
 function resolvePreAckStepOutcome(cam, direction, res) {
   if (res && res.ok) {
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
-  const detail = extractOutcomeDetail(res);
+  const detail = extractSdkOutcomeDetail(res);
   if (isBenignPtzTimeoutError(direction, detail)) {
     log.debug(cam, 'ignoring benign SDK PTZ command 1700 timeout on ' + direction);
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
   return toSdkActionResult(res);
 }
@@ -327,7 +294,7 @@ function logPostAckStepOutcome(cam, direction, res) {
   if (res && res.ok) {
     return;
   }
-  const detail = extractOutcomeDetail(res);
+  const detail = extractSdkOutcomeDetail(res);
   if (isBenignPtzTimeoutError(direction, detail)) {
     log.debug(cam, 'ignoring benign SDK PTZ command 1700 timeout on ' + direction);
     return;
@@ -375,7 +342,7 @@ function sdkPtzMove(session, cam, move) {
         return;
       }
       settled = true;
-      resolve(OK_ACTION_RESULT);
+      resolve(OK_SDK_ACTION_RESULT);
     });
     rpcPromise.then(
       (res) => {
@@ -394,7 +361,7 @@ function sdkPtzMove(session, cam, move) {
           timer.clear();
           if (isBenignPtzTimeoutError(dirKey, msg)) {
             log.debug(cam, 'ignoring benign SDK PTZ command 1700 timeout on ' + dirKey);
-            resolve(OK_ACTION_RESULT);
+            resolve(OK_SDK_ACTION_RESULT);
             return;
           }
           resolve(Object.freeze({ok: false, errorCode: mapSdkErrorCode(msg), detail: msg}));

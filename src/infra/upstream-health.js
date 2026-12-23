@@ -333,9 +333,44 @@ class EpisodeLogGate {
   }
 }
 
+const EUFY_SDK_WS_SUFFIX = '/ws';
+const TRAILING_SLASHES_REGEX = /\/+$/;
+
+/**
+ * Converts a `ws://` or `wss://` `ha-eufy-sdk-bridge` endpoint URL into its paired HTTP(S) base URL,
+ * stripping any trailing `/ws` segment and trailing slashes while preserving a base path prefix before `/ws`.
+ * Returns `''` on blank, malformed, or non-WebSocket URLs.
+ *
+ * @param {unknown} wsUrl - Candidate WebSocket URL.
+ * @returns {string}
+ */
+function deriveSdkHttpBaseUrl(wsUrl) {
+  const trimmed = typeof wsUrl === 'string' ? wsUrl.trim() : '';
+  if (!trimmed) {
+    return '';
+  }
+  /** @type {URL} */
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    return '';
+  }
+  const httpProtocol = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+  let pathname = parsed.pathname.replace(TRAILING_SLASHES_REGEX, '');
+  if (pathname.endsWith(EUFY_SDK_WS_SUFFIX)) {
+    pathname = pathname.slice(0, -EUFY_SDK_WS_SUFFIX.length).replace(TRAILING_SLASHES_REGEX, '');
+  }
+  return httpProtocol + '//' + parsed.host + pathname;
+}
+
 module.exports = {
   FRIGATE_API_TIMEOUT_MS,
   FRIGATE_FAST_QUERY_TIMEOUT_MS,
+  deriveSdkHttpBaseUrl,
   configureUpstreamHealthHooks,
   resetUpstreamHealthHooks,
   syncServiceHealthFlags,

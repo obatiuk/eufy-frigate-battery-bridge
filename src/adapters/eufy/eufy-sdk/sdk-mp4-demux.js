@@ -24,6 +24,7 @@ const BYTES_PER_MIB = BYTES_PER_KIB * BYTES_PER_KIB;
 const MAX_RECORDING_MIB = 128;
 const MAX_RECORDING_BYTES = MAX_RECORDING_MIB * BYTES_PER_MIB;
 const DEFAULT_PROBE_TIMEOUT_MS = 5000;
+const DEFAULT_DEMUX_TIMEOUT_MS = 120000;
 const KILL_ESCALATION_MS = 2000;
 const MAX_PROBE_STDOUT_BYTES = 65536;
 const MAX_STDERR_BYTES = 4096;
@@ -427,6 +428,7 @@ function buildDemuxFfmpegArgs(filePath, probe, pipeAudio) {
  *   signal?: AbortSignal,
  *   spawnFn?: typeof spawn,
  *   probeTimeoutMs?: number,
+ *   demuxTimeoutMs?: number,
  *   onVideoChunk: (chunk: Uint8Array, meta: { videoCodec: 'H264'|'H265' }) => void,
  *   onAudioChunk?: (chunk: Uint8Array) => void,
  * }} opts - Demux callbacks, cancellation, and test doubles.
@@ -435,6 +437,8 @@ function buildDemuxFfmpegArgs(filePath, probe, pipeAudio) {
 function demuxMp4ToElementaryStreams(filePath, opts) {
   const spawnFn = opts.spawnFn || spawn;
   const audioEnabled = opts.audioEnabled !== false;
+  const demuxTimeoutMs =
+    typeof opts.demuxTimeoutMs === 'number' && opts.demuxTimeoutMs > 0 ? opts.demuxTimeoutMs : DEFAULT_DEMUX_TIMEOUT_MS;
   const ac = new AbortController();
   let cancelled = false;
   /** @type {(() => void)|null} */
@@ -474,11 +478,13 @@ function demuxMp4ToElementaryStreams(filePath, opts) {
       await new Promise((resolve, reject) => {
         let settled = false;
         let exited = false;
+        let timedOut = false;
         let videoClosed = false;
         let audioClosed = !pipeAudio;
         /** @type {number|null} */
         let exitCode = null;
         let stderrText = '';
+        const demuxTimer = new ManagedTimer();
         /** @type {(() => void)|null} */
         let clearKillTimer = null;
 
@@ -492,6 +498,7 @@ function demuxMp4ToElementaryStreams(filePath, opts) {
         };
         const finishCleanup = () => {
           activeStop = null;
+          demuxTimer.clear();
           if (clearKillTimer) {
             clearKillTimer();
             clearKillTimer = null;
@@ -507,6 +514,10 @@ function demuxMp4ToElementaryStreams(filePath, opts) {
             reject(new Error('MP4 demux cancelled'));
             return;
           }
+          if (timedOut) {
+            reject(new Error('ffmpeg MP4 demux timed out after ' + demuxTimeoutMs + 'ms'));
+            return;
+          }
           if (exitCode !== 0) {
             const detail = stderrText.trim() || 'exit code ' + String(exitCode);
             reject(new Error('ffmpeg MP4 demux failed: ' + detail));
@@ -514,6 +525,15 @@ function demuxMp4ToElementaryStreams(filePath, opts) {
           }
           resolve(undefined);
         };
+        demuxTimer.after(demuxTimeoutMs, () => {
+          if (settled) {
+            return;
+          }
+          timedOut = true;
+          if (activeStop) {
+            activeStop();
+          }
+        });
         const failSpawn = (/** @type {Error} */ err) => {
           if (settled) {
             return;
@@ -598,6 +618,7 @@ function demuxMp4ToElementaryStreams(filePath, opts) {
  *   audioEnabled: boolean,
  *   fetch?: SdkStreamFetchLike,
  *   connectTimeoutMs?: number,
+ *   demuxTimeoutMs?: number,
  *   maxBytes?: number,
  *   isActiveSlot: () => boolean,
  *   onStarted: () => void,
@@ -683,6 +704,18 @@ async function startDemuxedSdkRecordingDownload(spec) {
     void cleanupAndSettle();
   };
 
+  const failSpool = (/** @type {unknown} */ err) => {
+    if (spoolError) {
+      return;
+    }
+    spoolError = err instanceof Error ? err : new Error(String(err));
+    reportErrorOnce(spoolError);
+    if (cancelHttp) {
+      cancelHttp();
+    }
+    void cleanupAndSettle();
+  };
+
   const streamRes = await openSdkRecordingDownload(
     spec.httpBaseUrl,
     {
@@ -697,17 +730,13 @@ async function startDemuxedSdkRecordingDownload(spec) {
         if (cancelled || spoolError || !spec.isActiveSlot()) {
           return;
         }
-        pipelineChain = pipelineChain
+        const writeTask = pipelineChain
           .then(() => spool.write(chunk))
           .catch((err) => {
-            if (!spoolError) {
-              spoolError = err instanceof Error ? err : new Error(String(err));
-              if (cancelHttp) {
-                cancelHttp();
-              }
-              reportErrorOnce(spoolError);
-            }
+            failSpool(err);
           });
+        pipelineChain = writeTask;
+        return writeTask;
       },
       onComplete: () => {
         void (async () => {
@@ -722,6 +751,7 @@ async function startDemuxedSdkRecordingDownload(spec) {
             }
             demuxJob = demuxMp4ToElementaryStreams(spool.filePath, {
               audioEnabled: spec.audioEnabled,
+              demuxTimeoutMs: spec.demuxTimeoutMs,
               onVideoChunk: (chunk, meta) => {
                 if (!cancelled && spec.isActiveSlot()) {
                   spec.onVideoChunk(chunk, meta);
@@ -760,6 +790,12 @@ async function startDemuxedSdkRecordingDownload(spec) {
     return Object.freeze({ok: false, errorCode: streamRes.errorCode, error: streamRes.error});
   }
   cancelHttp = streamRes.cancel;
+  if (spoolError) {
+    streamRes.cancel();
+    await cleanupAndSettle();
+    const err = /** @type {Error} */ (spoolError);
+    return Object.freeze({ok: false, errorCode: EUFY_ERROR_CODES.FAILED, error: err.message});
+  }
   if (cancelled || !spec.isActiveSlot()) {
     streamRes.cancel();
     await cleanupAndSettle();
@@ -767,7 +803,7 @@ async function startDemuxedSdkRecordingDownload(spec) {
   }
   spec.onStarted();
   void streamRes.done.finally(() => {
-    if (cancelled) {
+    if (cancelled || spoolError) {
       void cleanupAndSettle();
     }
   });

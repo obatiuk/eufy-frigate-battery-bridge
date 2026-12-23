@@ -11,14 +11,20 @@
 const {log} = require('../../../infra/logger');
 const {unwrapProperty} = require('../../../domain/telemetry');
 const {EUFY_ERROR_CODES} = require('../contract');
-const {isPlainSdkObject, formatSdkError, mapSdkErrorCode, mapSdkEventToTrigger} = require('./sdk-protocol');
+const {
+  OK_SDK_ACTION_RESULT,
+  isPlainSdkObject,
+  mapSdkErrorCode,
+  extractSdkOutcomeDetail,
+  toSdkActionResult,
+  mapSdkEventToTrigger,
+} = require('./sdk-protocol');
 const {syncSdkPtzCapabilities} = require('./sdk-ptz');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
 /** @typedef {import("../contract").EufyActionResult} EufyActionResult */
 /** @typedef {import("../contract").EufyErrorCode} EufyErrorCode */
 /** @typedef {import("./sdk-ptz").SdkCallerPort} SdkCallerPort */
-/** @typedef {import("./sdk-ptz").SdkRpcOutcome} SdkRpcOutcome */
 
 /**
  * @typedef {Readonly<{
@@ -91,27 +97,12 @@ const SDK_TRACKED_PROPERTY_NAMES = Object.freeze(
 );
 
 /** @type {EufyActionResult} */
-const OK_ACTION_RESULT = Object.freeze({ok: true});
-/** @type {EufyActionResult} */
 const HYBRID_RTSP_WRITE_BLOCKED_RESULT = Object.freeze({
   ok: false,
   errorCode: EUFY_ERROR_CODES.NOT_SUPPORTED,
   detail: 'refusing to write rtspStream on hybrid direct RTSP camera',
   permanentRejection: true,
 });
-
-/**
- * Extracts a concise diagnostic string from an SDK RPC outcome.
- *
- * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
- * @returns {string}
- */
-function extractOutcomeDetail(res) {
-  if (res && typeof res.error === 'string' && res.error.trim()) {
-    return res.error.trim();
-  }
-  return formatSdkError(res && isPlainSdkObject(res.response) ? res.response : null);
-}
 
 /**
  * Returns true when `propName` is a telemetry property tracked by the `eufy-sdk` adapter.
@@ -232,18 +223,7 @@ async function setSdkCameraProperty(session, cam, prop) {
     return HYBRID_RTSP_WRITE_BLOCKED_RESULT;
   }
   const res = await session.call('device.set', {sn: serial, name: propName, value: prop.value});
-  if (res && res.ok) {
-    return OK_ACTION_RESULT;
-  }
-  const detail = extractOutcomeDetail(res);
-  const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
-  const permanent = errorCode === EUFY_ERROR_CODES.NOT_SUPPORTED || errorCode === EUFY_ERROR_CODES.INVALID_VALUE;
-  return Object.freeze({
-    ok: false,
-    errorCode,
-    detail,
-    ...(permanent ? {permanentRejection: true} : {}),
-  });
+  return toSdkActionResult(res, {permanentInvalidValue: true});
 }
 
 /**
@@ -408,7 +388,7 @@ function applySdkDeviceProperties(cam, rawProps, options = {}) {
 async function refreshSdkCameraProperties(session, cam, options = {}) {
   const res = await session.call('device.state', {sn: cam.getSerial()});
   if (!res || !res.ok) {
-    const detail = extractOutcomeDetail(res);
+    const detail = extractSdkOutcomeDetail(res);
     const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
     log.debug(cam, 'SDK device.state failed: ' + detail);
     return Object.freeze({ok: false, errorCode, detail});
@@ -416,7 +396,7 @@ async function refreshSdkCameraProperties(session, cam, options = {}) {
   const payload =
     isPlainSdkObject(res.response) && isPlainSdkObject(res.response.device) ? res.response.device : res.response;
   applySdkDeviceProperties(cam, payload, {...options, fullSync: true});
-  return OK_ACTION_RESULT;
+  return OK_SDK_ACTION_RESULT;
 }
 
 /**
@@ -430,7 +410,7 @@ async function refreshSdkCameraProperties(session, cam, options = {}) {
 async function fetchSdkDevicesInventory(session, bySerial, options = {}) {
   const res = await session.call('devices.list');
   if (!res || !res.ok) {
-    const detail = extractOutcomeDetail(res);
+    const detail = extractSdkOutcomeDetail(res);
     const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
     return Object.freeze({ok: false, errorCode, detail, matchedCount: 0});
   }

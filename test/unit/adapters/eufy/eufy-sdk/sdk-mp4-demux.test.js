@@ -13,6 +13,7 @@
 const {describe, it, before, after} = require('node:test');
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
+const {EventEmitter} = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -191,5 +192,67 @@ describe('SDK MP4 spool and real-FFmpeg demux (src/adapters/eufy/eufy-sdk/sdk-mp
     });
     cancelJob.cancel();
     await assert.rejects(() => cancelJob.done, /cancel|abort/i);
+  });
+
+  it('Verify: demuxMp4ToElementaryStreams enforces a wall-clock timeout on a hung ffmpeg child', async () => {
+    /** @type {string[]} */
+    const signals = [];
+    const makeFakeChild = () => {
+      const proc = new EventEmitter();
+      const stdout = new EventEmitter();
+      const stderr = new EventEmitter();
+      return Object.assign(proc, {
+        stdout,
+        stderr,
+        stdio: [null, stdout, stderr],
+        exitCode: /** @type {number|null} */ (null),
+        signalCode: /** @type {NodeJS.Signals|null} */ (null),
+        kill(/** @type {NodeJS.Signals} */ sig) {
+          signals.push(sig);
+          this.signalCode = sig;
+          stdout.emit('close');
+          proc.emit('close', null);
+          return true;
+        },
+      });
+    };
+
+    const spawnFn = /** @type {any} */ (
+      (/** @type {string} */ cmd) => {
+        const child = makeFakeChild();
+        if (cmd === 'ffprobe') {
+          queueMicrotask(() => {
+            child.stdout.emit('data', JSON.stringify({streams: [{codec_type: 'video', codec_name: 'h264'}]}));
+            child.exitCode = 0;
+            child.emit('close', 0);
+          });
+        }
+        return child;
+      }
+    );
+
+    const job = demuxMp4ToElementaryStreams(h264AacPath, {
+      audioEnabled: false,
+      spawnFn,
+      demuxTimeoutMs: 40,
+      onVideoChunk: () => {},
+    });
+    /** @type {ReturnType<typeof setTimeout>|null} */
+    let guardTimer = null;
+    const outcome = await Promise.race([
+      job.done.then(
+        () => 'resolved',
+        (err) => err
+      ),
+      new Promise((resolve) => {
+        guardTimer = setTimeout(() => resolve('hung'), 300);
+      }),
+    ]);
+    if (guardTimer) {
+      clearTimeout(guardTimer);
+    }
+    assert.equal(outcome instanceof Error, true, 'hung ffmpeg child must reject on timeout');
+    assert.match(outcome.message, /timed out/i);
+    assert.deepEqual(signals, ['SIGTERM']);
   });
 });

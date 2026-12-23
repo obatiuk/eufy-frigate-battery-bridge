@@ -1,4 +1,4 @@
-# `RT-02`: Cross-Camera Residual Frame Contamination (Doorbell Showing Another Camera's View)
+# `RT-02`: Cross-Camera Residual Frame Contamination
 
 - **Cause 1:** `eufy-security-client` caches notification thumbnails (`properties.picture`) at the HomeBase station
   level, frequently returning the last event picture from a different camera on the same HomeBase.

@@ -12,7 +12,12 @@
 const {cfg} = require('./config');
 const {log, formatErrorMessage} = require('./logger');
 const {ManagedTimer} = require('./timers');
-const {FRIGATE_API_TIMEOUT_MS, readHttpErrorSnippet, EpisodeLogGate} = require('./upstream-health');
+const {
+  FRIGATE_API_TIMEOUT_MS,
+  deriveSdkHttpBaseUrl,
+  readHttpErrorSnippet,
+  EpisodeLogGate,
+} = require('./upstream-health');
 
 const FRIGATE_MIN_MAJOR = 0;
 const FRIGATE_MIN_MINOR = 14;
@@ -40,7 +45,6 @@ const MAX_UPSTREAM_VERSION_RETRIES = 6;
 const FRIGATE_VERSION_PATH = '/api/version';
 const GO2RTC_INFO_PATH = '/api';
 const EUFY_SDK_HEALTH_PATH = '/healthz';
-const EUFY_SDK_WS_SUFFIX = '/ws';
 const JSON_OBJECT_PREFIX = '{';
 const JSON_QUOTE_CHAR = '"';
 const SEMVER_REGEX = /^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9A-Za-z._-]+)?$/;
@@ -412,35 +416,6 @@ function parseSchemaVersion(rawSchema) {
     return Number.isFinite(parsed) ? parsed : Number.NaN;
   }
   return Number.NaN;
-}
-
-/**
- * Derives an HTTP(S) base URL from a `ws://` or `wss://` `ha-eufy-sdk-bridge` endpoint URL.
- * Returns empty string for blank, invalid, or non-WebSocket URLs.
- *
- * @param {unknown} wsUrl - Candidate WebSocket URL.
- * @returns {string}
- */
-function deriveSdkHttpBaseUrl(wsUrl) {
-  const trimmed = typeof wsUrl === 'string' ? wsUrl.trim() : '';
-  if (!trimmed) {
-    return '';
-  }
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch (err) {
-    return '';
-  }
-  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
-    return '';
-  }
-  const httpProtocol = parsed.protocol === 'wss:' ? 'https:' : 'http:';
-  let pathname = parsed.pathname.replace(/\/+$/, '');
-  if (pathname.endsWith(EUFY_SDK_WS_SUFFIX)) {
-    pathname = pathname.slice(0, -EUFY_SDK_WS_SUFFIX.length).replace(/\/+$/, '');
-  }
-  return httpProtocol + '//' + parsed.host + pathname;
 }
 
 /**

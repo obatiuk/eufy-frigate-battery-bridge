@@ -787,7 +787,7 @@ describe('EufySdkPlatform (src/adapters/eufy/eufy-sdk/index.js)', () => {
     assert.equal(videoCancelled, 1);
   });
 
-  it('Verify: demuxed MP4 backfill emits started, Annex-B/ADTS chunks, finished, error, and cancels', async () => {
+  it('Verify: demuxed MP4 backfill emits started, Annex-B/ADTS chunks, finished, error, and cancels', async (t) => {
     const {execFileSync} = require('node:child_process');
     const fs = require('node:fs');
     const os = require('node:os');
@@ -940,7 +940,8 @@ describe('EufySdkPlatform (src/adapters/eufy/eufy-sdk/index.js)', () => {
       // Cancelling mid-download suppresses onDownloadFinished and cleans up spool dir.
       events.length = 0;
       errors.length = 0;
-      const beforeDirs = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('eufy-sdk-rec-')));
+      const cancelTmpDir = fs.mkdtempSync(path.join(tmpDir, 'cancel-tmp-'));
+      t.mock.method(os, 'tmpdir', () => cancelTmpDir);
       const cancelPlatform = new EufySdkPlatform({
         cams: [cam],
         session: /** @type {any} */ (session),
@@ -966,12 +967,44 @@ describe('EufySdkPlatform (src/adapters/eufy/eufy-sdk/index.js)', () => {
       await flushAsync(6);
       assert.deepEqual(events, ['started']);
       assert.deepEqual(errors, []);
-      const leftoverDirs = fs
-        .readdirSync(os.tmpdir())
-        .filter((n) => n.startsWith('eufy-sdk-rec-') && !beforeDirs.has(n));
+      const leftoverDirs = fs.readdirSync(cancelTmpDir).filter((n) => n.startsWith('eufy-sdk-rec-'));
       assert.deepEqual(leftoverDirs, []);
     } finally {
       fs.rmSync(tmpDir, {recursive: true, force: true});
     }
+  });
+
+  it('Verify: rtspStream sync retries transient failures but latches permanent rejections', async () => {
+    const cam = makeCamera({mode: 'rtsp'});
+    const session = makeFakeSession();
+    let setCalls = 0;
+    /** @type {'transient'|'permanent'} */
+    let failMode = 'transient';
+    session.setHandler(async (cmd) => {
+      if (cmd === 'device.set') {
+        setCalls += 1;
+        if (failMode === 'transient') {
+          return {ok: false, errorCode: 'timeout', error: 'timed out', response: {}};
+        }
+        return {ok: false, errorCode: 'not_supported', error: 'not supported', response: {}};
+      }
+      return {ok: true, response: {}};
+    });
+
+    const platform = new EufySdkPlatform({cams: [cam], session: /** @type {any} */ (session)});
+    platform.applyDeviceProperties(cam, {rtspStream: false}, {fullSync: true});
+    await flushAsync(4);
+    assert.equal(setCalls, 1);
+
+    // Transient failure clears the dedup latch so the next sync retries.
+    failMode = 'permanent';
+    platform.applyDeviceProperties(cam, {rtspStream: false}, {fullSync: true});
+    await flushAsync(4);
+    assert.equal(setCalls, 2);
+
+    // Permanent rejection keeps the latch so subsequent polls stop spamming device.set.
+    platform.applyDeviceProperties(cam, {rtspStream: false}, {fullSync: true});
+    await flushAsync(4);
+    assert.equal(setCalls, 2);
   });
 });

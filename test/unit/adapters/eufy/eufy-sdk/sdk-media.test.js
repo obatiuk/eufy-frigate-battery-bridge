@@ -199,7 +199,9 @@ describe('Eufy SDK Media Streaming (src/adapters/eufy/eufy-sdk/sdk-media.js)', (
     const stream = await openSdkByteStream('http://127.0.0.1:3000/eufy', '/stream/SN0001', {
       connectTimeoutMs: 50,
       fetch: async () => ({ok: true, status: 200, body}),
-      onChunk: (chunk) => received.push(chunk),
+      onChunk: (chunk) => {
+        received.push(chunk);
+      },
       onComplete: () => {
         completed += 1;
       },
@@ -236,7 +238,9 @@ describe('Eufy SDK Media Streaming (src/adapters/eufy/eufy-sdk/sdk-media.js)', (
     const asyncRes = makeAsyncIterableResponse(200, [c1, c2]);
     const stream = await openSdkByteStream('http://127.0.0.1:3000', '/audio/SN0001', {
       fetch: async () => asyncRes.res,
-      onChunk: (chunk) => received.push(chunk),
+      onChunk: (chunk) => {
+        received.push(chunk);
+      },
       onComplete: () => {
         completed += 1;
       },
@@ -521,5 +525,80 @@ describe('Eufy SDK Media Streaming (src/adapters/eufy/eufy-sdk/sdk-media.js)', (
     assert.equal(audioRes.ok, true);
     if (videoRes.ok) await videoRes.done;
     if (audioRes.ok) await audioRes.done;
+  });
+
+  it('Verify: openSdkByteStream backpressures ReadableStream and AsyncIterable on async onChunk', async () => {
+    /** @type {Array<() => void>} */
+    const webGates = [];
+    let webReadCalls = 0;
+    let webReceived = 0;
+    const webStreamRes = await openSdkByteStream('http://127.0.0.1:3000', '/recording/SN0001/a.mp4', {
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              async read() {
+                webReadCalls += 1;
+                if (webReadCalls > 2) {
+                  return {done: true, value: undefined};
+                }
+                return {done: false, value: new Uint8Array([webReadCalls])};
+              },
+              async cancel() {},
+              releaseLock() {},
+            };
+          },
+        },
+      }),
+      onChunk: () => {
+        webReceived += 1;
+        return new Promise((resolve) => {
+          webGates.push(resolve);
+        });
+      },
+    });
+    assert.equal(webStreamRes.ok, true);
+    await flushAsync(4);
+    assert.equal(webReadCalls, 1);
+    assert.equal(webReceived, 1);
+    webGates.shift()?.();
+    await flushAsync(4);
+    assert.equal(webReadCalls, 2);
+    assert.equal(webReceived, 2);
+    webGates.shift()?.();
+    if (webStreamRes.ok) await webStreamRes.done;
+    assert.equal(webReadCalls, 3);
+
+    /** @type {Array<() => void>} */
+    const iterGates = [];
+    let iterYielded = 0;
+    const iterRes = await openSdkByteStream('http://127.0.0.1:3000', '/recording/SN0001/b.mp4', {
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        body: {
+          async *[Symbol.asyncIterator]() {
+            iterYielded += 1;
+            yield new Uint8Array([1]);
+            iterYielded += 1;
+            yield new Uint8Array([2]);
+          },
+        },
+      }),
+      onChunk: () =>
+        new Promise((resolve) => {
+          iterGates.push(resolve);
+        }),
+    });
+    assert.equal(iterRes.ok, true);
+    await flushAsync(4);
+    assert.equal(iterYielded, 1);
+    iterGates.shift()?.();
+    await flushAsync(4);
+    assert.equal(iterYielded, 2);
+    iterGates.shift()?.();
+    if (iterRes.ok) await iterRes.done;
   });
 });

@@ -11,7 +11,13 @@
 const {AUDIO} = require('../../../infra/config');
 const {log, formatErrorMessage} = require('../../../infra/logger');
 const {EUFY_ERROR_CODES, EufyPlatform} = require('../contract');
-const {isPlainSdkObject, formatSdkError, mapSdkErrorCode} = require('./sdk-protocol');
+const {
+  OK_SDK_ACTION_RESULT,
+  isPlainSdkObject,
+  mapSdkErrorCode,
+  extractSdkOutcomeDetail,
+  toSdkActionResult,
+} = require('./sdk-protocol');
 const {EufySdkSession} = require('./sdk-transport');
 const {
   sniffAnnexBVideoCodec,
@@ -54,7 +60,6 @@ const {
 /** @typedef {import("../contract").TelemetryControl} TelemetryControl */
 /** @typedef {import("./sdk-media").SdkStreamFetchLike} SdkStreamFetchLike */
 /** @typedef {import("./sdk-ptz").SdkPresetListResult} SdkPresetListResult */
-/** @typedef {import("./sdk-ptz").SdkRpcOutcome} SdkRpcOutcome */
 /** @typedef {import("./sdk-telemetry").SdkTelemetrySyncOptions} SdkTelemetrySyncOptions */
 /** @typedef {import("./sdk-transport").SdkFetchLike} SdkFetchLike */
 /** @typedef {import("./sdk-transport").SdkSocketConstructor} SdkSocketConstructor */
@@ -129,8 +134,6 @@ const EMPTY_OBJECT = Object.freeze({});
 /** @type {readonly RecordingQueryMatch[]} */
 const EMPTY_RECORDING_MATCHES = Object.freeze([]);
 /** @type {EufyActionResult} */
-const OK_ACTION_RESULT = Object.freeze({ok: true});
-/** @type {EufyActionResult} */
 const STOPPED_BY_GUARD_RESULT = Object.freeze({
   ok: false,
   errorCode: EUFY_ERROR_CODES.CLOSED,
@@ -157,39 +160,6 @@ const EUFY_SDK_CAPABILITIES = Object.freeze({
   supportsVersionCheck: false,
   supportsPtzControl: true,
 });
-
-/**
- * Extracts a concise diagnostic string from an SDK RPC outcome.
- *
- * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
- * @returns {string}
- */
-function extractOutcomeDetail(res) {
-  if (res && typeof res.error === 'string' && res.error.trim()) {
-    return res.error.trim();
-  }
-  return formatSdkError(res && isPlainSdkObject(res.response) ? res.response : null);
-}
-
-/**
- * Normalizes an SDK RPC outcome into a frozen `EufyActionResult`.
- *
- * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
- * @returns {EufyActionResult}
- */
-function toActionResult(res) {
-  if (res && res.ok) {
-    return OK_ACTION_RESULT;
-  }
-  const detail = extractOutcomeDetail(res);
-  const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
-  return Object.freeze({
-    ok: false,
-    errorCode,
-    detail,
-    ...(errorCode === EUFY_ERROR_CODES.NOT_SUPPORTED ? {permanentRejection: true} : {}),
-  });
-}
 
 /**
  * Extracts a trimmed device serial number from an inbound `ha-eufy-sdk-bridge` event payload.
@@ -388,10 +358,10 @@ class EufySdkPlatform extends EufyPlatform {
       return STOPPED_BY_GUARD_RESULT;
     }
     if (!res || !res.ok) {
-      return toActionResult(res);
+      return toSdkActionResult(res);
     }
     if (!this._onVideoChunk) {
-      return OK_ACTION_RESULT;
+      return OK_SDK_ACTION_RESULT;
     }
     return this._openLiveMediaStreams(cam, attempt, resolveStartCodecHint(res.response));
   }
@@ -409,13 +379,13 @@ class EufySdkPlatform extends EufyPlatform {
     this._cancelLiveStreamForSerial(serial);
     const res = await this._session.call('stream.stop', {sn: serial});
     if (!res || !res.ok) {
-      const detail = extractOutcomeDetail(res);
+      const detail = extractSdkOutcomeDetail(res);
       const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
       if (errorCode === EUFY_ERROR_CODES.CLOSED || NOT_RUNNING_ERROR_REGEX.test(detail)) {
         log.debug(cam, 'ignoring expected stream.stop error: ' + detail);
       }
     }
-    return toActionResult(res);
+    return toSdkActionResult(res);
   }
 
   /**
@@ -446,7 +416,7 @@ class EufySdkPlatform extends EufyPlatform {
    * @returns {Promise<EufyActionResult>}
    */
   async stopRtspStream(_cam, _reason) {
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
 
   /**
@@ -461,7 +431,7 @@ class EufySdkPlatform extends EufyPlatform {
     const res = await setSdkCameraProperty(this._session, cam, {name: RTSP_STREAM_PROP, value: target});
     const serial = cam.getSerial();
     if (serial && !cam.isRtspDirect()) {
-      if (res.ok) {
+      if (res.ok || res.permanentRejection) {
         this._lastRtspEnabledBySerial.set(serial, target);
       } else if (this._lastRtspEnabledBySerial.get(serial) === target) {
         this._lastRtspEnabledBySerial.delete(serial);
@@ -493,7 +463,7 @@ class EufySdkPlatform extends EufyPlatform {
       includeLatest,
       records: res.records,
     });
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
 
   /**
@@ -612,7 +582,7 @@ class EufySdkPlatform extends EufyPlatform {
         this._activeDownloads.delete(serial);
       }
     });
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
 
   /**
@@ -626,7 +596,7 @@ class EufySdkPlatform extends EufyPlatform {
     if (done) {
       await done;
     }
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
 
   /**
@@ -973,7 +943,7 @@ class EufySdkPlatform extends EufyPlatform {
         slot.cancelAudio = audioRes.cancel;
       }
     }
-    return OK_ACTION_RESULT;
+    return OK_SDK_ACTION_RESULT;
   }
 
   /**
@@ -1082,7 +1052,7 @@ class EufySdkPlatform extends EufyPlatform {
       return STOPPED_BY_GUARD_RESULT;
     }
     if (cam.getRtspUrl()) {
-      return OK_ACTION_RESULT;
+      return OK_SDK_ACTION_RESULT;
     }
     const res = await this._session.call(
       'device.rtspUrl',
@@ -1099,11 +1069,11 @@ class EufySdkPlatform extends EufyPlatform {
     if (rtspUrl) {
       applySdkDeviceProperties(cam, {rtspStreamUrl: rtspUrl}, this._syncOptions);
       if (cam.getRtspUrl()) {
-        return OK_ACTION_RESULT;
+        return OK_SDK_ACTION_RESULT;
       }
     }
     if (!res || !res.ok) {
-      return toActionResult(res);
+      return toSdkActionResult(res);
     }
     return Object.freeze({
       ok: false,

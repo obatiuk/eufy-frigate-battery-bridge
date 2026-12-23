@@ -10,7 +10,12 @@
 
 const {ManagedTimer} = require('../../../infra/timers');
 const {log, formatErrorMessage} = require('../../../infra/logger');
-const {UpstreamHealthTracker, EpisodeLogGate, readHttpErrorSnippet} = require('../../../infra/upstream-health');
+const {
+  deriveSdkHttpBaseUrl,
+  UpstreamHealthTracker,
+  EpisodeLogGate,
+  readHttpErrorSnippet,
+} = require('../../../infra/upstream-health');
 const {EUFY_ERROR_CODES} = require('../contract');
 const {
   INBOUND_SDK_MESSAGE_KINDS,
@@ -113,7 +118,6 @@ const SDK_PONG_TIMEOUT_MS = 10000;
 const SDK_HTTP_TIMEOUT_MS = 5000;
 const SDK_MAX_JSON_BYTES = 1048576;
 const MS_PER_SECOND = 1000;
-const WS_PATH_SUFFIX = '/ws';
 const SDK_ERROR_GATE_KEY = 'ws-error';
 const DEFAULT_SHUTTING_DOWN_FN = () => false;
 const DOT_DOT_SEGMENT_REGEX = /(?:^|\/)\.\.(?:\/|$)/;
@@ -137,36 +141,6 @@ const TIMEOUT_RPC_OUTCOME = Object.freeze({
   error: 'no_reply',
   errorCode: EUFY_ERROR_CODES.TIMEOUT,
 });
-
-/**
- * Converts a `ws://` or `wss://` control endpoint URL into its paired HTTP base URL, stripping any
- * trailing `/ws` segment and trailing slashes while preserving a base path prefix before `/ws`.
- * Returns `''` on blank, malformed, or non-WebSocket URLs.
- *
- * @param {string} wsUrl - Candidate WebSocket URL.
- * @returns {string}
- */
-function deriveSdkHttpBaseUrl(wsUrl) {
-  if (typeof wsUrl !== 'string' || !wsUrl.trim()) {
-    return '';
-  }
-  /** @type {URL} */
-  let parsed;
-  try {
-    parsed = new URL(wsUrl.trim());
-  } catch {
-    return '';
-  }
-  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
-    return '';
-  }
-  const httpProtocol = parsed.protocol === 'wss:' ? 'https:' : 'http:';
-  let pathname = parsed.pathname.replace(TRAILING_SLASHES_REGEX, '');
-  if (pathname.endsWith(WS_PATH_SUFFIX)) {
-    pathname = pathname.slice(0, -WS_PATH_SUFFIX.length).replace(TRAILING_SLASHES_REGEX, '');
-  }
-  return httpProtocol + '//' + parsed.host + pathname;
-}
 
 /**
  * Terminates a stalled or half-open WebSocket immediately, falling back to `close()` on minimal stubs.

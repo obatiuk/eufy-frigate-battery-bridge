@@ -46,7 +46,7 @@ const {SDK_HTTP_TIMEOUT_MS, resolveSafeSdkHttpUrl} = require('./sdk-transport');
  * @typedef {{
  *   fetch?: SdkStreamFetchLike,
  *   connectTimeoutMs?: number,
- *   onChunk?: (chunk: Uint8Array) => void,
+ *   onChunk?: (chunk: Uint8Array) => void | Promise<void>,
  *   onComplete?: () => void,
  *   onError?: (err: unknown) => void,
  *   signal?: AbortSignal,
@@ -244,6 +244,24 @@ function reportStreamError(onError, err) {
 }
 
 /**
+ * Delivers one chunk to `opts.onChunk`, awaiting only when a thenable is returned so
+ * synchronous live consumers avoid extra microtasks while async spools apply backpressure.
+ *
+ * @param {SdkByteStreamOptions} opts - Stream event callbacks.
+ * @param {Uint8Array} chunk - Raw response chunk.
+ * @returns {Promise<void>|void}
+ */
+function deliverChunk(opts, chunk) {
+  if (typeof opts.onChunk !== 'function') {
+    return;
+  }
+  const result = opts.onChunk(chunk);
+  if (result && typeof result.then === 'function') {
+    return result;
+  }
+}
+
+/**
  * Pumps chunks from a Web `ReadableStream` or Node `AsyncIterable` body without mutating chunks.
  *
  * @param {SdkReadableBodyLike} body - Readable response body.
@@ -261,8 +279,11 @@ async function pumpStreamBody(body, state, opts) {
         if (result.done || state.cancelled) {
           break;
         }
-        if (result.value !== undefined && typeof opts.onChunk === 'function') {
-          opts.onChunk(result.value);
+        if (result.value !== undefined) {
+          const pending = deliverChunk(opts, result.value);
+          if (pending) {
+            await pending;
+          }
         }
       }
     } finally {
@@ -282,8 +303,11 @@ async function pumpStreamBody(body, state, opts) {
       if (state.cancelled) {
         break;
       }
-      if (chunk !== undefined && typeof opts.onChunk === 'function') {
-        opts.onChunk(chunk);
+      if (chunk !== undefined) {
+        const pending = deliverChunk(opts, chunk);
+        if (pending) {
+          await pending;
+        }
       }
     }
     return;

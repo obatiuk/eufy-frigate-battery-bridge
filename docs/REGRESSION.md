@@ -1,9 +1,9 @@
 # Regression Index
 
-Search: `grep -ril <kw> docs/regression`. Add `RT-NN-slug.md` (`Cause`, `Fix`), row, and test.
+Add `RT-NN-slug.md`, row, and test.
 
 - **RT-01** [Missing Telemetry on `eufy-security-ws` API Schema 13-21](regression/RT-01-missing-telemetry-on-eufy-security-ws-api.md) - `eufy-ws.js`, `telemetry.js` - AT-18
-- **RT-02** [Cross-Camera Residual Frame Contamination (Doorbell Showing Another Camera's View)](regression/RT-02-cross-camera-residual-frame-contamination-doorbell-showing.md) - `session.js`, `camera.js`, `encoder.js`, `snapshot-cache.js`, `config.js` - AT-13, AT-18
+- **RT-02** [Cross-Camera Residual Frame Contamination](regression/RT-02-cross-camera-residual-frame-contamination-doorbell-showing.md) - `session.js`, `camera.js`, `encoder.js`, `snapshot-cache.js`, `config.js` - AT-13, AT-18
 - **RT-03** [Spontaneous Camera Wakeups, Multi-Camera Grid Wakeups & Decoder Resets](regression/RT-03-spontaneous-camera-wakeups-multi-camera-grid-wakeups.md) - `viewers.js`, `camera.js`, `decoder.js`, `session.js` - AT-14, AT-18
 - **RT-04** [VA-API Hardware Encoding Compatibility & Sleeping Frame Sharpness](regression/RT-04-va-api-hardware-encoding-compatibility-sleeping-frame.md) - `encoder.js`, `snapshot-cache.js`, `decoder.js` - AT-18
 - **RT-05** [Center Overlay False Motion & Black Screens on Rapid Camera Switching](regression/RT-05-center-overlay-false-motion-black-screens-on.md) - `card-renderer.js`, `status-card.js`, `camera.js`, `encoder.js`, `client.js`, `config.js` - AT-17, AT-18
@@ -91,3 +91,4 @@ Search: `grep -ril <kw> docs/regression`. Add `RT-NN-slug.md` (`Cause`, `Fix`), 
 - **RT-87** [Eufy SDK Nested `dev.state` Telemetry & Empty PTZ Preset Slots](regression/RT-87-eufy-sdk-device-state-and-empty-ptz-presets.md) - `sdk-telemetry.js`, `sdk-ptz.js` - AT-10
 - **RT-88** [Unknown-Telemetry Offline Recovery & Null-Battery Recovery Log](regression/RT-88-unknown-telemetry-offline-recovery-and-log.md) - `telemetry.js` - AT-07, AT-08
 - **RT-89** [Eufy SDK Live Video & Audio Connect Timeout](regression/RT-89-eufy-sdk-live-connect-timeout.md) - `sdk-media.js` - AT-05, AT-08
+- **RT-90** [Eufy SDK Spool Write Failure Leak](regression/RT-90-eufy-sdk-spool-write-failure-leak.md) - `sdk-mp4-demux.js`, `sdk-media.js` - AT-16

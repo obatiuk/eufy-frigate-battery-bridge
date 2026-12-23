@@ -13,8 +13,17 @@ const {formatErrorMessage} = require('../../../infra/logger');
 const {computeBackoffMs} = require('../../../infra/timers');
 const {EUFY_ERROR_CODES} = require('../contract');
 
+/** @typedef {import("../contract").EufyActionResult} EufyActionResult */
 /** @typedef {import("../contract").EufyErrorCode} EufyErrorCode */
 /** @typedef {import("../contract").RecordingRecord} RecordingRecord */
+/**
+ * @typedef {Readonly<{
+ *   ok: boolean,
+ *   response: Record<string, unknown>,
+ *   error?: string,
+ *   errorCode?: EufyErrorCode,
+ * }>} SdkRpcOutcome
+ */
 
 /**
  * @typedef {'ptz'|'rtsp'|'light'|'battery'|'doorbell'|'audio'|'siren'|'link'|'info'|'arming'|'storage'} SdkCapability
@@ -86,6 +95,8 @@ const UNSUPPORTED_SDK_MESSAGE_RESULT = Object.freeze({
 
 /** @type {readonly RecordingRecord[]} */
 const EMPTY_RECORDINGS = Object.freeze([]);
+/** @type {EufyActionResult} */
+const OK_SDK_ACTION_RESULT = Object.freeze({ok: true});
 
 /** @type {ReadonlySet<string>} */
 const BENIGN_PTZ_STEP_ACTIONS = Object.freeze(new Set(['rotate', 'left', 'right', 'up', 'down', 'rotate360']));
@@ -428,6 +439,43 @@ function parseClipStartMs(startVal) {
 }
 
 /**
+ * Extracts a concise diagnostic string from an SDK RPC outcome.
+ *
+ * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
+ * @returns {string}
+ */
+function extractSdkOutcomeDetail(res) {
+  if (res && typeof res.error === 'string' && res.error.trim()) {
+    return res.error.trim();
+  }
+  return formatSdkError(res && isPlainSdkObject(res.response) ? res.response : null);
+}
+
+/**
+ * Normalizes an SDK RPC outcome into a frozen `EufyActionResult`.
+ *
+ * @param {SdkRpcOutcome|null|undefined} res - Raw SDK RPC outcome.
+ * @param {{ permanentInvalidValue?: boolean }} [opts={}] - Whether `INVALID_VALUE` marks permanent rejection.
+ * @returns {EufyActionResult}
+ */
+function toSdkActionResult(res, opts = {}) {
+  if (res && res.ok) {
+    return OK_SDK_ACTION_RESULT;
+  }
+  const detail = extractSdkOutcomeDetail(res);
+  const errorCode = res && res.errorCode ? res.errorCode : mapSdkErrorCode(detail);
+  const permanent =
+    errorCode === EUFY_ERROR_CODES.NOT_SUPPORTED ||
+    Boolean(opts.permanentInvalidValue && errorCode === EUFY_ERROR_CODES.INVALID_VALUE);
+  return Object.freeze({
+    ok: false,
+    errorCode,
+    detail,
+    ...(permanent ? {permanentRejection: true} : {}),
+  });
+}
+
+/**
  * Parses an HTTP `GET /recordings/<sn>` response into a frozen array of frozen `RecordingRecord` entries
  * where `clipMs` is the clip start timestamp in epoch ms (or `0` when missing/invalid).
  *
@@ -458,6 +506,7 @@ function parseSdkRecordingsResponse(payload) {
 module.exports = {
   INBOUND_SDK_MESSAGE_KINDS,
   SDK_EVENT_TRIGGERS,
+  OK_SDK_ACTION_RESULT,
   computeSdkReconnectDelayMs,
   isPlainSdkObject,
   decodeSdkJsonObject,
@@ -466,6 +515,8 @@ module.exports = {
   buildSdkCommand,
   formatSdkError,
   mapSdkErrorCode,
+  extractSdkOutcomeDetail,
+  toSdkActionResult,
   isBenignPtzTimeoutError,
   normalizeSdkCapabilities,
   mapSdkEventToTrigger,
