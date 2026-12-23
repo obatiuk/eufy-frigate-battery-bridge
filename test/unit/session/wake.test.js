@@ -1633,4 +1633,58 @@ describe('Stream Orchestrator Wake & Stop Lifecycle (src/session/wake.js)', () =
       log.debug = origDebug;
     }
   });
+
+  it('Verify: wakeCameraExternal disconnect warnings name ha-eufy-sdk-bridge under eufy-sdk', async (t) => {
+    const t0 = 1_880_000_000_000;
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: t0});
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const wakePath = require.resolve('../../../src/session/wake');
+    /** @type {string[]} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    try {
+      withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk'}),
+          },
+        },
+        () => {
+          const freshWake = require('../../../src/session/wake');
+          const cam = new Camera({serial: 'SN0000002103', name: 'sdk_disc_cam', mode: 'p2p'});
+          orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+            ...buildRealSessionPorts(),
+            eufyPlatform: {
+              isReady: () => false,
+              isInitialTelemetryLoaded: () => false,
+              isSettledForEvents: () => false,
+              canRunStartupProbeNow: () => false,
+              isCloudDriverOffline: () => false,
+              noteActivity: () => {},
+              recordWakeTimeout: async () => {},
+              isConnectionRecycling: () => false,
+              recoverConnection: async () => false,
+              onCameraConnectivity: () => {},
+              scheduleReconnect: () => {},
+            },
+          });
+          freshWake.wakeCameraExternal(cam, {durationMs: 15_000, reason: 'manual', createEvent: false});
+          assert.equal(
+            warns.some((m) => m.includes('ha-eufy-sdk-bridge disconnected')),
+            true
+          );
+          assert.equal(
+            warns.some((m) => m.includes('eufy-security-ws disconnected')),
+            false
+          );
+        },
+        {unload: [wakePath]}
+      );
+    } finally {
+      log.warn = origWarn;
+    }
+  });
 });

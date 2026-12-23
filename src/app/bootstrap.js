@@ -297,10 +297,8 @@ async function startServices(cams, snapshots = [], eufyPlatform = null) {
     void eufyPlatform.start();
   } else {
     log.info('bridge', 'skipping Eufy backend connection (all cameras specify direct rtsp_url)');
-    if (!isSdkAdapter) {
-      ensureCameraEncodersStarted({rtspDirectOnly: true});
-      eufySession.markInitialTelemetryLoaded();
-    }
+    ensureCameraEncodersStarted({rtspDirectOnly: true});
+    eufySession.markInitialTelemetryLoaded();
   }
 }
 

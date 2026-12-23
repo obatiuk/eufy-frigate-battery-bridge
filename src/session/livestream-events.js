@@ -10,7 +10,7 @@
 'use strict';
 
 const {cfg, STREAM_MODES, sleep, getEventPriority} = require('../infra/config');
-const {EUFY_ADAPTERS} = require('../infra/config/constants');
+const {EUFY_ADAPTERS, resolveEufyBackendLabel} = require('../infra/config/constants');
 const {log} = require('../infra/logger');
 const {
   P2P_STOP_SETTLE_MS,
@@ -96,9 +96,8 @@ function handleLivestreamStoppedEvent(cam) {
  * @returns {{ initiator: 'eufy-ws'|'eufy-sdk', backendLabel: string }}
  */
 function getExternalWakeLogMeta() {
-  return cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK
-    ? {initiator: EUFY_ADAPTERS.EUFY_SDK, backendLabel: 'ha-eufy-sdk-bridge'}
-    : {initiator: EUFY_ADAPTERS.EUFY_WS, backendLabel: 'eufy-security-ws'};
+  const initiator = cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK ? EUFY_ADAPTERS.EUFY_SDK : EUFY_ADAPTERS.EUFY_WS;
+  return {initiator, backendLabel: resolveEufyBackendLabel(cfg.eufy_adapter)};
 }
 
 /**

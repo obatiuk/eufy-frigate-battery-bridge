@@ -292,7 +292,7 @@ function warnInactiveEufyEnvVars(env = process.env, activeAdapter = null) {
  * Validates only the active Eufy adapter's variables.
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
- * @param {{ requireEufyAdapter?: boolean }} [opts={}] - Whether missing `BRIDGE_EUFY_ADAPTER` throws.
+ * @param {{ requireEufyAdapter?: boolean, ignoreEufyAdapter?: boolean }} [opts={}] - Adapter requirement flags.
  * @returns {Readonly<{
  *   eufy_adapter: 'eufy-ws'|'eufy-sdk'|null,
  *   eufy_security_ws_url: string,
@@ -303,8 +303,8 @@ function warnInactiveEufyEnvVars(env = process.env, activeAdapter = null) {
  *   ha_webhook_url: string
  * }>}
  */
-function resolveServiceEndpoints(env = process.env, {requireEufyAdapter = false} = {}) {
-  const eufyAdapter = resolveEufyAdapter(env, {required: requireEufyAdapter});
+function resolveServiceEndpoints(env = process.env, {requireEufyAdapter = false, ignoreEufyAdapter = false} = {}) {
+  const eufyAdapter = ignoreEufyAdapter ? null : resolveEufyAdapter(env, {required: requireEufyAdapter});
   let eufySecurityWsUrl = '';
   let eufySdkUrl = '';
   if (eufyAdapter === EUFY_ADAPTERS.EUFY_WS) {

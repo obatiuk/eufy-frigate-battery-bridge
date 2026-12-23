@@ -1068,4 +1068,24 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
       log.warn = origWarn;
     }
   });
+
+  it('Verify: pure direct rtsp_url config warns instead of throwing on invalid BRIDGE_EUFY_ADAPTER', () => {
+    /** @type {Array<{ scope: string, msg: string }>} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (scope, ...args) => warns.push({scope: String(scope), msg: args.join(' ')});
+    try {
+      const built = new BridgeConfigBuilder(
+        {cameras: [{name: 'direct_only_cam', rtsp_url: 'rtsp://127.0.0.1:8554/direct'}]},
+        {BRIDGE_EUFY_ADAPTER: 'invalid'}
+      ).build();
+      assert.equal(built.eufy_adapter, null);
+    } finally {
+      log.warn = origWarn;
+    }
+    assert.equal(
+      warns.some((w) => w.scope === 'bridge' && w.msg.includes('BRIDGE_EUFY_ADAPTER')),
+      true
+    );
+  });
 });

@@ -11,11 +11,11 @@
 const {flushAsync} = require('../../helpers/async');
 const {EufySdkPlatform} = require('../../../src/adapters/eufy/eufy-sdk');
 const {SDK_EVENT_TRIGGERS} = require('../../../src/adapters/eufy/eufy-sdk/sdk-protocol');
+const {adaptSdkSessionPlatform} = require('../../../src/app/wiring');
 const {isFrigateConnected, getCameraPrivacyMaskSyncSummary} = require('../../../src/adapters/frigate');
 const {isGo2rtcConnected} = require('../../../src/adapters/go2rtc/viewers');
 
 /** @typedef {import('../../../src/domain/camera').Camera} Camera */
-/** @typedef {import('../../../src/session/context').SessionPlatformPort} SessionPlatformPort */
 /** @typedef {import('../../../src/adapters/eufy/contract').EufyPlatformCapabilities} EufyPlatformCapabilities */
 /** @typedef {import('../../../src/api/payloads').StatusSources} StatusSources */
 /** @typedef {import('./scenario-driver').CapturedWsRpc} CapturedWsRpc */
@@ -76,55 +76,6 @@ function makeJsonResponse(status, payload) {
       },
     })
   );
-}
-
-/**
- * Adapts an `EufySdkPlatform` to `SessionPlatformPort` matching `src/app/wiring.js`.
- *
- * @param {EufySdkPlatform} sdkPlatform - Real EufySdkPlatform instance.
- * @returns {NonNullable<SessionPlatformPort>}
- */
-function adaptSdkSessionPlatform(sdkPlatform) {
-  return Object.freeze({
-    isReady: () => sdkPlatform.isReady(),
-    isInitialTelemetryLoaded: () => sdkPlatform.isInitialTelemetryLoaded(),
-    isSettledForEvents: (now, settleMs) => sdkPlatform.isSettledForEvents(now, settleMs),
-    canRunStartupProbeNow: (now, readyDelayMs) => sdkPlatform.canRunStartupProbeNow(now, readyDelayMs),
-    isCloudDriverOffline: () => sdkPlatform.isCloudDriverOffline(),
-    noteActivity: () => {},
-    recordWakeTimeout: () => Promise.resolve(),
-    isConnectionRecycling: () => false,
-    recoverConnection: () => Promise.resolve(false),
-    onCameraConnectivity: () => {},
-    scheduleReconnect: () => {},
-    startLiveStream: (cam, attempt) => sdkPlatform.startLiveStream(cam, attempt),
-    stopLiveStream: (cam, reason) => sdkPlatform.stopLiveStream(cam, reason),
-    prepareP2pRetry: (cam, attempt) => sdkPlatform.prepareP2pRetry(cam, attempt),
-    startRtspStream: (cam, attempt) => sdkPlatform.startRtspStream(cam, attempt),
-    stopRtspStream: (cam, reason) => sdkPlatform.stopRtspStream(cam, reason),
-    setRtspEnabled: (cam, enabled) => sdkPlatform.setRtspEnabled(cam, enabled),
-    prepareRtspWake: (cam, attempt) => sdkPlatform.prepareRtspWake(cam, attempt),
-    ensureRtspUrl: (cam, attempt) => sdkPlatform.ensureRtspUrl(cam, attempt),
-    refreshMissingRtspUrl: (cam, attempt) => sdkPlatform.refreshMissingRtspUrl(cam, attempt),
-    queryRecordings: (cam, range, includeLatest) => sdkPlatform.queryRecordings(cam, range, includeLatest),
-    startDownload: (cam, record) => sdkPlatform.startDownload(cam, record),
-    cancelDownload: (cam) => sdkPlatform.cancelDownload(cam),
-    parseDatabaseQueryEvent: (event) => sdkPlatform.parseDatabaseQueryEvent(event),
-    refreshCameraProperties: (cam) => sdkPlatform.refreshCameraProperties(cam),
-    refreshAllTelemetry: (forceRefresh) => sdkPlatform.refreshAllTelemetry(forceRefresh),
-    setSpotlightEnabled: (cam, enabled) => sdkPlatform.setSpotlightEnabled(cam, enabled),
-    isTrackedPropertyEvent: (propName) => sdkPlatform.isTrackedPropertyEvent(propName),
-    resolvePropertyTriggerEvent: (propName) => sdkPlatform.resolvePropertyTriggerEvent(propName),
-    applyDeviceProperties: (cam, props, options) => sdkPlatform.applyDeviceProperties(cam, props, options),
-    noteCloudDriverConnected: () => sdkPlatform.noteCloudDriverConnected(),
-    noteCloudDriverDisconnected: () => sdkPlatform.noteCloudDriverDisconnected(),
-    extractRecognizedPerson: (event) => sdkPlatform.extractRecognizedPerson(event),
-    ptzMove: (cam, direction) => sdkPlatform.ptzMove(cam, direction),
-    ptzGotoPreset: (cam, token) => sdkPlatform.ptzGotoPreset(cam, token),
-    ptzSavePreset: (cam, token) => sdkPlatform.ptzSavePreset(cam, token),
-    ptzDeletePreset: (cam, token) => sdkPlatform.ptzDeletePreset(cam, token),
-    ptzCalibrate: (cam) => sdkPlatform.ptzCalibrate(cam),
-  });
 }
 
 /**

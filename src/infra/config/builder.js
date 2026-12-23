@@ -309,7 +309,10 @@ class BridgeConfigBuilder {
    */
   withEndpoints() {
     const skipEufyBackend = skipsEufyBackend(this._raw);
-    const endpoints = resolveServiceEndpoints(this._env, {requireEufyAdapter: !skipEufyBackend});
+    const endpoints = resolveServiceEndpoints(this._env, {
+      requireEufyAdapter: !skipEufyBackend,
+      ignoreEufyAdapter: skipEufyBackend,
+    });
     const runtimeEnv = resolveRuntimeEnv(this._env);
 
     this._built.eufy_adapter = skipEufyBackend ? null : endpoints.eufy_adapter;

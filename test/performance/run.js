@@ -96,6 +96,7 @@ function buildIsolatedChildEnv() {
   }
   cleanEnv.NODE_ENV = 'test';
   cleanEnv.BRIDGE_LOG_LEVEL = 'error';
+  cleanEnv.BRIDGE_EUFY_ADAPTER = 'eufy-ws';
   cleanEnv.BRIDGE_CONFIG = configPath;
   cleanEnv.BRIDGE_CACHE_DIR = cacheDir;
   cleanEnv.TMPDIR = baseTmp;

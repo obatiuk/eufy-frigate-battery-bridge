@@ -21,6 +21,10 @@ const MIN_STREAMING_QUALITY = 0;
 const MAX_STREAMING_QUALITY = 10;
 
 const EUFY_ADAPTERS = Object.freeze({EUFY_WS: 'eufy-ws', EUFY_SDK: 'eufy-sdk'});
+const EUFY_BACKEND_LABELS = Object.freeze({
+  [EUFY_ADAPTERS.EUFY_WS]: 'eufy-security-ws',
+  [EUFY_ADAPTERS.EUFY_SDK]: 'ha-eufy-sdk-bridge',
+});
 const DEFAULT_EUFY_WS_HOST = 'eufy-security-ws';
 const DEFAULT_EUFY_WS_PORT = 3000;
 const DEFAULT_EUFY_SDK_HOST = 'ha-eufy-sdk-bridge';
@@ -734,6 +738,18 @@ const MAX_RETRIGGER_INTERVAL_SECS = 60;
 const DEFAULT_RETRIGGER_INTERVAL_SECS = 5;
 
 /**
+ * Resolves the human-readable backend service label for an active Eufy adapter identifier.
+ *
+ * @param {string|null|undefined} adapter - Configured `eufy_adapter` value.
+ * @returns {'eufy-security-ws'|'ha-eufy-sdk-bridge'}
+ */
+function resolveEufyBackendLabel(adapter) {
+  return adapter === EUFY_ADAPTERS.EUFY_SDK
+    ? EUFY_BACKEND_LABELS[EUFY_ADAPTERS.EUFY_SDK]
+    : EUFY_BACKEND_LABELS[EUFY_ADAPTERS.EUFY_WS];
+}
+
+/**
  * Clamps a numeric configuration value to [min, max], returning fallback if undefined or NaN.
  *
  * @param {unknown} val - Raw configuration value.
@@ -764,6 +780,7 @@ module.exports = {
   MIN_STREAMING_QUALITY,
   MAX_STREAMING_QUALITY,
   EUFY_ADAPTERS,
+  resolveEufyBackendLabel,
   DEFAULT_EUFY_WS_HOST,
   DEFAULT_EUFY_WS_PORT,
   DEFAULT_EUFY_SDK_HOST,

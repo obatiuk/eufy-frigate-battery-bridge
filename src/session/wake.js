@@ -10,7 +10,7 @@
 'use strict';
 
 const {cfg, DEFAULT_EVENT_PRIORITY, STREAM_MODES, sleep} = require('../infra/config');
-const {EUFY_ADAPTERS} = require('../infra/config/constants');
+const {EUFY_ADAPTERS, resolveEufyBackendLabel} = require('../infra/config/constants');
 const {log, formatErrorMessage} = require('../infra/logger');
 const {WakeRequest, WAKE_KINDS, API_WAKE_STATUSES} = require('../domain/camera');
 const {stations} = require('../domain/station');
@@ -244,7 +244,7 @@ function applyExternalWakeTrigger(cam, spec) {
     return;
   }
   if (!isPlatformReady() && cam.usesEufyWs()) {
-    log.warn(cam, 'api-wake "' + reason + '" aborted (eufy-security-ws disconnected)');
+    log.warn(cam, 'api-wake "' + reason + '" aborted (' + resolveEufyBackendLabel(cfg.eufy_adapter) + ' disconnected)');
     return;
   }
   const frigate = getFrigate();
@@ -425,7 +425,14 @@ function wakeCameraExternal(cam, opts) {
         }
         if (!isPlatformReady() && cam.usesEufyWs()) {
           station.releaseWakeSlotIfMatches(scheduledSlotAt);
-          log.warn(cam, 'scheduled api-wake "' + pending.reason + '" skipped (eufy-security-ws disconnected)');
+          log.warn(
+            cam,
+            'scheduled api-wake "' +
+              pending.reason +
+              '" skipped (' +
+              resolveEufyBackendLabel(cfg.eufy_adapter) +
+              ' disconnected)'
+          );
           return;
         }
         applyExternalWakeTrigger(cam, {

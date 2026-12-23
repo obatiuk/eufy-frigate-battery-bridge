@@ -398,8 +398,11 @@ describe('camera-policies label, initiator, mask, RTSP, and backfill helpers', (
         () => {
           const freshPolicies = require('../../../../src/domain/camera/camera-policies');
           const expected = adapter === 'eufy-sdk' ? 'eufy-sdk' : 'eufy-ws';
+          const expectedLabel = adapter === 'eufy-sdk' ? 'ha-eufy-sdk-bridge' : 'eufy-security-ws';
           const other = expected === 'eufy-sdk' ? 'eufy-ws' : 'eufy-sdk';
           assert.equal(freshPolicies.getExternalWakeInitiator(), expected);
+          assert.equal(freshPolicies.resolveExternalWakeReason('p2p'), 'external P2P wake - ' + expectedLabel);
+          assert.equal(freshPolicies.resolveExternalWakeReason('rtsp'), 'external RTSP wake - ' + expectedLabel);
           assert.equal(
             freshPolicies.isPiggybackedExternalSession(true, true, {initiator: expected, hasWakingViewer: false}),
             true

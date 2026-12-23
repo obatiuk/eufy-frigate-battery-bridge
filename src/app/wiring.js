@@ -454,6 +454,7 @@ function wireServices(cams, bySerial, opts = {}) {
 }
 
 module.exports = {
+  adaptSdkSessionPlatform,
   applyAdapterCapabilityChecks,
   wireServices,
 };

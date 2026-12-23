@@ -10,7 +10,7 @@
 'use strict';
 
 const {cfg, CAMERA_MODES, LIVE_FPS, STREAM_MODES, clampNum} = require('../../infra/config');
-const {EUFY_ADAPTERS} = require('../../infra/config/constants');
+const {EUFY_ADAPTERS, resolveEufyBackendLabel} = require('../../infra/config/constants');
 const {log} = require('../../infra/logger');
 const {ERROR_RTSP_WAKE_TIMEOUT_INITIATOR, ERROR_WATCHDOG_TIMEOUT_INITIATOR} = require('./states');
 const {shouldProbeStartupSnapshot} = require('./camera-config-summary');
@@ -77,13 +77,14 @@ function resolveLiveEndIdleReason(hadVideo, preemptedByViewer) {
 }
 
 /**
- * Resolves the wake reason string logged when adopting an external eufy-security-ws wake.
+ * Resolves the wake reason string logged when adopting an external Eufy backend wake.
  *
  * @param {string} mode - Adopted stream mode ('rtsp' or 'p2p').
  * @returns {string}
  */
 function resolveExternalWakeReason(mode) {
-  return mode === STREAM_MODES.RTSP ? EXTERNAL_RTSP_WAKE_REASON : EXTERNAL_P2P_WAKE_REASON;
+  const prefix = mode === STREAM_MODES.RTSP ? 'external RTSP wake - ' : 'external P2P wake - ';
+  return prefix + resolveEufyBackendLabel(cfg.eufy_adapter);
 }
 
 /**
