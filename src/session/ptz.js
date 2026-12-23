@@ -846,6 +846,7 @@ function handlePtzSessionStopping(cam, meta) {
     ptz.markMoveStopped(Date.now(), DEFAULT_PTZ_SETTLE_MS);
   }
   const isNaturalStop =
+    cam.usesEufyWs() &&
     !isShuttingDown() &&
     isPlatformReady() &&
     !meta.preemptedByViewer &&

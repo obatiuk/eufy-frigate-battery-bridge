@@ -652,4 +652,38 @@ describe('Session PTZ Coordinator (src/session/ptz.js)', () => {
     await flushAsync(4);
     assert.deepEqual(maskEvents, ['started:drop_cont_ptz', 'settled:drop_cont_ptz']);
   });
+
+  it('Verify: hybrid direct-RTSP PTZ stop does not mark home reached when auto-park RPC is skipped', async () => {
+    const cam = new Camera({
+      serial: 'SN0000002105',
+      name: 'hybrid_park_ptz',
+      rtsp_url: 'rtsp://127.0.0.1:8554/nursery',
+      ptz: {enabled: true, auto_park_home: true, home_preset: 1, step_ms: 400},
+    });
+    assert.equal(cam.isRtspDirect(), true);
+    assert.equal(cam.usesEufyPtz(), true);
+    assert.equal(cam.usesEufyWs(), false);
+    const {platform, calls} = createMockPtzPlatform({ready: true});
+    orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+      ...buildRealSessionPorts(),
+      eufyPlatform: platform,
+    });
+    registerPtzSessionHooks();
+
+    cam.beginSession('rtsp', 1000, false);
+    cam.getSession().setGotVideo(true);
+    await moveStep(cam, 'right');
+    assert.equal(cam.getPtz().shouldAutoParkHome(), true);
+    calls.length = 0;
+
+    stop(cam, 'manual stop', {preemptedByViewer: false, initiator: 'bridge-manual'});
+    await orchestrator.waitForStationTransitions();
+
+    assert.deepEqual(calls, []);
+    assert.equal(
+      cam.getPtz().shouldAutoParkHome(),
+      true,
+      'must not mark home preset reached when wake.js skips enqueueStopStationTeardown for direct RTSP'
+    );
+  });
 });
