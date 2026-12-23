@@ -4,10 +4,10 @@
  * hook/global/singleton ratchet checker run by `make check`.
  * Parses CommonJS `require(...)` literals and JSDoc `import(...)` type references across `src/` and fails on circular
  * runtime dependencies, unresolved relative `require(...)` or JSDoc `import(...)` specifiers, unclassified layers,
- * disallowed cross-layer or adapter-containment (`eufy-ws`, `frigate -> notifier/go2rtc`) edges (with `0` allowlist
- * exemptions on JSDoc `import(...)`), intra-layer slice-order or `Camera` sub-model runtime boundary violations,
- * impure Node I/O imports in `domain/` or `overlay/`, files exceeding `MAX_CODE_LINES` (non-comment, non-blank), or
- * new `configure*Hooks`, module-level `let`, or stateful singleton declarations outside `src/app/`.
+ * disallowed cross-layer or adapter-containment (`eufy-ws`, `eufy-sdk`, `frigate -> notifier/go2rtc`) edges (with `0`
+ * allowlist exemptions on JSDoc `import(...)`), intra-layer slice-order or `Camera` sub-model runtime boundary
+ * violations, impure Node I/O imports in `domain/` or `overlay/`, files exceeding `MAX_CODE_LINES` (non-comment,
+ * non-blank), or new `configure*Hooks`, module-level `let`, or stateful singleton declarations outside `src/app/`.
  */
 'use strict';
 
@@ -522,6 +522,16 @@ function isEufyWsModule(rel) {
 }
 
 /**
+ * Returns true when `rel` belongs to the concrete `eufy-sdk` adapter slice.
+ *
+ * @param {string} rel - POSIX path relative to `SRC_ROOT`.
+ * @returns {boolean}
+ */
+function isEufySdkModule(rel) {
+  return rel.startsWith('adapters/eufy/eufy-sdk/');
+}
+
+/**
  * Returns true when `rel` is `domain/camera.js` or a `domain/camera/*` sub-model.
  *
  * @param {string} rel - POSIX path relative to `SRC_ROOT`.
@@ -701,6 +711,9 @@ function getForbiddenEdgeReason(from, to) {
   }
   if (isEufyWsModule(to) && fromLayer !== 'root' && !isEufyAdapterModule(from)) {
     return fromLayer + ' -> eufy-ws';
+  }
+  if (isEufySdkModule(to) && fromLayer !== 'root' && !isEufyAdapterModule(from)) {
+    return fromLayer + ' -> eufy-sdk';
   }
   if (isFrigateModule(from) && isNotifierModule(to)) {
     return 'frigate -> notifier';
