@@ -122,7 +122,22 @@ describe('Trace Storage, Redaction & Rotation Helpers (src/infra/trace/storage.j
     assert.equal(headerBuf.length, 12 + jsonLen);
     const parsedHeader = JSON.parse(headerBuf.subarray(12).toString('utf8'));
     assert.equal(parsedHeader.startedAt, '2026-12-02 09:05:07.042');
+    assert.equal('eufyAdapter' in parsedHeader, false);
     assert.deepEqual(parsedHeader.cameras, [{id: 0, name: 'porch_cam', mode: 'rtsp'}]);
+
+    const sdkHeaderBuf = encodeEbtrHeader({
+      version: '0.0.4',
+      commit: 'abc1234',
+      mode: 'adaptive',
+      redact: 'default',
+      startedAt: '2026-12-02 09:05:07.042',
+      epochWallMs: wallMs,
+      epochPerfMs: 250.5,
+      eufyAdapter: 'eufy-sdk',
+      cameras: [{id: 0, name: 'porch_cam', mode: 'rtsp'}],
+    });
+    const parsedSdkHeader = JSON.parse(sdkHeaderBuf.subarray(12).toString('utf8'));
+    assert.equal(parsedSdkHeader.eufyAdapter, 'eufy-sdk');
 
     const dir = makeTmpDir('trace-storage-fs-');
     const nested = path.join(dir, 'sub');

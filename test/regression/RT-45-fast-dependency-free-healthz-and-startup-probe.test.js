@@ -91,6 +91,7 @@ describe('RT-45: Fast Dependency-Free `/healthz` Liveness Response & Immediate S
               k !== 'NODE_TEST_CONTEXT' &&
               !k.startsWith('BRIDGE_') &&
               !k.startsWith('EUFY_WS_') &&
+              !k.startsWith('EUFY_SDK_') &&
               !k.startsWith('FRIGATE_') &&
               !k.startsWith('GO2RTC_') &&
               k !== 'HA_WEBHOOK_URL'
@@ -108,6 +109,7 @@ describe('RT-45: Fast Dependency-Free `/healthz` Liveness Response & Immediate S
               NODE_ENV: 'production',
               BRIDGE_CONFIG: validYamlPath,
               BRIDGE_HTTP_PORT: '0',
+              BRIDGE_EUFY_ADAPTER: 'eufy-ws',
               EUFY_WS_URL: 'http://wrong-scheme:3000',
             },
           },

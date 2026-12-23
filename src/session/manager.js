@@ -9,6 +9,8 @@
  */
 'use strict';
 
+const {STREAM_MODES} = require('../infra/config');
+const {formatErrorMessage} = require('../infra/logger');
 const {
   configureOrchestratorContext,
   configureOrchestratorPorts,
@@ -191,6 +193,7 @@ function validateSessionManagerDeps(deps) {
  *   onWsClosedStop: (cam: Camera) => void,
  *   onDeviceOfflineStop: (cam: Camera) => void,
  *   onDeviceOnlineResume: (cam: Camera) => void,
+ *   onDownloadFailedStop: (cam: Camera, err: unknown) => void,
  *   onInitialTelemetryLoaded: () => void,
  *   eufyHooks: EufyClientHooks,
  *   ptz: typeof PTZ_HANDLERS,
@@ -246,6 +249,24 @@ function createSessionManager(deps) {
     media.startEncoder(cam);
   };
 
+  /**
+   * @param {Camera} cam - Camera whose clip download failed.
+   * @param {unknown} err - Download/spool/demux failure cause.
+   */
+  const onDownloadFailedStop = (cam, err) => {
+    const session = cam.getSession();
+    if (!session.isCurrent(session.getId(), STREAM_MODES.DOWNLOAD)) {
+      return;
+    }
+    stopCam(cam, 'clip download failed (' + formatErrorMessage(err) + ')', {
+      preemptedByViewer: false,
+      initiator: 'error/download-failed',
+    });
+    if (frigate !== null) {
+      arbitrate();
+    }
+  };
+
   const onInitialTelemetryLoaded = () => {
     if (frigate !== null) {
       void frigate.syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown: isShuttingDown()});
@@ -261,6 +282,7 @@ function createSessionManager(deps) {
     onWsClosedStop,
     onDeviceOfflineStop,
     onDeviceOnlineResume,
+    onDownloadFailedStop,
     onInitialTelemetryLoaded,
     onRenderCards: media.renderCameraCards,
     onPushFrame: media.pushFrameToEncoder,
@@ -323,6 +345,7 @@ function createSessionManager(deps) {
     onWsClosedStop,
     onDeviceOfflineStop,
     onDeviceOnlineResume,
+    onDownloadFailedStop,
     onInitialTelemetryLoaded,
     eufyHooks,
     ptz: PTZ_HANDLERS,

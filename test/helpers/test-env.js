@@ -17,8 +17,9 @@ const TEST_CACHE_DIR = path.join(TEST_TMP_DIR, 'cache');
 const TEST_CONFIG_PATH = path.join(TEST_TMP_DIR, 'test-config.yaml');
 const DEFAULT_TEST_CONFIG_YAML = 'cameras:\n  - serial: T8161T0000000000\n    mode: rtsp\n';
 
-const SCRUBBED_PREFIXES = Object.freeze(['EUFY_WS_', 'FRIGATE_', 'GO2RTC_', 'BRIDGE_TRACE_']);
+const SCRUBBED_PREFIXES = Object.freeze(['EUFY_WS_', 'EUFY_SDK_', 'FRIGATE_', 'GO2RTC_', 'BRIDGE_TRACE_']);
 const SCRUBBED_KEYS = new Set([
+  'BRIDGE_EUFY_ADAPTER',
   'HA_WEBHOOK_URL',
   'BRIDGE_HWACCEL',
   'BRIDGE_HWACCEL_DEVICE',
@@ -62,6 +63,7 @@ function initTestEnv(env = process.env) {
     }
   }
   env.NODE_ENV = 'test';
+  env.BRIDGE_EUFY_ADAPTER = 'eufy-ws';
   env.BRIDGE_LOG_LEVEL = 'error';
   env.TMPDIR = TEST_TMP_DIR;
   env.BRIDGE_CACHE_DIR = TEST_CACHE_DIR;

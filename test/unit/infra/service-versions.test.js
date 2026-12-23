@@ -521,4 +521,90 @@ describe('External Service API Version Soft Validation (src/infra/service-versio
 
     assert.deepEqual(received, [versionInfo]);
   });
+
+  it('soft-validates ha-eufy-sdk-bridge /healthz schemaVersion and optional semver with dedup and retry', async () => {
+    // Verify D10: EUFY_SDK (0.8.0) and EUFY_SDK_SCHEMA (1) are probed on derived /healthz only when eufySdkUrl is
+    // non-empty, warn once per distinct outdated schemaVersion or semver, retry transient 503/network errors,
+    // and clear warning deduplication on resetServiceVersionChecks().
+    assert.equal(MIN_SUPPORTED_VERSIONS.EUFY_SDK, '0.8.0');
+    assert.equal(MIN_SUPPORTED_VERSIONS.EUFY_SDK_SCHEMA, 1);
+
+    mock.timers.enable({apis: ['setTimeout']});
+    /** @type {string[]} */
+    const warnings = [];
+    /** @type {string[]} */
+    const calls = [];
+    const origWarn = log.warn;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+
+    /** @type {Array<{status?: number, body?: unknown, throwErr?: string}>} */
+    const queue = [
+      {status: 503, body: 'starting'},
+      {status: 200, body: {ok: true, schemaVersion: 1, bridgeId: 'b1', auth: {state: 'ready'}}},
+      {status: 200, body: {ok: true, schemaVersion: 0, bridgeId: 'b1', auth: {state: 'ready'}}},
+      {status: 200, body: {ok: true, schemaVersion: 0, bridgeId: 'b1', auth: {state: 'ready'}}},
+      {status: 200, body: {ok: true, schemaVersion: 1, version: '0.7.9'}},
+      {status: 200, body: {ok: true, schemaVersion: 0, bridgeId: 'b1', auth: {state: 'ready'}}},
+    ];
+    global.fetch = /** @type {typeof fetch} */ (
+      async (url) => {
+        calls.push(String(url));
+        const next = queue.shift() || {status: 200, body: {ok: true, schemaVersion: 1}};
+        if (next.throwErr) {
+          throw new Error(next.throwErr);
+        }
+        const status = next.status ?? 200;
+        return /** @type {Response} */ (
+          /** @type {unknown} */ ({
+            ok: status >= 200 && status < 300,
+            status,
+            async text() {
+              return typeof next.body === 'string' ? next.body : JSON.stringify(next.body);
+            },
+          })
+        );
+      }
+    );
+
+    try {
+      // Blank and non-WS URLs skip probing entirely.
+      await verifyUpstreamServiceVersions({frigateUrl: '', go2rtcUrl: '', eufySdkUrl: ''});
+      await verifyUpstreamServiceVersions({frigateUrl: '', go2rtcUrl: '', eufySdkUrl: 'http://127.0.0.1:3000/ws'});
+      assert.deepEqual(calls, []);
+
+      // Transient 503 retries and settles silently on valid schemaVersion=1.
+      await verifyUpstreamServiceVersions({
+        frigateUrl: '',
+        go2rtcUrl: '',
+        eufySdkUrl: 'ws://127.0.0.1:3000/ws/',
+        retryDelayMs: 2000,
+        maxRetries: 2,
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0], 'http://127.0.0.1:3000/healthz');
+      mock.timers.tick(2000);
+      await flushAsync();
+      assert.equal(calls.length, 2);
+      assert.equal(warnings.length, 0);
+
+      // Outdated schemaVersion=0 warns once and deduplicates repeated checks.
+      await verifyUpstreamServiceVersions({frigateUrl: '', go2rtcUrl: '', eufySdkUrl: 'ws://127.0.0.1:3000/ws'});
+      await verifyUpstreamServiceVersions({frigateUrl: '', go2rtcUrl: '', eufySdkUrl: 'ws://127.0.0.1:3000/ws'});
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0].includes('ha-eufy-sdk-bridge') && warnings[0].includes('0'), true);
+
+      // Optional semver lower than 0.8.0 warns once with version string.
+      await verifyUpstreamServiceVersions({frigateUrl: '', go2rtcUrl: '', eufySdkUrl: 'wss://127.0.0.1:3443/ws'});
+      assert.equal(calls[calls.length - 1], 'https://127.0.0.1:3443/healthz');
+      assert.equal(warnings.length, 2);
+      assert.equal(warnings[1].includes('0.7.9') && warnings[1].includes('0.8.0'), true);
+
+      // resetServiceVersionChecks() clears SDK warning deduplication.
+      resetServiceVersionChecks();
+      await verifyUpstreamServiceVersions({frigateUrl: '', go2rtcUrl: '', eufySdkUrl: 'ws://127.0.0.1:3000/ws'});
+      assert.equal(warnings.length, 3);
+    } finally {
+      log.warn = origWarn;
+    }
+  });
 });

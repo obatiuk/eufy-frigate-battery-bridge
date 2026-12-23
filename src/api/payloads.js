@@ -93,6 +93,7 @@ const DEFAULT_ROOT_PTZ_SUMMARY = Object.freeze({
 const rootPtzSummaryCache = new WeakMap();
 
 const DEFAULT_STATUS_SERVICES = Object.freeze({
+  eufy_adapter: null,
   eufy_connected: null,
   initial_telemetry_loaded: null,
   frigate_connected: false,
@@ -290,6 +291,16 @@ function formatRootPtzSummary(rawPtz) {
 }
 
 /**
+ * Returns `value` when it is a non-empty string, otherwise null.
+ *
+ * @param {unknown} value - Candidate string field.
+ * @returns {string|null}
+ */
+function readNonEmptyString(value) {
+  return typeof value === 'string' && value ? value : null;
+}
+
+/**
  * @template [TCam=Readonly<Record<string, unknown>>]
  * @typedef {Readonly<{
  *   version: string|null,
@@ -301,6 +312,7 @@ function formatRootPtzSummary(rawPtz) {
  *   idle_fps: number,
  *   audio: boolean,
  *   hwaccel: string|null,
+ *   eufy_adapter: string|null,
  *   use_rtsp: boolean|null,
  *   backfill_enabled: boolean|null,
  *   backfill_delay_secs: number|null,
@@ -331,7 +343,7 @@ function formatRootPtzSummary(rawPtz) {
  */
 
 /**
- * Purely assembles and freezes the 34-key GET/HEAD /api/config JSON payload (including experimental Layer 2 HTTP
+ * Purely assembles and freezes the 36-key GET/HEAD /api/config JSON payload (including experimental Layer 2 HTTP
  * mask detector settings with masked URL credentials and boolean token presence) from any frozen
  * BridgeConfigBuilder configuration without reading module-level singletons.
  *
@@ -383,6 +395,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
     idle_fps: bridgeConfig.idle_fps,
     audio: Boolean(bridgeConfig.audio),
     hwaccel: bridgeConfig.activeHwaccel || null,
+    eufy_adapter: null,
     use_rtsp: null,
     backfill_enabled: null,
     backfill_delay_secs: null,
@@ -411,6 +424,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
     cameras: freezeArrayOrEmpty(opts.cameraSummaries),
   };
   if (hasEufyCameras) {
+    draft.eufy_adapter = readNonEmptyString(bridgeConfig.eufy_adapter);
     draft.use_rtsp = Boolean(bridgeConfig.use_rtsp);
     draft.backfill_enabled = Boolean(bridgeConfig.backfill_enabled);
     draft.backfill_delay_secs = Math.round(Number(bridgeConfig.backfillDelayMs) / MS_PER_SECOND);
@@ -443,6 +457,7 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
  *   commit: string|null,
  *   uptime_secs: number,
  *   services: Readonly<{
+ *     eufy_adapter: string|null,
  *     eufy_connected: boolean|null,
  *     initial_telemetry_loaded: boolean|null,
  *     frigate_connected: boolean,
@@ -456,10 +471,11 @@ function assembleConfigPayload(bridgeConfig, opts = {}) {
  */
 
 /**
- * Builds the frozen 5-key upstream connectivity sub-object for `/api/status`, or returns `DEFAULT_STATUS_SERVICES`.
+ * Builds the frozen 6-key upstream connectivity sub-object for `/api/status`, or returns `DEFAULT_STATUS_SERVICES`.
  *
  * @param {{
  *   hasEufyCameras: boolean,
+ *   eufyAdapter?: string|null,
  *   wsConnected: boolean,
  *   initialTelemetryLoaded: boolean,
  *   frigateConnected: boolean,
@@ -473,6 +489,7 @@ function buildStatusServicesSummary(svc) {
     return DEFAULT_STATUS_SERVICES;
   }
   return Object.freeze({
+    eufy_adapter: svc.hasEufyCameras ? (svc.eufyAdapter ?? null) : null,
     eufy_connected: svc.hasEufyCameras ? Boolean(svc.wsConnected) : null,
     initial_telemetry_loaded: svc.hasEufyCameras ? Boolean(svc.initialTelemetryLoaded) : null,
     frigate_connected: Boolean(svc.frigateConnected),
@@ -496,6 +513,7 @@ function buildStatusServicesSummary(svc) {
  *   hasEufyCameras?: boolean,
  *   services?: {
  *     hasEufyCameras: boolean,
+ *     eufyAdapter?: string|null,
  *     wsConnected: boolean,
  *     initialTelemetryLoaded: boolean,
  *     frigateConnected: boolean,
@@ -587,6 +605,7 @@ function buildConfigPayload(cams, opts = {}) {
  *   shuttingDown?: boolean,
  *   startMs?: number,
  *   now?: number,
+ *   eufyAdapter?: string|null,
  *   wsConnected?: boolean,
  *   initialTelemetryLoaded?: boolean,
  *   frigateConnected?: boolean,
@@ -625,6 +644,7 @@ function buildStatusPayload(cams, opts = {}) {
       summaries[i] = cam.toStatusSummary(now);
     }
   }
+  const eufyAdapter = opts.eufyAdapter !== undefined ? opts.eufyAdapter : cfg.eufy_adapter;
   const wsConnected = opts.wsConnected !== undefined ? Boolean(opts.wsConnected) : Boolean(sources.isEufyReady());
   const initialLoaded =
     opts.initialTelemetryLoaded !== undefined
@@ -656,6 +676,7 @@ function buildStatusPayload(cams, opts = {}) {
     hasEufyCameras,
     services: {
       hasEufyCameras,
+      eufyAdapter,
       wsConnected,
       initialTelemetryLoaded: initialLoaded,
       frigateConnected: frigateOk,

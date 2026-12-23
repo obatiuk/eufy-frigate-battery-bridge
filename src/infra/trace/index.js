@@ -26,13 +26,15 @@ const {
   TRACE_SEGMENT_COUNT,
   clampNum,
 } = require('../config/constants');
-const {BRIDGE_VERSION, BRIDGE_COMMIT, resolveRuntimeEnv, resolveServiceEndpoints} = require('../config/env');
+const {BRIDGE_VERSION, BRIDGE_COMMIT, resolveRuntimeEnv} = require('../config/env');
 const {ManagedTimer} = require('../timers');
 const {log, formatErrorMessage} = require('../logger');
 const {
   TRACE_EVENTS,
   formatTraceWallTimestamp,
   encodeEbtrHeader,
+  resolveSafeServiceOrigins,
+  safeResolveEufyAdapter,
   createTraceSlab,
   normalizeCameraDescriptor,
   normalizeInternedTraceString,
@@ -319,6 +321,7 @@ const DISABLED_TRACE_SUMMARY = Object.freeze({
  *   cameras?: ReadonlyArray<unknown>,
  *   epochWallMs?: number,
  *   epochPerfMs?: number,
+ *   eufyAdapter?: 'eufy-ws'|'eufy-sdk'|null,
  *   fsImpl?: typeof fs,
  * }} FlightRecorderOptions
  */
@@ -544,6 +547,7 @@ class FlightRecorder {
     this._commit = String(opts.commit || BRIDGE_COMMIT);
     this._epochWallMs = typeof opts.epochWallMs === 'number' ? opts.epochWallMs : Date.now();
     this._epochPerfMs = typeof opts.epochPerfMs === 'number' ? opts.epochPerfMs : performance.now();
+    this._eufyAdapter = opts.eufyAdapter || null;
     this._startedAt = formatTraceWallTimestamp(this._epochWallMs);
     this._cameras = Object.freeze(cameras);
 
@@ -1009,6 +1013,7 @@ class FlightRecorder {
       startedAt: this._startedAt,
       epochWallMs: this._epochWallMs,
       epochPerfMs: this._epochPerfMs,
+      ...(this._eufyAdapter ? {eufyAdapter: this._eufyAdapter} : {}),
       cameras: this._cameras,
     });
     await writeBufferAsync(this._fs, ebtrFd, {buf: headerBuf, byteLen: headerBuf.length});
@@ -1250,25 +1255,6 @@ function clampUint(val, maxVal) {
     return 0;
   }
   return Math.min(maxVal, Math.round(val));
-}
-
-/**
- * Resolves configured upstream origin prefixes safely without throwing on malformed test environments.
- *
- * @returns {{ go2rtcOrigin: string, frigateOrigin: string, haWebhookUrl: string }}
- */
-function resolveSafeServiceOrigins() {
-  try {
-    const resolved = resolveServiceEndpoints(process.env);
-    return {
-      go2rtcOrigin: resolved.go2rtc_url.toLowerCase(),
-      frigateOrigin: resolved.frigate_url.toLowerCase(),
-      haWebhookUrl: resolved.ha_webhook_url.toLowerCase(),
-    };
-  } catch (err) {
-    // Fallback to port/path classification when environment URLs fail validation.
-    return {go2rtcOrigin: '', frigateOrigin: '', haWebhookUrl: ''};
-  }
 }
 
 /**
@@ -2084,6 +2070,7 @@ function buildSessionRecorderOptions(cameras, opts = {}) {
     cameras: opts.cameras || cameras,
     epochWallMs: opts.epochWallMs,
     epochPerfMs: opts.epochPerfMs,
+    eufyAdapter: opts.eufyAdapter !== undefined ? opts.eufyAdapter : safeResolveEufyAdapter(),
     fsImpl: opts.fsImpl,
   };
 }

@@ -61,7 +61,13 @@ const {
   warnIgnoredPtzOptions,
   warnIgnoredTopPtzOption,
 } = require('./ptz-config');
-const {resolveServiceEndpoints, resolveRuntimeEnv, resolveCacheDir, resolveHwaccel} = require('./env');
+const {
+  resolveServiceEndpoints,
+  warnInactiveEufyEnvVars,
+  resolveRuntimeEnv,
+  resolveCacheDir,
+  resolveHwaccel,
+} = require('./env');
 const {validateConfig} = require('./validation');
 const {
   getActiveConfigDefaults,
@@ -84,7 +90,9 @@ const {
 
 /**
  * @typedef {{
+ *   eufy_adapter: 'eufy-ws'|'eufy-sdk'|null,
  *   eufy_security_ws_url: string,
+ *   eufy_sdk_url: string,
  *   frigate_url: string,
  *   go2rtc_url: string,
  *   rtsp_publish_url: string,
@@ -300,11 +308,13 @@ class BridgeConfigBuilder {
    * @returns {this}
    */
   withEndpoints() {
-    const endpoints = resolveServiceEndpoints(this._env);
-    const runtimeEnv = resolveRuntimeEnv(this._env);
     const skipEufyBackend = skipsEufyBackend(this._raw);
+    const endpoints = resolveServiceEndpoints(this._env, {requireEufyAdapter: !skipEufyBackend});
+    const runtimeEnv = resolveRuntimeEnv(this._env);
 
+    this._built.eufy_adapter = skipEufyBackend ? null : endpoints.eufy_adapter;
     this._built.eufy_security_ws_url = skipEufyBackend ? '' : endpoints.eufy_security_ws_url;
+    this._built.eufy_sdk_url = skipEufyBackend ? '' : endpoints.eufy_sdk_url;
     this._built.frigate_url = endpoints.frigate_url;
     this._built.go2rtc_url = endpoints.go2rtc_url;
     this._built.rtsp_publish_url = endpoints.rtsp_publish_url;
@@ -485,6 +495,7 @@ class BridgeConfigBuilder {
     const skipEufyBackend = skipsEufyBackend(this._raw);
     warnIgnoredTopLevelOptions(this._raw, runtimeEnv.hwaccelMode, this._env);
     warnIgnoredTopPtzOption(this._raw, skipEufyBackend);
+    warnInactiveEufyEnvVars(this._env, /** @type {'eufy-ws'|'eufy-sdk'|null} */ (this._built.eufy_adapter));
     return /** @type {Readonly<BridgeConfig>} */ (Object.freeze({...this._built}));
   }
 }

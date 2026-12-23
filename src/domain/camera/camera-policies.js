@@ -9,7 +9,8 @@
  */
 'use strict';
 
-const {CAMERA_MODES, LIVE_FPS, STREAM_MODES, clampNum} = require('../../infra/config');
+const {cfg, CAMERA_MODES, LIVE_FPS, STREAM_MODES, clampNum} = require('../../infra/config');
+const {EUFY_ADAPTERS} = require('../../infra/config/constants');
 const {log} = require('../../infra/logger');
 const {ERROR_RTSP_WAKE_TIMEOUT_INITIATOR, ERROR_WATCHDOG_TIMEOUT_INITIATOR} = require('./states');
 const {shouldProbeStartupSnapshot} = require('./camera-config-summary');
@@ -336,6 +337,15 @@ function shouldSuppressFrigateEventUpgrade(spec) {
 }
 
 /**
+ * Returns the active external Eufy wake initiator (`'eufy-sdk'` or `'eufy-ws'`) from runtime config.
+ *
+ * @returns {'eufy-ws'|'eufy-sdk'}
+ */
+function getExternalWakeInitiator() {
+  return cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK ? EUFY_ADAPTERS.EUFY_SDK : EUFY_ADAPTERS.EUFY_WS;
+}
+
+/**
  * Returns true when an active session is a piggybacked external wake in backfill-only mode without a waking viewer.
  *
  * @param {boolean} isActive - Whether a session is active.
@@ -344,7 +354,7 @@ function shouldSuppressFrigateEventUpgrade(spec) {
  * @returns {boolean}
  */
 function isPiggybackedExternalSession(isActive, alwaysBackfill, meta) {
-  return Boolean(isActive && alwaysBackfill && meta.initiator === EXTERNAL_WAKE_INITIATOR && !meta.hasWakingViewer);
+  return Boolean(isActive && alwaysBackfill && meta.initiator === getExternalWakeInitiator() && !meta.hasWakingViewer);
 }
 
 /**
@@ -424,6 +434,7 @@ function evaluateUnexpectedRtspStartPolicy(spec) {
  *   currentRtspUrl: string,
  *   currentRtspSupported: boolean,
  *   supportsRtspPull: boolean,
+ *   adapterSupportsRtsp?: boolean,
  *   usesEufyWs: boolean,
  *   stationSn: unknown,
  *   rtspUrlProp: unknown,
@@ -434,7 +445,7 @@ function evaluateUnexpectedRtspStartPolicy(spec) {
 function evaluateDiscoveredRtspConfig(spec) {
   const nextStationSerial =
     spec.stationSn && typeof spec.stationSn === 'string' ? spec.stationSn : spec.currentStationSerial;
-  if (!spec.supportsRtspPull) {
+  if (!spec.supportsRtspPull || spec.adapterSupportsRtsp === false) {
     return {nextStationSerial, nextRtspUrl: spec.currentRtspUrl, nextRtspSupported: false, urlChanged: false};
   }
   const nextRtspSupported = typeof spec.rtspStreamProp === 'boolean' ? true : spec.currentRtspSupported;
@@ -477,6 +488,8 @@ function shouldCancelBackfillForLive(spec) {
 const cameraExplicitModes = new WeakMap();
 /** @type {WeakMap<object, string>} */
 const cameraUnsupportedModeReasons = new WeakMap();
+/** @type {WeakMap<object, boolean>} */
+const cameraAdapterSupportsRtsp = new WeakMap();
 /** @type {WeakMap<object, Set<string>>} */
 const cameraWarnedUnsupportedTuning = new WeakMap();
 
@@ -504,6 +517,16 @@ function getUnsupportedModeReason(cam) {
 }
 
 /**
+ * Returns whether the active Eufy adapter supports RTSP pull for `cam` (defaults true when unset).
+ *
+ * @param {object} cam - Owning Camera instance.
+ * @returns {boolean}
+ */
+function getAdapterSupportsRtsp(cam) {
+  return cameraAdapterSupportsRtsp.get(cam) !== false;
+}
+
+/**
  * Evaluates explicit `mode: "rtsp"` / `"backfill"` against adapter and optional device capabilities (D5).
  * Marks only this camera `Disconnected` via its reason string and logs one loud `[ERROR]` when unsupported.
  *
@@ -514,6 +537,9 @@ function getUnsupportedModeReason(cam) {
  * @returns {string}
  */
 function evaluateAdapterModeSupport(cam, adapterCaps, deviceCaps = null) {
+  if (adapterCaps && typeof adapterCaps.supportsRtsp === 'boolean') {
+    cameraAdapterSupportsRtsp.set(cam, adapterCaps.supportsRtsp);
+  }
   const explicitMode = cameraExplicitModes.get(cam) || '';
   let nextReason = '';
   let missingCap = '';
@@ -583,8 +609,10 @@ const CameraPolicies = Object.freeze({
   DEFAULT_MIN_EVENT_VIDEO_MS,
   DEFAULT_WAKE_INITIATOR,
   EXTERNAL_WAKE_INITIATOR,
+  getExternalWakeInitiator,
   registerCameraExplicitMode,
   getUnsupportedModeReason,
+  getAdapterSupportsRtsp,
   evaluateAdapterModeSupport,
   warnUnsupportedTuningOnce,
   resolveSessionStartReason,
@@ -621,6 +649,7 @@ module.exports = {
   EXTERNAL_P2P_WAKE_REASON,
   EXTERNAL_RTSP_WAKE_REASON,
   EXTERNAL_WAKE_INITIATOR,
+  getExternalWakeInitiator,
   resolveSessionStartReason,
   resolveLiveEndIdleReason,
   resolveExternalWakeReason,

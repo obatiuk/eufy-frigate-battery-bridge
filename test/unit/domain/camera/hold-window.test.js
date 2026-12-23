@@ -317,4 +317,86 @@ describe('HoldWindow getters, mutators, and hold extension math', () => {
     assert.equal(viewOut.nextApiLogAt, t0 + 15_000);
     assert.match(viewOut.message, /holdExtendedTo=75s/);
   });
+
+  it('Verify D9: treats active cfg.eufy_adapter as the external view-wake initiator', () => {
+    const {withModuleStubs} = require('../../../helpers/fresh-modules');
+    const configPath = require.resolve('../../../../src/infra/config');
+    const realConfig = require('../../../../src/infra/config');
+    const holdPath = require.resolve('../../../../src/domain/camera/hold-window');
+    const policiesPath = require.resolve('../../../../src/domain/camera/camera-policies');
+    const t0 = 100_000;
+
+    for (const adapter of ['eufy-sdk', 'eufy-ws']) {
+      withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: adapter}),
+          },
+        },
+        () => {
+          const {HoldWindow: FreshHoldWindow} = require('../../../../src/domain/camera/hold-window');
+          const other = adapter === 'eufy-sdk' ? 'eufy-ws' : 'eufy-sdk';
+          const buildActiveHold = () => {
+            const state = {
+              maxMs: 120_000,
+              letEufyDecideEnd: true,
+              active: true,
+              activeLive: true,
+              gotVideo: true,
+              startedAt: t0,
+              firstVideoAt: t0 + 1000,
+              firstFrameAt: 0,
+              runtimeExtended: false,
+            };
+            const inst = new FreshHoldWindow({
+              timers: {maxMs: state.maxMs},
+              shouldLetEufyDecideEnd: () => state.letEufyDecideEnd,
+              isActive: () => state.active,
+              isActiveLive: () => state.activeLive,
+              hasGotVideo: () => state.gotVideo,
+              getStartedAt: () => state.startedAt,
+              getFirstVideoAt: () => state.firstVideoAt,
+              getVideoStartRef: () => state.firstVideoAt,
+              setReason: () => {},
+              setWakeMeta: () => {},
+              markRuntimeExtended: () => {
+                state.runtimeExtended = true;
+              },
+              recordApiWakeMotionHold: () => {},
+            });
+            inst.setViewUntil(t0 + 60_000);
+            return {inst, state};
+          };
+
+          const matching = buildActiveHold();
+          matching.inst.applyViewHold(t0 + 15_000, {
+            reason: 'external-view',
+            ms: 60_000,
+            initiator: adapter,
+            midStreamGraceMs: 5000,
+            minExtendMs: 6000,
+            debounceMs: 5000,
+            lastApiLogAt: 0,
+          });
+          assert.equal(matching.inst.getViewUntil(), t0 + 90_000);
+          assert.equal(matching.state.runtimeExtended, true);
+
+          const staleOther = buildActiveHold();
+          staleOther.inst.applyViewHold(t0 + 15_000, {
+            reason: 'external-view',
+            ms: 60_000,
+            initiator: other,
+            midStreamGraceMs: 5000,
+            minExtendMs: 6000,
+            debounceMs: 5000,
+            lastApiLogAt: 0,
+          });
+          assert.equal(staleOther.inst.getViewUntil(), t0 + 75_000);
+          assert.equal(staleOther.state.runtimeExtended, false);
+        },
+        {unload: [holdPath, policiesPath]}
+      );
+    }
+  });
 });

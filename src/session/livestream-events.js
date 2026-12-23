@@ -9,7 +9,8 @@
  */
 'use strict';
 
-const {STREAM_MODES, sleep, getEventPriority} = require('../infra/config');
+const {cfg, STREAM_MODES, sleep, getEventPriority} = require('../infra/config');
+const {EUFY_ADAPTERS} = require('../infra/config/constants');
 const {log} = require('../infra/logger');
 const {
   P2P_STOP_SETTLE_MS,
@@ -90,6 +91,17 @@ function handleLivestreamStoppedEvent(cam) {
 }
 
 /**
+ * Returns the active external wake initiator token and backend label for log lines.
+ *
+ * @returns {{ initiator: 'eufy-ws'|'eufy-sdk', backendLabel: string }}
+ */
+function getExternalWakeLogMeta() {
+  return cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK
+    ? {initiator: EUFY_ADAPTERS.EUFY_SDK, backendLabel: 'ha-eufy-sdk-bridge'}
+    : {initiator: EUFY_ADAPTERS.EUFY_WS, backendLabel: 'eufy-security-ws'};
+}
+
+/**
  * Attempts to adopt a P2P livestream started externally via eufy-security-ws when the camera
  * is currently idle, outside the post-sleep guard window, and no sibling owns the station P2P slot.
  *
@@ -121,9 +133,14 @@ function tryAdoptExternalP2pWake(cam, now) {
   }
   getMedia().pushFrameToEncoder(cam, now);
   const session = cam.getSession();
+  const {initiator, backendLabel} = getExternalWakeLogMeta();
   log.info(
     cam,
-    'WAKE (initiator=eufy-ws, reason="external P2P wake - eufy-security-ws", station=' +
+    'WAKE (initiator=' +
+      initiator +
+      ', reason="external P2P wake - ' +
+      backendLabel +
+      '", station=' +
       cam.getStationKey() +
       ', priority=' +
       cam.getEffectivePriority(now) +
@@ -150,9 +167,14 @@ function tryAdoptExternalRtspWake(cam, now) {
   const media = getMedia();
   media.pushFrameToEncoder(cam, now);
   const session = cam.getSession();
+  const {initiator, backendLabel} = getExternalWakeLogMeta();
   log.info(
     cam,
-    'WAKE [RTSP] (initiator=eufy-ws, reason="external RTSP wake - eufy-security-ws", priority=' +
+    'WAKE [RTSP] (initiator=' +
+      initiator +
+      ', reason="external RTSP wake - ' +
+      backendLabel +
+      '", priority=' +
       cam.getEffectivePriority(now) +
       ', session=' +
       session.getId() +

@@ -220,7 +220,10 @@ describe('Configuration Schema Validation & Example Parity (src/infra/config/val
     assert.equal(getEventPriority('doorbell rings'), 1000);
     assert.equal(resolveCameraMode({rtsp_url: 'rtsp://127.0.0.1:8554/baby'}), 'rtsp');
 
-    const built = new BridgeConfigBuilder({cameras: [{serial: 'SN0000000402', mode: 'backfill'}]}, {}).build();
+    const built = new BridgeConfigBuilder(
+      {cameras: [{serial: 'SN0000000402', mode: 'backfill'}]},
+      {BRIDGE_EUFY_ADAPTER: 'eufy-ws'}
+    ).build();
     assert.equal(Object.isFrozen(built), true);
     assert.equal(Object.isFrozen(built.cameras[0]), true);
     assert.equal(built.cameras[0].timers.alwaysBackfill, true);

@@ -13,6 +13,7 @@
 const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
+require('../../helpers/test-env');
 const {
   SCENE_GRID_W,
   SCENE_GRID_H,

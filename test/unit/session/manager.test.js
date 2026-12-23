@@ -578,4 +578,51 @@ describe('SessionManager Callback Reactions (src/session/manager.js)', () => {
     assert.deepEqual(ptzMoves, ['mgr_ptz_cam:left']);
     assert.deepEqual(detEvents, ['start:mgr_ptz_cam']);
   });
+
+  it('Verify: onDownloadFailedStop stops active download session only and passes error/download-failed', () => {
+    const cam = new Camera({serial: 'SN0000002302', name: 'mgr_dl_cam', mode: 'backfill', startup_snapshot: false});
+    /** @type {Array<{ name: string, reason: string, opts: Record<string, unknown> }>} */
+    const stopCalls = [];
+    const manager = createSessionManager({
+      cams: [cam],
+      bySerial: new Map([[cam.getSerial(), cam]]),
+      isShuttingDown: () => false,
+      platform: buildPlatformStub(),
+      notifier: null,
+      frigate: null,
+      go2rtc: null,
+      media: buildMediaStub(),
+      stopCam: (c, reason, opts) => {
+        stopCalls.push({name: c.getName(), reason, opts: /** @type {Record<string, unknown>} */ (opts || {})});
+      },
+    });
+    manager.attach();
+
+    const hook = manager.eufyHooks.onDownloadFailedStop;
+    assert.equal(typeof hook, 'function');
+
+    // Idle or live P2P session must not be stopped by a stale download failure.
+    cam.beginSession('p2p', 1000, false);
+    if (hook) hook(cam, new Error('late demux error'));
+    assert.equal(stopCalls.length, 0);
+    cam.endSession(1100, {hadVideo: false, closedMode: 'p2p'});
+
+    // Active download session stops cleanly with error/download-failed.
+    cam.beginBackfillDownload(
+      {
+        storagePath: 'clip.mp4',
+        cipherId: 0,
+        clipMs: 1000,
+        event: 'motion detected',
+        personName: '',
+        reason: 'motion detected',
+      },
+      2000
+    );
+    if (hook) hook(cam, new Error('ffprobe failed'));
+    assert.equal(stopCalls.length, 1);
+    assert.equal(stopCalls[0].name, 'mgr_dl_cam');
+    assert.equal(stopCalls[0].reason, 'clip download failed (ffprobe failed)');
+    assert.deepEqual(stopCalls[0].opts, {preemptedByViewer: false, initiator: 'error/download-failed'});
+  });
 });

@@ -2561,4 +2561,44 @@ describe('Camera cross-sub-model coordination', () => {
       'ST9999000001'
     );
   });
+
+  it('Verify D9: adoptExternalWake uses cfg.eufy_adapter as wake initiator', () => {
+    const {withModuleStubs} = require('../../helpers/fresh-modules');
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const cameraPath = require.resolve('../../../src/domain/camera');
+    const policiesPath = require.resolve('../../../src/domain/camera/camera-policies');
+    const t0 = 100_000;
+
+    withModuleStubs(
+      {
+        [configPath]: {
+          ...realConfig,
+          cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk'}),
+        },
+      },
+      () => {
+        const {Camera: FreshCamera} = require('../../../src/domain/camera');
+        const cam = new FreshCamera({serial: 'SN0000003030', name: 'sdk_ext_cam', mode: 'p2p'});
+        assert.equal(cam.adoptExternalWake(true, 'p2p', t0), true);
+        assert.equal(cam.getWakeInitiator(), 'eufy-sdk');
+      },
+      {unload: [cameraPath, policiesPath]}
+    );
+  });
+
+  it('Verify: auto-mode camera falls back to p2p when adapter reports supportsRtsp false', () => {
+    const autoCam = new Camera({serial: 'SN0000003040', name: 'auto_no_rtsp_adapter', mode: 'auto'});
+    autoCam.evaluateAdapterModeSupport({supportsBackfillQuery: true, supportsRtsp: false});
+    assert.equal(autoCam.hasServiceDisruption(), false);
+    assert.equal(autoCam.updateDiscoveredRtspConfig('ST0000003040', 'rtsp://192.0.2.20/live0', true), false);
+    assert.equal(autoCam.isRtspCapable(), false);
+    assert.equal(autoCam.shouldEnableRtspProperty(false), false);
+
+    const enabledCam = new Camera({serial: 'SN0000003041', name: 'auto_with_rtsp_adapter', mode: 'auto'});
+    enabledCam.evaluateAdapterModeSupport({supportsBackfillQuery: true, supportsRtsp: true});
+    assert.equal(enabledCam.updateDiscoveredRtspConfig('ST0000003041', 'rtsp://192.0.2.21/live0', true), true);
+    assert.equal(enabledCam.isRtspCapable(), true);
+    assert.equal(enabledCam.shouldEnableRtspProperty(false), true);
+  });
 });

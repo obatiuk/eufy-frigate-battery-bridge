@@ -27,6 +27,11 @@ const EUFY_WS_MIN_MINOR = 9;
 const EUFY_WS_MIN_PATCH = 9;
 const MIN_EUFY_WS_SCHEMA = 18;
 
+const EUFY_SDK_MIN_MAJOR = 0;
+const EUFY_SDK_MIN_MINOR = 8;
+const EUFY_SDK_MIN_PATCH = 0;
+const MIN_EUFY_SDK_SCHEMA = 1;
+
 const HTTP_SERVER_ERROR_STATUS = 500;
 const MAX_VERSION_RESPONSE_BYTES = 65536;
 const UPSTREAM_VERSION_RETRY_DELAY_MS = 10000;
@@ -34,6 +39,8 @@ const MAX_UPSTREAM_VERSION_RETRIES = 6;
 
 const FRIGATE_VERSION_PATH = '/api/version';
 const GO2RTC_INFO_PATH = '/api';
+const EUFY_SDK_HEALTH_PATH = '/healthz';
+const EUFY_SDK_WS_SUFFIX = '/ws';
 const JSON_OBJECT_PREFIX = '{';
 const JSON_QUOTE_CHAR = '"';
 const SEMVER_REGEX = /^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9A-Za-z._-]+)?$/;
@@ -43,6 +50,8 @@ const MIN_SUPPORTED_VERSIONS = Object.freeze({
   GO2RTC: GO2RTC_MIN_MAJOR + '.' + GO2RTC_MIN_MINOR + '.' + GO2RTC_MIN_PATCH,
   EUFY_WS: EUFY_WS_MIN_MAJOR + '.' + EUFY_WS_MIN_MINOR + '.' + EUFY_WS_MIN_PATCH,
   EUFY_WS_SCHEMA: MIN_EUFY_WS_SCHEMA,
+  EUFY_SDK: EUFY_SDK_MIN_MAJOR + '.' + EUFY_SDK_MIN_MINOR + '.' + EUFY_SDK_MIN_PATCH,
+  EUFY_SDK_SCHEMA: MIN_EUFY_SDK_SCHEMA,
 });
 
 const MIN_FRIGATE_SEMVER = Object.freeze({
@@ -66,6 +75,13 @@ const MIN_EUFY_WS_SEMVER = Object.freeze({
   raw: MIN_SUPPORTED_VERSIONS.EUFY_WS,
 });
 
+const MIN_EUFY_SDK_SEMVER = Object.freeze({
+  major: EUFY_SDK_MIN_MAJOR,
+  minor: EUFY_SDK_MIN_MINOR,
+  patch: EUFY_SDK_MIN_PATCH,
+  raw: MIN_SUPPORTED_VERSIONS.EUFY_SDK,
+});
+
 const VALID_EUFY_WS_VERSION_RESULT = Object.freeze({
   ok: true,
   serverBelowMin: false,
@@ -75,6 +91,7 @@ const VALID_EUFY_WS_VERSION_RESULT = Object.freeze({
 const versionRetryTimer = new ManagedTimer();
 /** @type {AbortController|null} */
 let activeProbeAbortController = null;
+// Shared key-scoped warning gate for both 'eufy_ws_version' and 'eufy_sdk_version'.
 const eufyWsVersionLogGate = new EpisodeLogGate();
 
 /**
@@ -376,13 +393,171 @@ function delegateProviderVersionCheck(eufyPlatform, versionInfo) {
 }
 
 /**
- * Soft-validates Frigate and go2rtc API versions on startup in parallel (and delegates provider version checks
- * to `eufyPlatform.validateVersion()` when supplied), scheduling bounded background retries only for services
- * that are temporarily unreachable while containers finish booting.
+ * Safely parses `maxSchemaVersion` from an eufy-security-ws handshake frame without throwing on
+ * Symbols/null-prototype objects or coercing empty strings, booleans, or arrays to schema 0.
+ *
+ * @param {unknown} rawSchema - Candidate maxSchemaVersion field.
+ * @returns {number} Finite schema version or NaN when absent/non-numeric.
+ */
+function parseSchemaVersion(rawSchema) {
+  if (typeof rawSchema === 'number') {
+    return Number.isFinite(rawSchema) ? rawSchema : Number.NaN;
+  }
+  if (typeof rawSchema === 'string') {
+    const trimmed = rawSchema.trim();
+    if (!trimmed) {
+      return Number.NaN;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+/**
+ * Derives an HTTP(S) base URL from a `ws://` or `wss://` `ha-eufy-sdk-bridge` endpoint URL.
+ * Returns empty string for blank, invalid, or non-WebSocket URLs.
+ *
+ * @param {unknown} wsUrl - Candidate WebSocket URL.
+ * @returns {string}
+ */
+function deriveSdkHttpBaseUrl(wsUrl) {
+  const trimmed = typeof wsUrl === 'string' ? wsUrl.trim() : '';
+  if (!trimmed) {
+    return '';
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (err) {
+    return '';
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    return '';
+  }
+  const httpProtocol = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+  let pathname = parsed.pathname.replace(/\/+$/, '');
+  if (pathname.endsWith(EUFY_SDK_WS_SUFFIX)) {
+    pathname = pathname.slice(0, -EUFY_SDK_WS_SUFFIX.length).replace(/\/+$/, '');
+  }
+  return httpProtocol + '//' + parsed.host + pathname;
+}
+
+/**
+ * Evaluates a `ha-eufy-sdk-bridge` `/healthz` JSON payload for minimum `schemaVersion` and optional semver.
+ *
+ * @param {string} rawText - Bounded UTF-8 response body.
+ * @param {string} baseUrl - Derived HTTP(S) base URL for diagnostic logs.
+ */
+function evaluateEufySdkHealthPayload(rawText, baseUrl) {
+  /** @type {Record<string, unknown>|null} */
+  let parsed = null;
+  try {
+    const candidate = JSON.parse(String(rawText || '').trim());
+    parsed = candidate && typeof candidate === 'object' && !Array.isArray(candidate) ? candidate : null;
+  } catch (err) {
+    parsed = null;
+  }
+  if (!parsed) {
+    log.debug('bridge', 'could not parse ha-eufy-sdk-bridge health payload from ' + baseUrl + EUFY_SDK_HEALTH_PATH);
+    return;
+  }
+  const parsedVersion = parseSemver(parsed.version);
+  const rawSchema = parseSchemaVersion(parsed.schemaVersion);
+  const serverBelowMin = isVersionLowerThan(parsedVersion, MIN_EUFY_SDK_SEMVER);
+  const schemaBelowMin = Number.isFinite(rawSchema) && rawSchema < MIN_EUFY_SDK_SCHEMA;
+  if (!serverBelowMin && !schemaBelowMin) {
+    eufyWsVersionLogGate.clearKey('eufy_sdk_version');
+    if (parsedVersion || Number.isFinite(rawSchema)) {
+      const verLabel = parsedVersion ? parsedVersion.raw : 'n/a';
+      const schemaLabel = Number.isFinite(rawSchema) ? String(rawSchema) : 'n/a';
+      log.debug('bridge', 'verified ha-eufy-sdk-bridge version=' + verLabel + ' (schemaVersion=' + schemaLabel + ')');
+    }
+    return;
+  }
+  const signature = (parsedVersion ? parsedVersion.raw : '') + ':' + (Number.isFinite(rawSchema) ? rawSchema : '');
+  if (!eufyWsVersionLogGate.acquire('eufy_sdk_version', {signature})) {
+    return;
+  }
+  const detailParts = [];
+  if (serverBelowMin && parsedVersion) {
+    detailParts.push('version ' + parsedVersion.raw + ' < ' + MIN_SUPPORTED_VERSIONS.EUFY_SDK);
+  }
+  if (schemaBelowMin) {
+    detailParts.push('schemaVersion ' + rawSchema + ' < ' + MIN_EUFY_SDK_SCHEMA);
+  }
+  log.warn('bridge', 'ha-eufy-sdk-bridge ' + detailParts.join(', ') + ' (' + baseUrl + '); some features may not work');
+}
+
+/**
+ * Probes `ha-eufy-sdk-bridge` `GET /healthz` with the same bounded read, cancellation, and transient
+ * retry semantics used for Frigate and go2rtc.
+ *
+ * @param {{
+ *   baseUrl: string,
+ *   abortSignal: AbortSignal,
+ *   isShuttingDown: () => boolean,
+ * }} spec - SDK probe specification.
+ * @returns {Promise<boolean>}
+ */
+async function probeEufySdkVersion(spec) {
+  const {baseUrl, abortSignal, isShuttingDown} = spec;
+  if (!baseUrl || isProbeCancelled(abortSignal, isShuttingDown)) {
+    return true;
+  }
+  let res;
+  try {
+    const requestSignal = AbortSignal.any([abortSignal, AbortSignal.timeout(FRIGATE_API_TIMEOUT_MS)]);
+    res = await fetch(baseUrl + EUFY_SDK_HEALTH_PATH, {signal: requestSignal});
+  } catch (err) {
+    if (isProbeCancelled(abortSignal, isShuttingDown)) {
+      return true;
+    }
+    log.debug(
+      'bridge',
+      'could not verify ha-eufy-sdk-bridge version yet (' + baseUrl + ', ' + formatErrorMessage(err) + ')'
+    );
+    return false;
+  }
+  if (isProbeCancelled(abortSignal, isShuttingDown)) {
+    return true;
+  }
+  try {
+    if (!res.ok) {
+      const snippet = await Promise.resolve()
+        .then(() => readHttpErrorSnippet(res))
+        .catch(() => '');
+      if (isProbeCancelled(abortSignal, isShuttingDown)) {
+        return true;
+      }
+      const detail = 'HTTP ' + res.status + (snippet ? ': ' + snippet : '');
+      log.debug('bridge', 'could not query ha-eufy-sdk-bridge health (' + baseUrl + ', ' + detail + ')');
+      return res.status < HTTP_SERVER_ERROR_STATUS;
+    }
+    const rawText = await readBoundedResponseText(res);
+    if (isProbeCancelled(abortSignal, isShuttingDown)) {
+      return true;
+    }
+    evaluateEufySdkHealthPayload(rawText, baseUrl);
+    return true;
+  } catch (err) {
+    log.debug(
+      'bridge',
+      'ignoring unexpected ha-eufy-sdk-bridge health response error (' + formatErrorMessage(err) + ')'
+    );
+    return true;
+  }
+}
+
+/**
+ * Soft-validates Frigate, go2rtc, and optional ha-eufy-sdk-bridge versions on startup in parallel (and delegates
+ * provider version checks to `eufyPlatform.validateVersion()` when supplied), scheduling bounded background retries
+ * only for services that are temporarily unreachable while containers finish booting.
  *
  * @param {{
  *   frigateUrl?: string,
  *   go2rtcUrl?: string,
+ *   eufySdkUrl?: string,
  *   isShuttingDown?: () => boolean,
  *   retryDelayMs?: number,
  *   maxRetries?: number,
@@ -398,6 +573,8 @@ async function verifyUpstreamServiceVersions(opts = {}) {
   stopUpstreamVersionChecks();
   const frigateUrl = opts.frigateUrl !== undefined ? opts.frigateUrl : cfg.frigate_url;
   const go2rtcUrl = opts.go2rtcUrl !== undefined ? opts.go2rtcUrl : cfg.go2rtc_url;
+  const eufySdkUrl = opts.eufySdkUrl !== undefined ? opts.eufySdkUrl : cfg.eufy_sdk_url;
+  const eufySdkHttpBaseUrl = deriveSdkHttpBaseUrl(eufySdkUrl);
   const isShuttingDown = typeof opts.isShuttingDown === 'function' ? opts.isShuttingDown : () => false;
   const retryDelayMs = opts.retryDelayMs !== undefined ? opts.retryDelayMs : UPSTREAM_VERSION_RETRY_DELAY_MS;
   const maxRetries = opts.maxRetries !== undefined ? opts.maxRetries : MAX_UPSTREAM_VERSION_RETRIES;
@@ -408,6 +585,7 @@ async function verifyUpstreamServiceVersions(opts = {}) {
 
   let frigateSettled = !frigateUrl;
   let go2rtcSettled = !go2rtcUrl;
+  let eufySdkSettled = !eufySdkHttpBaseUrl;
 
   /**
    * @param {number} attempt - Zero-based attempt counter.
@@ -422,7 +600,7 @@ async function verifyUpstreamServiceVersions(opts = {}) {
       activeProbeAbortController = probeController;
       const {signal} = probeController;
 
-      const [nextFrigateSettled, nextGo2rtcSettled] = await Promise.all([
+      const [nextFrigateSettled, nextGo2rtcSettled, nextEufySdkSettled] = await Promise.all([
         frigateSettled
           ? Promise.resolve(true)
           : probeHttpServiceVersion({
@@ -445,6 +623,13 @@ async function verifyUpstreamServiceVersions(opts = {}) {
               abortSignal: signal,
               isShuttingDown,
             }),
+        eufySdkSettled
+          ? Promise.resolve(true)
+          : probeEufySdkVersion({
+              baseUrl: eufySdkHttpBaseUrl,
+              abortSignal: signal,
+              isShuttingDown,
+            }),
       ]);
 
       if (activeProbeAbortController === probeController) {
@@ -455,8 +640,9 @@ async function verifyUpstreamServiceVersions(opts = {}) {
       }
       frigateSettled = nextFrigateSettled;
       go2rtcSettled = nextGo2rtcSettled;
+      eufySdkSettled = nextEufySdkSettled;
 
-      if ((frigateSettled && go2rtcSettled) || attempt >= maxRetries) {
+      if ((frigateSettled && go2rtcSettled && eufySdkSettled) || attempt >= maxRetries) {
         return;
       }
       versionRetryTimer.after(retryDelayMs, () => {
@@ -468,28 +654,6 @@ async function verifyUpstreamServiceVersions(opts = {}) {
   };
 
   await runProbeAttempt(0);
-}
-
-/**
- * Safely parses `maxSchemaVersion` from an eufy-security-ws handshake frame without throwing on
- * Symbols/null-prototype objects or coercing empty strings, booleans, or arrays to schema 0.
- *
- * @param {unknown} rawSchema - Candidate maxSchemaVersion field.
- * @returns {number} Finite schema version or NaN when absent/non-numeric.
- */
-function parseSchemaVersion(rawSchema) {
-  if (typeof rawSchema === 'number') {
-    return Number.isFinite(rawSchema) ? rawSchema : Number.NaN;
-  }
-  if (typeof rawSchema === 'string') {
-    const trimmed = rawSchema.trim();
-    if (!trimmed) {
-      return Number.NaN;
-    }
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
-  }
-  return Number.NaN;
 }
 
 /**

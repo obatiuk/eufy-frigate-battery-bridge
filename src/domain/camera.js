@@ -776,7 +776,11 @@ class Camera {
   shouldEnableRtspProperty(rtspStreamProp) {
     const supported = Boolean(this.rtspUrl || this.rtspSupported || typeof rtspStreamProp === 'boolean');
     return Boolean(
-      this.capabilities.supportsRtspPull && supported && !this.rtspEnabledChecked && rtspStreamProp === false
+      this.capabilities.supportsRtspPull &&
+      CameraPolicies.getAdapterSupportsRtsp(this) &&
+      supported &&
+      !this.rtspEnabledChecked &&
+      rtspStreamProp === false
     );
   }
 
@@ -2870,6 +2874,7 @@ class Camera {
       currentRtspUrl: this.rtspUrl,
       currentRtspSupported: this.rtspSupported,
       supportsRtspPull: this.capabilities.supportsRtspPull,
+      adapterSupportsRtsp: CameraPolicies.getAdapterSupportsRtsp(this),
       usesEufyWs: this.capabilities.usesEufyWs,
       stationSn,
       rtspUrlProp,
@@ -3274,7 +3279,7 @@ class Camera {
     this.cancelStartupProbe();
     this.session.prepareExternalWake(now, {
       reason: CameraPolicies.resolveExternalWakeReason(mode),
-      initiator: CameraPolicies.EXTERNAL_WAKE_INITIATOR,
+      initiator: CameraPolicies.getExternalWakeInitiator(),
       eventHoldMs: this.getEventHoldMs(),
       baseHoldMs: this.getBaseHoldMs(),
     });

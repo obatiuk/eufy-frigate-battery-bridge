@@ -2620,4 +2620,47 @@ describe('Offline trace-tool CLI and Zero-PII extractor (scripts/trace-tool.js)'
       'Extracted probes must classify HTTP_TRACE_ROUTES.MASKS as http_masks'
     );
   });
+
+  it('records optional eufyAdapter in .ebtr headers and tolerates unset or invalid env values', async () => {
+    const readHeader = (/** @type {string} */ dir) => {
+      const buf = fs.readFileSync(path.join(dir, 'trace-0.ebtr'));
+      const jsonLen = buf.readUInt32LE(8);
+      return JSON.parse(buf.subarray(12, 12 + jsonLen).toString('utf8'));
+    };
+    const origAdapter = process.env.BRIDGE_EUFY_ADAPTER;
+    try {
+      const sdkDir = makeTmpTraceDir('trace-adapter-sdk-');
+      await initTraceSession([], {traceDir: sdkDir, autoProbes: false, eufyAdapter: 'eufy-sdk'});
+      await closeTraceSession();
+      assert.equal(readHeader(sdkDir).eufyAdapter, 'eufy-sdk');
+
+      const wsDir = makeTmpTraceDir('trace-adapter-ws-');
+      await initTraceSession([], {traceDir: wsDir, autoProbes: false, eufyAdapter: 'eufy-ws'});
+      await closeTraceSession();
+      assert.equal(readHeader(wsDir).eufyAdapter, 'eufy-ws');
+
+      const nullDir = makeTmpTraceDir('trace-adapter-null-');
+      await initTraceSession([], {traceDir: nullDir, autoProbes: false, eufyAdapter: null});
+      await closeTraceSession();
+      assert.equal('eufyAdapter' in readHeader(nullDir), false);
+
+      const envDir = makeTmpTraceDir('trace-adapter-env-');
+      process.env.BRIDGE_EUFY_ADAPTER = 'eufy-sdk';
+      await initTraceSession([], {traceDir: envDir, autoProbes: false});
+      await closeTraceSession();
+      assert.equal(readHeader(envDir).eufyAdapter, 'eufy-sdk');
+
+      const badEnvDir = makeTmpTraceDir('trace-adapter-bad-');
+      process.env.BRIDGE_EUFY_ADAPTER = 'bogus';
+      await initTraceSession([], {traceDir: badEnvDir, autoProbes: false});
+      await closeTraceSession();
+      assert.equal('eufyAdapter' in readHeader(badEnvDir), false);
+    } finally {
+      if (origAdapter === undefined) {
+        delete process.env.BRIDGE_EUFY_ADAPTER;
+      } else {
+        process.env.BRIDGE_EUFY_ADAPTER = origAdapter;
+      }
+    }
+  });
 });

@@ -22,11 +22,11 @@ const {
 } = require('../../../src/api/payloads');
 
 describe('API payload helpers (src/api/payloads.js)', () => {
-  it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 34-key order', () => {
+  it('builds /api/config purely from synthetic BridgeConfigBuilder instances with exact 36-key order', () => {
     // Verify: assembleConfigPayload reads injected bridgeConfig without global singletons, preserves exact key order,
     // exposes root mask_tracking, mask_model_path, and experimental Layer 2 HTTP detector config with masked URL
     // credentials and zero raw token leakage, demotes top-level power_mode="custom" when no custom Eufy camera exists,
-    // and nulls all 14 Eufy keys on direct-RTSP-only bridges.
+    // exposes eufy_adapter for Eufy setups, and nulls all 16 Eufy keys on direct-RTSP-only bridges.
     const expectedTopKeys = [
       'version',
       'commit',
@@ -37,6 +37,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       'idle_fps',
       'audio',
       'hwaccel',
+      'eufy_adapter',
       'use_rtsp',
       'backfill_enabled',
       'backfill_delay_secs',
@@ -101,6 +102,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         cameras: [{serial: 'SN0000000601', mode: 'rtsp'}],
       },
       {
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         BRIDGE_HWACCEL: 'nvenc',
         BRIDGE_HTTP_TOKEN: 'super-secret-token',
         BRIDGE_MASK_MODEL_PATH: '/config/models/custom-coco.onnx',
@@ -134,6 +136,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(eufyPayload.idle_fps, 4);
     assert.equal(eufyPayload.audio, false);
     assert.equal(eufyPayload.hwaccel, 'nvenc');
+    assert.equal(eufyPayload.eufy_adapter, 'eufy-ws');
     assert.equal(eufyPayload.use_rtsp, false);
     assert.equal(eufyPayload.backfill_enabled, false);
     assert.equal(eufyPayload.backfill_delay_secs, 12);
@@ -208,6 +211,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     });
     assert.deepEqual(Object.keys(directOnlyPayload), expectedTopKeys);
     for (const eufyKey of [
+      'eufy_adapter',
       'use_rtsp',
       'backfill_enabled',
       'backfill_delay_secs',
@@ -235,6 +239,14 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     });
     assert.equal(viaFacade.width, 1920);
     assert.equal(viaFacade.version, '1.0.0');
+    assert.equal(viaFacade.eufy_adapter, 'eufy-ws');
+
+    const sdkCfg = new BridgeConfigBuilder(
+      {cameras: [{serial: 'SN0000000602', mode: 'rtsp'}]},
+      {BRIDGE_EUFY_ADAPTER: 'eufy-sdk'}
+    ).build();
+    assert.equal(assembleConfigPayload(sdkCfg, {hasEufyCameras: true}).eufy_adapter, 'eufy-sdk');
+    assert.equal(assembleConfigPayload(sdkCfg, {hasEufyCameras: false}).eufy_adapter, null);
   });
 
   it('builds /api/status purely via assembleStatusPayload and keeps summary counts locked to cameras', () => {
@@ -319,6 +331,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       hasEufyCameras: true,
       services: {
         hasEufyCameras: true,
+        eufyAdapter: 'eufy-sdk',
         wsConnected: false,
         initialTelemetryLoaded: false,
         frigateConnected: true,
@@ -339,6 +352,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(built.shutting_down, false);
     assert.equal(built.uptime_secs, 30);
     assert.deepEqual(built.services, {
+      eufy_adapter: 'eufy-sdk',
       eufy_connected: false,
       initial_telemetry_loaded: false,
       frigate_connected: true,
@@ -368,6 +382,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       hasEufyCameras: false,
       services: {
         hasEufyCameras: false,
+        eufyAdapter: 'eufy-sdk',
         wsConnected: true,
         initialTelemetryLoaded: true,
         frigateConnected: true,
@@ -381,6 +396,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(directShutdown.ok, false);
     assert.equal(directShutdown.shutting_down, true);
     assert.equal(directShutdown.uptime_secs, 0);
+    assert.equal(directShutdown.services.eufy_adapter, null);
     assert.equal(directShutdown.services.eufy_connected, null);
     assert.equal(directShutdown.services.initial_telemetry_loaded, null);
     assert.deepEqual(directShutdown.stations, []);
@@ -391,7 +407,9 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       now: 6000,
       wsConnected: false,
       initialTelemetryLoaded: false,
+      eufyAdapter: 'eufy-sdk',
     });
+    assert.equal(viaStatusFacade.services.eufy_adapter, 'eufy-sdk');
     assert.equal(viaStatusFacade.services.eufy_connected, false);
     assert.equal(viaStatusFacade.uptime_secs, 5);
   });
@@ -405,7 +423,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         height: 720,
         cameras: [{serial: 'SN0000000610', mode: 'auto'}],
       },
-      {}
+      {BRIDGE_EUFY_ADAPTER: 'eufy-ws'}
     ).build();
 
     const canonicalCfg = assembleConfigPayload(syntheticCfg, {
@@ -458,6 +476,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
       ],
     });
     assert.deepEqual(initialStatus.services, {
+      eufy_adapter: null,
       eufy_connected: null,
       initial_telemetry_loaded: null,
       frigate_connected: false,
@@ -505,7 +524,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         height: 720,
         cameras: [{serial: 'SN0000000620', mode: 'auto'}],
       },
-      {}
+      {BRIDGE_EUFY_ADAPTER: 'eufy-ws'}
     ).build();
 
     const freezeSpy = t.mock.method(Object, 'freeze');
@@ -523,7 +542,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
     assert.equal(Object.isFrozen(cfgPayload.cameras), true);
     assert.equal(Object.isFrozen(cfgPayload.mask_tracking), true);
     assert.equal(Object.isFrozen(cfgPayload.ptz), true);
-    assert.equal(Object.keys(cfgPayload).length, 35);
+    assert.equal(Object.keys(cfgPayload).length, 36);
 
     freezeSpy.mock.resetCalls();
     const emptyStatusA = assembleStatusPayload({
@@ -551,6 +570,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         cameras: [{serial: 'SN0000000630', mode: 'auto'}],
       },
       {
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         BRIDGE_MASK_DETECTOR_URL: 'http://mask-detector:8090/detect',
       }
     ).build();
@@ -567,6 +587,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         cameras: [{serial: 'SN0000000631', mode: 'auto'}],
       },
       {
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         BRIDGE_MASK_DETECTOR_MODEL: 'orphan-model',
         BRIDGE_MASK_DETECTOR_TOKEN: 'orphan-layer2-secret',
         BRIDGE_MASK_DETECTOR_TIMEOUT_MS: '7500',
@@ -595,6 +616,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         cameras: [{serial: 'SN0000000632', mode: 'auto'}],
       },
       {
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         BRIDGE_MASK_DETECTOR_URL: 'http://mask-detector:8090/detect',
         BRIDGE_MASK_DETECTOR_TOKEN: 'configured-layer2-secret',
       }
@@ -840,6 +862,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
 
       const defaultStatus = buildStatusPayload([], {now: 40_000, startMs: 10_000});
       assert.deepEqual(defaultStatus.services, {
+        eufy_adapter: 'eufy-ws',
         eufy_connected: false,
         initial_telemetry_loaded: false,
         frigate_connected: false,
@@ -881,6 +904,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         statusSources: statusSourcesA,
       });
       assert.deepEqual(statusA.services, {
+        eufy_adapter: 'eufy-ws',
         eufy_connected: true,
         initial_telemetry_loaded: false,
         frigate_connected: true,
@@ -920,6 +944,7 @@ describe('API payload helpers (src/api/payloads.js)', () => {
         statusSources: statusSourcesB,
       });
       assert.deepEqual(statusB.services, {
+        eufy_adapter: 'eufy-ws',
         eufy_connected: false,
         initial_telemetry_loaded: true,
         frigate_connected: false,

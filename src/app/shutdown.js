@@ -24,25 +24,26 @@ const {stopUpstreamVersionChecks} = require('../infra/service-versions');
 const {closeTraceSession} = require('../infra/trace');
 
 /** @typedef {import("../domain/camera").Camera} Camera */
-/** @typedef {import("../adapters/eufy/eufy-ws").EufyWsPlatform} EufyWsPlatform */
+/** @typedef {import("../adapters/eufy/contract").EufyPlatformPort} EufyPlatformPort */
 
 const SIGUSR1_BACKFILL_DELAY_MS = 300;
 const SHUTDOWN_EXIT_DELAY_MS = 1500;
 const SHUTDOWN_MAX_DRAIN_MS = 5000;
 
 let bridgeShuttingDown = false;
-/** @type {EufyWsPlatform|null} */
+/** @type {EufyPlatformPort|null} */
 let activeEufyPlatform = null;
 /** @type {{ shutdown: () => Promise<void> }|null} */
 let sharedOnnxMaskLocator = null;
 const viewerPollTimer = new ManagedTimer();
+const sdkTelemetryPollTimer = new ManagedTimer();
 const sigUsr1BackfillTimer = new ManagedTimer();
 const isShuttingDown = () => bridgeShuttingDown;
 
 /**
  * Stores the active Eufy platform adapter so graceful shutdown stops it after the drain completes.
  *
- * @param {EufyWsPlatform|null} platform - Constructed EufyWsPlatform instance, or null on all-direct-RTSP setups.
+ * @param {EufyPlatformPort|null} platform - Constructed EufyPlatform instance, or null on all-direct-RTSP setups.
  */
 function setActiveEufyPlatform(platform) {
   activeEufyPlatform = platform;
@@ -65,6 +66,19 @@ function setSharedOnnxMaskLocator(locator) {
  */
 function startViewerPollTimer(intervalMs, onTick) {
   viewerPollTimer.every(intervalMs, onTick);
+}
+
+/**
+ * Starts the repeating `eufy-sdk` telemetry refresh timer when `intervalMs > 0`.
+ *
+ * @param {number} intervalMs - Poll interval in milliseconds.
+ * @param {() => void} onTick - Telemetry refresh callback.
+ */
+function startSdkTelemetryPoller(intervalMs, onTick) {
+  sdkTelemetryPollTimer.clear();
+  if (typeof intervalMs === 'number' && Number.isFinite(intervalMs) && intervalMs > 0) {
+    sdkTelemetryPollTimer.every(intervalMs, onTick);
+  }
 }
 
 /**
@@ -146,6 +160,7 @@ function resetBridgeShutdownForTests() {
   activeEufyPlatform = null;
   sharedOnnxMaskLocator = null;
   viewerPollTimer.clear();
+  sdkTelemetryPollTimer.clear();
   sigUsr1BackfillTimer.clear();
 }
 
@@ -164,6 +179,7 @@ function shutdownBridge(cams, exitCode = 0) {
   bridgeShuttingDown = true;
   clearBridgeReady();
   viewerPollTimer.clear();
+  sdkTelemetryPollTimer.clear();
   sigUsr1BackfillTimer.clear();
   stopHousekeepingLoop();
   stopTelemetryPoller();
@@ -263,6 +279,7 @@ module.exports = {
   setActiveEufyPlatform,
   setSharedOnnxMaskLocator,
   startViewerPollTimer,
+  startSdkTelemetryPoller,
   handleSigUsr2SyntheticEventTest,
   shutdownBridge,
   handleUncaughtException,

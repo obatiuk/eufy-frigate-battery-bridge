@@ -98,28 +98,35 @@ describe('Configuration Entry Point & Workspace Isolation (src/infra/config/inde
     () => {
       // Verify default host/port derivation, go2rtc host inheritance, RTSP credential encoding, and URL overrides
       const defaults = resolveServiceEndpoints({});
-      assert.equal(defaults.eufy_security_ws_url, 'ws://eufy-security-ws:3000');
+      assert.equal(defaults.eufy_adapter, null);
+      assert.equal(defaults.eufy_security_ws_url, '');
+      assert.equal(defaults.eufy_sdk_url, '');
       assert.equal(defaults.frigate_url, 'http://frigate:5000');
       assert.equal(defaults.go2rtc_url, 'http://frigate:1984');
       assert.equal(defaults.rtsp_publish_url, 'rtsp://frigate:8554/{name}');
       assert.equal(defaults.ha_webhook_url, '');
 
       const splitHostPort = resolveServiceEndpoints({
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         EUFY_WS_HOST: 'eufy-ws.internal',
         EUFY_WS_PORT: '3100',
+        EUFY_SDK_PORT: 'not-a-port',
         FRIGATE_HOST: 'nvr.internal',
         FRIGATE_PORT: '5001',
         GO2RTC_RTSP_USER: 'bridge',
         GO2RTC_RTSP_PASSWORD: 'p@ss:word/1',
         HA_WEBHOOK_URL: 'http://ha:8123/api/webhook/test',
       });
+      assert.equal(splitHostPort.eufy_adapter, 'eufy-ws');
       assert.equal(splitHostPort.eufy_security_ws_url, 'ws://eufy-ws.internal:3100');
+      assert.equal(splitHostPort.eufy_sdk_url, '');
       assert.equal(splitHostPort.frigate_url, 'http://nvr.internal:5001');
       assert.equal(splitHostPort.go2rtc_url, 'http://nvr.internal:1984');
       assert.equal(splitHostPort.rtsp_publish_url, 'rtsp://bridge:p%40ss%3Aword%2F1@nvr.internal:8554/{name}');
       assert.equal(splitHostPort.ha_webhook_url, 'http://ha:8123/api/webhook/test');
 
       const overrides = resolveServiceEndpoints({
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         EUFY_WS_URL: 'wss://eufy.example.com/ws',
         FRIGATE_URL: 'https://frigate.example.com:8971/api/',
         GO2RTC_URL: 'http://go2rtc-custom:1985/api/',
@@ -129,6 +136,17 @@ describe('Configuration Entry Point & Workspace Isolation (src/infra/config/inde
       assert.equal(overrides.frigate_url, 'https://frigate.example.com:8971');
       assert.equal(overrides.go2rtc_url, 'http://go2rtc-custom:1985');
       assert.equal(overrides.rtsp_publish_url, 'rtsps://go2rtc-custom:8555/{name}');
+
+      const sdkDefaults = resolveServiceEndpoints({BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_WS_PORT: 'bad'});
+      assert.equal(sdkDefaults.eufy_adapter, 'eufy-sdk');
+      assert.equal(sdkDefaults.eufy_security_ws_url, '');
+      assert.equal(sdkDefaults.eufy_sdk_url, 'ws://ha-eufy-sdk-bridge:3000/ws');
+
+      const sdkOverrides = resolveServiceEndpoints({
+        BRIDGE_EUFY_ADAPTER: 'eufy-sdk',
+        EUFY_SDK_URL: 'wss://sdk.example.com:3443/ws/',
+      });
+      assert.equal(sdkOverrides.eufy_sdk_url, 'wss://sdk.example.com:3443/ws');
 
       const customYamlPath = path.join(TEST_TMP_DIR, 'custom.yaml');
       assert.equal(resolveConfigFilePath({BRIDGE_CONFIG: customYamlPath}), customYamlPath);

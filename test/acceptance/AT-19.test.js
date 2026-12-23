@@ -107,15 +107,19 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
       }
 
       const defaultEndpoints = resolveServiceEndpoints({});
-      assert.equal(defaultEndpoints.eufy_security_ws_url, 'ws://eufy-security-ws:3000');
+      assert.equal(defaultEndpoints.eufy_adapter, null);
+      assert.equal(defaultEndpoints.eufy_security_ws_url, '');
+      assert.equal(defaultEndpoints.eufy_sdk_url, '');
       assert.equal(defaultEndpoints.frigate_url, 'http://frigate:5000');
       assert.equal(defaultEndpoints.go2rtc_url, 'http://frigate:1984');
       assert.equal(defaultEndpoints.rtsp_publish_url, 'rtsp://frigate:8554/{name}');
       assert.equal(defaultEndpoints.ha_webhook_url, '');
 
       const customEndpoints = resolveServiceEndpoints({
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         EUFY_WS_HOST: 'eufy.example.com',
         EUFY_WS_PORT: '3100',
+        EUFY_SDK_PORT: 'bad',
         FRIGATE_URL: 'https://nvr.example.com:8971/api/',
         GO2RTC_HOST: 'rtc.example.com',
         GO2RTC_API_PORT: '1985',
@@ -124,11 +128,27 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
         GO2RTC_RTSP_PASSWORD: 's@cret',
         HA_WEBHOOK_URL: 'http://ha:8123/api/webhook/hook1',
       });
+      assert.equal(customEndpoints.eufy_adapter, 'eufy-ws');
       assert.equal(customEndpoints.eufy_security_ws_url, 'ws://eufy.example.com:3100');
+      assert.equal(customEndpoints.eufy_sdk_url, '');
       assert.equal(customEndpoints.frigate_url, 'https://nvr.example.com:8971');
       assert.equal(customEndpoints.go2rtc_url, 'http://rtc.example.com:1985');
       assert.equal(customEndpoints.rtsp_publish_url, 'rtsp://pub:s%40cret@rtc.example.com:8555/{name}');
       assert.equal(customEndpoints.ha_webhook_url, 'http://ha:8123/api/webhook/hook1');
+
+      const sdkDefaultEndpoints = resolveServiceEndpoints({
+        BRIDGE_EUFY_ADAPTER: 'eufy-sdk',
+        EUFY_WS_PORT: 'bad',
+      });
+      assert.equal(sdkDefaultEndpoints.eufy_adapter, 'eufy-sdk');
+      assert.equal(sdkDefaultEndpoints.eufy_security_ws_url, '');
+      assert.equal(sdkDefaultEndpoints.eufy_sdk_url, 'ws://ha-eufy-sdk-bridge:3000/ws');
+
+      const sdkCustomEndpoints = resolveServiceEndpoints({
+        BRIDGE_EUFY_ADAPTER: 'eufy-sdk',
+        EUFY_SDK_URL: 'wss://sdk.example.com:3443/ws/',
+      });
+      assert.equal(sdkCustomEndpoints.eufy_sdk_url, 'wss://sdk.example.com:3443/ws');
 
       // Verify 2: 5 camera modes, identity/title defaults, and direct rtsp_url isolation
       for (const mode of ['auto', 'rtsp', 'p2p', 'backfill', 'custom']) {
@@ -271,7 +291,15 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
         capturedWarnings.push({scope: String(scope), msg: args.join(' ')});
       };
       try {
-        new BridgeConfigBuilder(
+        assert.throws(
+          () =>
+            new BridgeConfigBuilder(
+              {cameras: [{serial: 'T8161T0000000039', name: 'missing_adapter_cam', mode: 'rtsp'}]},
+              {}
+            ).withEndpoints(),
+          /BRIDGE_EUFY_ADAPTER/
+        );
+        const directBuilt = new BridgeConfigBuilder(
           {
             hold_secs: 45,
             cameras: [
@@ -287,23 +315,36 @@ describe('Locked Acceptance Criterion AT-19 (docs/acceptance/AT-19.md)', () => {
               },
             ],
           },
-          {BRIDGE_HWACCEL: 'nvenc', BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD128'}
+          {
+            BRIDGE_HWACCEL: 'nvenc',
+            BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD128',
+            EUFY_WS_HOST: 'stale-ws',
+          }
         ).build();
-        new BridgeConfigBuilder({
-          cameras: [
-            {
-              serial: 'T8161T0000000039',
-              name: 'non_custom_cam',
-              mode: 'rtsp',
-              power_mode: 'custom',
-              streaming_quality: 7,
-              recording_clip_length: 30,
-            },
-          ],
-        }).build();
+        assert.equal(directBuilt.eufy_adapter, null);
+        new BridgeConfigBuilder(
+          {
+            cameras: [
+              {
+                serial: 'T8161T0000000039',
+                name: 'non_custom_cam',
+                mode: 'rtsp',
+                power_mode: 'custom',
+                streaming_quality: 7,
+                recording_clip_length: 30,
+              },
+            ],
+          },
+          {BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_WS_HOST: 'inactive-ws'}
+        ).build();
       } finally {
         log.warn = origWarn;
       }
+      assert.equal(
+        capturedWarnings.some((w) => w.scope === 'bridge' && w.msg.includes('EUFY_WS_HOST')),
+        true,
+        'AT-19: Must warn when inactive Eufy adapter env vars are set'
+      );
       assert.equal(
         capturedWarnings.some((w) => w.scope === 'bridge' && w.msg.includes('BRIDGE_HWACCEL_DEVICE')),
         true,

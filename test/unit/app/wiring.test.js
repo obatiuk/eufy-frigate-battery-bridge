@@ -23,6 +23,7 @@ const {resetFrigateClientHooks} = require('../../../src/adapters/frigate/client'
 const {resetFrigateMasksHooks} = require('../../../src/adapters/frigate/masks');
 const {resetGo2rtcViewerHooks} = require('../../../src/adapters/go2rtc/viewers');
 const {EufyWsPlatform, resetEufyWsSession} = require('../../../src/adapters/eufy/eufy-ws');
+const {EufySdkPlatform} = require('../../../src/adapters/eufy/eufy-sdk');
 const {
   getCams,
   isShuttingDown,
@@ -566,10 +567,373 @@ describe('App Static Dependency Wiring (src/app/wiring.js)', () => {
     const wired = wireServices([hybridCam], new Map(), {
       isShuttingDown: () => false,
       haWebhookUrl: '',
+      eufyAdapter: 'eufy-ws',
     });
 
     assert.equal(wired.eufyPlatform instanceof EufyWsPlatform, true);
     assert.equal(getPlatform(), wired.eufyPlatform);
     assert.equal(getPtzControl(), wired.eufyPlatform);
+  });
+
+  it('Verify: wires EufySdkPlatform with detached eufy-ws hooks and adapted event-router payloads', () => {
+    const wiringPath = require.resolve('../../../src/app/wiring');
+    const sessionPath = require.resolve('../../../src/session');
+    const realSession = require('../../../src/session');
+    /** @type {Array<Record<string, unknown>>} */
+    const routedEvents = [];
+    /** @type {Camera[]} */
+    const closedCams = [];
+    /** @type {string[]} */
+    const hookCalls = [];
+    /** @type {Record<string, unknown>|null} */
+    let capturedPlatform = null;
+    const eufyCam = new Camera({serial: 'T8352P0000000920', name: 'sdk_cam', mode: 'rtsp'});
+    const directCam = new Camera({name: 'sdk_direct', rtsp_url: 'rtsp://127.0.0.1:8554/sdk_direct'});
+    const cams = [eufyCam, directCam];
+    const bySerial = new Map([[eufyCam.getSerial(), eufyCam]]);
+
+    withModuleStubs(
+      {
+        [sessionPath]: {
+          ...realSession,
+          createSessionManager: (/** @type {Record<string, unknown>} */ deps) => {
+            capturedPlatform = /** @type {Record<string, unknown>|null} */ (deps.platform);
+            const hooks = {
+              cams,
+              bySerial,
+              isShuttingDown: () => false,
+              onEvent: (/** @type {Record<string, unknown>} */ ev) => routedEvents.push(ev),
+              onWsClosedStop: (/** @type {Camera} */ cam) => closedCams.push(cam),
+              onDeviceOfflineStop: (/** @type {Camera} */ cam) => hookCalls.push('offline:' + cam.getName()),
+              onDeviceOnlineResume: (/** @type {Camera} */ cam) => hookCalls.push('online:' + cam.getName()),
+              onRenderCards: (/** @type {Camera} */ cam) => hookCalls.push('render:' + cam.getName()),
+              onPushFrame: (/** @type {Camera} */ cam) => hookCalls.push('push:' + cam.getName()),
+              onStopEncoder: (/** @type {Camera} */ cam) => hookCalls.push('stopEnc:' + cam.getName()),
+              onSeedOfflineSnapshot: (/** @type {Camera} */ cam) => hookCalls.push('seed:' + cam.getName()),
+              onStartRtspDecoder: (/** @type {Camera} */ cam) => hookCalls.push('startDec:' + cam.getName()),
+              onStopDecoder: (/** @type {Camera} */ cam) => hookCalls.push('stopDec:' + cam.getName()),
+            };
+            return {
+              attach: NOOP,
+              eufyHooks: hooks,
+              ptz: null,
+              platform: deps.platform,
+            };
+          },
+        },
+      },
+      () => {
+        const freshWiring = require('../../../src/app/wiring');
+        const wired = freshWiring.wireServices(cams, bySerial, {
+          isShuttingDown: () => false,
+          haWebhookUrl: '',
+          eufyAdapter: 'eufy-sdk',
+          eufySdkUrl: 'ws://127.0.0.1:3000/ws',
+        });
+
+        assert.equal(wired.eufyPlatform instanceof EufySdkPlatform, true);
+        assert.deepEqual(getCams(), [], 'eufy-ws singleton hooks must stay detached under eufy-sdk');
+        assert.equal(getOfflineStopCallback(), null);
+
+        assert.ok(capturedPlatform !== null);
+        const sessionPlatform = /** @type {Record<string, Function>} */ (capturedPlatform);
+        assert.equal(sessionPlatform.isConnectionRecycling(eufyCam), false);
+        assert.equal(typeof sessionPlatform.noteActivity, 'function');
+        assert.equal(typeof sessionPlatform.recordWakeTimeout, 'function');
+        assert.equal(typeof sessionPlatform.recoverConnection, 'function');
+        assert.equal(typeof sessionPlatform.onCameraConnectivity, 'function');
+        assert.equal(typeof sessionPlatform.scheduleReconnect, 'function');
+        assert.equal(typeof sessionPlatform.startLiveStream, 'function');
+        assert.equal(typeof sessionPlatform.startRtspStream, 'function');
+        assert.equal(typeof sessionPlatform.queryRecordings, 'function');
+        assert.equal(typeof sessionPlatform.refreshAllTelemetry, 'function');
+        assert.equal(typeof sessionPlatform.ptzMove, 'function');
+
+        const sdkPlatform = /** @type {EufySdkPlatform} */ (wired.eufyPlatform);
+        sdkPlatform.handleSdkEvent('motion', {sn: 'T8352P0000000920'});
+        sdkPlatform.handleSdkEvent('motion', {sn: 'T8352P0000000920', state: false});
+        assert.deepEqual(routedEvents, [
+          {source: 'device', event: 'motion detected', serialNumber: 'T8352P0000000920', state: true},
+          {source: 'device', event: 'motion detected', serialNumber: 'T8352P0000000920', state: false},
+        ]);
+
+        routedEvents.length = 0;
+        const onDbQuery = /** @type {(ev: Record<string, unknown>) => void} */ (
+          Reflect.get(sdkPlatform, '_onDatabaseQueryResult')
+        );
+        assert.equal(typeof onDbQuery, 'function');
+        onDbQuery({
+          event: 'sdk_recordings',
+          serialNumber: 'T8352P0000000920',
+          records: [{storagePath: 'clip.mp4', cipherId: 1, clipMs: 1766400000000}],
+        });
+        assert.equal(routedEvents.length, 1);
+        assert.equal(routedEvents[0].source, 'station');
+        assert.equal(
+          typeof routedEvents[0].event === 'string' && routedEvents[0].event.includes('database query'),
+          true
+        );
+        assert.equal(routedEvents[0].serialNumber, 'T8352P0000000920');
+
+        const onClose = /** @type {(retrySecs: number) => void} */ (Reflect.get(sdkPlatform, '_onClose'));
+        assert.equal(typeof onClose, 'function');
+        onClose(10);
+        assert.deepEqual(closedCams, [eufyCam]);
+
+        const syncOptions = /** @type {Record<string, (cam: Camera) => void>} */ (
+          Reflect.get(sdkPlatform, '_syncOptions')
+        );
+        assert.equal(typeof syncOptions.onEnsureRtspEnabled, 'function');
+        syncOptions.onStopDecoder(eufyCam);
+        syncOptions.onStartRtspDecoder(eufyCam);
+        syncOptions.onOfflineStop(eufyCam);
+        syncOptions.onOnlineResume(eufyCam);
+        syncOptions.onRenderCards(eufyCam);
+        syncOptions.onPushFrame(eufyCam);
+        syncOptions.onStopEncoder(eufyCam);
+        syncOptions.onSeedOfflineSnapshot(eufyCam);
+        assert.deepEqual(hookCalls, [
+          'stopDec:sdk_cam',
+          'startDec:sdk_cam',
+          'offline:sdk_cam',
+          'online:sdk_cam',
+          'render:sdk_cam',
+          'push:sdk_cam',
+          'stopEnc:sdk_cam',
+          'seed:sdk_cam',
+        ]);
+
+        // Also exercise real applyDeviceProperties flow transitioning online -> offline.
+        hookCalls.length = 0;
+        sdkPlatform.applyDeviceProperties(eufyCam, {state: 3, battery: 1, chargingStatus: 2}, {fullSync: true});
+        assert.equal(hookCalls.includes('seed:sdk_cam'), true);
+      },
+      {unload: [wiringPath]}
+    );
+  });
+
+  it('Verify: enforces D5 unsupported explicit modes and D7 unsupported tuning warnings on wiring', () => {
+    const {log} = require('../../../src/infra/logger');
+    const {applyAdapterCapabilityChecks} = require('../../../src/app/wiring');
+    /** @type {string[]} */
+    const warnings = [];
+    /** @type {string[]} */
+    const errors = [];
+    const origWarn = log.warn;
+    const origError = log.error;
+    log.warn = (_scope, ...args) => warnings.push(args.join(' '));
+    log.error = (_scope, ...args) => errors.push(args.join(' '));
+
+    try {
+      const tunedCam = new Camera({
+        serial: 'T8352P0000000931',
+        name: 'sdk_tuned',
+        mode: 'p2p',
+        power_mode: 'battery',
+        streaming_quality: 'high',
+      });
+      const defaultCam = new Camera({
+        serial: 'T8352P0000000932',
+        name: 'sdk_default',
+        mode: 'p2p',
+        power_mode: 'keep',
+        streaming_quality: 'keep',
+      });
+      const sdkRtspCam = new Camera({
+        serial: 'T8352P0000000930',
+        name: 'sdk_rtsp',
+        mode: 'rtsp',
+      });
+      const wired = wireServices([tunedCam, defaultCam, sdkRtspCam], new Map(), {
+        isShuttingDown: () => false,
+        haWebhookUrl: '',
+        eufyAdapter: 'eufy-sdk',
+        eufySdkUrl: 'ws://127.0.0.1:3000/ws',
+      });
+      assert.equal(wired.eufyPlatform instanceof EufySdkPlatform, true);
+      assert.equal(tunedCam.hasServiceDisruption(), false);
+      assert.equal(defaultCam.hasServiceDisruption(), false);
+      assert.equal(tunedCam.toStatusSummary(5000).unsupported_mode_reason, null);
+      assert.equal(defaultCam.toStatusSummary(5000).unsupported_mode_reason, null);
+      assert.equal(sdkRtspCam.hasServiceDisruption(), false);
+      assert.equal(sdkRtspCam.toStatusSummary(5000).unsupported_mode_reason, null);
+      assert.equal(errors.length, 0);
+      assert.equal(
+        warnings.some((w) => w.includes('power_mode') && w.includes('supportsPowerModeSync')),
+        true
+      );
+      assert.equal(
+        warnings.some((w) => w.includes('streaming_quality') && w.includes('supportsStreamingQualitySync')),
+        true
+      );
+      assert.equal(warnings.length, 2, 'only non-keep unsupported tuning keys should warn once');
+
+      // Repeating capability check must not spam duplicate warnings.
+      assert.equal(typeof applyAdapterCapabilityChecks, 'function');
+      const sdkPlatform = /** @type {EufySdkPlatform} */ (wired.eufyPlatform);
+      applyAdapterCapabilityChecks([tunedCam, defaultCam], sdkPlatform.getCapabilities());
+      assert.equal(warnings.length, 2);
+
+      // D5 + D7 spotlight check via applyAdapterCapabilityChecks.
+      warnings.length = 0;
+      const rtspCam = new Camera({serial: 'T8352P0000000933', name: 'cap_rtsp', mode: 'rtsp'});
+      const bfCam = new Camera({serial: 'T8352P0000000934', name: 'cap_bf', mode: 'backfill'});
+      const spotCam = new Camera({
+        serial: 'T8352P0000000935',
+        name: 'cap_spot',
+        mode: 'auto',
+        track_stuck_spotlight: true,
+      });
+      const noSpotCam = new Camera({
+        serial: 'T8352P0000000936',
+        name: 'cap_nospot',
+        mode: 'auto',
+        track_stuck_spotlight: false,
+      });
+      applyAdapterCapabilityChecks([rtspCam, bfCam, spotCam, noSpotCam], {
+        supportsRtsp: false,
+        supportsBackfillQuery: false,
+        supportsPowerModeSync: false,
+        supportsStreamingQualitySync: false,
+        supportsSpotlightControl: false,
+      });
+      assert.equal(rtspCam.hasServiceDisruption(), true);
+      assert.match(String(rtspCam.toStatusSummary(5000).unsupported_mode_reason), /supportsRtsp/);
+      assert.equal(bfCam.hasServiceDisruption(), true);
+      assert.match(String(bfCam.toStatusSummary(5000).unsupported_mode_reason), /supportsBackfillQuery/);
+      assert.equal(spotCam.hasServiceDisruption(), false);
+      assert.equal(spotCam.toStatusSummary(5000).unsupported_mode_reason, null);
+      assert.equal(errors.length, 2);
+      assert.equal(
+        warnings.some((w) => w.includes('track_stuck_spotlight') && w.includes('supportsSpotlightControl')),
+        true
+      );
+      assert.equal(warnings.length, 1);
+    } finally {
+      log.warn = origWarn;
+      log.error = origError;
+    }
+  });
+
+  it('Verify: wires live/download stream callbacks, ptzNotify, download error, and station registration', () => {
+    const wiringPath = require.resolve('../../../src/app/wiring');
+    const sessionPath = require.resolve('../../../src/session');
+    const realSession = require('../../../src/session');
+    const {stations} = require('../../../src/domain/station');
+    const {log} = require('../../../src/infra/logger');
+    /** @type {Array<Record<string, unknown>>} */
+    const routedEvents = [];
+    /** @type {string[]} */
+    const downloadFailures = [];
+    /** @type {string[]} */
+    const debugLogs = [];
+    /** @type {string[]} */
+    const warnLogs = [];
+    const origDebug = log.debug;
+    const origWarn = log.warn;
+    log.debug = (_scope, ...args) => debugLogs.push(args.join(' '));
+    log.warn = (_scope, ...args) => warnLogs.push(args.join(' '));
+    const cam = new Camera({serial: 'T8352P0000000940', name: 'sdk_media_wire', mode: 'backfill'});
+    const bySerial = new Map([[cam.getSerial(), cam]]);
+    const rec = {storagePath: 'clip.mp4', cipherId: 0, clipMs: 1766400000000};
+
+    try {
+      withModuleStubs(
+        {
+          [sessionPath]: {
+            ...realSession,
+            createSessionManager: (/** @type {Record<string, unknown>} */ deps) => ({
+              attach: NOOP,
+              ptz: null,
+              platform: deps.platform,
+              eufyHooks: {
+                cams: [cam],
+                bySerial,
+                isShuttingDown: () => false,
+                onEvent: (/** @type {Record<string, unknown>} */ ev) => routedEvents.push(ev),
+                onDownloadFailedStop: (/** @type {Camera} */ c, /** @type {unknown} */ err) =>
+                  downloadFailures.push(c.getName() + ':' + String(err instanceof Error ? err.message : err)),
+              },
+            }),
+          },
+        },
+        () => {
+          const freshWiring = require('../../../src/app/wiring');
+          const wired = freshWiring.wireServices([cam], bySerial, {
+            isShuttingDown: () => false,
+            haWebhookUrl: '',
+            eufyAdapter: 'eufy-sdk',
+            eufySdkUrl: 'ws://127.0.0.1:3000/ws',
+          });
+          const sdk = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (wired.eufyPlatform));
+          const syncOpts = /** @type {Record<string, Function>} */ (Reflect.get(sdk, '_syncOptions'));
+          assert.equal(typeof syncOpts.onRegisterStation, 'function');
+          syncOpts.onRegisterStation('T8030P0000000940');
+          assert.equal(stations.get('T8030P0000000940').isKnown(), true);
+
+          const chunk = new Uint8Array([0, 0, 0, 1, 0x67]);
+          const onVideoChunk = /** @type {Function} */ (Reflect.get(sdk, '_onVideoChunk'));
+          const onAudioChunk = /** @type {Function} */ (Reflect.get(sdk, '_onAudioChunk'));
+          const onLiveStop = /** @type {Function} */ (Reflect.get(sdk, '_onLivestreamStopped'));
+          const onDlStart = /** @type {Function} */ (Reflect.get(sdk, '_onDownloadStarted'));
+          const onDlVideo = /** @type {Function} */ (Reflect.get(sdk, '_onDownloadVideoChunk'));
+          const onDlAudio = /** @type {Function} */ (Reflect.get(sdk, '_onDownloadAudioChunk'));
+          const onDlFinish = /** @type {Function} */ (Reflect.get(sdk, '_onDownloadFinished'));
+          const onDlErr = /** @type {Function} */ (Reflect.get(sdk, '_onDownloadError'));
+          const onPtz = /** @type {Function} */ (Reflect.get(sdk, '_onPtzNotify'));
+
+          assert.equal(typeof onVideoChunk, 'function');
+          assert.equal(typeof onAudioChunk, 'function');
+          assert.equal(typeof onLiveStop, 'function');
+          assert.equal(typeof onDlStart, 'function');
+          assert.equal(typeof onDlVideo, 'function');
+          assert.equal(typeof onDlAudio, 'function');
+          assert.equal(typeof onDlFinish, 'function');
+          assert.equal(typeof onDlErr, 'function');
+          assert.equal(typeof onPtz, 'function');
+
+          onVideoChunk(cam, chunk, {videoCodec: 'H264'});
+          onAudioChunk(cam, chunk);
+          onLiveStop(cam);
+          onDlStart(cam, rec);
+          onDlVideo(cam, chunk, rec, {videoCodec: 'H265'});
+          onDlAudio(cam, chunk, rec);
+          onDlFinish(cam, rec);
+          assert.deepEqual(
+            routedEvents.map((e) => e.event),
+            [
+              'livestream video data',
+              'livestream audio data',
+              'livestream stopped',
+              'download started',
+              'download video data',
+              'download audio data',
+              'download finished',
+            ]
+          );
+          assert.equal(routedEvents[0].source, 'device');
+          assert.equal(routedEvents[0].serialNumber, 'T8352P0000000940');
+          assert.deepEqual(routedEvents[0].metadata, {videoCodec: 'H264'});
+          assert.deepEqual(routedEvents[4].metadata, {videoCodec: 'H265'});
+
+          onDlErr(cam, new Error('demux boom'), rec);
+          assert.deepEqual(downloadFailures, ['sdk_media_wire:demux boom']);
+          assert.equal(
+            warnLogs.some((m) => m.includes('demux boom')),
+            true
+          );
+
+          onPtz(cam, {moving: true});
+          assert.equal(
+            debugLogs.some((m) => m.includes('ptzNotify')),
+            true
+          );
+        },
+        {unload: [wiringPath]}
+      );
+    } finally {
+      log.debug = origDebug;
+      log.warn = origWarn;
+    }
   });
 });

@@ -1152,7 +1152,7 @@ describe('Application Bootstrap & Privacy-Mask Wiring (src/app/bootstrap.js)', (
         );
         assert.equal(
           infoLogs.some((e) =>
-            e.msg.includes('skipping eufy-security-ws connection (all cameras specify direct rtsp_url)')
+            e.msg.includes('skipping Eufy backend connection (all cameras specify direct rtsp_url)')
           ),
           true
         );
@@ -1196,10 +1196,134 @@ describe('Application Bootstrap & Privacy-Mask Wiring (src/app/bootstrap.js)', (
         assert.equal(telemetryLoadedCalls, 0);
         assert.deepEqual(encoderStartOpts, [{wsConnected: false}]);
         assert.equal(
-          infoLogs.some((e) => e.msg.includes('skipping eufy-security-ws connection')),
+          infoLogs.some((e) => e.msg.includes('skipping Eufy backend connection')),
           false
         );
         assert.equal(warnLogs.length, 0);
+      },
+      {unload: [bootstrapPath]}
+    );
+  });
+
+  it('Verify: eufy-sdk bootstrap skips eufy-ws helpers, starts encoders, and refreshes via platform', async (t) => {
+    const bootstrapPath = require.resolve('../../../src/app/bootstrap');
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const stubPaths = {
+      snapshotCache: require.resolve('../../../src/infra/snapshot-cache'),
+      cardRenderer: require.resolve('../../../src/overlay/card-renderer'),
+      encoder: require.resolve('../../../src/media/encoder'),
+      frigate: require.resolve('../../../src/adapters/frigate'),
+      go2rtcViewers: require.resolve('../../../src/adapters/go2rtc/viewers'),
+      eufyWs: require.resolve('../../../src/adapters/eufy/eufy-ws'),
+      session: require.resolve('../../../src/session'),
+      httpServer: require.resolve('../../../src/api/http-server'),
+      serviceVersions: require.resolve('../../../src/infra/service-versions'),
+      trace: require.resolve('../../../src/infra/trace'),
+      shutdown: require.resolve('../../../src/app/shutdown'),
+      wiring: require.resolve('../../../src/app/wiring'),
+    };
+    let eufyWsEncoderStarts = 0;
+    let eufyWsPollerStarts = 0;
+    let directEncoderStarts = 0;
+    let platformStarts = 0;
+    let platformTelemetryRefreshes = 0;
+    /** @type {Array<{onTick: () => void}>} */
+    const viewerPolls = [];
+    /** @type {Array<{intervalMs: unknown, onTick: () => void}>} */
+    const sdkTelemetryPolls = [];
+    /** @type {Array<Record<string, unknown>>} */
+    const pollOptsList = [];
+    t.mock.method(fs, 'writeFileSync', () => {});
+    t.mock.method(log, 'info', () => {});
+    const sdkCamCfg = realConfig.resolveCameraConfig({serial: 'T8352P0000000930', name: 'sdk_boot_cam', mode: 'rtsp'});
+    const sdkPlatform = {
+      start: async () => {
+        platformStarts += 1;
+      },
+      refreshAllTelemetry: async (/** @type {boolean} */ force) => {
+        assert.equal(force, false);
+        platformTelemetryRefreshes += 1;
+      },
+    };
+    await withModuleStubs(
+      {
+        [configPath]: {
+          ...realConfig,
+          cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk', cameras: Object.freeze([sdkCamCfg])}),
+        },
+        [stubPaths.snapshotCache]: {
+          loadCachedFrame: async () =>
+            Object.freeze({frame: null, lastSeen: '', fileName: '', filePath: '', takenAtMs: 0}),
+          formatLoadedSnapshotLog: () => '',
+        },
+        [stubPaths.cardRenderer]: {renderCameraCards: () => {}},
+        [stubPaths.encoder]: {
+          startMediaTickers: () => {},
+          startEncoder: () => {
+            directEncoderStarts += 1;
+          },
+          pushFrameToEncoder: () => {},
+        },
+        [stubPaths.frigate]: {syncFrigateMotionMasks: async () => {}},
+        [stubPaths.go2rtcViewers]: {
+          pollViewers: async (/** @type {unknown} */ _cams, /** @type {Record<string, unknown>} */ opts) => {
+            pollOptsList.push(opts);
+            const fn = /** @type {() => Promise<void>} */ (opts.fetchAllCameraTelemetry);
+            await fn();
+          },
+        },
+        [stubPaths.eufyWs]: {
+          eufySession: {markInitialTelemetryLoaded: () => {}},
+          isWsReady: () => false,
+          isInitialTelemetryLoaded: () => false,
+          ensureCameraEncodersStarted: () => {
+            eufyWsEncoderStarts += 1;
+          },
+          startTelemetryPoller: () => {
+            eufyWsPollerStarts += 1;
+          },
+        },
+        [stubPaths.session]: {
+          wakeCameraExternal: () => ({}),
+          trigger: () => {},
+          stop: () => {},
+          startHousekeepingLoop: () => {},
+        },
+        [stubPaths.httpServer]: {startHttpServer: () => {}},
+        [stubPaths.serviceVersions]: {verifyUpstreamServiceVersions: async () => {}},
+        [stubPaths.trace]: {initTraceSession: async () => {}},
+        [stubPaths.shutdown]: {
+          isShuttingDown: () => false,
+          setActiveEufyPlatform: () => {},
+          setSharedOnnxMaskLocator: () => {},
+          startViewerPollTimer: (/** @type {unknown} */ _ms, /** @type {() => void} */ onTick) => {
+            viewerPolls.push({onTick});
+          },
+          startSdkTelemetryPoller: (/** @type {unknown} */ intervalMs, /** @type {() => void} */ onTick) => {
+            sdkTelemetryPolls.push({intervalMs, onTick});
+          },
+          registerSignalHandlers: () => {},
+        },
+        [stubPaths.wiring]: {wireServices: () => ({eufyPlatform: sdkPlatform})},
+      },
+      async () => {
+        const freshBootstrap = require('../../../src/app/bootstrap');
+        await freshBootstrap.bootstrap();
+        await flushAsync(4);
+        assert.equal(eufyWsEncoderStarts, 0);
+        assert.equal(eufyWsPollerStarts, 0);
+        assert.equal(directEncoderStarts, 1);
+        assert.equal(platformStarts, 1);
+        assert.equal(viewerPolls.length, 1);
+        viewerPolls[0].onTick();
+        await flushAsync(4);
+        assert.equal(platformTelemetryRefreshes, 1);
+        assert.equal(sdkTelemetryPolls.length, 1);
+        assert.equal(sdkTelemetryPolls[0].intervalMs, realConfig.TELEMETRY_POLL_MS);
+        sdkTelemetryPolls[0].onTick();
+        await flushAsync(4);
+        assert.equal(platformTelemetryRefreshes, 2);
       },
       {unload: [bootstrapPath]}
     );

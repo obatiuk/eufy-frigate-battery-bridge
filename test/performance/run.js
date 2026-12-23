@@ -68,7 +68,7 @@ const DIGEST_SHORT_LEN = 8;
 const TWO_DECIMALS = 2;
 const MS_PER_SECOND = 1000;
 
-const SCRUBBED_ENV_REGEX = /^(?:EUFY_WS_|FRIGATE_|GO2RTC_|BRIDGE_|HA_WEBHOOK_URL$)/;
+const SCRUBBED_ENV_REGEX = /^(?:EUFY_WS_|EUFY_SDK_|FRIGATE_|GO2RTC_|BRIDGE_|HA_WEBHOOK_URL$)/;
 const STEP_LABEL_PREFIX_REGEX = /^([A-Z]\d+[a-z]?)-(.+)$/;
 
 const STARTUP_METRIC_KEYS = Object.freeze(['loadMs', 'heapUsedKB', 'oldSpaceKB', 'codeSpaceKB']);

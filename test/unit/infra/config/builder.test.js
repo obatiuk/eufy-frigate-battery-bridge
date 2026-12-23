@@ -721,7 +721,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
             },
           ],
         },
-        {BRIDGE_MASK_MODEL_PATH: '  /config/models/custom-coco.onnx  '}
+        {BRIDGE_EUFY_ADAPTER: 'eufy-ws', BRIDGE_MASK_MODEL_PATH: '  /config/models/custom-coco.onnx  '}
       ).build();
     } finally {
       log.warn = origWarn;
@@ -808,7 +808,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
     // from resolveRuntimeEnv() onto frozen BridgeConfig and inherits root detector/fallback_detector across cameras.
     const defaults = new BridgeConfigBuilder(
       {cameras: [{serial: 'SN0000000460', name: 'default_http_env'}]},
-      {}
+      {BRIDGE_EUFY_ADAPTER: 'eufy-ws'}
     ).build();
     assert.equal(defaults.mask_detector_url, '');
     assert.equal(defaults.mask_detector_token, '');
@@ -861,6 +861,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
           ],
         },
         {
+          BRIDGE_EUFY_ADAPTER: 'eufy-ws',
           BRIDGE_MASK_DETECTOR_URL: '  http://mask-detector:8090/detect  ',
           BRIDGE_MASK_DETECTOR_TOKEN: '  secret-token-123  ',
           BRIDGE_MASK_DETECTOR_TIMEOUT_MS: '8500',
@@ -983,7 +984,7 @@ describe('BridgeConfigBuilder, resolveCameraConfig & Schema Parity (src/infra/co
   });
 
   it('Regression: preserves Eufy WS URL and suppresses top-level ptz warning for pure-hybrid PTZ configs', () => {
-    const env = {EUFY_WS_HOST: 'eufy-security-ws'};
+    const env = {BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_WS_HOST: 'eufy-security-ws'};
     /** @type {Array<{ scope: string, msg: string }>} */
     const warns = [];
     const origWarn = log.warn;

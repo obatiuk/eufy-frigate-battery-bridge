@@ -9,7 +9,8 @@
  */
 'use strict';
 
-const {DEFAULT_EVENT_PRIORITY, STREAM_MODES, sleep} = require('../infra/config');
+const {cfg, DEFAULT_EVENT_PRIORITY, STREAM_MODES, sleep} = require('../infra/config');
+const {EUFY_ADAPTERS} = require('../infra/config/constants');
 const {log, formatErrorMessage} = require('../infra/logger');
 const {WakeRequest, WAKE_KINDS, API_WAKE_STATUSES} = require('../domain/camera');
 const {stations} = require('../domain/station');
@@ -111,10 +112,15 @@ async function finishRtspWakeAfterStart(cam, attempt, actionRes) {
     return;
   }
   const media = getMedia();
+  const isSdkAdapter = cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK;
   if (!actionRes.ok && actionRes.detail !== STOPPED_BY_GUARD_DETAIL) {
     const errDetail = actionRes.detail || actionRes.errorCode || 'failed';
     if (!errDetail.includes('already_running')) {
-      log.debug(cam, 'device.start_rtsp_livestream returned ' + errDetail + ' (relying on rtspStream property wake)');
+      if (isSdkAdapter) {
+        log.warn(cam, 'RTSP stream start failed: ' + errDetail);
+      } else {
+        log.debug(cam, 'device.start_rtsp_livestream returned ' + errDetail + ' (relying on rtspStream property wake)');
+      }
     }
   }
   await rtspControl.ensureRtspUrl(cam, attempt);
@@ -127,10 +133,12 @@ async function finishRtspWakeAfterStart(cam, attempt, actionRes) {
     const logFn = cam.getSession().isFirstWakeAttempt() ? log.debug : log.warn;
     logFn(
       cam,
-      'HomeBase did not provide rtspStreamUrl after start_rtsp_livestream - verify HomeBase P2P connection ' +
-        'and NAS/RTSP setting (session=' +
-        attempt.id +
-        ')'
+      isSdkAdapter
+        ? 'ha-eufy-sdk-bridge did not report an RTSP URL via device.rtspUrl (session=' + attempt.id + ')'
+        : 'HomeBase did not provide rtspStreamUrl after start_rtsp_livestream - verify HomeBase P2P connection ' +
+            'and NAS/RTSP setting (session=' +
+            attempt.id +
+            ')'
     );
   }
 }
@@ -498,9 +506,13 @@ async function startLivestream(targetCam) {
       }
 
       if (!r.ok) {
+        const wakeInitiator =
+          cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK ? EUFY_ADAPTERS.EUFY_SDK : EUFY_ADAPTERS.EUFY_WS;
         log.error(
           cam,
-          'start_livestream failed (initiator=eufy-ws, errorCode=' +
+          'start_livestream failed (initiator=' +
+            wakeInitiator +
+            ', errorCode=' +
             (r.detail || r.errorCode || 'failed') +
             ', session=' +
             attempt.id +

@@ -20,13 +20,15 @@ const {
   ACTIVE_LOG_LEVEL_NAME,
   CACHE_DIR,
   AUDIO,
+  TELEMETRY_POLL_MS,
   resolveCameraConfig,
 } = require('../infra/config');
+const {EUFY_ADAPTERS} = require('../infra/config/constants');
 const {log, formatErrorMessage} = require('../infra/logger');
 const {Camera} = require('../domain/camera');
 const {loadCachedFrame, formatLoadedSnapshotLog} = require('../infra/snapshot-cache');
 const {renderCameraCards} = require('../overlay/card-renderer');
-const {startMediaTickers} = require('../media/encoder');
+const {startMediaTickers, startEncoder, pushFrameToEncoder} = require('../media/encoder');
 const {syncFrigateMotionMasks, isFrigateConnected, getCameraPrivacyMaskSyncSummary} = require('../adapters/frigate');
 const {pollViewers, isGo2rtcConnected} = require('../adapters/go2rtc/viewers');
 const {
@@ -35,7 +37,6 @@ const {
   isInitialTelemetryLoaded,
   ensureCameraEncodersStarted,
   startTelemetryPoller,
-  fetchAllCameraTelemetry,
 } = require('../adapters/eufy/eufy-ws');
 const {wakeCameraExternal, trigger, stop, startHousekeepingLoop, ptzHandlers} = require('../session');
 const {logHousekeepingError} = require('../session/housekeeping');
@@ -56,6 +57,7 @@ const {
   setActiveEufyPlatform,
   setSharedOnnxMaskLocator,
   startViewerPollTimer,
+  startSdkTelemetryPoller,
   registerSignalHandlers,
 } = require('./shutdown');
 const {wireServices} = require('./wiring');
@@ -224,15 +226,38 @@ function syncStartupFrigateMasks(cams) {
 }
 
 /**
- * Starts all background loops, per-camera FFmpeg encoders, and the Eufy WebSocket client.
+ * Updates `wsConnected: false` health flags and starts FFmpeg encoders for non-offline cameras
+ * without touching `eufy-ws` singleton hooks.
+ *
+ * @param {Camera[]} cams - Active camera collection.
+ */
+function startSdkCameraEncoders(cams) {
+  for (const cam of cams) {
+    const telemetry = cam.getTelemetry();
+    const healthChanged = telemetry.updateServiceHealth({wsConnected: false});
+    if (healthChanged) {
+      renderCameraCards(cam);
+    }
+    const frames = cam.getFrames();
+    if (!telemetry.isDeviceOffline() && !frames.hasEncoderProcess()) {
+      startEncoder(cam);
+    } else if (healthChanged) {
+      pushFrameToEncoder(cam);
+    }
+  }
+}
+
+/**
+ * Starts all background loops, per-camera FFmpeg encoders, and the active Eufy platform adapter.
  * Awaits opt-in flight-recorder initialization first so boot-time `ENC_SPAWN` events are captured in `trace-0.ebtr`.
  *
  * @param {Camera[]} cams - Active camera collection.
  * @param {ReadonlyArray<{ fileName?: string, takenAtMs?: number }|null|undefined>} [snapshots=[]] - Loaded snapshots.
- * @param {import('../adapters/eufy/eufy-ws').EufyWsPlatform|null} [eufyPlatform=null] - Constructed platform or null.
+ * @param {import('../adapters/eufy/contract').EufyPlatformPort|null} [eufyPlatform=null] - Active platform or null.
  * @returns {Promise<void>}
  */
 async function startServices(cams, snapshots = [], eufyPlatform = null) {
+  const isSdkAdapter = cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK;
   logStartupBanner(cams);
   logStartupSnapshots(cams, snapshots);
   logStartupPrivacyMasks(cams);
@@ -242,12 +267,16 @@ async function startServices(cams, snapshots = [], eufyPlatform = null) {
     log.warn('bridge', 'flight recorder startup skipped: ' + formatErrorMessage(err));
   }
   startMediaTickers(cams);
-  ensureCameraEncodersStarted({wsConnected: false});
+  if (isSdkAdapter) {
+    startSdkCameraEncoders(cams);
+  } else {
+    ensureCameraEncodersStarted({wsConnected: false});
+  }
 
   const runViewerPollTick = () => {
     void pollViewers(cams, {
       isShuttingDown,
-      fetchAllCameraTelemetry,
+      fetchAllCameraTelemetry: () => (eufyPlatform ? eufyPlatform.refreshAllTelemetry(false) : Promise.resolve()),
       stopCam: stop,
       triggerCam: trigger,
     });
@@ -255,17 +284,23 @@ async function startServices(cams, snapshots = [], eufyPlatform = null) {
   startViewerPollTimer(VIEWER_POLL_INTERVAL_MS, runViewerPollTick);
 
   startHousekeepingLoop();
-  if (eufyPlatform !== null) {
+  if (eufyPlatform !== null && !isSdkAdapter) {
     startTelemetryPoller();
+  } else if (eufyPlatform !== null && isSdkAdapter && TELEMETRY_POLL_MS > 0) {
+    startSdkTelemetryPoller(TELEMETRY_POLL_MS, () => {
+      void eufyPlatform.refreshAllTelemetry(false);
+    });
   }
   void verifyUpstreamServiceVersions({isShuttingDown});
   void syncStartupFrigateMasks(cams);
   if (eufyPlatform !== null) {
     void eufyPlatform.start();
   } else {
-    log.info('bridge', 'skipping eufy-security-ws connection (all cameras specify direct rtsp_url)');
-    ensureCameraEncodersStarted({rtspDirectOnly: true});
-    eufySession.markInitialTelemetryLoaded();
+    log.info('bridge', 'skipping Eufy backend connection (all cameras specify direct rtsp_url)');
+    if (!isSdkAdapter) {
+      ensureCameraEncodersStarted({rtspDirectOnly: true});
+      eufySession.markInitialTelemetryLoaded();
+    }
   }
 }
 

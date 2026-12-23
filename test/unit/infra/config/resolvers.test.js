@@ -599,6 +599,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
           cameras: [{serial: 'T8161T0000000000', name: 'driveway', mode: 'rtsp', hold_secs: 45}],
         },
         {
+          BRIDGE_EUFY_ADAPTER: 'eufy-ws',
           FRIGATE_HOST: 'frigate',
           FRIGATE_PORT: '5000',
           BRIDGE_HTTP_PORT: '9090',
@@ -852,6 +853,7 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
       );
       const fullWarnings = captureWarnings(() => {
         new BridgeConfigBuilder(fullExample, {
+          BRIDGE_EUFY_ADAPTER: 'eufy-ws',
           BRIDGE_HWACCEL: 'vaapi',
           BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD128',
         }).build();
@@ -1054,7 +1056,11 @@ describe('Status Card Theme, Position, Sleep Screen, Telemetry & Event Priority 
             startup_snapshot: true,
             cameras: [{serial: 'T8161T0000000017', name: 'front', mode: 'rtsp'}],
           },
-          {BRIDGE_HWACCEL: 'false', BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD128'}
+          {
+            BRIDGE_EUFY_ADAPTER: 'eufy-ws',
+            BRIDGE_HWACCEL: 'false',
+            BRIDGE_HWACCEL_DEVICE: '/dev/dri/renderD128',
+          }
         )
           .withVideoAndAudio()
           .withEventsAndOverlays()
@@ -1729,8 +1735,9 @@ describe('Privacy-Mask & Mask-Tracking Config Resolvers (src/infra/config/resolv
 
     // 1. Default setup, pure Layer 1 setup, explicit fallback_detector="none", and whitespace-only env emit 0 warnings
     const baseEnv = {BRIDGE_CACHE_DIR: TEST_CACHE_DIR};
+    const eufyEnv = {...baseEnv, BRIDGE_EUFY_ADAPTER: 'eufy-ws'};
     const silentWarns = collectWarns(() => {
-      new BridgeConfigBuilder({cameras: [{serial: 'SN0000000701', name: 'plain_cam'}]}, baseEnv).build();
+      new BridgeConfigBuilder({cameras: [{serial: 'SN0000000701', name: 'plain_cam'}]}, eufyEnv).build();
       new BridgeConfigBuilder(
         {
           mask_tracking: {detector: 'onnx', fallback_detector: 'none'},

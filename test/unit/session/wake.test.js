@@ -1504,4 +1504,133 @@ describe('Stream Orchestrator Wake & Stop Lifecycle (src/session/wake.js)', () =
     assert.equal(stopRpcCalls, 1);
     assert.equal(cam.isStoppingP2p(), false);
   });
+
+  it('Verify D9: start_livestream failure logs initiator=eufy-sdk when cfg.eufy_adapter is eufy-sdk', async () => {
+    const {withModuleStubs} = require('../../helpers/fresh-modules');
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const wakePath = require.resolve('../../../src/session/wake');
+    /** @type {string[]} */
+    const errors = [];
+    const origError = log.error;
+    log.error = (_scope, ...args) => errors.push(args.join(' '));
+    try {
+      await withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk'}),
+          },
+        },
+        async () => {
+          const freshWake = require('../../../src/session/wake');
+          const cam = new Camera({serial: 'SN0000002101', name: 'sdk_fail_cam', mode: 'p2p'});
+          const stubPlatform = {
+            isReady: () => true,
+            isInitialTelemetryLoaded: () => true,
+            isSettledForEvents: () => true,
+            canRunStartupProbeNow: () => false,
+            isCloudDriverOffline: () => false,
+            noteActivity: () => {},
+            recordWakeTimeout: async () => {},
+            isConnectionRecycling: () => false,
+            recoverConnection: async () => true,
+            onCameraConnectivity: () => {},
+            scheduleReconnect: () => {},
+            startLiveStream: async () => ({ok: false, errorCode: /** @type {const} */ ('timeout'), detail: 'no_reply'}),
+            stopLiveStream: async () => ({ok: true}),
+            prepareP2pRetry: async () => {},
+          };
+          orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+            ...buildRealSessionPorts(),
+            eufyPlatform: stubPlatform,
+          });
+          cam.beginSession('p2p', Date.now(), false);
+          await freshWake.startLivestream(cam);
+          assert.equal(
+            errors.some((m) => m.includes('start_livestream failed (initiator=eufy-sdk, errorCode=no_reply')),
+            true
+          );
+        },
+        {unload: [wakePath]}
+      );
+    } finally {
+      log.error = origError;
+    }
+  });
+
+  it('Verify: startRtspStream logs SDK-accurate wording under eufy-sdk without start_rtsp_livestream', async () => {
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const wakePath = require.resolve('../../../src/session/wake');
+    /** @type {string[]} */
+    const warns = [];
+    /** @type {string[]} */
+    const debugs = [];
+    const origWarn = log.warn;
+    const origDebug = log.debug;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    log.debug = (_scope, ...args) => debugs.push(args.join(' '));
+    try {
+      await withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk'}),
+          },
+        },
+        async () => {
+          const freshWake = require('../../../src/session/wake');
+          const cam = new Camera({serial: 'SN0000002102', name: 'sdk_rtsp_cam', mode: 'rtsp'});
+          const stubPlatform = {
+            isReady: () => true,
+            isInitialTelemetryLoaded: () => true,
+            isSettledForEvents: () => true,
+            canRunStartupProbeNow: () => false,
+            isCloudDriverOffline: () => false,
+            noteActivity: () => {},
+            recordWakeTimeout: async () => {},
+            isConnectionRecycling: () => false,
+            recoverConnection: async () => true,
+            onCameraConnectivity: () => {},
+            scheduleReconnect: () => {},
+            prepareRtspWake: async () => {},
+            ensureRtspUrl: async () => {},
+            refreshMissingRtspUrl: async () => {},
+            startRtspStream: async () => ({
+              ok: false,
+              errorCode: /** @type {const} */ ('failed'),
+              detail: 'RTSP URL not reported by ha-eufy-sdk-bridge',
+            }),
+            stopRtspStream: async () => ({ok: true}),
+            setRtspEnabled: async () => ({ok: true}),
+          };
+          orchestrator.initOrchestrator([cam], new Map([[cam.getSerial(), cam]]), () => false, {
+            ...buildRealSessionPorts(),
+            eufyPlatform: stubPlatform,
+          });
+          const t0 = 1_880_000_000_000;
+          cam.beginRtspWakeSession(t0);
+          await freshWake.startRtspStream(cam, t0);
+          const allLogs = [...warns, ...debugs];
+          assert.equal(
+            allLogs.some((m) => m.includes('start_rtsp_livestream')),
+            false
+          );
+          assert.equal(
+            warns.some((m) => m.includes('RTSP stream start failed: RTSP URL not reported by ha-eufy-sdk-bridge')),
+            true
+          );
+          assert.equal(
+            debugs.some((m) => m.includes('ha-eufy-sdk-bridge did not report an RTSP URL via device.rtspUrl')),
+            true
+          );
+        },
+        {unload: [wakePath]}
+      );
+    } finally {
+      log.warn = origWarn;
+      log.debug = origDebug;
+    }
+  });
 });

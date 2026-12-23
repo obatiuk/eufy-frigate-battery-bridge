@@ -20,8 +20,14 @@ const MS_PER_SECOND = 1000;
 const MIN_STREAMING_QUALITY = 0;
 const MAX_STREAMING_QUALITY = 10;
 
+const EUFY_ADAPTERS = Object.freeze({EUFY_WS: 'eufy-ws', EUFY_SDK: 'eufy-sdk'});
 const DEFAULT_EUFY_WS_HOST = 'eufy-security-ws';
 const DEFAULT_EUFY_WS_PORT = 3000;
+const DEFAULT_EUFY_SDK_HOST = 'ha-eufy-sdk-bridge';
+const DEFAULT_EUFY_SDK_PORT = 3000;
+const DEFAULT_EUFY_SDK_WS_PATH = '/ws';
+const EUFY_WS_ENV_KEYS = Object.freeze(['EUFY_WS_HOST', 'EUFY_WS_PORT', 'EUFY_WS_URL']);
+const EUFY_SDK_ENV_KEYS = Object.freeze(['EUFY_SDK_HOST', 'EUFY_SDK_PORT', 'EUFY_SDK_URL']);
 const DEFAULT_FRIGATE_HOST = 'frigate';
 const DEFAULT_FRIGATE_HTTP_PORT = 5000;
 const DEFAULT_GO2RTC_HTTP_PORT = 1984;
@@ -153,13 +159,7 @@ const PROCESS_SIGNALS = Object.freeze({
  * @readonly
  * @enum {string}
  */
-const CARD_THEMES = Object.freeze({
-  GLANCE: 'glance',
-  MINIMAL: 'minimal',
-  PEBBLES: 'pebbles',
-  HUD: 'hud',
-  NONE: 'none',
-});
+const CARD_THEMES = Object.freeze({GLANCE: 'glance', MINIMAL: 'minimal', PEBBLES: 'pebbles', HUD: 'hud', NONE: 'none'});
 
 /**
  * Supported status card screen placements.
@@ -186,11 +186,7 @@ const CARD_POS_ALIAS_CENTER_BOTTOM = 'center-bottom';
  * @readonly
  * @enum {string}
  */
-const SLEEP_SCREENS = Object.freeze({
-  SNAPSHOT: 'snapshot',
-  SLATE: 'slate',
-  BLACK: 'black',
-});
+const SLEEP_SCREENS = Object.freeze({SNAPSHOT: 'snapshot', SLATE: 'slate', BLACK: 'black'});
 
 /**
  * User-facing status card display titles (distinct from internal STATUS_KINDS and STREAM_MODES).
@@ -214,13 +210,7 @@ const CARD_STATUS_TITLES = Object.freeze({
  * @readonly
  * @enum {string}
  */
-const CAMERA_MODES = Object.freeze({
-  AUTO: 'auto',
-  RTSP: 'rtsp',
-  P2P: 'p2p',
-  BACKFILL: 'backfill',
-  CUSTOM: 'custom',
-});
+const CAMERA_MODES = Object.freeze({AUTO: 'auto', RTSP: 'rtsp', P2P: 'p2p', BACKFILL: 'backfill', CUSTOM: 'custom'});
 
 /**
  * Runtime active session stream modes (distinct from configured CAMERA_MODES).
@@ -228,11 +218,7 @@ const CAMERA_MODES = Object.freeze({
  * @readonly
  * @enum {string}
  */
-const STREAM_MODES = Object.freeze({
-  RTSP: 'rtsp',
-  P2P: 'p2p',
-  DOWNLOAD: 'download',
-});
+const STREAM_MODES = Object.freeze({RTSP: 'rtsp', P2P: 'p2p', DOWNLOAD: 'download'});
 
 /**
  * Supported FFmpeg hardware acceleration modes.
@@ -777,8 +763,14 @@ module.exports = {
   MS_PER_SECOND,
   MIN_STREAMING_QUALITY,
   MAX_STREAMING_QUALITY,
+  EUFY_ADAPTERS,
   DEFAULT_EUFY_WS_HOST,
   DEFAULT_EUFY_WS_PORT,
+  DEFAULT_EUFY_SDK_HOST,
+  DEFAULT_EUFY_SDK_PORT,
+  DEFAULT_EUFY_SDK_WS_PATH,
+  EUFY_WS_ENV_KEYS,
+  EUFY_SDK_ENV_KEYS,
   DEFAULT_FRIGATE_HOST,
   DEFAULT_FRIGATE_HTTP_PORT,
   DEFAULT_GO2RTC_HTTP_PORT,

@@ -13,6 +13,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {TRACE_MODES, TRACE_REDACT_MODES, TRACE_SEGMENT_COUNT} = require('../config/constants');
+const {resolveServiceEndpoints, resolveEufyAdapter} = require('../config/env');
 const {log, maskSecrets, formatLocalTimestamp, formatFileTimestamp} = require('../logger');
 
 const EBTR_MAGIC_PREFIX = 'EBTR\x01\x00\x00\x00';
@@ -161,6 +162,7 @@ function formatTraceWallTimestamp(wallMs) {
  *   startedAt: string,
  *   epochWallMs: number,
  *   epochPerfMs: number,
+ *   eufyAdapter?: 'eufy-ws'|'eufy-sdk'|null,
  *   cameras: ReadonlyArray<{ id: number, name: string, mode?: string }>,
  * }} headerPayload - Serializable segment header object.
  * @returns {Buffer}
@@ -979,12 +981,46 @@ function logTraceSessionClosed(summary) {
   );
 }
 
+/**
+ * Resolves configured upstream origin prefixes safely without throwing on malformed test environments.
+ *
+ * @returns {{ go2rtcOrigin: string, frigateOrigin: string, haWebhookUrl: string }}
+ */
+function resolveSafeServiceOrigins() {
+  try {
+    const resolved = resolveServiceEndpoints(process.env);
+    return {
+      go2rtcOrigin: resolved.go2rtc_url.toLowerCase(),
+      frigateOrigin: resolved.frigate_url.toLowerCase(),
+      haWebhookUrl: resolved.ha_webhook_url.toLowerCase(),
+    };
+  } catch (err) {
+    // Fallback to port/path classification when environment URLs fail validation.
+    return {go2rtcOrigin: '', frigateOrigin: '', haWebhookUrl: ''};
+  }
+}
+
+/**
+ * Reads `BRIDGE_EUFY_ADAPTER` safely without throwing on unset or malformed environments.
+ *
+ * @returns {'eufy-ws'|'eufy-sdk'|null}
+ */
+function safeResolveEufyAdapter() {
+  try {
+    return resolveEufyAdapter(process.env);
+  } catch (err) {
+    return null;
+  }
+}
+
 module.exports = {
   TRACE_EVENTS,
   ARCHIVED_RUN_DIR_REGEX,
   compareArchivedRunNames,
   formatTraceWallTimestamp,
   encodeEbtrHeader,
+  resolveSafeServiceOrigins,
+  safeResolveEufyAdapter,
   createTraceSlab,
   redactTraceIdentifiers,
   normalizeCameraDescriptor,

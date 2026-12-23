@@ -497,4 +497,47 @@ describe('Application Graceful Shutdown (src/app/shutdown.js)', () => {
       process.removeListener('unhandledRejection', onUnhandled);
     }
   });
+
+  it('Verify: setActiveEufyPlatform accepts EufySdkPlatform and stops it during shutdown', async (t) => {
+    const {EufySdkPlatform} = require('../../../src/adapters/eufy/eufy-sdk');
+    const sdkPlatform = new EufySdkPlatform({cams: []});
+    const stopSpy = t.mock.method(sdkPlatform, 'stop', async () => {});
+    /** @type {number[]} */
+    const exitCodes = [];
+    t.mock.method(process, 'exit', (/** @type {number} */ code) => {
+      exitCodes.push(code);
+    });
+    t.mock.method(fs, 'rmSync', () => {});
+
+    setActiveEufyPlatform(sdkPlatform);
+    await shutdownBridge([], 0);
+    assert.equal(stopSpy.mock.callCount(), 1);
+    assert.deepEqual(exitCodes, [0]);
+  });
+
+  it('Verify: startSdkTelemetryPoller ticks when interval > 0, skips <= 0, and clears on shutdown', async (t) => {
+    const shutdownMod = require('../../../src/app/shutdown');
+    assert.equal(typeof shutdownMod.startSdkTelemetryPoller, 'function');
+    t.mock.timers.enable({apis: ['setInterval', 'setTimeout', 'Date'], now: 1000});
+    let ticks = 0;
+    shutdownMod.startSdkTelemetryPoller(0, () => {
+      ticks += 1;
+    });
+    t.mock.timers.tick(10_000);
+    assert.equal(ticks, 0);
+
+    shutdownMod.startSdkTelemetryPoller(5000, () => {
+      ticks += 1;
+    });
+    t.mock.timers.tick(10_000);
+    assert.equal(ticks, 2);
+
+    /** @type {number[]} */
+    const exitCodes = [];
+    t.mock.method(process, 'exit', (/** @type {number} */ code) => exitCodes.push(code));
+    t.mock.method(fs, 'rmSync', () => {});
+    await shutdownBridge([], 0);
+    t.mock.timers.tick(15_000);
+    assert.equal(ticks, 2);
+  });
 });

@@ -10,12 +10,12 @@
 'use strict';
 
 const {MS_PER_SECOND} = require('./session-attempt');
+const {getExternalWakeInitiator} = require('./camera-policies');
 
 const DEFAULT_MIN_EXTEND_MS = 5000;
 const DEFAULT_MOTION_CLEAR_SETTLE_MS = 5000;
 const DEFAULT_MIN_EVENT_VIDEO_MS = 10000;
 const API_WAKE_INITIATOR = 'api-wake';
-const EXTERNAL_WAKE_INITIATOR = 'eufy-ws';
 const LOG_ACTIVITY_TRIGGER_PREFIX = 'activity trigger "';
 const LOG_INITIATOR_PREFIX = '" (initiator=';
 const LOG_ALREADY_LIVE_HOLD_PREFIX = ', already live, holdExtendedTo=';
@@ -275,7 +275,7 @@ class HoldWindow {
     const isMidStreamView =
       this.session.isActiveLive() &&
       now - this.session.getStartedAt() > ctx.midStreamGraceMs &&
-      (ctx.initiator === EXTERNAL_WAKE_INITIATOR || ctx.initiator === API_WAKE_INITIATOR);
+      (ctx.initiator === getExternalWakeInitiator() || ctx.initiator === API_WAKE_INITIATOR);
     const targetUntil = this.computeTriggerHoldUntil(now, ctx.ms, {
       minExtendMs: ctx.minExtendMs,
       isMidStream: isMidStreamView,

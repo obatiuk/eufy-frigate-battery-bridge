@@ -34,21 +34,32 @@ describe("RT-31: Credential Redaction With '@' Passwords, Newline Escaping & Str
       // Regression RT-31: rejects non-integer or out-of-range port environment variables, bad endpoint schemes, and
       // invalid YAML option value types.
       const invalidServiceCases = [
-        {EUFY_WS_PORT: '3000abc'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_WS_PORT: '3000abc'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_SDK_PORT: '3000abc'},
         {FRIGATE_PORT: '5000.5'},
         {GO2RTC_API_PORT: '0'},
         {GO2RTC_RTSP_PORT: '65536'},
-        {EUFY_WS_PORT: '-1'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_WS_PORT: '-1'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_SDK_PORT: '-1'},
       ];
       for (const envCase of invalidServiceCases) {
         assert.throws(() => resolveServiceEndpoints(envCase), /must be an integer/);
       }
 
       const baseRaw = {cameras: [{serial: 'T8161T0000000000', mode: 'rtsp'}]};
-      assert.equal(new BridgeConfigBuilder(baseRaw, {BRIDGE_HTTP_PORT: '0'}).withEndpoints().build().http_port, 0);
+      assert.equal(
+        new BridgeConfigBuilder(baseRaw, {BRIDGE_EUFY_ADAPTER: 'eufy-ws', BRIDGE_HTTP_PORT: '0'})
+          .withEndpoints()
+          .build().http_port,
+        0
+      );
       for (const badHttpPort of ['8080abc', '80.5', '-1', '65536', '1e3']) {
         assert.throws(
-          () => new BridgeConfigBuilder(baseRaw, {BRIDGE_HTTP_PORT: badHttpPort}).withEndpoints(),
+          () =>
+            new BridgeConfigBuilder(baseRaw, {
+              BRIDGE_EUFY_ADAPTER: 'eufy-ws',
+              BRIDGE_HTTP_PORT: badHttpPort,
+            }).withEndpoints(),
           /BRIDGE_HTTP_PORT must be an integer/
         );
       }
@@ -82,8 +93,10 @@ describe("RT-31: Credential Redaction With '@' Passwords, Newline Escaping & Str
       }
 
       for (const badEndpointEnv of [
-        {EUFY_WS_URL: 'http://wrong:3000'},
-        {EUFY_WS_URL: 'ws://'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_WS_URL: 'http://wrong:3000'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_WS_URL: 'ws://'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_SDK_URL: 'http://wrong:3000/ws'},
+        {BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_SDK_URL: 'ws://'},
         {FRIGATE_URL: 'ws://wrong:5000'},
         {GO2RTC_URL: 'rtsp://wrong:1984'},
         {GO2RTC_RTSP_URL: 'http://wrong:8554'},

@@ -210,6 +210,7 @@ const {EpisodeLogGate} = require('../infra/upstream-health');
  *   onWsClosedStop?: (cam: Camera) => void,
  *   onDeviceOfflineStop?: (cam: Camera) => void,
  *   onDeviceOnlineResume?: (cam: Camera) => void,
+ *   onDownloadFailedStop?: (cam: Camera, err: unknown) => void,
  *   onInitialTelemetryLoaded?: () => void,
  *   WebSocket?: EufyWsSocketConstructor,
  * } & EufySubsystemHandlers & EufyPlatformCallbacks} EufyClientHooks

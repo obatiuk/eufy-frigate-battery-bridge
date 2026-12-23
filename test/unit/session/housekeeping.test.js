@@ -1434,4 +1434,78 @@ describe('Stream Orchestrator Housekeeping Loop (src/session/housekeeping.js)', 
     );
     assert.equal(cam.hasServiceDisruption(), false);
   });
+
+  it('uses extended 45s download no-video timeout under eufy-sdk while keeping 10s under eufy-ws', (t) => {
+    t.mock.timers.enable({apis: ['Date']});
+    const {withModuleStubs} = require('../../helpers/fresh-modules');
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const housekeepingPath = require.resolve('../../../src/session/housekeeping');
+
+    const dlCam = new Camera({serial: 'SN0000003110', name: 'hk_sdk_dl', mode: 'backfill'});
+    const t0 = 600_000;
+    /** @type {string[]} */
+    const warns = [];
+    /** @type {string[]} */
+    const errors = [];
+    const origWarn = log.warn;
+    const origError = log.error;
+    log.warn = (_scope, ...args) => warns.push(args.join(' '));
+    log.error = (_scope, ...args) => errors.push(args.join(' '));
+
+    try {
+      withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk'}),
+          },
+        },
+        () => {
+          const freshHousekeeping = require('../../../src/session/housekeeping');
+          orchestrator.initOrchestrator([dlCam], new Map([[dlCam.getSerial(), dlCam]]), () => false, {
+            ...buildRealSessionPorts(),
+          });
+          dlCam.beginBackfillDownload(
+            {
+              storagePath: '/zx/sdk_dl.zxvideo',
+              cipherId: 1,
+              clipMs: t0,
+              event: 'motion detected',
+              personName: '',
+              reason: 'hk-sdk-to',
+            },
+            t0
+          );
+
+          // Buffered MP4 spooling on eufy-sdk must not trip the 10s eufy-ws timeout.
+          t.mock.timers.setTime(t0 + 12_000);
+          freshHousekeeping.runHousekeepingTick(t0 + 12_000);
+          assert.equal(dlCam.isSessionActive(), true);
+
+          t.mock.timers.setTime(t0 + 44_000);
+          freshHousekeeping.runHousekeepingTick(t0 + 44_000);
+          assert.equal(dlCam.isSessionActive(), true);
+
+          // After 45s with no decoded Video Frame 0, housekeeping aborts cleanly.
+          t.mock.timers.setTime(t0 + 45_500);
+          freshHousekeeping.runHousekeepingTick(t0 + 45_500);
+          assert.equal(dlCam.isSessionActive(), false);
+        },
+        {unload: [housekeepingPath]}
+      );
+    } finally {
+      log.warn = origWarn;
+      log.error = origError;
+    }
+
+    assert.equal(
+      warns.some((m) => m.includes('post-event clip download timed out with no video after 45s')),
+      true
+    );
+    assert.equal(
+      errors.some((m) => m.includes('error/download-timeout')),
+      true
+    );
+  });
 });

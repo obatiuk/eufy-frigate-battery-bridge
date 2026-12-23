@@ -1071,4 +1071,89 @@ describe('Eufy Livestream Event Handlers (src/session/livestream-events.js)', ()
     assert.equal(p2pCam.isStoppingP2p(), false);
     assert.equal(startLiveCalls >= 0 && warns.length >= 1, true);
   });
+
+  it('Verify D9: external P2P and RTSP wake adoption logs eufy-sdk and ha-eufy-sdk-bridge', () => {
+    const {withModuleStubs} = require('../../helpers/fresh-modules');
+    const configPath = require.resolve('../../../src/infra/config');
+    const realConfig = require('../../../src/infra/config');
+    const livestreamEventsPath = require.resolve('../../../src/session/livestream-events');
+    const cameraPath = require.resolve('../../../src/domain/camera');
+    const policiesPath = require.resolve('../../../src/domain/camera/camera-policies');
+    /** @type {string[]} */
+    const infos = [];
+    const origInfo = log.info;
+    log.info = (_scope, ...args) => infos.push(args.join(' '));
+    try {
+      withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: 'eufy-sdk'}),
+          },
+        },
+        () => {
+          const {Camera: FreshCamera} = require('../../../src/domain/camera');
+          const freshEvents = require('../../../src/session/livestream-events');
+          const p2pCam = new FreshCamera({serial: 'SN0000002201', name: 'sdk_ext_p2p', mode: 'p2p'});
+          const rtspCam = new FreshCamera({serial: 'SN0000002202', name: 'sdk_ext_rtsp', mode: 'rtsp'});
+          rtspCam.applyTelemetryProperties(
+            {rtspStream: true, rtspStreamUrl: 'rtsp://127.0.0.1:554/live0'},
+            false,
+            1000
+          );
+          const stubPlatform = {
+            isReady: () => true,
+            isInitialTelemetryLoaded: () => true,
+            isSettledForEvents: () => true,
+            canRunStartupProbeNow: () => false,
+            isCloudDriverOffline: () => false,
+            noteActivity: () => {},
+            recordWakeTimeout: async () => {},
+            isConnectionRecycling: () => false,
+            recoverConnection: async () => true,
+            onCameraConnectivity: () => {},
+            scheduleReconnect: () => {},
+          };
+          orchestrator.initOrchestrator(
+            [p2pCam, rtspCam],
+            new Map([
+              [p2pCam.getSerial(), p2pCam],
+              [rtspCam.getSerial(), rtspCam],
+            ]),
+            () => false,
+            {
+              ...buildRealSessionPorts(),
+              eufyPlatform: stubPlatform,
+              media: {
+                ...buildRealSessionPorts().media,
+                pushFrameToEncoder: () => {},
+                startRtspDecoder: () => {},
+              },
+              frigate: {
+                ...buildRealSessionPorts().frigate,
+                frigateEvent: () => {},
+              },
+            }
+          );
+
+          freshEvents.handleLivestreamStarted(p2pCam);
+          assert.equal(p2pCam.getWakeInitiator(), 'eufy-sdk');
+          assert.equal(
+            infos.some((m) => m.includes('initiator=eufy-sdk, reason="external P2P wake - ha-eufy-sdk-bridge"')),
+            true
+          );
+
+          freshEvents.handleRtspLivestreamStarted(rtspCam);
+          assert.equal(rtspCam.getWakeInitiator(), 'eufy-sdk');
+          assert.equal(
+            infos.some((m) => m.includes('initiator=eufy-sdk, reason="external RTSP wake - ha-eufy-sdk-bridge"')),
+            true
+          );
+        },
+        {unload: [livestreamEventsPath, cameraPath, policiesPath]}
+      );
+    } finally {
+      log.info = origInfo;
+    }
+  });
 });

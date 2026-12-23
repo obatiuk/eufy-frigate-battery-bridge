@@ -21,8 +21,14 @@ const {
   DEFAULT_CONTAINER_CONFIG_PATH,
   DEFAULT_LOCAL_CONFIG_PATH,
   READY_MARKER_FILENAME,
+  EUFY_ADAPTERS,
   DEFAULT_EUFY_WS_HOST,
   DEFAULT_EUFY_WS_PORT,
+  DEFAULT_EUFY_SDK_HOST,
+  DEFAULT_EUFY_SDK_PORT,
+  DEFAULT_EUFY_SDK_WS_PATH,
+  EUFY_WS_ENV_KEYS,
+  EUFY_SDK_ENV_KEYS,
   DEFAULT_FRIGATE_HOST,
   DEFAULT_FRIGATE_HTTP_PORT,
   DEFAULT_GO2RTC_HTTP_PORT,
@@ -237,27 +243,90 @@ function validateEndpointUrlScheme(envKey, candidateUrl, allowedProtocols) {
 }
 
 /**
- * Resolves external service endpoints from hybrid-prefixed environment variables
- * (EUFY_WS_*, FRIGATE_*, GO2RTC_*, and HA_WEBHOOK_URL).
+ * Resolves and validates `BRIDGE_EUFY_ADAPTER` (`"eufy-ws"` or `"eufy-sdk"`).
  *
  * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
+ * @param {{ required?: boolean }} [opts={}] - Whether missing `BRIDGE_EUFY_ADAPTER` should throw.
+ * @returns {'eufy-ws'|'eufy-sdk'|null}
+ */
+function resolveEufyAdapter(env = process.env, {required = false} = {}) {
+  const raw = readEnvString(env, 'BRIDGE_EUFY_ADAPTER');
+  const normalized = raw.toLowerCase();
+  if (!normalized) {
+    if (required) {
+      throw new Error('BRIDGE_EUFY_ADAPTER must be set to "eufy-ws" or "eufy-sdk" when any camera uses Eufy');
+    }
+    return null;
+  }
+  if (normalized === EUFY_ADAPTERS.EUFY_WS || normalized === EUFY_ADAPTERS.EUFY_SDK) {
+    return normalized;
+  }
+  throw new Error('BRIDGE_EUFY_ADAPTER must be "eufy-ws" or "eufy-sdk", got "' + raw + '"');
+}
+
+/**
+ * Emits a warning when environment variables belonging to an inactive Eufy adapter are set.
+ *
+ * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
+ * @param {'eufy-ws'|'eufy-sdk'|null} [activeAdapter=null] - Active Eufy adapter, or `null` on pure direct RTSP.
+ */
+function warnInactiveEufyEnvVars(env = process.env, activeAdapter = null) {
+  /** @type {readonly string[]} */
+  const keysToCheck =
+    activeAdapter === EUFY_ADAPTERS.EUFY_WS
+      ? EUFY_SDK_ENV_KEYS
+      : activeAdapter === EUFY_ADAPTERS.EUFY_SDK
+        ? EUFY_WS_ENV_KEYS
+        : ['BRIDGE_EUFY_ADAPTER', ...EUFY_WS_ENV_KEYS, ...EUFY_SDK_ENV_KEYS];
+  const setKeys = keysToCheck.filter((key) => readEnvString(env, key) !== '');
+  if (setKeys.length === 0) {
+    return;
+  }
+  const reason = activeAdapter === null ? 'no camera uses Eufy' : 'active adapter is "' + activeAdapter + '"';
+  log.warn('bridge', 'ignoring inactive Eufy env var(s) ' + setKeys.join(', ') + ' (' + reason + ')');
+}
+
+/**
+ * Resolves external service endpoints from hybrid-prefixed environment variables
+ * (BRIDGE_EUFY_ADAPTER, EUFY_WS_*, EUFY_SDK_*, FRIGATE_*, GO2RTC_*, and HA_WEBHOOK_URL).
+ * Validates only the active Eufy adapter's variables.
+ *
+ * @param {Record<string, string|undefined>} [env=process.env] - Environment dictionary.
+ * @param {{ requireEufyAdapter?: boolean }} [opts={}] - Whether missing `BRIDGE_EUFY_ADAPTER` throws.
  * @returns {Readonly<{
+ *   eufy_adapter: 'eufy-ws'|'eufy-sdk'|null,
  *   eufy_security_ws_url: string,
+ *   eufy_sdk_url: string,
  *   frigate_url: string,
  *   go2rtc_url: string,
  *   rtsp_publish_url: string,
  *   ha_webhook_url: string
  * }>}
  */
-function resolveServiceEndpoints(env = process.env) {
-  const eufyOverride = readEnvString(env, 'EUFY_WS_URL').replace(TRAILING_SLASHES_REGEX, '');
-  validateEndpointUrlScheme('EUFY_WS_URL', eufyOverride, WS_PROTOCOLS);
-  const eufyHost = formatHostForUrl(readEnvString(env, 'EUFY_WS_HOST') || DEFAULT_EUFY_WS_HOST);
-  const eufyPort = parseEnvPort(env, 'EUFY_WS_PORT', {
-    minPort: MIN_TCP_PORT,
-    fallbackPort: DEFAULT_EUFY_WS_PORT,
-  });
-  const eufySecurityWsUrl = eufyOverride || DEFAULT_WS_PROTOCOL + '//' + eufyHost + ':' + eufyPort;
+function resolveServiceEndpoints(env = process.env, {requireEufyAdapter = false} = {}) {
+  const eufyAdapter = resolveEufyAdapter(env, {required: requireEufyAdapter});
+  let eufySecurityWsUrl = '';
+  let eufySdkUrl = '';
+  if (eufyAdapter === EUFY_ADAPTERS.EUFY_WS) {
+    const eufyOverride = readEnvString(env, 'EUFY_WS_URL').replace(TRAILING_SLASHES_REGEX, '');
+    validateEndpointUrlScheme('EUFY_WS_URL', eufyOverride, WS_PROTOCOLS);
+    const eufyHost = formatHostForUrl(readEnvString(env, 'EUFY_WS_HOST') || DEFAULT_EUFY_WS_HOST);
+    const eufyPort = parseEnvPort(env, 'EUFY_WS_PORT', {
+      minPort: MIN_TCP_PORT,
+      fallbackPort: DEFAULT_EUFY_WS_PORT,
+    });
+    eufySecurityWsUrl = eufyOverride || DEFAULT_WS_PROTOCOL + '//' + eufyHost + ':' + eufyPort;
+  } else if (eufyAdapter === EUFY_ADAPTERS.EUFY_SDK) {
+    const eufySdkOverride = readEnvString(env, 'EUFY_SDK_URL').replace(TRAILING_SLASHES_REGEX, '');
+    validateEndpointUrlScheme('EUFY_SDK_URL', eufySdkOverride, WS_PROTOCOLS);
+    const eufySdkHost = formatHostForUrl(readEnvString(env, 'EUFY_SDK_HOST') || DEFAULT_EUFY_SDK_HOST);
+    const eufySdkPort = parseEnvPort(env, 'EUFY_SDK_PORT', {
+      minPort: MIN_TCP_PORT,
+      fallbackPort: DEFAULT_EUFY_SDK_PORT,
+    });
+    eufySdkUrl =
+      eufySdkOverride || DEFAULT_WS_PROTOCOL + '//' + eufySdkHost + ':' + eufySdkPort + DEFAULT_EUFY_SDK_WS_PATH;
+  }
 
   const frigateOverride = normalizeBaseHttpUrl(readEnvString(env, 'FRIGATE_URL'));
   validateEndpointUrlScheme('FRIGATE_URL', frigateOverride, HTTP_PROTOCOLS);
@@ -309,7 +378,9 @@ function resolveServiceEndpoints(env = process.env) {
   validateEndpointUrlScheme('HA_WEBHOOK_URL', haWebhookUrl, HTTP_PROTOCOLS);
 
   return Object.freeze({
+    eufy_adapter: eufyAdapter,
     eufy_security_ws_url: eufySecurityWsUrl,
+    eufy_sdk_url: eufySdkUrl,
     frigate_url: frigateUrl,
     go2rtc_url: go2rtcUrl,
     rtsp_publish_url: rtspPublishUrl,
@@ -811,6 +882,8 @@ module.exports = {
   BRIDGE_COMMIT,
   resolveBuildInfo,
   readEnvString,
+  resolveEufyAdapter,
+  warnInactiveEufyEnvVars,
   resolveServiceEndpoints,
   resolveRuntimeEnv,
   expandConfigEnvVars,

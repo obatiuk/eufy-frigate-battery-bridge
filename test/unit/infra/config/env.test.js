@@ -14,6 +14,8 @@ const path = require('node:path');
 
 const {TEST_TMP_DIR} = require('../../../helpers/test-env');
 const {expandConfigEnvVars, loadConfigFile, BridgeConfigBuilder} = require('../../../../src/infra/config');
+const {resolveEufyAdapter, warnInactiveEufyEnvVars} = require('../../../../src/infra/config/env');
+const {log} = require('../../../../src/infra/logger');
 const {resolveRuntimeEnv} = require('../../../../src/infra/config/env');
 const {Camera} = require('../../../../src/domain/camera');
 const {buildConfigPayload} = require('../../../../src/api/http-server');
@@ -174,7 +176,7 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
           streaming_quality: 'medium',
           cameras: [{serial: 'T8161T0000000099', mode: 'rtsp'}],
         },
-        {}
+        {BRIDGE_EUFY_ADAPTER: 'eufy-ws'}
       ).build();
 
       const camCfg = built.cameras[0];
@@ -337,6 +339,56 @@ describe('Environment Variable Expansion (${ENV_VAR} in config.yaml)', () => {
         () => resolveRuntimeEnv({BRIDGE_MASK_DETECTOR_TIMEOUT_MS: invalidTimeout}),
         /BRIDGE_MASK_DETECTOR_TIMEOUT_MS/
       );
+    }
+  });
+
+  it('Verify: resolveEufyAdapter and warnInactiveEufyEnvVars enforce strict D1 adapter rules', () => {
+    assert.equal(resolveEufyAdapter({}), null);
+    assert.equal(resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: '  EUFY-WS '}), 'eufy-ws');
+    assert.equal(resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: 'eufy-sdk'}, {required: true}), 'eufy-sdk');
+    assert.throws(
+      () => resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: '   '}, {required: true}),
+      /BRIDGE_EUFY_ADAPTER must be set to "eufy-ws" or "eufy-sdk" when any camera uses Eufy/
+    );
+    assert.throws(
+      () => resolveEufyAdapter({BRIDGE_EUFY_ADAPTER: 'bogus'}),
+      /BRIDGE_EUFY_ADAPTER must be "eufy-ws" or "eufy-sdk", got "bogus"/
+    );
+
+    /** @type {Array<{scope: string, msg: string}>} */
+    const warns = [];
+    const origWarn = log.warn;
+    log.warn = (scope, ...args) => warns.push({scope: String(scope), msg: args.join(' ')});
+    try {
+      warnInactiveEufyEnvVars({BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_SDK_HOST: 'sdk'}, null);
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('BRIDGE_EUFY_ADAPTER')),
+        true
+      );
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('EUFY_SDK_HOST')),
+        true
+      );
+
+      warns.length = 0;
+      warnInactiveEufyEnvVars({BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_SDK_PORT: '3000'}, 'eufy-ws');
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('EUFY_SDK_PORT')),
+        true
+      );
+
+      warns.length = 0;
+      warnInactiveEufyEnvVars({BRIDGE_EUFY_ADAPTER: 'eufy-sdk', EUFY_WS_URL: 'ws://old:3000'}, 'eufy-sdk');
+      assert.equal(
+        warns.some((w) => w.scope === 'bridge' && w.msg.includes('EUFY_WS_URL')),
+        true
+      );
+
+      warns.length = 0;
+      warnInactiveEufyEnvVars({BRIDGE_EUFY_ADAPTER: 'eufy-ws', EUFY_WS_HOST: 'ws'}, 'eufy-ws');
+      assert.equal(warns.length, 0);
+    } finally {
+      log.warn = origWarn;
     }
   });
 });

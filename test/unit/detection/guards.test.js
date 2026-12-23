@@ -11,6 +11,7 @@
 const {describe, it} = require('node:test');
 const assert = require('node:assert/strict');
 
+require('../../helpers/test-env');
 const {MASK_DETECTORS, MASK_IR_MODES} = require('../../../src/infra/config/constants');
 const {BridgeConfigBuilder} = require('../../../src/infra/config/builder');
 const {

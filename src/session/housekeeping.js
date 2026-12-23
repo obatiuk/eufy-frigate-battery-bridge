@@ -9,7 +9,8 @@
  */
 'use strict';
 
-const {STREAM_MODES} = require('../infra/config');
+const {cfg, STREAM_MODES} = require('../infra/config');
+const {EUFY_ADAPTERS} = require('../infra/config/constants');
 const {log, formatErrorMessage} = require('../infra/logger');
 const {WAKE_KINDS, DOWNLOAD_COMPLETED_INITIATOR} = require('../domain/camera');
 const {FRIGATE_CAMERA_STATES} = require('../domain/frigate-states');
@@ -35,6 +36,7 @@ const {handleRtspStreamDropped} = require('./livestream-events');
 /** @typedef {import("../domain/camera").Camera} Camera */
 
 const DOWNLOAD_NO_VIDEO_TIMEOUT_MS = 10000;
+const SDK_DOWNLOAD_NO_VIDEO_TIMEOUT_MS = 45000;
 const HOUSEKEEPING_INTERVAL_MS = 500;
 const STARTUP_PROBE_READY_DELAY_MS = 6000;
 const STARTUP_PROBE_HOLD_MS = 25000;
@@ -219,12 +221,12 @@ function checkDownloadSessionHealth(cam, now) {
     void processBackfillQueue(now);
     return;
   }
-  if (cam.hasDownloadTimedOut(now, DOWNLOAD_NO_VIDEO_TIMEOUT_MS)) {
+  const downloadTimeoutMs =
+    cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK ? SDK_DOWNLOAD_NO_VIDEO_TIMEOUT_MS : DOWNLOAD_NO_VIDEO_TIMEOUT_MS;
+  if (cam.hasDownloadTimedOut(now, downloadTimeoutMs)) {
     log.warn(
       cam,
-      'post-event clip download timed out with no video after ' +
-        Math.round(DOWNLOAD_NO_VIDEO_TIMEOUT_MS / MS_PER_SECOND) +
-        's'
+      'post-event clip download timed out with no video after ' + Math.round(downloadTimeoutMs / MS_PER_SECOND) + 's'
     );
     stop(cam, 'post-event clip download timed out', {
       preemptedByViewer: false,

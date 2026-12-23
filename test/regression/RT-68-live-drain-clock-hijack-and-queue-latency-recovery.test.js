@@ -435,6 +435,7 @@ describe('RT-68: Live Drain Clock Hijack, Standing Queue Latency Recovery & Trac
             k !== 'NODE_TEST_CONTEXT' &&
             !k.startsWith('BRIDGE_') &&
             !k.startsWith('EUFY_WS_') &&
+            !k.startsWith('EUFY_SDK_') &&
             !k.startsWith('FRIGATE_') &&
             !k.startsWith('GO2RTC_') &&
             k !== 'HA_WEBHOOK_URL'
@@ -452,6 +453,7 @@ describe('RT-68: Live Drain Clock Hijack, Standing Queue Latency Recovery & Trac
           BRIDGE_LOG_LEVEL: 'error',
           BRIDGE_TRACE_DIR: traceDir,
           BRIDGE_TRACE_MODE: 'full',
+          BRIDGE_EUFY_ADAPTER: 'eufy-ws',
           EUFY_WS_URL: 'ws://127.0.0.1:1',
           FRIGATE_URL: 'http://127.0.0.1:1',
           GO2RTC_URL: 'http://127.0.0.1:1',

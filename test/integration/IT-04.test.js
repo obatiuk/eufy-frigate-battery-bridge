@@ -109,6 +109,7 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
           k !== 'NODE_TEST_CONTEXT' &&
           !k.startsWith('BRIDGE_') &&
           !k.startsWith('EUFY_WS_') &&
+          !k.startsWith('EUFY_SDK_') &&
           !k.startsWith('FRIGATE_') &&
           !k.startsWith('GO2RTC_') &&
           k !== 'HA_WEBHOOK_URL'
@@ -274,6 +275,7 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
         BRIDGE_LOG_LEVEL: 'info',
         FRIGATE_URL: 'http://127.0.0.1:' + upstreamPort,
         GO2RTC_URL: 'http://127.0.0.1:' + upstreamPort,
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         EUFY_WS_URL: 'ws://127.0.0.1:' + upstreamPort,
       };
 
@@ -340,6 +342,7 @@ describe('Container Startup & Dockerfile HEALTHCHECK Integration (src/app.js)', 
         BRIDGE_LOG_LEVEL: 'info',
         FRIGATE_URL: 'http://127.0.0.1:' + closedPort,
         GO2RTC_URL: 'http://127.0.0.1:' + closedPort,
+        BRIDGE_EUFY_ADAPTER: 'eufy-ws',
         EUFY_WS_URL: 'ws://127.0.0.1:' + closedPort,
       };
 

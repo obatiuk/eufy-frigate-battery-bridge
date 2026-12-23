@@ -380,4 +380,73 @@ describe('camera-policies label, initiator, mask, RTSP, and backfill helpers', (
       false
     );
   });
+
+  it('Verify D9: resolves external wake initiator dynamically from cfg.eufy_adapter', () => {
+    const {withModuleStubs} = require('../../../helpers/fresh-modules');
+    const configPath = require.resolve('../../../../src/infra/config');
+    const realConfig = require('../../../../src/infra/config');
+    const policiesPath = require.resolve('../../../../src/domain/camera/camera-policies');
+
+    for (const adapter of ['eufy-ws', null, 'eufy-sdk']) {
+      withModuleStubs(
+        {
+          [configPath]: {
+            ...realConfig,
+            cfg: Object.freeze({...realConfig.cfg, eufy_adapter: adapter}),
+          },
+        },
+        () => {
+          const freshPolicies = require('../../../../src/domain/camera/camera-policies');
+          const expected = adapter === 'eufy-sdk' ? 'eufy-sdk' : 'eufy-ws';
+          const other = expected === 'eufy-sdk' ? 'eufy-ws' : 'eufy-sdk';
+          assert.equal(freshPolicies.getExternalWakeInitiator(), expected);
+          assert.equal(
+            freshPolicies.isPiggybackedExternalSession(true, true, {initiator: expected, hasWakingViewer: false}),
+            true
+          );
+          assert.equal(
+            freshPolicies.isPiggybackedExternalSession(true, true, {initiator: other, hasWakingViewer: false}),
+            false
+          );
+        },
+        {unload: [policiesPath]}
+      );
+    }
+  });
+
+  it('Verify: evaluateDiscoveredRtspConfig blocks RTSP discovery when adapterSupportsRtsp is false', () => {
+    assert.deepEqual(
+      evaluateDiscoveredRtspConfig({
+        currentStationSerial: 'OLD',
+        currentRtspUrl: '',
+        currentRtspSupported: true,
+        supportsRtspPull: true,
+        adapterSupportsRtsp: false,
+        usesEufyWs: true,
+        stationSn: 'NEW',
+        rtspUrlProp: 'rtsp://192.0.2.10/live0',
+        rtspStreamProp: true,
+      }),
+      {nextStationSerial: 'NEW', nextRtspUrl: '', nextRtspSupported: false, urlChanged: false}
+    );
+    assert.deepEqual(
+      evaluateDiscoveredRtspConfig({
+        currentStationSerial: 'OLD',
+        currentRtspUrl: '',
+        currentRtspSupported: false,
+        supportsRtspPull: true,
+        adapterSupportsRtsp: true,
+        usesEufyWs: true,
+        stationSn: 'NEW',
+        rtspUrlProp: 'rtsp://192.0.2.10/live0',
+        rtspStreamProp: true,
+      }),
+      {
+        nextStationSerial: 'NEW',
+        nextRtspUrl: 'rtsp://192.0.2.10/live0',
+        nextRtspSupported: true,
+        urlChanged: true,
+      }
+    );
+  });
 });
