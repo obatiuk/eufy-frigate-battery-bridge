@@ -255,4 +255,44 @@ describe('SDK MP4 spool and real-FFmpeg demux (src/adapters/eufy/eufy-sdk/sdk-mp
     assert.match(outcome.message, /timed out/i);
     assert.deepEqual(signals, ['SIGTERM']);
   });
+
+  it('Verify: createSdkRecordingSpool rejects backpressured write when cleanup destroys stream', async (t) => {
+    const emitter = new EventEmitter();
+    const fakeWs = Object.assign(emitter, {
+      destroyed: false,
+      write() {
+        return false;
+      },
+      end(/** @type {() => void} */ cb) {
+        cb();
+      },
+      destroy() {
+        this.destroyed = true;
+        queueMicrotask(() => emitter.emit('close'));
+        return this;
+      },
+    });
+    t.mock.method(fs, 'createWriteStream', () => fakeWs);
+    const spool = await createSdkRecordingSpool({maxBytes: 1024 * 1024});
+    const writePromise = spool.write(Buffer.alloc(256 * 1024));
+    await new Promise((resolve) => setImmediate(resolve));
+    const cleanupPromise = spool.cleanup();
+    /** @type {ReturnType<typeof setTimeout>|null} */
+    let guardTimer = null;
+    const outcome = await Promise.race([
+      writePromise.then(
+        () => 'resolved',
+        (err) => err
+      ),
+      new Promise((resolve) => {
+        guardTimer = setTimeout(() => resolve('hung'), 300);
+      }),
+    ]);
+    if (guardTimer) {
+      clearTimeout(guardTimer);
+    }
+    await cleanupPromise;
+    assert.equal(outcome instanceof Error, true, 'backpressured write must reject instead of hanging on cleanup');
+    assert.match(outcome.message, /closed/i);
+  });
 });

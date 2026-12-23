@@ -124,7 +124,7 @@ async function createSdkRecordingSpool(opts = {}) {
    */
   const writeOne = (buf) =>
     new Promise((resolve, reject) => {
-      if (cleaned) {
+      if (cleaned || ws.destroyed) {
         reject(new Error('recording spool closed'));
         return;
       }
@@ -137,20 +137,27 @@ async function createSdkRecordingSpool(opts = {}) {
         ac.abort();
         reject(err);
       };
+      const onClose = () => {
+        ac.abort();
+        reject(writeError || new Error('recording spool closed'));
+      };
       const onDrain = () => {
         ac.abort();
         resolve();
       };
       ws.once('error', onError);
+      ws.once('close', onClose);
       const ok = ws.write(buf, (err) => {
         if (err) {
           ws.off('error', onError);
+          ws.off('close', onClose);
           ac.abort();
           reject(err);
         }
       });
       if (ok) {
         ws.off('error', onError);
+        ws.off('close', onClose);
         resolve();
         return;
       }
@@ -158,6 +165,7 @@ async function createSdkRecordingSpool(opts = {}) {
         'abort',
         () => {
           ws.off('error', onError);
+          ws.off('close', onClose);
           ws.off('drain', onDrain);
         },
         {once: true}
