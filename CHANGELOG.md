@@ -2,7 +2,7 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
-## dev
+## v0.0.8
 
 - Default the Eufy adapter to the WebSocket backend when omitted, reject omitted adapter selection when Eufy SDK
   settings are present, keep direct RTSP setups adapter-free, validate only the active adapter endpoint settings,
@@ -26,10 +26,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
   English, and align repository docs with the dual-adapter layout
 - Add a separate Eufy SDK platform adapter targeting standalone `ha-eufy-sdk-bridge` for discovery, live video and
   audio, telemetry, HomeBase 3 recording backfill, and pan-and-tilt control without extra dependencies or credentials
-- Clean up Eufy SDK spool overflow failures automatically with HTTP chunk backpressure and a 2-minute FFmpeg demux
-  timeout, latch permanent RTSP property rejections while retrying transient failures, emit adapter-accurate wake and
-  disconnect labels, warn instead of failing on invalid adapter values in direct RTSP-only configs, and fix URL
-  override documentation plus parallel test isolation
+- Clean up Eufy SDK spool overflow failures automatically with HTTP chunk backpressure, stream-close rejection on
+  backpressured cleanup, and a 2-minute FFmpeg demux timeout, latch permanent RTSP property rejections while retrying
+  transient failures, emit adapter-accurate wake and disconnect labels, warn instead of failing on invalid adapter
+  values in direct RTSP-only configs, and fix URL override documentation plus parallel test isolation
 - Skip pan-and-tilt home auto-park state updates on hybrid direct RTSP cameras when no stop teardown RPC runs
 - Report the active Eufy adapter in configuration and status API responses, enforce startup capability checks and
   one-time tuning warnings, and soft-validate the SDK bridge health endpoint and schema version on startup
