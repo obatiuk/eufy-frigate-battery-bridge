@@ -154,9 +154,9 @@ top of `config.yaml` or inside individual camera entries:
 Before creating files or starting the container, review how components connect and where configuration, snapshot caches,
 and Frigate stream names line up:
 
-```text
-Component Data & Control Flow
+### Component Data & Control Flow
 
+```text
 Eufy Cameras / Doorbells ──► HomeBase ──► eufy-security-ws (:3000)
                                                  │ WebSocket events, P2P, clip backfill
                                                  ▼
@@ -167,16 +167,18 @@ Standalone RTSP Cameras ───────────────► eufy-fr
                                          go2rtc ──► Frigate ◄─── Home Assistant
                                          (:1984)        ▲          ▲
                                                         └──────────┘ HA_WEBHOOK_URL
+```
 
-Host Deployment Folder & Naming Model
+### Host Deployment Folder & Naming Model
 
+```text
 eufy-bridge/
 ├── docker-compose.yml                                 # Service endpoints, ports, HW accel, tokens
 ├── config.yaml                                        # Mounted read-only at /config/config.yaml
-├── cache/                                             # Owned by UID/GID 1000 -> /config/cache
+├── cache/                                             # Owned by UID/GID 1000 → /config/cache
 │   ├── <name>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg      # Standby snapshot when name equals serial
 │   └── <name>_<serial>_snapshot_<YYYY-MM-DD_HH-MM-SS>.jpg  # Snapshot when name differs from serial
-└── traces/                                            # Optional flight recorder -> /traces
+└── traces/                                            # Optional flight recorder → /traces
 ```
 
 Three naming rules keep the bridge and Frigate synchronized automatically:

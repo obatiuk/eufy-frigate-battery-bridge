@@ -18,7 +18,7 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── docs/                                   # Topic docs & ACCEPTANCE/INTEGRATION/PERFORMANCE/REGRESSION catalogs
 ├── scripts/                                # check-docs/layers/commit-msg, trace-tool, test-reporter & lint/ts
 ├── deploy/
-│   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 build -> alpine:3.23 runtime
+│   ├── Dockerfile                          # Multi-stage node:22-alpine3.23 build → alpine:3.23 runtime
 │   ├── config.schema.json                  # JSON Schema (Draft-07) for IDE validation & autocompletion
 │   ├── config.example.minimal.yaml         # Minimal configuration example
 │   ├── config.example.full.yaml            # Full configuration example with all options
@@ -27,22 +27,31 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
 ├── src/
 │   ├── app.js                              # Thin process entrypoint invoking app/{wiring,bootstrap,shutdown}.js
 │   ├── app/                                # Static wiring, startup bootstrap & bounded SIGTERM shutdown drain
-│   ├── infra/                              # config/, logger, timers, upstream-health, ffmpeg-args, service-versions, trace/, snapshot-cache.js
+│   ├── infra/                              # config/, logger, timers, upstream-health, ffmpeg-args,
+│   │                                       # service-versions, trace/, snapshot-cache.js
 │   ├── domain/
 │   │   ├── camera.js                       # Camera aggregate root composing 17 encapsulated sub-models
-│   │   ├── camera/                         # states, frame-pipeline, stream-session, decoder-link, hold-window, backfill-{state,playback},
-│   │   │                                   # debug-hud{,-format}, camera-{policies,summaries,config-summary,wake-responses}, audio-queue,
-│   │   │                                   # session-{attempt,lifecycle}, frigate-{activity,event-filing}, hardware-trigger-ledger,
+│   │   ├── camera/                         # states, frame-pipeline, stream-session, decoder-link,
+│   │   │                                   # hold-window, backfill-{state,playback}, debug-hud{,-format},
+│   │   │                                   # camera-{policies,summaries,config-summary,wake-responses},
+│   │   │                                   # audio-queue, session-{attempt,lifecycle},
+│   │   │                                   # frigate-{activity,event-filing}, hardware-trigger-ledger,
 │   │   │                                   # idle-radio-guard, offline-state, viewer-set, wake-scheduler.js
-│   │   └── *.js                            # {backfill-job,frigate-states,link-outage,mask-states,ptz,station,status-card,telemetry,telemetry-visuals}.js
-│   ├── overlay/                            # yuv-canvas, {ui,card}-glyphs, card-renderer, privacy-{debug,frost,geometry,painter}.js, themes/
-│   ├── media/                              # encoder/ (frame-pump, hwaccel, supervisor, tickers) & decoder/ (p2p-decoder, rtsp-decoder)
-│   ├── detection/                          # geometry, guards, scene-change-gate, {box-store,mask-matching,tracker,probe-runner}.js, locators/, ui/
+│   │   └── *.js                            # {backfill-job,frigate-states,link-outage,mask-states,ptz,
+│   │                                       # station,status-card,telemetry,telemetry-visuals}.js
+│   ├── overlay/                            # yuv-canvas, {ui,card}-glyphs, card-renderer, themes/,
+│   │                                       # privacy-{debug,frost,geometry,painter}.js
+│   ├── media/                              # encoder/ (frame-pump, hwaccel, supervisor, tickers),
+│   │                                       # decoder/ (p2p-decoder, rtsp-decoder)
+│   ├── detection/                          # geometry, guards, scene-change-gate, locators/, ui/,
+│   │                                       # {box-store,mask-matching,tracker,probe-runner}.js
 │   ├── adapters/                           # eufy/{contract,eufy-ws/*}, frigate/*, go2rtc/viewers, notifier/*
 │   ├── api/                                # http-server, payloads, responses, routes/{wake,masks,ptz,onvif-soap}.js
-│   └── session/                            # context, wake, arbitrator, backfill, {livestream,download}-events.js, event-router, housekeeping, ptz, manager, index
+│   └── session/                            # context, wake, arbitrator, backfill, event-router, ptz,
+│                                           # {livestream,download}-events.js, housekeeping, manager, index
 └── test/
-    ├── helpers/                            # Shared helpers: async, fresh-modules, media/service mocks, session-ports & test-env
+    ├── helpers/                            # async, fresh-modules, media/service mocks, session-ports,
+    │                                       # test-env
     ├── unit/                               # 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
     ├── integration/                        # IT-01..IT-06.test.js: real ffmpeg & loopback HTTP/ONVIF (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-20.test.js & helpers/scenario-driver.js (ACCEPTANCE.md)
