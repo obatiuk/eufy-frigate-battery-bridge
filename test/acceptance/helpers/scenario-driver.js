@@ -43,6 +43,7 @@ const {
   setRtspDropHandler,
   startRtspDecoder,
   stopDecoder,
+  onVideo,
 } = require('../../../src/media/decoder');
 const {
   syncFrigateMotionMasks,
@@ -88,6 +89,7 @@ const {createDetectionFeature} = require('../../../src/detection');
 const {createHttpRequestHandler} = require('../../../src/api/http-server');
 const {buildConfigPayload, buildStatusPayload} = require('../../../src/api/payloads');
 const {stopUpstreamVersionChecks} = require('../../../src/infra/service-versions');
+const {createSdkScenarioBackend} = require('./sdk-scenario-backend');
 
 /** @typedef {import('../../../src/domain/camera').Camera} Camera */
 /** @typedef {import('../../../src/adapters/eufy/eufy-ws/ws-transport').EufyWsEventPayload} EufyWsEventPayload */
@@ -242,6 +244,7 @@ const SCENARIO_STATUS_SOURCES = Object.freeze({
  */
 /**
  * @typedef {{
+ *   adapter?: 'eufy-ws'|'eufy-sdk',
  *   now?: number,
  *   useFakeTimers?: boolean,
  *   startEncoders?: boolean,
@@ -477,6 +480,8 @@ function createFakeMediaChild(meta) {
  * @param {ScenarioDriverOptions} [opts={}] - Optional clock, media, and responder settings.
  */
 async function createScenarioDriver(t, cams, opts = {}) {
+  const adapter = opts.adapter === 'eufy-sdk' ? 'eufy-sdk' : 'eufy-ws';
+  const isSdkAdapter = adapter === 'eufy-sdk';
   const initialNow = typeof opts.now === 'number' ? opts.now : DEFAULT_INITIAL_NOW_MS;
   const useFakeTimers = opts.useFakeTimers !== false && Boolean(t && t.mock && t.mock.timers);
   let ownsFakeTimers = false;
@@ -686,10 +691,12 @@ async function createScenarioDriver(t, cams, opts = {}) {
     if (activeDecoderSpawnCameraName) {
       return activeDecoderSpawnCameraName;
     }
+    const activeSources = sdkBackend ? sdkBackend.statusSources : SCENARIO_STATUS_SOURCES;
     const statusList = buildStatusPayload(cams, {
       shuttingDown,
       now: Date.now(),
-      statusSources: SCENARIO_STATUS_SOURCES,
+      statusSources: activeSources,
+      eufyAdapter: adapter,
     }).cameras;
     const inputIdx = args.indexOf('-i');
     const inputUrl = inputIdx >= 0 ? String(args[inputIdx + 1] || '') : '';
@@ -703,11 +710,62 @@ async function createScenarioDriver(t, cams, opts = {}) {
     return wakingOrLive ? wakingOrLive.name : cams.length === 1 ? cams[0].getName() : '';
   };
 
+  /** @type {ReturnType<typeof createSdkScenarioBackend>|null} */
+  let sdkBackend = null;
+  const onWsClosedStop = (/** @type {Camera} */ cam) =>
+    stop(cam, 'bridge lost Eufy backend connection', {
+      preemptedByViewer: false,
+      initiator: 'error/eufy-disconnect',
+    });
+  const onDeviceOfflineStop = (/** @type {Camera} */ cam) =>
+    stop(cam, 'camera reported offline', {
+      preemptedByViewer: false,
+      initiator: 'error/device-offline',
+    });
+  const onDeviceOnlineResume = (/** @type {Camera} */ cam) => {
+    if (opts.startEncoders) {
+      startEncoder(cam);
+    }
+  };
+
   resetEufyWsSession();
   resetOrchestratorContext();
   initOrchestrator(cams, bySerial, isShuttingDown, buildRealSessionPorts());
+  if (isSdkAdapter && cams.some((cam) => cam.usesEufyWs() || cam.usesEufyPtz())) {
+    sdkBackend = createSdkScenarioBackend({
+      cams,
+      bySerial,
+      isShuttingDown,
+      sentCommands,
+      setPropCalls,
+      sentRpc,
+      getWsResponder: () => wsResponder,
+      onEvent,
+      onWsClosedStop,
+      onDeviceOfflineStop,
+      onDeviceOnlineResume,
+      onRenderCards: renderCameraCards,
+      onPushFrame: pushFrameToEncoder,
+      onStopEncoder: stopEncoder,
+      onSeedOfflineSnapshot: seedOfflineCameraSnapshot,
+      onStartRtspDecoder: startRtspDecoder,
+      onStopDecoder: stopDecoder,
+      setActiveDecoderCamera: (name) => {
+        const prev = activeDecoderSpawnCameraName;
+        activeDecoderSpawnCameraName = name;
+        return () => {
+          activeDecoderSpawnCameraName = prev;
+        };
+      },
+    });
+  }
+  const activeStatusSources = sdkBackend ? sdkBackend.statusSources : SCENARIO_STATUS_SOURCES;
   configureOrchestratorPorts({
-    eufyPlatform: cams.some((cam) => cam.usesEufyWs()) ? defaultEufyWsPlatform : null,
+    eufyPlatform: sdkBackend
+      ? sdkBackend.sessionPlatform
+      : cams.some((cam) => cam.usesEufyWs())
+        ? defaultEufyWsPlatform
+        : null,
   });
   setDecoderStopHandler(stop);
   const detection = createDetectionFeature(cams, {
@@ -783,47 +841,37 @@ async function createScenarioDriver(t, cams, opts = {}) {
     ),
   });
 
-  configureEufyClientHooks({
-    cams,
-    bySerial,
-    isShuttingDown,
-    onEvent,
-    onWsClosedStop: (cam) =>
-      stop(cam, 'bridge lost Eufy backend connection', {
-        preemptedByViewer: false,
-        initiator: 'error/eufy-disconnect',
-      }),
-    onDeviceOfflineStop: (cam) =>
-      stop(cam, 'camera reported offline', {
-        preemptedByViewer: false,
-        initiator: 'error/device-offline',
-      }),
-    onDeviceOnlineResume: (cam) => {
-      if (opts.startEncoders) {
-        startEncoder(cam);
-      }
-    },
-    onInitialTelemetryLoaded: () => {
-      if (opts.startEncoders) {
-        void syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown});
-      }
-    },
-    onRenderCards: renderCameraCards,
-    onPushFrame: pushFrameToEncoder,
-    onResumeOfflineEncoder: resumeOfflineEncoder,
-    onStopEncoder: stopEncoder,
-    onSeedOfflineSnapshot: seedOfflineCameraSnapshot,
-    onStartRtspDecoder: startRtspDecoder,
-    onStopDecoder: stopDecoder,
-    WebSocket: /** @type {import('../../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
-      /** @type {unknown} */ (
-        function MockScenarioWs() {
-          activeSocket = new ScenarioWs();
-          return activeSocket;
+  if (!isSdkAdapter) {
+    configureEufyClientHooks({
+      cams,
+      bySerial,
+      isShuttingDown,
+      onEvent,
+      onWsClosedStop,
+      onDeviceOfflineStop,
+      onDeviceOnlineResume,
+      onInitialTelemetryLoaded: () => {
+        if (opts.startEncoders) {
+          void syncFrigateMotionMasks(cams, {forceResync: false, shuttingDown});
         }
-      )
-    ),
-  });
+      },
+      onRenderCards: renderCameraCards,
+      onPushFrame: pushFrameToEncoder,
+      onResumeOfflineEncoder: resumeOfflineEncoder,
+      onStopEncoder: stopEncoder,
+      onSeedOfflineSnapshot: seedOfflineCameraSnapshot,
+      onStartRtspDecoder: startRtspDecoder,
+      onStopDecoder: stopDecoder,
+      WebSocket: /** @type {import('../../../src/adapters/eufy/eufy-ws/ws-transport').WsSocketConstructor} */ (
+        /** @type {unknown} */ (
+          function MockScenarioWs() {
+            activeSocket = new ScenarioWs();
+            return activeSocket;
+          }
+        )
+      ),
+    });
+  }
 
   const completeWsHandshake = async (maxSchemaVersion = DEFAULT_SCHEMA_VERSION) => {
     if (!activeSocket) {
@@ -842,7 +890,13 @@ async function createScenarioDriver(t, cams, opts = {}) {
     await flushAsync(QUICK_FLUSH_TURNS);
   };
 
-  if (cams.some((cam) => cam.usesEufyWs())) {
+  if (sdkBackend) {
+    await sdkBackend.connectAndHandshake();
+    if (ownsFakeTimers && t) {
+      t.mock.timers.tick(WS_SETTLE_PREWARM_MS);
+      await flushAsync(QUICK_FLUSH_TURNS);
+    }
+  } else if (cams.some((cam) => cam.usesEufyWs())) {
     connectWs();
     await completeWsHandshake();
     if (ownsFakeTimers && t) {
@@ -929,6 +983,10 @@ async function createScenarioDriver(t, cams, opts = {}) {
    * @param {Record<string, unknown>} [extra={}] - Additional event fields (`state`, `name`, `value`, `buffer`, etc.).
    */
   const emitDeviceEvent = (cam, eventName, extra = {}) => {
+    if (sdkBackend) {
+      sdkBackend.emitDeviceEvent(cam, eventName, extra);
+      return;
+    }
     emitWsEvent({
       source: 'device',
       event: eventName,
@@ -959,7 +1017,12 @@ async function createScenarioDriver(t, cams, opts = {}) {
    * @param {number} [atNow=Date.now()] - Evaluation timestamp in milliseconds.
    */
   const getStatus = (atNow = Date.now()) =>
-    buildStatusPayload(cams, {shuttingDown, now: atNow, statusSources: SCENARIO_STATUS_SOURCES});
+    buildStatusPayload(cams, {
+      shuttingDown,
+      now: atNow,
+      statusSources: activeStatusSources,
+      eufyAdapter: adapter,
+    });
 
   /**
    * Returns one camera's `/api/status` summary entry by `Camera` instance or camera `name`.
@@ -1078,12 +1141,25 @@ async function createScenarioDriver(t, cams, opts = {}) {
 
     let videoDec = findActiveVideoDec();
     if (!videoDec) {
-      const camStatus = getCameraStatus(cam);
-      const isDownload = camStatus.session?.active_mode === 'download';
-      emitDeviceEvent(cam, isDownload ? 'download video data' : 'livestream video data', {
-        buffer: {data: [...SYNTHETIC_H264_KEYFRAME_BYTES]},
-        metadata: {videoCodec: 'H264'},
-      });
+      if (sdkBackend) {
+        const prevName = activeDecoderSpawnCameraName;
+        activeDecoderSpawnCameraName = camName;
+        try {
+          onVideo(cam, {
+            buffer: {data: [...SYNTHETIC_H264_KEYFRAME_BYTES]},
+            metadata: {videoCodec: 'H264'},
+          });
+        } finally {
+          activeDecoderSpawnCameraName = prevName;
+        }
+      } else {
+        const camStatus = getCameraStatus(cam);
+        const isDownload = camStatus.session?.active_mode === 'download';
+        emitDeviceEvent(cam, isDownload ? 'download video data' : 'livestream video data', {
+          buffer: {data: [...SYNTHETIC_H264_KEYFRAME_BYTES]},
+          metadata: {videoCodec: 'H264'},
+        });
+      }
       videoDec = findActiveVideoDec();
     }
     if (!videoDec) {
@@ -1158,7 +1234,7 @@ async function createScenarioDriver(t, cams, opts = {}) {
   const httpHandler = createHttpRequestHandler(cams, {
     wakeCameraExternal,
     isShuttingDown,
-    statusSources: SCENARIO_STATUS_SOURCES,
+    statusSources: activeStatusSources,
   });
 
   const dispose = () => {
@@ -1177,6 +1253,9 @@ async function createScenarioDriver(t, cams, opts = {}) {
     }
     for (const enc of spawnedEncoders) {
       enc.emitExit(0, 'SIGTERM');
+    }
+    if (sdkBackend) {
+      sdkBackend.dispose();
     }
     stopWsClient();
     configureEncoderHooks({spawn: null, onEncoderDrop: null, isShuttingDown: () => false});
@@ -1258,7 +1337,11 @@ async function createScenarioDriver(t, cams, opts = {}) {
         typeof syncOpts === 'boolean'
           ? {allowCardRebuild: syncOpts, fullSync: true}
           : {allowCardRebuild: syncOpts.allowCardRebuild, fullSync: syncOpts.fullSync};
-      applyDeviceProperties(cam, props, forwardOpts);
+      if (sdkBackend) {
+        sdkBackend.givenDeviceProperties(cam, props, forwardOpts);
+      } else {
+        applyDeviceProperties(cam, props, forwardOpts);
+      }
       if (settle) {
         await flushAsync(DEFAULT_FLUSH_TURNS);
       }
@@ -1266,12 +1349,36 @@ async function createScenarioDriver(t, cams, opts = {}) {
     emitWsEvent,
     emitDeviceEvent,
     emitStationEvent,
+    setSdkRecordings(/** @type {string} */ serial, /** @type {ReadonlyArray<Record<string, unknown>>} */ records) {
+      if (!sdkBackend) {
+        throw new Error('setSdkRecordings requires adapter="eufy-sdk"');
+      }
+      sdkBackend.setRecordings(serial, records);
+    },
+    getPlatformCapabilities() {
+      if (sdkBackend) {
+        return sdkBackend.getCapabilities();
+      }
+      return cams.some((cam) => cam.usesEufyWs()) ? defaultEufyWsPlatform.getCapabilities() : null;
+    },
     disconnectWs() {
+      if (sdkBackend) {
+        sdkBackend.disconnect();
+        return;
+      }
       if (activeSocket && activeSocket.readyState === 1) {
         activeSocket.close();
       }
     },
     async reconnectWs(maxSchemaVersion = DEFAULT_SCHEMA_VERSION) {
+      if (sdkBackend) {
+        await sdkBackend.reconnect();
+        if (ownsFakeTimers && t) {
+          t.mock.timers.tick(WS_SETTLE_PREWARM_MS);
+          await flushAsync(QUICK_FLUSH_TURNS);
+        }
+        return;
+      }
       connectWs();
       await completeWsHandshake(maxSchemaVersion);
       configureEufyClientHooks({wsReadyAt: Date.now() - WS_SETTLE_PREWARM_MS});
@@ -1279,7 +1386,7 @@ async function createScenarioDriver(t, cams, opts = {}) {
     async pollViewers(/** @type {Partial<Parameters<typeof pollViewers>[1]>} */ hookOverrides = {}) {
       await pollViewers(cams, {
         isShuttingDown,
-        fetchAllCameraTelemetry,
+        fetchAllCameraTelemetry: sdkBackend ? () => sdkBackend.refreshAllTelemetry() : fetchAllCameraTelemetry,
         stopCam: stop,
         triggerCam: trigger,
         ...hookOverrides,
@@ -1290,6 +1397,17 @@ async function createScenarioDriver(t, cams, opts = {}) {
       return wakeCameraExternal(cam, req);
     },
     startEncoders() {
+      if (sdkBackend) {
+        const wsUp = sdkBackend.platform.isReady();
+        for (const cam of cams) {
+          const changed = cam.getTelemetry().updateServiceHealth({wsConnected: wsUp});
+          if (changed) {
+            renderCameraCards(cam);
+          }
+          startEncoder(cam);
+        }
+        return;
+      }
       ensureCameraEncodersStarted({wsConnected: isWsReady()});
       for (const cam of cams) {
         startEncoder(cam);
@@ -1453,7 +1571,7 @@ async function withBridgeConfig(rawConfigYaml, fn) {
           }
         }
       },
-      {extraPaths: [__filename]}
+      {extraPaths: [__filename, require.resolve('./sdk-scenario-backend')]}
     );
   } finally {
     fs.rmSync(tmpDir, {recursive: true, force: true});
