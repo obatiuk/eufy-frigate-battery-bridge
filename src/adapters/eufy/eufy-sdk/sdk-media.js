@@ -80,6 +80,7 @@ const {SDK_HTTP_TIMEOUT_MS, resolveSafeSdkHttpUrl} = require('./sdk-transport');
  * }} StreamPumpState
  */
 
+const SDK_LIVE_CONNECT_TIMEOUT_MS = 20000;
 const SDK_RECORDING_CONNECT_TIMEOUT_MS = 30000;
 const UNSAFE_SEGMENT_CHARS_REGEX = /[/\\\0]/;
 const ENCODED_SEPARATOR_REGEX = /%2f|%5c/i;
@@ -500,7 +501,9 @@ function openSdkVideoStream(httpBaseUrl, serial, options = {}) {
       })
     );
   }
-  return openSdkByteStream(httpBaseUrl, '/stream/' + encodeURIComponent(serial), options);
+  const resolvedOpts =
+    options.connectTimeoutMs === undefined ? {...options, connectTimeoutMs: SDK_LIVE_CONNECT_TIMEOUT_MS} : options;
+  return openSdkByteStream(httpBaseUrl, '/stream/' + encodeURIComponent(serial), resolvedOpts);
 }
 
 /**
@@ -522,7 +525,9 @@ function openSdkAudioStream(httpBaseUrl, serial, options = {}) {
       })
     );
   }
-  return openSdkByteStream(httpBaseUrl, '/audio/' + encodeURIComponent(serial), options);
+  const resolvedOpts =
+    options.connectTimeoutMs === undefined ? {...options, connectTimeoutMs: SDK_LIVE_CONNECT_TIMEOUT_MS} : options;
+  return openSdkByteStream(httpBaseUrl, '/audio/' + encodeURIComponent(serial), resolvedOpts);
 }
 
 /**
@@ -555,6 +560,7 @@ function openSdkRecordingDownload(httpBaseUrl, target, options = {}) {
 }
 
 module.exports = {
+  SDK_LIVE_CONNECT_TIMEOUT_MS,
   SDK_RECORDING_CONNECT_TIMEOUT_MS,
   isSafePathSegment,
   sniffAnnexBVideoCodec,

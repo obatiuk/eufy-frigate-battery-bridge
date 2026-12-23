@@ -16,6 +16,7 @@ const assert = require('node:assert/strict');
 const {flushAsync} = require('../../../../helpers/async');
 const {log} = require('../../../../../src/infra/logger');
 const {
+  SDK_LIVE_CONNECT_TIMEOUT_MS,
   SDK_RECORDING_CONNECT_TIMEOUT_MS,
   isSafePathSegment,
   sniffAnnexBVideoCodec,
@@ -475,5 +476,50 @@ describe('Eufy SDK Media Streaming (src/adapters/eufy/eufy-sdk/sdk-media.js)', (
     const res = await downloadPromise;
     assert.equal(res.ok, false);
     assert.equal(res.errorCode, 'timeout');
+  });
+
+  it('Verify: openSdkVideoStream and openSdkAudioStream resolve headers arriving after 5.6s', async (t) => {
+    t.mock.timers.enable({apis: ['setTimeout']});
+    assert.equal(SDK_LIVE_CONNECT_TIMEOUT_MS, 20_000);
+    let videoAborted = false;
+    let audioAborted = false;
+    /** @type {(res: any) => void} */
+    let resolveVideo = () => {};
+    /** @type {(res: any) => void} */
+    let resolveAudio = () => {};
+
+    const videoPromise = openSdkVideoStream('http://127.0.0.1:3000', 'SN0000000161', {
+      fetch: (_url, init) =>
+        new Promise((resolve, reject) => {
+          resolveVideo = resolve;
+          init?.signal?.addEventListener('abort', () => {
+            videoAborted = true;
+            reject(new Error('aborted'));
+          });
+        }),
+    });
+    const audioPromise = openSdkAudioStream('http://127.0.0.1:3000', 'SN0000000161', {
+      fetch: (_url, init) =>
+        new Promise((resolve, reject) => {
+          resolveAudio = resolve;
+          init?.signal?.addEventListener('abort', () => {
+            audioAborted = true;
+            reject(new Error('aborted'));
+          });
+        }),
+    });
+
+    t.mock.timers.tick(5_600);
+    await flushAsync(2);
+    assert.equal(videoAborted, false);
+    assert.equal(audioAborted, false);
+
+    resolveVideo(makeWebStreamResponse(200, []).res);
+    resolveAudio(makeWebStreamResponse(200, []).res);
+    const [videoRes, audioRes] = await Promise.all([videoPromise, audioPromise]);
+    assert.equal(videoRes.ok, true);
+    assert.equal(audioRes.ok, true);
+    if (videoRes.ok) await videoRes.done;
+    if (audioRes.ok) await audioRes.done;
   });
 });
