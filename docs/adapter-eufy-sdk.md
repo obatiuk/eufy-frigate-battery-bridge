@@ -87,7 +87,8 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.
 
 - Coalesces full telemetry refreshes (`devices.list` for inventory and `device.state` `{sn}` for single-device refresh,
   unwrapping `res.response.device` when present), normalizes nested `dev.state` values, and routes ready, property,
-  battery, PTZ, and detection events to session callbacks.
+  battery, PTZ, and detection events (matching `sn`, `serialNumber`, `deviceSn`, or `device_sn`, `RT-91`) to session
+  callbacks.
 - **Hybrid direct-`RTSP` cameras (`rtsp_url` + explicit `serial` + `ptz.enabled: true`):** strictly blocks `rtspStream`
   writes and skips disabling `RTSP` on stop so pan-and-tilt control never interrupts direct video feeds.
 - Station recovery hooks (`adaptSdkSessionPlatform` in `src/app/`) are safe no-ops because `ha-eufy-sdk-bridge` owns

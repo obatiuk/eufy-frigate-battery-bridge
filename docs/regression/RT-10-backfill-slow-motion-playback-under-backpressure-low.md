@@ -1,4 +1,4 @@
-# `RT-10`: Backfill Slow-Motion Playback Under Backpressure & Low-Battery Poll Drain
+# `RT-10`: Backfill Slow-Mo Under Backpressure & Low-Battery Drain
 
 - **Scope:** Backfill Slow-Motion Playback Under Backpressure, Low-Battery `driver.poll_refresh` Drain & Deferred Wi-Fi
   Tier Card Rebuild

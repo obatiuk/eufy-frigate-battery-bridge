@@ -1,4 +1,4 @@
-# `RT-25`: Multi-Camera FFmpeg Thread Footprint, Probe Buffer Churn & Unbounded Queues
+# `RT-25`: Multi-Cam FFmpeg Threads, Probe Churn & Unbounded Queues
 
 - **Cause:** Running multi-camera deployments on high-core hosts exposed six memory footprint and retention issues: (1)
   `buildEncoderArgs()`, `buildP2pDecoderArgs()`, `buildRtspDecoderArgs()`, and snapshot `ffmpeg` invocations left

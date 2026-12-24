@@ -1,4 +1,4 @@
-# `RT-34`: Back-to-Back P2P Backfill Clip Preservation, Follow-Up Queries & Tail Frame Drain
+# `RT-34`: Back-to-Back Backfill Clips, Follow-Ups & Tail Drain
 
 - **Scope:** `src/domain/backfill-job.js`, `src/domain/camera.js`, `src/services/stream-orchestrator.js`
 - **Cause:** Six issues caused missing clips or truncated tail frames during back-to-back P2P backfill on HomeBase

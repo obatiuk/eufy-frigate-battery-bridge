@@ -1,4 +1,4 @@
-# `RT-09`: Truncated `"backfill"` Clips on Battery Doorbells & Multi-Clip Visits
+# `RT-09`: Truncated `"backfill"` Clips & Multi-Clip Visits
 
 - **Cause 1 (Premature Query on Partial Clear):** Eufy doorbells emit multiple concurrent trigger properties
   (`motion detected`, `person detected`, `identity person detected`, `rings`). When one property flipped to

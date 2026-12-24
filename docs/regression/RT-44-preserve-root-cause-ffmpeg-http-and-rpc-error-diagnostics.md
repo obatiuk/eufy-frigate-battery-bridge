@@ -1,4 +1,4 @@
-# `RT-44`: Preserve Root-Cause FFmpeg, HTTP, WebSocket, and RPC Error Diagnostics
+# `RT-44`: Preserve FFmpeg, HTTP, WS & RPC Error Diagnostics
 
 - **Scope:** `src/app.js`, `src/config.js`, `src/domain/camera.js`, `src/logger.js`, `src/media/decoder.js`,
   `src/media/encoder.js`, `src/overlay/snapshot-cache.js`, `src/services/eufy-client.js`,

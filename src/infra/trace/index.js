@@ -258,7 +258,6 @@ const ALWAYS_RECORDED_LUT = (() => {
     TRACE_EVENTS.DEC_STDERR,
     TRACE_EVENTS.ENC_SPAWN,
     TRACE_EVENTS.ENC_EXIT,
-    TRACE_EVENTS.ENC_STDIN_DRAIN,
     TRACE_EVENTS.ENC_STDERR,
   ];
   for (const id of alwaysIds) {
@@ -844,7 +843,7 @@ class FlightRecorder {
    * @returns {boolean}
    */
   _shouldRecordDirectly(eventId, flags, monoMs) {
-    if ((flags & TRACE_FLAGS.ALWAYS) !== 0) {
+    if ((flags & (TRACE_FLAGS.ALWAYS | TRACE_FLAGS.ANOMALY)) !== 0) {
       return true;
     }
     if (eventId >= 0 && eventId < ALWAYS_LUT_LENGTH && ALWAYS_RECORDED_LUT[eventId] === 1) {

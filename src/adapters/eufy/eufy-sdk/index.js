@@ -161,6 +161,8 @@ const EUFY_SDK_CAPABILITIES = Object.freeze({
   supportsPtzControl: true,
 });
 
+const EVENT_SERIAL_KEYS = Object.freeze(['sn', 'serialNumber', 'deviceSn', 'device_sn']);
+
 /**
  * Extracts a trimmed device serial number from an inbound `ha-eufy-sdk-bridge` event payload.
  *
@@ -168,11 +170,11 @@ const EUFY_SDK_CAPABILITIES = Object.freeze({
  * @returns {string}
  */
 function extractEventSerial(payload) {
-  if (typeof payload.sn === 'string' && payload.sn.trim()) {
-    return payload.sn.trim();
-  }
-  if (typeof payload.serialNumber === 'string' && payload.serialNumber.trim()) {
-    return payload.serialNumber.trim();
+  for (const key of EVENT_SERIAL_KEYS) {
+    const value = payload[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
   }
   return '';
 }

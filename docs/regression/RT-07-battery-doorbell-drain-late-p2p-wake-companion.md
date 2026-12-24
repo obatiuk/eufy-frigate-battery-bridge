@@ -1,4 +1,4 @@
-# `RT-07`: Battery Doorbell Drain, Late P2P Wake & Companion-Event Backfill Cancellation
+# `RT-07`: Doorbell Drain, Late P2P Wake & Backfill Cancellation
 
 - **Cause 1:** Global `hold_secs: 60` + `let_eufy_decide_event_end: false` (plus setting `recordingClipLength: 60`
   across all cameras) forced the battery doorbell to stay awake for `60s` on every hallway pass-by, while P2P wake

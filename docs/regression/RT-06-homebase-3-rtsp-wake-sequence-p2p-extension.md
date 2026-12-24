@@ -1,4 +1,4 @@
-# `RT-06`: HomeBase 3 RTSP Wake Sequence, P2P Extension Loops & Burst Download Pacing
+# `RT-06`: HomeBase 3 RTSP Wake, P2P Extensions & Download Pacing
 
 - **Cause 1:** Calling `device.stop_rtsp_livestream` on sleep disabled the camera's NAS/RTSP toggle on the HomeBase,
   while passing `-analyzeduration 0` to `ffmpeg -rtsp_transport tcp` aborted RTSP SDP dimension probing.

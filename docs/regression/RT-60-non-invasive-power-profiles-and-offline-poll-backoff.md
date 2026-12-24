@@ -1,4 +1,4 @@
-# `RT-60`: Non-Invasive `power_mode` & `streaming_quality` Profiles, Rejection Latch & `60m` Offline Poll
+# `RT-60`: Non-Invasive Power/Quality Profiles & `60m` Offline Poll
 
 - **Scope:** `src/config/constants.js`, `src/config/camera-config.js`, `src/config/validation.js`,
   `src/config/resolvers.js`, `src/config/builder.js`, `src/domain/telemetry.js`, `src/domain/camera.js`,

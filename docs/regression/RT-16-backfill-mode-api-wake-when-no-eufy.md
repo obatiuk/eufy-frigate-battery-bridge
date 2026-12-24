@@ -1,4 +1,4 @@
-# `RT-16`: `"backfill"` Mode `/api/wake` With No Eufy Clip, Viewer Block & Download Isolation
+# `RT-16`: `"backfill"` `/api/wake` No-Clip, Viewer Block & Isolation
 
 - **Scope:** `"backfill"` Mode `/api/wake` When No Eufy Clip Is Recording, Blocking Frigate Live View During Pending
   `BackfillJob`, Yellow `Waiting` (`card.busy`) Backfill Status Indicator & `STREAM_MODES.DOWNLOAD` Eufy App

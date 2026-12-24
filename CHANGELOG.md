@@ -4,6 +4,11 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## v0.0.8
 
+- Accept device serial variants on inbound Eufy SDK WebSocket events so doorbell backfills and camera push triggers
+  route instead of being silently dropped
+- Gate routine encoder stdin drain trace records behind the adaptive pre-wake ring while recording anomalous drain
+  stalls directly
+- Log direct RTSP stream drops with a dedicated direct-end initiator instead of the generic Eufy RTSP-end label
 - Default the Eufy adapter to the WebSocket backend when omitted, reject omitted adapter selection when Eufy SDK
   settings are present, keep direct RTSP setups adapter-free, validate only the active adapter endpoint settings,
   and warn when inactive adapter variables are set

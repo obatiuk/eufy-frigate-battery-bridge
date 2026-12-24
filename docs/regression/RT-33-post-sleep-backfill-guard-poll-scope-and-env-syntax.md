@@ -1,4 +1,4 @@
-# `RT-33`: Post-Sleep Backfill Guard, Scoped Viewer Refresh, Queue State & Env Syntax
+# `RT-33`: Post-Sleep Guard, Scoped Refresh, Queue & Env Syntax
 
 - **Scope:** `src/services/frigate-client.js`, `src/services/stream-orchestrator.js`, `src/domain/camera.js`,
   `src/domain/backfill-job.js`, `src/config.js`

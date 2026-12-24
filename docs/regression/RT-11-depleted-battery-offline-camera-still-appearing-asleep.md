@@ -1,4 +1,4 @@
-# `RT-11`: Depleted Battery Camera Still Appearing Asleep & Deep-Standby False Positives
+# `RT-11`: Depleted Camera Appearing Asleep & Deep-Standby FPs
 
 - **Scope:** Depleted Battery / Offline Camera Still Appearing Asleep in Frigate, Battery Camera Deep-Standby `state=0`
   False Positives & Color Burst on Full Restart Snapshot Seeding

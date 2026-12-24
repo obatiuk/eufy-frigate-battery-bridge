@@ -1,4 +1,4 @@
-# `RT-26`: Unspawned FFmpeg Process-Group SIGTERM, Spawn-Error Detach & Reporter IPC Crash
+# `RT-26`: Unspawned FFmpeg SIGTERM, Spawn Detach & Reporter Crash
 
 - **Cause:** Container builds in `deploy/Dockerfile` (`node:22-alpine3.23` builder stage, where `ffmpeg` is not
   installed) failed silently at `STEP 9/9` (`node --test`) due to three interacting bugs: (1) when `spawn('ffmpeg')`

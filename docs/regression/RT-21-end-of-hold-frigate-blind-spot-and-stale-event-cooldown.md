@@ -1,4 +1,4 @@
-# `RT-21`: End-of-Hold Frigate Blind Spot, Stale Event Cooldown & No-Op Hold Extensions
+# `RT-21`: End-of-Hold Blind Spot, Stale Cooldown & No-Op Holds
 
 - **Cause:** Three session-hold defects combined when an external `/api/wake` pre-woke multiple cameras at once:
   1. `startHousekeepingLoop()` ran `arbitrate()` before `evaluateActiveHoldExtension()`, and

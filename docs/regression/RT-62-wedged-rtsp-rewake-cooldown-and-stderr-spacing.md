@@ -1,4 +1,4 @@
-# `RT-62`: Wedged HomeBase RTSP Re-Wake, Stuck Waking State & FFmpeg Status Spacing
+# `RT-62`: Wedged RTSP Re-Wake, Stuck Waking & FFmpeg Log Spacing
 
 - **Scope:** `src/domain/camera/states.js`, `src/domain/camera/stream-session.js`, `src/domain/camera.js`,
   `src/media/decoder.js`, `src/logger.js`, `src/services/eufy/ws-station-recovery.js`,

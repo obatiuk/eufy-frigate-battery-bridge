@@ -1,4 +1,4 @@
-# `RT-12`: Delayed Offline Battery-Swap Recovery & Early Pre-Decoder Audio Drop
+# `RT-12`: Delayed Battery-Swap Recovery & Early Audio Drop
 
 - **Scope:** Delayed Offline Battery-Swap Recovery, Early Pre-Decoder Audio Drop & Stream Continuation Across Timeout
   Boundaries
