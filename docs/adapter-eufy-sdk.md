@@ -74,12 +74,14 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.
   muxes the full MP4 before sending HTTP `200` headers, `sdk-media.js` defaults recording connect timeout to `30s` and
   `src/session/housekeeping.js` uses `SDK_DOWNLOAD_NO_VIDEO_TIMEOUT_MS` (`45s` on `eufy-sdk` vs `10s` on `eufy-ws`).
   `sdk-mp4-demux.js` spools each MP4 to a bounded temp file (`128 MiB` cap with backpressure and idempotent cleanup),
-  probes streams via `ffprobe`, and demuxes once via `ffmpeg` into Annex-B H.264/H.265 video and optional ADTS AAC
-  audio (transcoding non-AAC audio when needed) before invoking `download finished`.
+  probes streams via `ffprobe`, and demuxes once via `ffmpeg` into framed Annex-B H.264/H.265 access units (`RT-94`)
+  and optional ADTS AAC audio (transcoding non-AAC audio when needed) before invoking `download finished`.
 - `src/app/wiring.js` forwards all live and download media callbacks (`livestream video data`, `livestream audio data`,
   `livestream stopped`, `download started`, `download video data`, `download audio data`, `download finished`,
   `onDownloadFailedStop`), `onRegisterStation`, and debug-logged `onPtzNotify` into `SessionManager`.
-- Deduplicates repeated automatic `rtspStream` enable writes per camera serial while keeping hybrid guards intact.
+- Deduplicates repeated automatic `rtspStream` enable writes per camera serial while keeping hybrid guards intact,
+  and cycles `rtspStream` (`false -> true`, always re-enabling in `finally`) plus refreshes `device.rtspUrl` on HomeBase
+  RTSP retry 1 and `error/rtsp-wake-timeout` (`RT-93`).
 - `src/app/bootstrap.js` schedules periodic `refreshAllTelemetry(false)` polling via `startSdkTelemetryPoller()` in
   `src/app/shutdown.js` when `telemetry_poll_secs > 0`, cleared automatically on graceful shutdown.
 

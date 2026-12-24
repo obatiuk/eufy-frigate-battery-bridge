@@ -1,4 +1,4 @@
-# `RT-24`: Service Restart Marked Cameras Unavailable Without Frigate Restart
+# `RT-24`: Restart Marked Cameras Unavailable in Frigate
 
 - **Cause:** Restarting `eufy-security-ws` or `eufy-frigate-battery-bridge` while Frigate stayed running could leave
   cameras marked unavailable in Frigate for two reasons: (1) `Telemetry.isReportedOfflineByState()` in

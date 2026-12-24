@@ -1,4 +1,4 @@
-# `RT-23`: Loitering Event Substring Matched Doorbell Ring Priority Tier
+# `RT-23`: Loitering Substring Matched Ring Priority
 
 - **Cause:** `getEventPriority()` in `src/config.js` matched event keywords with plain `normalized.includes(keyword)`
   and evaluated `['ring', 1000]` first in `EVENT_PRIORITIES` (as well as any custom `event_priorities.ring` override

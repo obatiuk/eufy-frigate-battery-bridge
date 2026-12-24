@@ -1,4 +1,4 @@
-# `RT-31`: Credential Redaction With '@' Passwords, Newline Escaping & Strict Port Validation
+# `RT-31`: Secret Redaction, Log Escaping & Port Validation
 
 - **Cause:** `Camera.getMaskedRtspUrl()` used a single non-global `/:\/\/[^@]+@/` regex that stopped at the first `@`
   inside a password, FFmpeg stderr tail summaries in `encoder.js` / `decoder.js` could contain raw URL credentials,

@@ -583,9 +583,195 @@ function openSdkRecordingDownload(httpBaseUrl, target, options = {}) {
   return openSdkByteStream(httpBaseUrl, pathname, resolvedOpts);
 }
 
+const START_CODE_3_BYTES = 3;
+const START_CODE_4_BYTES = 4;
+const H264_MIN_DECISION_BYTES = 2;
+const H265_MIN_DECISION_BYTES = 3;
+const H265_NAL_TYPE_MASK = 0x3f;
+const SLICE_FIRST_FLAG_MASK = 0x80;
+const H264_VCL_MIN_NAL_TYPE = 1;
+const H264_VCL_MAX_NAL_TYPE = 5;
+const H264_SEI_NAL_TYPE = 6;
+const H264_SPS_NAL_TYPE = 7;
+const H264_PPS_NAL_TYPE = 8;
+const H264_AUD_NAL_TYPE = 9;
+const H264_PREFIX_NAL_TYPE = 14;
+const H264_SUBSET_SPS_NAL_TYPE = 15;
+const H265_VCL_MAX_NAL_TYPE = 31;
+const H265_VPS_NAL_TYPE = 32;
+const H265_SPS_NAL_TYPE = 33;
+const H265_PPS_NAL_TYPE = 34;
+const H265_AUD_NAL_TYPE = 35;
+const H265_PREFIX_SEI_NAL_TYPE = 39;
+const H264_AU_BOUNDARY_NON_VCL = Object.freeze(
+  new Set([
+    H264_SEI_NAL_TYPE,
+    H264_SPS_NAL_TYPE,
+    H264_PPS_NAL_TYPE,
+    H264_AUD_NAL_TYPE,
+    H264_PREFIX_NAL_TYPE,
+    H264_SUBSET_SPS_NAL_TYPE,
+  ])
+);
+const H265_AU_BOUNDARY_NON_VCL = Object.freeze(
+  new Set([H265_VPS_NAL_TYPE, H265_SPS_NAL_TYPE, H265_PPS_NAL_TYPE, H265_AUD_NAL_TYPE, H265_PREFIX_SEI_NAL_TYPE])
+);
+
+/**
+ * Finds the next Annex-B start code (`00 00 00 01` or `00 00 01`) in `buf` at or after `from`.
+ *
+ * @param {Buffer} buf - Accumulated Annex-B byte buffer.
+ * @param {number} from - Start scan offset.
+ * @returns {{ start: number, len: number }|null}
+ */
+function findAnnexBStartCode(buf, from) {
+  const limit = buf.length - START_CODE_3_BYTES;
+  for (let i = Math.max(0, from); i <= limit; i++) {
+    if (buf[i] !== 0 || buf[i + 1] !== 0) {
+      continue;
+    }
+    if (buf[i + 2] === 1) {
+      return {start: i, len: START_CODE_3_BYTES};
+    }
+    if (buf[i + 2] === 0 && i + START_CODE_3_BYTES < buf.length && buf[i + START_CODE_3_BYTES] === 1) {
+      return {start: i, len: START_CODE_4_BYTES};
+    }
+  }
+  return null;
+}
+
+/**
+ * Streaming H.264/H.265 Annex-B access-unit framer so FFmpeg stdout pipe chunks are emitted as
+ * one complete compressed video picture per callback.
+ */
+class AnnexBAccessUnitFramer {
+  /**
+   * @param {'H264'|'H265'} videoCodec - Elementary stream codec.
+   * @param {(au: Buffer) => void} onAccessUnit - Callback receiving each complete access unit.
+   */
+  constructor(videoCodec, onAccessUnit) {
+    /** @type {boolean} */
+    this._isHevc = videoCodec === 'H265';
+    /** @type {(au: Buffer) => void} */
+    this._onAccessUnit = onAccessUnit;
+    /** @type {Buffer} */
+    this._pending = Buffer.alloc(0);
+    /** @type {number} */
+    this._scanOffset = 0;
+    /** @type {boolean} */
+    this._hasAuStart = false;
+    /** @type {boolean} */
+    this._auHasNal = false;
+    /** @type {boolean} */
+    this._auHasVcl = false;
+  }
+
+  /**
+   * Feeds a raw Annex-B stdout chunk into the framer and emits any completed access units.
+   *
+   * @param {Buffer} chunk - Raw stdout chunk from FFmpeg.
+   */
+  push(chunk) {
+    if (chunk.length === 0) {
+      return;
+    }
+    this._pending = this._pending.length === 0 ? chunk : Buffer.concat([this._pending, chunk]);
+    const minDecisionBytes = this._isHevc ? H265_MIN_DECISION_BYTES : H264_MIN_DECISION_BYTES;
+    for (;;) {
+      const sc = findAnnexBStartCode(this._pending, this._scanOffset);
+      if (!sc) {
+        this._scanOffset = Math.max(0, this._pending.length - START_CODE_3_BYTES);
+        return;
+      }
+      const nalStart = sc.start + sc.len;
+      if (nalStart + minDecisionBytes > this._pending.length) {
+        this._scanOffset = sc.start;
+        return;
+      }
+      if (!this._hasAuStart) {
+        this._pending = sc.start > 0 ? this._pending.subarray(sc.start) : this._pending;
+        this._hasAuStart = true;
+        this._auHasNal = true;
+        this._auHasVcl = this._isVclNal(this._pending[sc.len]);
+        this._scanOffset = sc.len + 1;
+        continue;
+      }
+      const nalByte = this._pending[nalStart];
+      const nextByte = this._pending[nalStart + (this._isHevc ? 2 : 1)];
+      const isVcl = this._isVclNal(nalByte);
+      if (this._startsNewAccessUnit(nalByte, nextByte, isVcl)) {
+        const accessUnit = Buffer.from(this._pending.subarray(0, sc.start));
+        this._pending = Buffer.from(this._pending.subarray(sc.start));
+        this._auHasNal = true;
+        this._auHasVcl = isVcl;
+        this._scanOffset = sc.len + 1;
+        this._onAccessUnit(accessUnit);
+        continue;
+      }
+      this._auHasNal = true;
+      if (isVcl) {
+        this._auHasVcl = true;
+      }
+      this._scanOffset = nalStart + 1;
+    }
+  }
+
+  /**
+   * Emits the final buffered access unit when stdout closes at EOF.
+   */
+  flush() {
+    if (this._pending.length === 0 || !this._hasAuStart) {
+      this._pending = Buffer.alloc(0);
+      return;
+    }
+    const finalUnit = Buffer.from(this._pending);
+    this._pending = Buffer.alloc(0);
+    this._scanOffset = 0;
+    this._hasAuStart = false;
+    this._auHasNal = false;
+    this._auHasVcl = false;
+    this._onAccessUnit(finalUnit);
+  }
+
+  /**
+   * @param {number} nalByte - First byte of the NAL header.
+   * @returns {boolean}
+   */
+  _isVclNal(nalByte) {
+    if (this._isHevc) {
+      const nalType = (nalByte >> 1) & H265_NAL_TYPE_MASK;
+      return nalType <= H265_VCL_MAX_NAL_TYPE;
+    }
+    const nalType = nalByte & H264_NAL_TYPE_MASK;
+    return nalType >= H264_VCL_MIN_NAL_TYPE && nalType <= H264_VCL_MAX_NAL_TYPE;
+  }
+
+  /**
+   * @param {number} nalByte - First byte of the NAL header.
+   * @param {number} firstPayloadByte - First byte after the 1-byte H.264 or 2-byte H.265 NAL header.
+   * @param {boolean} isVcl - True when `nalByte` identifies a coded slice NAL.
+   * @returns {boolean}
+   */
+  _startsNewAccessUnit(nalByte, firstPayloadByte, isVcl) {
+    const nalType = this._isHevc ? (nalByte >> 1) & H265_NAL_TYPE_MASK : nalByte & H264_NAL_TYPE_MASK;
+    const audType = this._isHevc ? H265_AUD_NAL_TYPE : H264_AUD_NAL_TYPE;
+    if (nalType === audType) {
+      return this._auHasNal;
+    }
+    if (!this._auHasVcl) {
+      return false;
+    }
+    if (!isVcl) {
+      return this._isHevc ? H265_AU_BOUNDARY_NON_VCL.has(nalType) : H264_AU_BOUNDARY_NON_VCL.has(nalType);
+    }
+    return (firstPayloadByte & SLICE_FIRST_FLAG_MASK) !== 0;
+  }
+}
+
 module.exports = {
   SDK_LIVE_CONNECT_TIMEOUT_MS,
   SDK_RECORDING_CONNECT_TIMEOUT_MS,
+  AnnexBAccessUnitFramer,
   isSafePathSegment,
   sniffAnnexBVideoCodec,
   openSdkByteStream,

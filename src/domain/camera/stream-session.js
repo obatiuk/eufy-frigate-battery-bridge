@@ -1063,6 +1063,7 @@ class StreamSession {
    *   maxRetries?: number,
    *   timeoutMs?: number,
    *   midStallMs?: number,
+   *   retryAction?: string,
    * }} [opts={}] - Watchdog threshold overrides.
    * @returns {{ action: 'none'|'retry'|'timeout'|'dropped', killStalledDec: boolean, logMsg: string }}
    */
@@ -1658,20 +1659,21 @@ class StreamSession {
    *
    * @param {number} now - Current epoch timestamp in milliseconds.
    * @param {number} quietSince - Last video or attempt timestamp.
-   * @param {Record<string, number|undefined>} opts - Watchdog threshold overrides.
+   * @param {Record<string, number|string|undefined>} opts - Watchdog threshold overrides.
    * @returns {{ action: 'none'|'retry'|'timeout'|'dropped', killStalledDec: boolean, logMsg: string }}
    */
   _evaluateRtspWakeHealth(now, quietSince, opts) {
-    const handshakeMinMs = opts.handshakeMinMs ?? DEFAULT_RTSP_HANDSHAKE_MIN_MS;
-    const decStallMs = opts.decStallMs ?? DEFAULT_RTSP_DEC_STALL_MS;
+    const handshakeMinMs = Number(opts.handshakeMinMs ?? DEFAULT_RTSP_HANDSHAKE_MIN_MS);
+    const decStallMs = Number(opts.decStallMs ?? DEFAULT_RTSP_DEC_STALL_MS);
     const useFastRewakeRetry =
       opts.retryMs === undefined &&
       this.rtspRewaking &&
       this.restarts === 0 &&
       this.rewakeHandshakeFailures >= RTSP_REWAKE_FAST_RETRY_FAILURES;
-    const retryMs = useFastRewakeRetry ? RTSP_REWAKE_FAST_RETRY_MS : (opts.retryMs ?? DEFAULT_RTSP_RETRY_MS);
-    const maxRetries = opts.maxRetries ?? DEFAULT_RTSP_MAX_RETRIES;
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_RTSP_TIMEOUT_MS;
+    const retryMs = useFastRewakeRetry ? RTSP_REWAKE_FAST_RETRY_MS : Number(opts.retryMs ?? DEFAULT_RTSP_RETRY_MS);
+    const maxRetries = Number(opts.maxRetries ?? DEFAULT_RTSP_MAX_RETRIES);
+    const timeoutMs = Number(opts.timeoutMs ?? DEFAULT_RTSP_TIMEOUT_MS);
+    const retryAction = opts.retryAction || 're-sending start_rtsp_livestream';
     const wakeQuietSince = this.rtspRewaking ? this.lastStartAt : quietSince;
     const wakeStartedAt = this.rtspRewaking ? this.rtspRewakeStartedAt || this.lastStartAt : this.startedAt;
 
@@ -1694,21 +1696,12 @@ class StreamSession {
       this.restarts++;
       this.rewakeHandshakeFailures = 0;
       this.lastStartAt = now;
-      const retryWaitSecs = (retryMs / MS_PER_SECOND).toFixed(1);
       const killStalledDec = this.decoder.isStalledPast(now, decStallMs);
-      const logMsg =
-        'RTSP ' +
-        (this.rtspRewaking ? 're-wake' : 'wake') +
-        ' still waiting for video after ' +
-        retryWaitSecs +
-        's (retry=' +
-        this.restarts +
-        '/' +
-        maxRetries +
-        '), re-sending start_rtsp_livestream (session=' +
-        this.id +
-        ')';
-      return {action: 'retry', killStalledDec, logMsg};
+      const wait = (retryMs / MS_PER_SECOND).toFixed(1);
+      const kind = this.rtspRewaking ? 're-wake' : 'wake';
+      const head = 'RTSP ' + kind + ' still waiting for video after ' + wait + 's';
+      const tail = ' (retry=' + this.restarts + '/' + maxRetries + '), ' + retryAction + ' (session=' + this.id + ')';
+      return {action: 'retry', killStalledDec, logMsg: head + tail};
     }
     if (now - wakeStartedAt > timeoutMs) {
       const timeoutSecs = Math.round(timeoutMs / MS_PER_SECOND);

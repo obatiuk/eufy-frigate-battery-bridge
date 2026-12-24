@@ -1,4 +1,4 @@
-# `RT-18`: Viewer Cooldown Must Not Block Wakes During Active Eufy Hardware Triggers
+# `RT-18`: Cooldown Bypassed During Active Eufy Triggers
 
 - **Symptom:** When a camera was in the post-viewer cooldown window (`view_cooldown_secs = 5s`), viewer wakes in Frigate
   Live View were blocked even though the camera hardware had an active motion or AI trigger.

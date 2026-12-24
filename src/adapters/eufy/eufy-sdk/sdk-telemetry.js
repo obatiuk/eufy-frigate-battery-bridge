@@ -8,6 +8,7 @@
  */
 'use strict';
 
+const {sleep} = require('../../../infra/config/constants');
 const {log} = require('../../../infra/logger');
 const {unwrapProperty} = require('../../../domain/telemetry');
 const {EUFY_ERROR_CODES} = require('../contract');
@@ -62,6 +63,8 @@ const {syncSdkPtzCapabilities} = require('./sdk-ptz');
  */
 
 const RTSP_STREAM_PROP = 'rtspStream';
+const SDK_RTSP_URL_RPC_TIMEOUT_MS = 15000;
+const STOPPED_BY_GUARD_DETAIL = 'stopped_by_guard';
 const SKIPPED_CONTAINER_KEYS = Object.freeze(new Set(['properties', 'props', 'decodedState', 'decodedProperties']));
 const SDK_TRACKED_PROPERTY_NAMES = Object.freeze(
   new Set([
@@ -101,6 +104,19 @@ const HYBRID_RTSP_WRITE_BLOCKED_RESULT = Object.freeze({
   ok: false,
   errorCode: EUFY_ERROR_CODES.NOT_SUPPORTED,
   detail: 'refusing to write rtspStream on hybrid direct RTSP camera',
+  permanentRejection: true,
+});
+/** @type {EufyActionResult} */
+const STOPPED_BY_GUARD_RESULT = Object.freeze({
+  ok: false,
+  errorCode: EUFY_ERROR_CODES.CLOSED,
+  detail: STOPPED_BY_GUARD_DETAIL,
+});
+/** @type {EufyActionResult} */
+const DIRECT_RTSP_UNSUPPORTED_RESULT = Object.freeze({
+  ok: false,
+  errorCode: EUFY_ERROR_CODES.NOT_SUPPORTED,
+  detail: 'direct RTSP camera does not use SDK RTSP start',
   permanentRejection: true,
 });
 
@@ -434,6 +450,116 @@ async function fetchSdkDevicesInventory(session, bySerial, options = {}) {
   return Object.freeze({ok: true, matchedCount});
 }
 
+/**
+ * Calls `device.rtspUrl` on non-direct cameras missing an RTSP URL (or when `forceRefresh` is set)
+ * and applies the masked URL via `applySdkDeviceProperties`, honoring attempt currency guards.
+ *
+ * @param {SdkCallerPort} session - Active SDK RPC caller.
+ * @param {Camera} cam - Target Camera instance.
+ * @param {{
+ *   attempt?: import("../../../domain/camera/stream-session").SessionAttempt|null,
+ *   syncOptions?: SdkTelemetrySyncOptions,
+ *   forceRefresh?: boolean,
+ *   requireAttempt?: boolean,
+ * }} [opts={}] - Attempt guard and refresh options.
+ * @returns {Promise<EufyActionResult>}
+ */
+async function fetchAndApplySdkRtspUrl(session, cam, opts = {}) {
+  if (cam.isRtspDirect()) {
+    return DIRECT_RTSP_UNSUPPORTED_RESULT;
+  }
+  const attempt = opts.attempt || null;
+  const requireAttempt = opts.requireAttempt !== false;
+  if (requireAttempt && (!attempt || !attempt.isCurrent())) {
+    return STOPPED_BY_GUARD_RESULT;
+  }
+  if (!opts.forceRefresh && cam.getRtspUrl()) {
+    return OK_SDK_ACTION_RESULT;
+  }
+  const res = await session.call('device.rtspUrl', {sn: cam.getSerial()}, {timeoutMs: SDK_RTSP_URL_RPC_TIMEOUT_MS});
+  if (attempt && !attempt.isCurrent()) {
+    return STOPPED_BY_GUARD_RESULT;
+  }
+  const rtspUrl =
+    res && res.ok && isPlainSdkObject(res.response) && typeof res.response.rtspUrl === 'string'
+      ? res.response.rtspUrl.trim()
+      : '';
+  if (rtspUrl) {
+    applySdkDeviceProperties(cam, {rtspStreamUrl: rtspUrl}, opts.syncOptions);
+    if (cam.getRtspUrl()) {
+      return OK_SDK_ACTION_RESULT;
+    }
+  }
+  if (!res || !res.ok) {
+    return toSdkActionResult(res);
+  }
+  return Object.freeze({
+    ok: false,
+    errorCode: EUFY_ERROR_CODES.FAILED,
+    detail: 'RTSP URL not reported by ha-eufy-sdk-bridge',
+  });
+}
+
+/**
+ * Cycles `rtspStream` (`false -> true`) with a settle pause, deduplicating per serial and always
+ * re-enabling `rtspStream: true` in `finally` while connected so a cancelled wake never strands it off.
+ *
+ * @param {SdkCallerPort} session - Active SDK RPC caller.
+ * @param {Camera} cam - Target Camera instance.
+ * @param {{
+ *   togglePromisesBySerial: Map<string, Promise<void>>,
+ *   settleMs: number,
+ *   attempt: import("../../../domain/camera/stream-session").SessionAttempt|null,
+ *   isReady: () => boolean,
+ *   isShuttingDown: () => boolean,
+ *   setRtspEnabled: (cam: Camera, enabled: boolean) => Promise<EufyActionResult>,
+ *   syncOptions?: SdkTelemetrySyncOptions,
+ * }} opts - Toggle dependencies and guards.
+ * @returns {Promise<void>}
+ */
+async function cycleSdkRtspStreamProperty(session, cam, opts) {
+  const serial = cam.getSerial();
+  if (cam.isRtspDirect() || !serial || !opts.isReady() || opts.isShuttingDown()) {
+    return;
+  }
+  const existing = opts.togglePromisesBySerial.get(serial);
+  if (existing) {
+    await existing;
+    return;
+  }
+  const run = (async () => {
+    await opts.setRtspEnabled(cam, false);
+    try {
+      await sleep(opts.settleMs);
+    } finally {
+      if (opts.isReady()) {
+        await opts.setRtspEnabled(cam, true);
+      }
+    }
+    const canRefresh =
+      opts.isReady() &&
+      !opts.isShuttingDown() &&
+      (!opts.attempt || opts.attempt.isCurrent()) &&
+      !cam.getSession().isEstablishedRtsp();
+    if (canRefresh) {
+      await fetchAndApplySdkRtspUrl(session, cam, {
+        attempt: opts.attempt,
+        syncOptions: opts.syncOptions,
+        forceRefresh: true,
+        requireAttempt: Boolean(opts.attempt),
+      });
+    }
+  })();
+  opts.togglePromisesBySerial.set(serial, run);
+  try {
+    await run;
+  } finally {
+    if (opts.togglePromisesBySerial.get(serial) === run) {
+      opts.togglePromisesBySerial.delete(serial);
+    }
+  }
+}
+
 module.exports = {
   SDK_TRACKED_PROPERTY_NAMES,
   isSdkTrackedPropertyEvent,
@@ -443,4 +569,6 @@ module.exports = {
   applySdkDeviceProperties,
   refreshSdkCameraProperties,
   fetchSdkDevicesInventory,
+  fetchAndApplySdkRtspUrl,
+  cycleSdkRtspStreamProperty,
 };

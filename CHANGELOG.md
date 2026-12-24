@@ -4,6 +4,10 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## v0.0.8
 
+- Cycle HomeBase RTSP streaming and refresh reported RTSP URLs on Eufy SDK retries and wake timeouts while keeping
+  direct RTSP cameras untouched and logging adapter-accurate retry messages
+- Frame Eufy SDK demuxed backfill video into complete access units so backfill packet counts and estimated clip
+  durations match decoded frames
 - Accept device serial variants on inbound Eufy SDK WebSocket events so doorbell backfills and camera push triggers
   route instead of being silently dropped
 - Gate routine encoder stdin drain trace records behind the adaptive pre-wake ring while recording anomalous drain

@@ -14,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {ManagedTimer} = require('../../../infra/timers');
 const {EUFY_ERROR_CODES} = require('../contract');
-const {openSdkRecordingDownload} = require('./sdk-media');
+const {AnnexBAccessUnitFramer, openSdkRecordingDownload} = require('./sdk-media');
 
 /** @typedef {import("./sdk-media").SdkStreamFetchLike} SdkStreamFetchLike */
 /** @typedef {import("../contract").EufyErrorCode} EufyErrorCode */
@@ -552,12 +552,20 @@ function demuxMp4ToElementaryStreams(filePath, opts) {
         };
 
         if (proc.stdout) {
+          const framer = new AnnexBAccessUnitFramer(probe.videoCodec, (accessUnit) => {
+            if (!cancelled) {
+              opts.onVideoChunk(accessUnit, {videoCodec: probe.videoCodec});
+            }
+          });
           proc.stdout.on('data', (chunk) => {
             if (!cancelled) {
-              opts.onVideoChunk(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), {videoCodec: probe.videoCodec});
+              framer.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
             }
           });
           proc.stdout.once('close', () => {
+            if (!cancelled) {
+              framer.flush();
+            }
             videoClosed = true;
             maybeSettle();
           });

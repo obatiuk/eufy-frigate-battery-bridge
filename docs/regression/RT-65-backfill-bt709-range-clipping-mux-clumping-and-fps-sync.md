@@ -1,4 +1,4 @@
-# `RT-65`: Backfill Full-Range BT.709 Clipping, Mux Clumping & Source FPS Drift
+# `RT-65`: Backfill BT.709 Clipping, Clumping & FPS Drift
 
 - **Scope:** `ffmpeg-args.js`, `decoder.js`, `encoder.js`, `snapshot-cache.js`, `yuv-canvas.js`, `frame-pipeline.js`,
   `backfill-state.js`, `camera.js`, `frigate-client.js`, `backfill-queue.js` - `AT-02`, `AT-16`, `AT-18`

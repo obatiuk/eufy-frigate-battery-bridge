@@ -1,4 +1,4 @@
-# `RT-81`: API Wake RTSP Re-Wake Under `end_early` & Re-Wake Observability
+# `RT-81`: API Wake RTSP Re-Wake Under `end_early`
 
 - **Scope:** `src/domain/camera/stream-session.js`, `src/domain/camera.js`, `src/services/orchestrator/event-router.js`,
   `AT-11`, `AT-12`

@@ -182,7 +182,9 @@ async function evaluateActiveHoldExtension(cam, clockNow) {
  */
 function checkRtspSessionHealth(cam, now) {
   const session = cam.getSession();
-  const {action, killStalledDec, logMsg} = session.evaluateRtspHealth(now);
+  const retryAction =
+    cfg.eufy_adapter === EUFY_ADAPTERS.EUFY_SDK ? 'cycling rtspStream and refreshing RTSP URL' : undefined;
+  const {action, killStalledDec, logMsg} = session.evaluateRtspHealth(now, retryAction ? {retryAction} : undefined);
   switch (action) {
     case 'retry':
       log.debug(cam, logMsg);

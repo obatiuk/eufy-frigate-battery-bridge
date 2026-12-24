@@ -1,4 +1,4 @@
-# `RT-03`: Spontaneous Camera Wakeups, Multi-Camera Grid Wakeups & Decoder Resets
+# `RT-03`: Spontaneous & Grid Wakeups & Decoder Resets
 
 - **Cause 1 (IPv6 / Docker Bridge Recorder Filter):** The original viewer filter required `127.0.0.1` alongside
   `FFmpeg Frigate`.

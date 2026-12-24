@@ -1,4 +1,4 @@
-# `RT-59`: Harden Eufy RPC `call()`, Check `set_api_schema` & Guard Floating Background RPCs
+# `RT-59`: RPC `call()` Safety, Schema Check & Background Guards
 
 - **Scope:** `src/services/eufy/ws-transport.js`, `src/services/orchestrator/wake.js`, `AT-05`, `AT-06`, `AT-08`
 - **Cause:** `call()` invoked `ws.send(...)` outside a `try/catch` inside its `Promise` executor, so a socket closing

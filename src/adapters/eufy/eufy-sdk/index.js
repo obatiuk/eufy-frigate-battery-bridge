@@ -10,6 +10,7 @@
 
 const {AUDIO} = require('../../../infra/config');
 const {log, formatErrorMessage} = require('../../../infra/logger');
+const {ERROR_RTSP_WAKE_TIMEOUT_INITIATOR} = require('../../../domain/camera/states');
 const {EUFY_ERROR_CODES, EufyPlatform} = require('../contract');
 const {
   OK_SDK_ACTION_RESULT,
@@ -41,6 +42,8 @@ const {
   applySdkDeviceProperties,
   refreshSdkCameraProperties,
   fetchSdkDevicesInventory,
+  fetchAndApplySdkRtspUrl,
+  cycleSdkRtspStreamProperty,
 } = require('./sdk-telemetry');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
@@ -75,6 +78,7 @@ const {
  *   WebSocket?: SdkSocketConstructor,
  *   fetch?: SdkFetchLike,
  *   audioEnabled?: boolean,
+ *   rtspToggleSettleMs?: number,
  *   syncOptions?: SdkTelemetrySyncOptions,
  *   onTriggerEvent?: (cam: Camera, trigger: string, payload: Record<string, unknown>) => void,
  *   onPtzNotify?: (cam: Camera, payload: Record<string, unknown>) => void,
@@ -98,7 +102,7 @@ const {
  */
 
 const RTSP_STREAM_PROP = 'rtspStream';
-const SDK_RTSP_URL_RPC_TIMEOUT_MS = 15000;
+const DEFAULT_RTSP_TOGGLE_SETTLE_MS = 500;
 const SPOTLIGHT_PROP = 'light';
 const STOPPED_BY_GUARD_DETAIL = 'stopped_by_guard';
 const SDK_RECORDINGS_EVENT_NAME = 'sdk_recordings';
@@ -138,13 +142,6 @@ const STOPPED_BY_GUARD_RESULT = Object.freeze({
   ok: false,
   errorCode: EUFY_ERROR_CODES.CLOSED,
   detail: STOPPED_BY_GUARD_DETAIL,
-});
-/** @type {EufyActionResult} */
-const DIRECT_RTSP_UNSUPPORTED_RESULT = Object.freeze({
-  ok: false,
-  errorCode: EUFY_ERROR_CODES.NOT_SUPPORTED,
-  detail: 'direct RTSP camera does not use SDK RTSP start',
-  permanentRejection: true,
 });
 
 /** @type {EufyPlatformCapabilities} */
@@ -236,6 +233,11 @@ class EufySdkPlatform extends EufyPlatform {
     this._fetch = typeof opts.fetch === 'function' ? /** @type {SdkStreamFetchLike} */ (opts.fetch) : undefined;
     /** @type {boolean} */
     this._audioEnabled = typeof opts.audioEnabled === 'boolean' ? opts.audioEnabled : AUDIO;
+    /** @type {number} */
+    this._rtspToggleSettleMs =
+      typeof opts.rtspToggleSettleMs === 'number' && opts.rtspToggleSettleMs >= 0
+        ? opts.rtspToggleSettleMs
+        : DEFAULT_RTSP_TOGGLE_SETTLE_MS;
     /** @type {((cam: Camera, chunk: Uint8Array, metadata: { videoCodec: string }) => void)|null} */
     this._onVideoChunk = typeof opts.onVideoChunk === 'function' ? opts.onVideoChunk : null;
     /** @type {((cam: Camera, chunk: Uint8Array) => void)|null} */
@@ -259,6 +261,8 @@ class EufySdkPlatform extends EufyPlatform {
     this._activeDownloads = new Map();
     /** @type {Map<string, boolean>} */
     this._lastRtspEnabledBySerial = new Map();
+    /** @type {Map<string, Promise<void>>} */
+    this._rtspTogglePromisesBySerial = new Map();
     /** @type {SdkTelemetrySyncOptions} */
     this._syncOptions = this._buildSyncOptions(opts.syncOptions);
     /** @type {EufySdkSession} */
@@ -333,6 +337,7 @@ class EufySdkPlatform extends EufyPlatform {
   async stop() {
     this._cancelAllActiveStreams();
     this._lastRtspEnabledBySerial.clear();
+    this._rtspTogglePromisesBySerial.clear();
     this._session.stop();
   }
 
@@ -400,24 +405,42 @@ class EufySdkPlatform extends EufyPlatform {
   async prepareP2pRetry(_cam, _attempt) {}
 
   /**
-   * Resolves a HomeBase RTSP URL via `device.rtspUrl` without touching `rtspStream` on hybrid direct cameras.
+   * Resolves a HomeBase RTSP URL via `device.rtspUrl` without touching `rtspStream` on hybrid direct cameras,
+   * refreshing unconditionally on retries after an initial wake or mid-session drop.
    *
    * @param {Camera} cam - Target Camera instance.
    * @param {SessionAttempt} attempt - Active wake attempt currency guard.
    * @returns {Promise<EufyActionResult>}
    */
   async startRtspStream(cam, attempt) {
-    return this._fetchAndApplyRtspUrl(cam, attempt);
+    if (!cam.isRtspDirect()) {
+      await this._awaitPendingRtspToggle(cam);
+    }
+    const forceRefresh = !cam.getSession().isFirstWakeAttempt();
+    return fetchAndApplySdkRtspUrl(this._session, cam, {
+      attempt,
+      syncOptions: this._syncOptions,
+      forceRefresh,
+    });
   }
 
   /**
-   * Never disables `rtspStream` on stop per `R-31`.
+   * Never disables `rtspStream` on normal stop per `R-31`; on `error/rtsp-wake-timeout`, cycles
+   * `rtspStream` (`false -> true`) and refreshes `device.rtspUrl` to unstick HomeBase RTSP.
    *
-   * @param {Camera} _cam - Unused Camera instance.
-   * @param {string} _reason - Unused stop reason.
+   * @param {Camera} cam - Target Camera instance.
+   * @param {string} reason - Initiator or stop reason.
    * @returns {Promise<EufyActionResult>}
    */
-  async stopRtspStream(_cam, _reason) {
+  async stopRtspStream(cam, reason) {
+    if (
+      reason === ERROR_RTSP_WAKE_TIMEOUT_INITIATOR &&
+      !cam.isRtspDirect() &&
+      this._session.isReady() &&
+      !this._isShuttingDownFn()
+    ) {
+      await this._cycleRtspStreamProperty(cam, null);
+    }
     return OK_SDK_ACTION_RESULT;
   }
 
@@ -602,12 +625,28 @@ class EufySdkPlatform extends EufyPlatform {
   }
 
   /**
+   * Awaits any in-flight `rtspStream` toggle, cycles `rtspStream` (`false -> true`) on retry 1
+   * to recover a dropped/stalled HomeBase RTSP stream, and otherwise refreshes missing URLs.
+   *
    * @param {Camera} cam - Target Camera instance.
    * @param {SessionAttempt} attempt - Active wake attempt currency guard.
    * @returns {Promise<void>}
    */
-  prepareRtspWake(cam, attempt) {
-    return this._ensureRtspUrlFromRefresh(cam, attempt);
+  async prepareRtspWake(cam, attempt) {
+    if (cam.isRtspDirect() || !attempt || !attempt.isCurrent()) {
+      return;
+    }
+    await this._awaitPendingRtspToggle(cam);
+    const session = cam.getSession();
+    if (!attempt.isCurrent() || session.isEstablishedRtsp()) {
+      return;
+    }
+    if (session.getRestartCount() === 1 && this._session.isReady() && !this._isShuttingDownFn()) {
+      log.debug(cam, 'RTSP stream stalled without video on retry, cycling rtspStream (false -> true)');
+      await this._cycleRtspStreamProperty(cam, attempt);
+      return;
+    }
+    await this._ensureRtspUrlFromRefresh(cam, attempt);
   }
 
   /**
@@ -625,7 +664,7 @@ class EufySdkPlatform extends EufyPlatform {
    * @returns {Promise<void>}
    */
   async refreshMissingRtspUrl(cam, attempt) {
-    await this._fetchAndApplyRtspUrl(cam, attempt);
+    await fetchAndApplySdkRtspUrl(this._session, cam, {attempt, syncOptions: this._syncOptions});
   }
 
   /**
@@ -821,6 +860,9 @@ class EufySdkPlatform extends EufyPlatform {
           return;
         }
         const serial = cam.getSerial();
+        if (serial && this._rtspTogglePromisesBySerial.has(serial)) {
+          return;
+        }
         const target = Boolean(enabled);
         if (serial && this._lastRtspEnabledBySerial.get(serial) === target) {
           return;
@@ -1039,48 +1081,33 @@ class EufySdkPlatform extends EufyPlatform {
   }
 
   /**
-   * Calls `device.rtspUrl` on non-direct cameras missing an RTSP URL and applies the masked URL
-   * via `applySdkDeviceProperties`, honoring attempt currency guards.
+   * Awaits any in-flight `rtspStream` (`false -> true`) toggle for `cam`.
    *
    * @param {Camera} cam - Target Camera instance.
-   * @param {SessionAttempt} attempt - Active wake attempt currency guard.
-   * @returns {Promise<EufyActionResult>}
+   * @returns {Promise<void>}
    */
-  async _fetchAndApplyRtspUrl(cam, attempt) {
-    if (cam.isRtspDirect()) {
-      return DIRECT_RTSP_UNSUPPORTED_RESULT;
+  async _awaitPendingRtspToggle(cam) {
+    const serial = cam.getSerial();
+    const pending = serial ? this._rtspTogglePromisesBySerial.get(serial) : undefined;
+    if (pending) {
+      await pending;
     }
-    if (!attempt || !attempt.isCurrent()) {
-      return STOPPED_BY_GUARD_RESULT;
-    }
-    if (cam.getRtspUrl()) {
-      return OK_SDK_ACTION_RESULT;
-    }
-    const res = await this._session.call(
-      'device.rtspUrl',
-      {sn: cam.getSerial()},
-      {timeoutMs: SDK_RTSP_URL_RPC_TIMEOUT_MS}
-    );
-    if (!attempt.isCurrent()) {
-      return STOPPED_BY_GUARD_RESULT;
-    }
-    const rtspUrl =
-      res && res.ok && isPlainSdkObject(res.response) && typeof res.response.rtspUrl === 'string'
-        ? res.response.rtspUrl.trim()
-        : '';
-    if (rtspUrl) {
-      applySdkDeviceProperties(cam, {rtspStreamUrl: rtspUrl}, this._syncOptions);
-      if (cam.getRtspUrl()) {
-        return OK_SDK_ACTION_RESULT;
-      }
-    }
-    if (!res || !res.ok) {
-      return toSdkActionResult(res);
-    }
-    return Object.freeze({
-      ok: false,
-      errorCode: EUFY_ERROR_CODES.FAILED,
-      detail: 'RTSP URL not reported by ha-eufy-sdk-bridge',
+  }
+
+  /**
+   * @param {Camera} cam - Target Camera instance.
+   * @param {SessionAttempt|null} attempt - Optional active wake attempt currency guard.
+   * @returns {Promise<void>}
+   */
+  _cycleRtspStreamProperty(cam, attempt) {
+    return cycleSdkRtspStreamProperty(this._session, cam, {
+      togglePromisesBySerial: this._rtspTogglePromisesBySerial,
+      settleMs: this._rtspToggleSettleMs,
+      attempt,
+      isReady: () => this._session.isReady(),
+      isShuttingDown: this._isShuttingDownFn,
+      setRtspEnabled: (c, enabled) => this.setRtspEnabled(c, enabled),
+      syncOptions: this._syncOptions,
     });
   }
 

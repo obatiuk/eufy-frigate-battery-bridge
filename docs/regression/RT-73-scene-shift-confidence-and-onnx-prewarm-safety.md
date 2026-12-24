@@ -1,4 +1,4 @@
-# `RT-73`: Scene-Shift Registration Threshold Parity & ONNX Worker Prewarm/Unload Safety
+# `RT-73`: Scene-Shift Threshold & ONNX Prewarm/Unload Safety
 
 - **Scope:** `src/domain/privacy-mask.js`, `src/services/mask-detector/onnx-locator.js`, `AT-20`
 - **Cause:** Two runtime edge-case bugs surfaced during pre-release audit:
