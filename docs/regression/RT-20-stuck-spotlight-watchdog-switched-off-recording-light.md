@@ -1,4 +1,4 @@
-# `RT-20`: Stuck Spotlight Watchdog Switched Off a Light That a Recording Still Needed
+# `RT-20`: Spotlight Watchdog Cutoff Mid-Recording
 
 - **Cause:** `shouldTurnOffStuckIdleLight()` measured its `15s` grace from the last session or motion event and only
   used the time the light turned on when no activity had ever been recorded. A spotlight that motion had just switched

@@ -1,4 +1,4 @@
-# `RT-13`: Two-Pipe Backfill EOF Deadlock & `RTSP` Re-Wake Loops
+# `RT-13`: Backfill EOF Deadlock & RTSP Loops
 
 - **Scope:** Two-Pipe Backfill Audio/Video EOF Deadlock, Stale Waking Snapshot Flash on Mid-Session `RTSP` Re-Wake,
   Post-Motion `RTSP` Re-Wake Loops & Premature `RTSP` Handshake Kills

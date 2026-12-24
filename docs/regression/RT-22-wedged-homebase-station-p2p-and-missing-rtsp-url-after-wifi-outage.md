@@ -1,4 +1,4 @@
-# `RT-22`: Wedged HomeBase P2P & Missing `rtspStreamUrl` After Outage
+# `RT-22`: Wedged HB P2P & Missing RTSP URL
 
 - **Cause:** After an intermediate Wi-Fi outage, all camera wakes (`RTSP` and `P2P`) timed out indefinitely even after
   restarting Frigate and `eufy-frigate-battery-bridge`, while the Eufy mobile app continued streaming live:

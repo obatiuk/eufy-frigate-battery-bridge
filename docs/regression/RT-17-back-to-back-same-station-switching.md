@@ -1,4 +1,4 @@
-# `RT-17`: Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Window
+# `RT-17`: Same-Station P2P Switching Clip Loss
 
 - **Symptom:** When a waiting camera on the same station started immediately after another camera's session ended, the
   station wake pacing delay (`STATION_WAKE_PACING_MS = 2500ms`) was applied, causing the second camera to wait ~2.5s

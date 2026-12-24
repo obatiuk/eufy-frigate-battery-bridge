@@ -1,4 +1,4 @@
-# `RT-08`: Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` Re-Wake Loops
+# `RT-08`: Startup Mask Sync & RTSP Linger Loops
 
 - **Scope:** Duplicate Startup Mask Sync, Post-Viewer Linger RTSP Re-Wake Loops & Lingering Station Stream Preemption
 

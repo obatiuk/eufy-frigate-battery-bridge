@@ -1,4 +1,4 @@
-# `RT-14`: Doorbell Drain from Post-Sleep `P2P` Re-Wake Loops
+# `RT-14`: Post-Sleep P2P Re-Wake Drain
 
 - **Scope:** Overnight Doorbell Battery Drain from Post-Sleep `P2P` Self-Re-Wake Loops, Sub-`100ms` `stop_livestream` /
   `start_livestream` Radio Collisions, Low-Battery `MSE` Viewer `driver.poll_refresh` Wakes, Stuck Idle Spotlights &

@@ -116,6 +116,7 @@ const SDK_HANDSHAKE_TIMEOUT_MS = 10000;
 const SDK_PING_INTERVAL_MS = 30000;
 const SDK_PONG_TIMEOUT_MS = 10000;
 const SDK_HTTP_TIMEOUT_MS = 5000;
+const SDK_RECORDINGS_TIMEOUT_MS = 30000;
 const SDK_MAX_JSON_BYTES = 1048576;
 const MS_PER_SECOND = 1000;
 const SDK_ERROR_GATE_KEY = 'ws-error';
@@ -659,7 +660,13 @@ class EufySdkSession {
         records: EMPTY_RECORDINGS,
       });
     }
-    const res = await this.fetchJson('/recordings/' + encodeURIComponent(trimmed), options);
+    const requestOptions =
+      options && typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+        ? options
+        : options
+          ? {...options, timeoutMs: SDK_RECORDINGS_TIMEOUT_MS}
+          : {timeoutMs: SDK_RECORDINGS_TIMEOUT_MS};
+    const res = await this.fetchJson('/recordings/' + encodeURIComponent(trimmed), requestOptions);
     if (!res.ok) {
       return Object.freeze({
         ok: false,

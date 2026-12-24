@@ -1,4 +1,4 @@
-# `RT-05`: Center Overlay False Motion & Black Screens on Rapid Camera Switching
+# `RT-05`: Overlay False Motion & Switch Blackout
 
 - **Cause 1:** The centered `820x336` modal cannot be masked in Frigate without blinding center-frame motion
   detection.

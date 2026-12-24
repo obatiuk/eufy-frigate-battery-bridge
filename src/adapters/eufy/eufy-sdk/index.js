@@ -479,6 +479,8 @@ class EufySdkPlatform extends EufyPlatform {
     const serial = cam.getSerial();
     const res = await this._session.fetchRecordings(serial);
     if (!res.ok) {
+      const errorDetail = res.error || res.errorCode || 'failed';
+      log.warn(cam, 'ha-eufy-sdk-bridge /recordings query failed (' + errorDetail + ')');
       return Object.freeze({ok: false, errorCode: res.errorCode, detail: res.error});
     }
     this._invokeOnDatabaseQueryResult(cam, {

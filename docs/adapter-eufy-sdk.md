@@ -35,8 +35,9 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.
   `[WARN ]` and are skipped; `recording_*` keys only take effect under `eufy-ws` with `power_mode: "custom"`;
   `supportsFaceRecognition` and `supportsStationRecycle` are `false` (`ha-eufy-sdk-bridge` owns station recovery
   internally); `ptzCalibrate()` returns `NOT_SUPPORTED`.
-- **Timeout constants:** `SDK_HTTP_TIMEOUT_MS = 5000` (metadata HTTP calls), `SDK_RTSP_URL_RPC_TIMEOUT_MS = 15000`
-  (`device.rtspUrl` lookup), `SDK_LIVE_CONNECT_TIMEOUT_MS = 20000` (`/stream` and `/audio` headers, `RT-89`),
+- **Timeout constants:** `SDK_HTTP_TIMEOUT_MS = 5000` (metadata HTTP calls), `SDK_RECORDINGS_TIMEOUT_MS = 30000`
+  (`/recordings/<sn>` database queries, `RT-95`), `SDK_RTSP_URL_RPC_TIMEOUT_MS = 15000` (`device.rtspUrl` lookup),
+  `SDK_LIVE_CONNECT_TIMEOUT_MS = 20000` (`/stream` and `/audio` headers, `RT-89`),
   `SDK_RECORDING_CONNECT_TIMEOUT_MS = 30000` (buffered MP4 headers), `SDK_DOWNLOAD_NO_VIDEO_TIMEOUT_MS = 45000` (vs
   `10000` on `eufy-ws`), `SDK_PTZ_STEP_ACK_WAIT_MS = 250`, and `SDK_PTZ_STEP_RPC_TIMEOUT_MS = 35000`.
 
@@ -69,7 +70,8 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.
 - `EufySdkPlatform.startLiveStream()` calls `markP2pStreamReady(Date.now())` before `stream.start` settles, then opens
   `GET /stream/<sn>` (rolling back with `stream.stop` on HTTP failure) and optional `GET /audio/<sn>` (audio `404`
   keeps video running), cancelling both streams on `stopLiveStream()`, disconnect, or `stop()`.
-- `HomeBase 3` backfill queries `GET /recordings/<sn>` and downloads MP4 clips via
+- `HomeBase 3` backfill queries `GET /recordings/<sn>` (defaulting to `SDK_RECORDINGS_TIMEOUT_MS = 30000` so `~15s`
+  `readDatabase` timeouts do not abort early and logging `[WARN]` on failure, `RT-95`) and downloads MP4 clips via
   `GET /recording/<sn>/<name>?cipher=<id>` (`cipherId` forwarded cleanly when present). Because `0.8.0` buffers and
   muxes the full MP4 before sending HTTP `200` headers, `sdk-media.js` defaults recording connect timeout to `30s` and
   `src/session/housekeeping.js` uses `SDK_DOWNLOAD_NO_VIDEO_TIMEOUT_MS` (`45s` on `eufy-sdk` vs `10s` on `eufy-ws`).

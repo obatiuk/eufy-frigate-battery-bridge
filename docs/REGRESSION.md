@@ -3,27 +3,27 @@
 Add `RT-NN-slug.md`, row, and test.
 
 - **RT-01** [Missing Telemetry on `eufy-security-ws` API Schema 13-21](regression/RT-01-missing-telemetry-on-eufy-security-ws-api.md) - `eufy-ws.js`, `telemetry.js` - AT-18
-- **RT-02** [Cross-Camera Residual Frame Contamination](regression/RT-02-cross-camera-residual-frame-contamination-doorbell-showing.md) - `session.js`, `camera.js`, `encoder.js`, `snapshot-cache.js`, `config.js` - AT-13, AT-18
+- **RT-02** [Cross-Camera Frame Contamination](regression/RT-02-cross-camera-residual-frame-contamination-doorbell-showing.md) - `session.js`, `camera.js`, `encoder.js`, `snapshot-cache.js`, `config.js` - AT-13, AT-18
 - **RT-03** [Spontaneous & Grid Wakeups & Decoder Resets](regression/RT-03-spontaneous-camera-wakeups-multi-camera-grid-wakeups.md) - `viewers.js`, `camera.js`, `decoder.js`, `session.js` - AT-14, AT-18
 - **RT-04** [VA-API Hardware Encoding Compatibility & Sleeping Frame Sharpness](regression/RT-04-va-api-hardware-encoding-compatibility-sleeping-frame.md) - `encoder.js`, `snapshot-cache.js`, `decoder.js` - AT-18
-- **RT-05** [Center Overlay False Motion & Black Screens on Rapid Camera Switching](regression/RT-05-center-overlay-false-motion-black-screens-on.md) - `card-renderer.js`, `status-card.js`, `camera.js`, `encoder.js`, `client.js`, `config.js` - AT-17, AT-18
-- **RT-06** [HomeBase 3 RTSP Wake, P2P Extensions & Download Pacing](regression/RT-06-homebase-3-rtsp-wake-sequence-p2p-extension.md) - `session.js`, `camera.js`, `eufy-ws.js`, `decoder.js`, `encoder.js` - AT-05, AT-12, AT-16
+- **RT-05** [Overlay False Motion & Switch Blackout](regression/RT-05-center-overlay-false-motion-black-screens-on.md) - `card-renderer.js`, `status-card.js`, `camera.js`, `encoder.js`, `client.js`, `config.js` - AT-17, AT-18
+- **RT-06** [HB3 RTSP Wake, P2P & Download Pacing](regression/RT-06-homebase-3-rtsp-wake-sequence-p2p-extension.md) - `session.js`, `camera.js`, `eufy-ws.js`, `decoder.js`, `encoder.js` - AT-05, AT-12, AT-16
 - **RT-07** [Doorbell Drain, Late P2P Wake & Backfill Cancellation](regression/RT-07-battery-doorbell-drain-late-p2p-wake-companion.md) - `camera.js`, `config.js`, `session.js`, `backfill-job.js`, `telemetry.js` - AT-01, AT-02, AT-10, AT-15
-- **RT-08** [Duplicate Startup Mask Sync & Post-Viewer Linger `RTSP` Re-Wake Loops](regression/RT-08-duplicate-startup-mask-sync-post-viewer-linger.md) - `masks.js`, `camera.js`, `app.js`, `session.js` - AT-09, AT-14, AT-17
+- **RT-08** [Startup Mask Sync & RTSP Linger Loops](regression/RT-08-duplicate-startup-mask-sync-post-viewer-linger.md) - `masks.js`, `camera.js`, `app.js`, `session.js` - AT-09, AT-14, AT-17
 - **RT-09** [Truncated `"backfill"` Clips & Multi-Clip Visits](regression/RT-09-truncated-backfill-clips-on-battery-doorbells-multi.md) - `backfill-job.js`, `decoder.js`, `encoder.js`, `camera.js`, `session.js`, `client.js` - AT-15, AT-16
 - **RT-10** [Backfill Slow-Mo Under Backpressure & Low-Battery Drain](regression/RT-10-backfill-slow-motion-playback-under-backpressure-low.md) - `encoder.js`, `camera.js`, `eufy-ws.js`, `telemetry.js` - AT-07, AT-16
 - **RT-11** [Depleted Camera Appearing Asleep & Deep-Standby FPs](regression/RT-11-depleted-battery-offline-camera-still-appearing-asleep.md) - `telemetry.js`, `camera.js`, `eufy-ws.js`, `encoder.js`, `client.js` - AT-07
 - **RT-12** [Delayed Battery-Swap Recovery & Early Audio Drop](regression/RT-12-delayed-offline-battery-swap-recovery-early-pre.md) - `camera.js`, `telemetry.js`, `session.js`, `client.js`, `eufy-ws.js`, `http-server.js` - AT-07, AT-11, AT-12, AT-16
-- **RT-13** [Two-Pipe Backfill EOF Deadlock & `RTSP` Re-Wake Loops](regression/RT-13-two-pipe-backfill-audio-video-eof-deadlock.md) - `camera.js`, `session.js`, `decoder.js`, `encoder.js`, `client.js`, `eufy-ws.js` - AT-11, AT-12, AT-16, AT-17, AT-18
-- **RT-14** [Doorbell Drain from Post-Sleep `P2P` Re-Wake Loops](regression/RT-14-overnight-doorbell-battery-drain-from-post-sleep.md) - `camera.js`, `telemetry.js`, `session.js`, `eufy-ws.js`, `viewers.js`, `backfill-job.js` - AT-07, AT-08, AT-09, AT-10
+- **RT-13** [Backfill EOF Deadlock & RTSP Loops](regression/RT-13-two-pipe-backfill-audio-video-eof-deadlock.md) - `camera.js`, `session.js`, `decoder.js`, `encoder.js`, `client.js`, `eufy-ws.js` - AT-11, AT-12, AT-16, AT-17, AT-18
+- **RT-14** [Post-Sleep P2P Re-Wake Drain](regression/RT-14-overnight-doorbell-battery-drain-from-post-sleep.md) - `camera.js`, `telemetry.js`, `session.js`, `eufy-ws.js`, `viewers.js`, `backfill-job.js` - AT-07, AT-08, AT-09, AT-10
 - **RT-15** [Missing Initial Backfill Frames, Choppy Audio & Clip Gaps](regression/RT-15-missing-initial-1-07s-16-frames-choppy.md) - `camera.js`, `encoder.js`, `decoder.js`, `backfill-job.js`, `session.js`, `card-renderer.js`, `config.js` - AT-01, AT-02, AT-03, AT-04, AT-05, AT-16, AT-18
 - **RT-16** [`"backfill"` `/api/wake` No-Clip, Viewer Block & Isolation](regression/RT-16-backfill-mode-api-wake-when-no-eufy.md) - `session.js`, `camera.js`, `config.js`, `client.js`, `backfill-job.js`, `card-renderer.js` - AT-01, AT-02, AT-03, AT-04, AT-13, AT-14, AT-16, AT-17, AT-18
-- **RT-17** [Back-to-Back Same-Station P2P Switching Lost ~2.5s Recording Window](regression/RT-17-back-to-back-same-station-switching.md) - `session.js` - AT-13
+- **RT-17** [Same-Station P2P Switching Clip Loss](regression/RT-17-back-to-back-same-station-switching.md) - `session.js` - AT-13
 - **RT-18** [Cooldown Bypassed During Active Eufy Triggers](regression/RT-18-cooldown-blocked-viewer-wake-during-active-trigger.md) - `camera.js` - AT-09
 - **RT-19** [RTSP Wake Retry Restarted a Camera Wake That Was Still in Progress](regression/RT-19-rtsp-retry-restarted-wake-in-progress.md) - `camera.js`, `session.js` - AT-01, AT-05
-- **RT-20** [Stuck Spotlight Watchdog Switched Off a Light That a Recording Still Needed](regression/RT-20-stuck-spotlight-watchdog-switched-off-recording-light.md) - `camera.js`, `eufy-ws.js`, `session.js` - AT-10
+- **RT-20** [Spotlight Watchdog Cutoff Mid-Recording](regression/RT-20-stuck-spotlight-watchdog-switched-off-recording-light.md) - `camera.js`, `eufy-ws.js`, `session.js` - AT-10
 - **RT-21** [End-of-Hold Blind Spot, Stale Cooldown & No-Op Holds](regression/RT-21-end-of-hold-frigate-blind-spot-and-stale-event-cooldown.md) - `camera.js`, `client.js`, `session.js` - AT-11, AT-12, AT-17
-- **RT-22** [Wedged HomeBase P2P & Missing `rtspStreamUrl` After Outage](regression/RT-22-wedged-homebase-station-p2p-and-missing-rtsp-url-after-wifi-outage.md) - `eufy-ws.js`, `session.js`, `camera.js`, `telemetry.js` - AT-05, AT-07, AT-08, AT-10, AT-18
+- **RT-22** [Wedged HB P2P & Missing RTSP URL](regression/RT-22-wedged-homebase-station-p2p-and-missing-rtsp-url-after-wifi-outage.md) - `eufy-ws.js`, `session.js`, `camera.js`, `telemetry.js` - AT-05, AT-07, AT-08, AT-10, AT-18
 - **RT-23** [Loitering Substring Matched Ring Priority](regression/RT-23-loitering-event-substring-matched-doorbell-ring-priority.md) - `config.js` - AT-13
 - **RT-24** [Restart Marked Cameras Unavailable in Frigate](regression/RT-24-service-restart-camera-unavailable-without-frigate-restart.md) - `telemetry.js`, `eufy-ws.js`, `session.js`, `client.js` - AT-07, AT-08
 - **RT-25** [Multi-Cam FFmpeg Threads, Probe Churn & Unbounded Queues](regression/RT-25-multi-camera-ffmpeg-thread-footprint-and-buffer-leaks.md) - `encoder.js`, `decoder.js`, `snapshot-cache.js`, `status-card.js`, `card-renderer.js`, `camera.js`, `session.js` - AT-16, AT-18, AT-19
@@ -96,3 +96,4 @@ Add `RT-NN-slug.md`, row, and test.
 - **RT-92** [Always-On `ENC_STDIN_DRAIN` Flooded Adaptive Traces](regression/RT-92-trace-enc-stdin-drain-gating.md) - `index.js` - AT-18
 - **RT-93** [Eufy SDK HomeBase RTSP Re-Wake & Retry Recovery](regression/RT-93-eufy-sdk-rtsp-rewake-recovery.md) - `index.js`, `sdk-telemetry.js`, `stream-session.js`, `housekeeping.js` - AT-05, AT-08, AT-12
 - **RT-94** [Eufy SDK Annex-B Access-Unit Framing](regression/RT-94-eufy-sdk-annexb-au-framing.md) - `sdk-media.js`, `sdk-mp4-demux.js` - AT-16
+- **RT-95** [Eufy SDK Recordings Query Timeout & Warning](regression/RT-95-eufy-sdk-recordings-query-timeout.md) - `sdk-transport.js`, `index.js` - AT-02, AT-16
