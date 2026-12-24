@@ -52,6 +52,7 @@ YYYY-MM-DD HH:MM:SS - [DEBUG] - [camera] [STATE] message
   video is saved.
 - `rtsp-direct-probe`: Passive `5s` background probe and `DEBUG` sleep closure on an idle direct `rtsp_url` camera when
   no video frame is returned.
+- `rtsp-direct-end`: Direct `rtsp_url` stream ended or stalled after receiving video.
 - `bridge-timer`: Normal `SLEEP` when both `hold_secs` and `view_linger_secs` timers expire.
 - `bridge-early-sleep/eufy-cleared` / `bridge-early-sleep/quiet-timeout`: Closed early by optional battery saver once
   `idle_timeout_secs` has elapsed and Frigate confirms no active tracked objects.

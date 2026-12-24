@@ -33,7 +33,10 @@ const DEFAULT_RTSP_START_DEDUP_WINDOW_MS = 2000;
 const DEFAULT_RTSP_RPC_ECHO_GRACE_MS = 1000;
 const DEFAULT_RAPID_RTSP_DROP_MS = 5000;
 
-const RTSP_DIRECT_PROBE_INITIATOR = 'rtsp-direct-probe';
+const RTSP_DIRECT_INITIATORS = Object.freeze({
+  PROBE: 'rtsp-direct-probe',
+  END: 'rtsp-direct-end',
+});
 const RTSP_STANDBY_404_REGEX = /\b404(?:\b|[a-z])|not found/i;
 const RTSP_NETWORK_UNREACHABLE_REGEX = new RegExp(
   '\\b(?:connection refused|timed out|timeout|no route to host|host is down|network is unreachable|' +
@@ -308,7 +311,7 @@ function hasRecentRtspStartAttempt(session, now, windowMs = DEFAULT_RTSP_START_D
  */
 function isPassiveRtspDirectProbe(session) {
   return Boolean(
-    session.directRtsp && session.active && !session.gotVideo && session.initiator === RTSP_DIRECT_PROBE_INITIATOR
+    session.directRtsp && session.active && !session.gotVideo && session.initiator === RTSP_DIRECT_INITIATORS.PROBE
   );
 }
 
@@ -419,7 +422,7 @@ module.exports = {
   DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS,
   DEFAULT_RTSP_HANDSHAKE_MIN_MS,
   DEFAULT_RTSP_DEC_STALL_MS,
-  RTSP_DIRECT_PROBE_INITIATOR,
+  RTSP_DIRECT_INITIATORS,
   SessionAttempt,
   roundTenths,
   computeSessionUptimeSecs,

@@ -296,7 +296,7 @@ describe('StreamSession direct rtsp_url probe rules', () => {
       isReachableStandby: false,
       disruptionChanged: false,
     }));
-    assert.equal(endedDrop.stopInitiator, 'eufy/rtsp-end');
+    assert.equal(endedDrop.stopInitiator, 'rtsp-direct-end');
     assert.equal(endedDrop.isReachableStandby, true);
   });
 

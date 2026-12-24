@@ -23,7 +23,7 @@ const {
   DEFAULT_RTSP_DIRECT_STABLE_FRAME_MAX_AGE_MS,
   DEFAULT_RTSP_HANDSHAKE_MIN_MS,
   DEFAULT_RTSP_DEC_STALL_MS,
-  RTSP_DIRECT_PROBE_INITIATOR,
+  RTSP_DIRECT_INITIATORS,
   SessionAttempt,
 } = require('./session-attempt');
 
@@ -1010,7 +1010,7 @@ class StreamSession {
    */
   markRtspDirectProbeMeta() {
     this.reason = RTSP_DIRECT_STREAM_REASON;
-    this.initiator = RTSP_DIRECT_PROBE_INITIATOR;
+    this.initiator = RTSP_DIRECT_INITIATORS.PROBE;
   }
 
   /**
@@ -1032,7 +1032,7 @@ class StreamSession {
     if (this.gotVideo) {
       return Object.freeze({
         stopWhy: 'direct RTSP stream ended (code=' + code + ', info="' + (reasonText || '') + '")',
-        stopInitiator: 'eufy/rtsp-end',
+        stopInitiator: RTSP_DIRECT_INITIATORS.END,
         disruptionChanged: false,
         isReachableStandby: true,
         statusLog: '',
@@ -1042,7 +1042,7 @@ class StreamSession {
     const {isReachableStandby, disruptionChanged} = recordFailure(clarifiedReason);
     return Object.freeze({
       stopWhy: sessionAttempt.formatDirectProbeStopWhy(isReachableStandby, isNetworkUnreachable, clarifiedReason),
-      stopInitiator: RTSP_DIRECT_PROBE_INITIATOR,
+      stopInitiator: RTSP_DIRECT_INITIATORS.PROBE,
       disruptionChanged,
       isReachableStandby,
       statusLog: disruptionChanged
