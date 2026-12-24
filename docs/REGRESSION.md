@@ -5,7 +5,7 @@ Add `RT-NN-slug.md`, row, and test.
 - **RT-01** [Missing Telemetry on `eufy-security-ws` API Schema 13-21](regression/RT-01-missing-telemetry-on-eufy-security-ws-api.md) - `eufy-ws.js`, `telemetry.js` - AT-18
 - **RT-02** [Cross-Camera Frame Contamination](regression/RT-02-cross-camera-residual-frame-contamination-doorbell-showing.md) - `session.js`, `camera.js`, `encoder.js`, `snapshot-cache.js`, `config.js` - AT-13, AT-18
 - **RT-03** [Spontaneous & Grid Wakeups & Decoder Resets](regression/RT-03-spontaneous-camera-wakeups-multi-camera-grid-wakeups.md) - `viewers.js`, `camera.js`, `decoder.js`, `session.js` - AT-14, AT-18
-- **RT-04** [VA-API Hardware Encoding Compatibility & Sleeping Frame Sharpness](regression/RT-04-va-api-hardware-encoding-compatibility-sleeping-frame.md) - `encoder.js`, `snapshot-cache.js`, `decoder.js` - AT-18
+- **RT-04** [VA-API Encode & Sleeping Frame Sharpness](regression/RT-04-va-api-hardware-encoding-compatibility-sleeping-frame.md) - `encoder.js`, `snapshot-cache.js`, `decoder.js` - AT-18
 - **RT-05** [Overlay False Motion & Switch Blackout](regression/RT-05-center-overlay-false-motion-black-screens-on.md) - `card-renderer.js`, `status-card.js`, `camera.js`, `encoder.js`, `client.js`, `config.js` - AT-17, AT-18
 - **RT-06** [HB3 RTSP Wake, P2P & Download Pacing](regression/RT-06-homebase-3-rtsp-wake-sequence-p2p-extension.md) - `session.js`, `camera.js`, `eufy-ws.js`, `decoder.js`, `encoder.js` - AT-05, AT-12, AT-16
 - **RT-07** [Doorbell Drain, Late P2P Wake & Backfill Cancellation](regression/RT-07-battery-doorbell-drain-late-p2p-wake-companion.md) - `camera.js`, `config.js`, `session.js`, `backfill-job.js`, `telemetry.js` - AT-01, AT-02, AT-10, AT-15
@@ -20,7 +20,7 @@ Add `RT-NN-slug.md`, row, and test.
 - **RT-16** [`"backfill"` `/api/wake` No-Clip, Viewer Block & Isolation](regression/RT-16-backfill-mode-api-wake-when-no-eufy.md) - `session.js`, `camera.js`, `config.js`, `client.js`, `backfill-job.js`, `card-renderer.js` - AT-01, AT-02, AT-03, AT-04, AT-13, AT-14, AT-16, AT-17, AT-18
 - **RT-17** [Same-Station P2P Switching Clip Loss](regression/RT-17-back-to-back-same-station-switching.md) - `session.js` - AT-13
 - **RT-18** [Cooldown Bypassed During Active Eufy Triggers](regression/RT-18-cooldown-blocked-viewer-wake-during-active-trigger.md) - `camera.js` - AT-09
-- **RT-19** [RTSP Wake Retry Restarted a Camera Wake That Was Still in Progress](regression/RT-19-rtsp-retry-restarted-wake-in-progress.md) - `camera.js`, `session.js` - AT-01, AT-05
+- **RT-19** [RTSP Retry Restarted Active Wake](regression/RT-19-rtsp-retry-restarted-wake-in-progress.md) - `camera.js`, `session.js` - AT-01, AT-05
 - **RT-20** [Spotlight Watchdog Cutoff Mid-Recording](regression/RT-20-stuck-spotlight-watchdog-switched-off-recording-light.md) - `camera.js`, `eufy-ws.js`, `session.js` - AT-10
 - **RT-21** [End-of-Hold Blind Spot, Stale Cooldown & No-Op Holds](regression/RT-21-end-of-hold-frigate-blind-spot-and-stale-event-cooldown.md) - `camera.js`, `client.js`, `session.js` - AT-11, AT-12, AT-17
 - **RT-22** [Wedged HB P2P & Missing RTSP URL](regression/RT-22-wedged-homebase-station-p2p-and-missing-rtsp-url-after-wifi-outage.md) - `eufy-ws.js`, `session.js`, `camera.js`, `telemetry.js` - AT-05, AT-07, AT-08, AT-10, AT-18
@@ -29,7 +29,7 @@ Add `RT-NN-slug.md`, row, and test.
 - **RT-25** [Multi-Cam FFmpeg Threads, Probe Churn & Unbounded Queues](regression/RT-25-multi-camera-ffmpeg-thread-footprint-and-buffer-leaks.md) - `encoder.js`, `decoder.js`, `snapshot-cache.js`, `status-card.js`, `card-renderer.js`, `camera.js`, `session.js` - AT-16, AT-18, AT-19
 - **RT-26** [Unspawned FFmpeg SIGTERM, Spawn Detach & Reporter Crash](regression/RT-26-unspawned-ffmpeg-kill-group-sigterm-and-spawn-backoff.md) - `camera.js`, `decoder.js`, `encoder.js` - AT-05, AT-06, AT-07, AT-18
 - **RT-27** [MSE Live Keyframe Burst, Live Frame Drain Drift & High-FPS RTSP Overflow](regression/RT-27-mse-live-keyframe-burst-and-live-frame-pacing.md) - `camera.js`, `decoder.js` - AT-05, AT-18
-- **RT-28** [Invalid `/api/wake` Targets, Malformed Payloads & Direct `rtsp_url` Handling](regression/RT-28-api-wake-validation-and-direct-rtsp-handling.md) - `http-server.js`, `session.js`, `camera.js` - AT-17
+- **RT-28** [Invalid `/api/wake` & Direct `rtsp_url`](regression/RT-28-api-wake-validation-and-direct-rtsp-handling.md) - `http-server.js`, `session.js`, `camera.js` - AT-17
 - **RT-29** [Low-Battery Swap Offline Latch, Eager Boot Encoders & Service Health Split](regression/RT-29-low-battery-swap-boot-encoders-and-health-split.md) - `telemetry.js`, `app.js`, `eufy-ws.js`, `masks.js`, `viewers.js` - AT-07, AT-08, AT-18
 - **RT-30** [Mid-Backfill /api/wake Upgrade, Download Queue Preservation & WS-Drop Wake Safety](regression/RT-30-backfill-api-wake-upgrade-and-timer-safety.md) - `camera.js`, `session.js` - AT-01, AT-03, AT-13, AT-16, AT-17
 - **RT-31** [Secret Redaction, Log Escaping & Port Validation](regression/RT-31-secret-redaction-log-escaping-and-port-validation.md) - `logger.js`, `camera.js`, `encoder.js`, `decoder.js`, `config.js` - AT-18, AT-19
@@ -42,7 +42,7 @@ Add `RT-NN-slug.md`, row, and test.
 - **RT-38** [Backfill Clip Playback Exempt from `stream_max_secs` Live Duration Cap](regression/RT-38-backfill-playback-stream-max-secs-exemption.md) - `camera.js` - AT-12, AT-16
 - **RT-39** [Sibling HomeBase Backfill Unblocked During Tail Frame Drain](regression/RT-39-sibling-homebase-backfill-during-tail-drain.md) - `camera.js`, `session.js` - AT-13
 - **RT-40** [Queued Backfill & Active Download Preservation on Pending Job Expiry](regression/RT-40-preserve-queued-and-active-backfill-on-expiry.md) - `backfill-job.js`, `camera.js` - AT-01, AT-02, AT-16
-- **RT-41** [In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When Session Ends Without Video](regression/RT-41-abort-inflight-frigate-snapshot-wait-on-no-video.md) - `camera.js`, `client.js` - AT-16, AT-17
+- **RT-41** [Abort `WAITING_SNAPSHOT` Event on No Video](regression/RT-41-abort-inflight-frigate-snapshot-wait-on-no-video.md) - `camera.js`, `client.js` - AT-16, AT-17
 - **RT-42** [Per-Station Backfill Serialization & HomeBase Database Query Pacing](regression/RT-42-per-station-backfill-serialization-and-query-pacing.md) - `backfill-job.js`, `camera.js`, `session.js` - AT-13, AT-15, AT-16
 - **RT-43** [Backfill Clip Event Label Preserved When Extending Frigate Events on Download Finished](regression/RT-43-preserve-backfill-clip-event-label-on-download-finished.md) - `camera.js`, `client.js`, `session.js` - AT-16, AT-17
 - **RT-44** [Preserve FFmpeg, HTTP, WS & RPC Error Diagnostics](regression/RT-44-preserve-root-cause-ffmpeg-http-and-rpc-error-diagnostics.md) - `logger.js`, `encoder.js`, `decoder.js`, `camera.js`, `snapshot-cache.js`, `eufy-ws.js`, `masks.js`, `viewers.js`, `session.js` - AT-05, AT-08, AT-16, AT-17, AT-18, AT-19
@@ -97,3 +97,4 @@ Add `RT-NN-slug.md`, row, and test.
 - **RT-93** [Eufy SDK HomeBase RTSP Re-Wake & Retry Recovery](regression/RT-93-eufy-sdk-rtsp-rewake-recovery.md) - `index.js`, `sdk-telemetry.js`, `stream-session.js`, `housekeeping.js` - AT-05, AT-08, AT-12
 - **RT-94** [Eufy SDK Annex-B Access-Unit Framing](regression/RT-94-eufy-sdk-annexb-au-framing.md) - `sdk-media.js`, `sdk-mp4-demux.js` - AT-16
 - **RT-95** [Eufy SDK Recordings Query Timeout & Warning](regression/RT-95-eufy-sdk-recordings-query-timeout.md) - `sdk-transport.js`, `index.js` - AT-02, AT-16
+- **RT-96** [Eufy SDK Attempt-0 RTSP Stream Cycle](regression/RT-96-eufy-sdk-rtsp-attempt0-cycle.md) - `index.js`, `sdk-telemetry.js` - AT-05, AT-08, AT-12

@@ -1,4 +1,4 @@
-# `RT-41`: In-Flight `WAITING_SNAPSHOT` Frigate Event Aborted When Session Ends Without Video
+# `RT-41`: Abort `WAITING_SNAPSHOT` Event on No Video
 
 - **Scope:** `src/domain/camera.js`, `src/services/frigate-client.js`
 - **Cause:** `endSession()` only canceled pending Frigate event filing when `this.evTimer` had not yet fired (`QUEUED`

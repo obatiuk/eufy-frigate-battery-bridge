@@ -1,4 +1,4 @@
-# `RT-19`: RTSP Wake Retry Restarted a Camera Wake That Was Still in Progress
+# `RT-19`: RTSP Retry Restarted Active Wake
 
 - **Cause:** `DEFAULT_RTSP_RETRY_MS` was `6.5s`, shorter than the observed `7-8.5s` HomeBase RTSP cold wake, so the
   retry re-sent `start_rtsp_livestream` while the camera was still waking. With two RTSP cameras on one HomeBase this

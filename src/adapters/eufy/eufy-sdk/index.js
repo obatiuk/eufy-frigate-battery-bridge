@@ -44,6 +44,8 @@ const {
   fetchSdkDevicesInventory,
   fetchAndApplySdkRtspUrl,
   cycleSdkRtspStreamProperty,
+  startSdkRtspStream,
+  prepareSdkRtspWake,
 } = require('./sdk-telemetry');
 
 /** @typedef {import("../../../domain/camera").Camera} Camera */
@@ -261,7 +263,9 @@ class EufySdkPlatform extends EufyPlatform {
     this._activeDownloads = new Map();
     /** @type {Map<string, boolean>} */
     this._lastRtspEnabledBySerial = new Map();
-    /** @type {Map<string, Promise<void>>} */
+    /** @type {Map<string, string>} */
+    this._lastRtspCycleWaveBySerial = new Map();
+    /** @type {Map<string, Promise<EufyActionResult>>} */
     this._rtspTogglePromisesBySerial = new Map();
     /** @type {SdkTelemetrySyncOptions} */
     this._syncOptions = this._buildSyncOptions(opts.syncOptions);
@@ -337,6 +341,7 @@ class EufySdkPlatform extends EufyPlatform {
   async stop() {
     this._cancelAllActiveStreams();
     this._lastRtspEnabledBySerial.clear();
+    this._lastRtspCycleWaveBySerial.clear();
     this._rtspTogglePromisesBySerial.clear();
     this._session.stop();
   }
@@ -405,8 +410,9 @@ class EufySdkPlatform extends EufyPlatform {
   async prepareP2pRetry(_cam, _attempt) {}
 
   /**
-   * Resolves a HomeBase RTSP URL via `device.rtspUrl` without touching `rtspStream` on hybrid direct cameras,
-   * refreshing unconditionally on retries after an initial wake or mid-session drop.
+   * Resolves a HomeBase RTSP URL via `device.rtspUrl` without touching `rtspStream` on hybrid direct cameras.
+   * Cycles `rtspStream` (`false -> true`) and refreshes `device.rtspUrl` on attempt 0 of each wake wave when
+   * connected, avoiding a 10s retry stall on `ha-eufy-sdk-bridge` (`RT-96`).
    *
    * @param {Camera} cam - Target Camera instance.
    * @param {SessionAttempt} attempt - Active wake attempt currency guard.
@@ -416,11 +422,13 @@ class EufySdkPlatform extends EufyPlatform {
     if (!cam.isRtspDirect()) {
       await this._awaitPendingRtspToggle(cam);
     }
-    const forceRefresh = !cam.getSession().isFirstWakeAttempt();
-    return fetchAndApplySdkRtspUrl(this._session, cam, {
+    return startSdkRtspStream(this._session, cam, {
       attempt,
+      cycleWaveBySerial: this._lastRtspCycleWaveBySerial,
+      isReady: () => this._session.isReady(),
+      isShuttingDown: this._isShuttingDownFn,
+      cycleRtsp: (c, a) => this._cycleRtspStreamProperty(c, a, true),
       syncOptions: this._syncOptions,
-      forceRefresh,
     });
   }
 
@@ -439,7 +447,8 @@ class EufySdkPlatform extends EufyPlatform {
       this._session.isReady() &&
       !this._isShuttingDownFn()
     ) {
-      await this._cycleRtspStreamProperty(cam, null);
+      this._lastRtspCycleWaveBySerial.delete(cam.getSerial());
+      await this._cycleRtspStreamProperty(cam, null, false);
     }
     return OK_SDK_ACTION_RESULT;
   }
@@ -634,21 +643,16 @@ class EufySdkPlatform extends EufyPlatform {
    * @param {SessionAttempt} attempt - Active wake attempt currency guard.
    * @returns {Promise<void>}
    */
-  async prepareRtspWake(cam, attempt) {
-    if (cam.isRtspDirect() || !attempt || !attempt.isCurrent()) {
-      return;
-    }
-    await this._awaitPendingRtspToggle(cam);
-    const session = cam.getSession();
-    if (!attempt.isCurrent() || session.isEstablishedRtsp()) {
-      return;
-    }
-    if (session.getRestartCount() === 1 && this._session.isReady() && !this._isShuttingDownFn()) {
-      log.debug(cam, 'RTSP stream stalled without video on retry, cycling rtspStream (false -> true)');
-      await this._cycleRtspStreamProperty(cam, attempt);
-      return;
-    }
-    await this._ensureRtspUrlFromRefresh(cam, attempt);
+  prepareRtspWake(cam, attempt) {
+    return prepareSdkRtspWake(cam, {
+      attempt,
+      cycleWaveBySerial: this._lastRtspCycleWaveBySerial,
+      isReady: () => this._session.isReady(),
+      isShuttingDown: this._isShuttingDownFn,
+      awaitPendingRtspToggle: (c) => this._awaitPendingRtspToggle(c),
+      cycleRtsp: (c, a) => this._cycleRtspStreamProperty(c, a, true),
+      ensureRtspUrlFromRefresh: (c, a) => this._ensureRtspUrlFromRefresh(c, a),
+    });
   }
 
   /**
@@ -1099,11 +1103,13 @@ class EufySdkPlatform extends EufyPlatform {
   /**
    * @param {Camera} cam - Target Camera instance.
    * @param {SessionAttempt|null} attempt - Optional active wake attempt currency guard.
-   * @returns {Promise<void>}
+   * @param {boolean} [useWaveLatch=false] - Whether to latch the current wake wave on success.
+   * @returns {Promise<EufyActionResult>}
    */
-  _cycleRtspStreamProperty(cam, attempt) {
+  _cycleRtspStreamProperty(cam, attempt, useWaveLatch = false) {
     return cycleSdkRtspStreamProperty(this._session, cam, {
       togglePromisesBySerial: this._rtspTogglePromisesBySerial,
+      cycleWaveBySerial: useWaveLatch ? this._lastRtspCycleWaveBySerial : undefined,
       settleMs: this._rtspToggleSettleMs,
       attempt,
       isReady: () => this._session.isReady(),

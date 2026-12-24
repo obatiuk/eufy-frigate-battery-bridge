@@ -82,8 +82,9 @@ Related: [upstream-integrations.md](upstream-integrations.md), [adapter-eufy-ws.
   `livestream stopped`, `download started`, `download video data`, `download audio data`, `download finished`,
   `onDownloadFailedStop`), `onRegisterStation`, and debug-logged `onPtzNotify` into `SessionManager`.
 - Deduplicates repeated automatic `rtspStream` enable writes per camera serial while keeping hybrid guards intact,
-  and cycles `rtspStream` (`false -> true`, always re-enabling in `finally`) plus refreshes `device.rtspUrl` on HomeBase
-  RTSP retry 1 and `error/rtsp-wake-timeout` (`RT-93`).
+  and cycles `rtspStream` (`false -> true`, always re-enabling in `finally`) plus refreshes `device.rtspUrl` on attempt
+  0 of each HomeBase RTSP wake wave (`RT-96`, skipping redundant retry-1 cycling when attempt 0 succeeded) and on
+  `error/rtsp-wake-timeout` (`RT-93`).
 - `src/app/bootstrap.js` schedules periodic `refreshAllTelemetry(false)` polling via `startSdkTelemetryPoller()` in
   `src/app/shutdown.js` when `telemetry_poll_secs > 0`, cleared automatically on graceful shutdown.
 

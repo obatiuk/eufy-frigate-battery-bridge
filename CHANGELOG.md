@@ -4,6 +4,8 @@ Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
 ## v0.0.8
 
+- Cycle HomeBase RTSP streaming immediately on Eufy SDK initial wakes and mid-session re-wakes while skipping redundant
+  first-retry cycles when the initial cycle succeeded
 - Wait up to 30s for Eufy SDK recording list queries instead of aborting silently at 5s, and log a warning when a
   recording list query fails
 - Cycle HomeBase RTSP streaming and refresh reported RTSP URLs on Eufy SDK retries and wake timeouts while keeping

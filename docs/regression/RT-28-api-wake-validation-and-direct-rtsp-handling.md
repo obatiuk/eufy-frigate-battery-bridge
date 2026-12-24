@@ -1,4 +1,4 @@
-# `RT-28`: Invalid `/api/wake` Targets, Malformed Payloads & Direct `rtsp_url` Handling
+# `RT-28`: Invalid `/api/wake` & Direct `rtsp_url`
 
 - **Cause:** Five edge cases degraded `/api/wake/:cameras` safety and diagnostics: (1) direct `rtsp_url` cameras were
   accepted by `canServeWakeRequest()` and `wakeCameraExternal()`, filing Frigate events or restarting `5s` passive

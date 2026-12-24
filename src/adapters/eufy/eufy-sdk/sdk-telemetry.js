@@ -501,13 +501,38 @@ async function fetchAndApplySdkRtspUrl(session, cam, opts = {}) {
 }
 
 /**
+ * Returns a per-wake-wave identifier separating initial wakes and mid-session re-wakes.
+ *
+ * @param {Camera} cam - Target Camera instance.
+ * @returns {string}
+ */
+function getRtspCycleWaveKey(cam) {
+  const session = cam.getSession();
+  return session.getId() + ':' + session.getRewakeCount();
+}
+
+/**
+ * Returns true if `rtspStream` already completed a successful cycle for `cam`'s current wake wave.
+ *
+ * @param {Camera} cam - Target Camera instance.
+ * @param {Map<string, string>|undefined} cycleWaveBySerial - Wave latch map keyed by camera serial.
+ * @returns {boolean}
+ */
+function hasCycledSdkRtspForWave(cam, cycleWaveBySerial) {
+  const serial = cam.getSerial();
+  return serial && cycleWaveBySerial ? cycleWaveBySerial.get(serial) === getRtspCycleWaveKey(cam) : false;
+}
+
+/**
  * Cycles `rtspStream` (`false -> true`) with a settle pause, deduplicating per serial and always
  * re-enabling `rtspStream: true` in `finally` while connected so a cancelled wake never strands it off.
+ * When `cycleWaveBySerial` is provided, latches the current wake wave and clears it if the cycle fails.
  *
  * @param {SdkCallerPort} session - Active SDK RPC caller.
  * @param {Camera} cam - Target Camera instance.
  * @param {{
- *   togglePromisesBySerial: Map<string, Promise<void>>,
+ *   togglePromisesBySerial: Map<string, Promise<EufyActionResult>>,
+ *   cycleWaveBySerial?: Map<string, string>,
  *   settleMs: number,
  *   attempt: import("../../../domain/camera/stream-session").SessionAttempt|null,
  *   isReady: () => boolean,
@@ -515,25 +540,37 @@ async function fetchAndApplySdkRtspUrl(session, cam, opts = {}) {
  *   setRtspEnabled: (cam: Camera, enabled: boolean) => Promise<EufyActionResult>,
  *   syncOptions?: SdkTelemetrySyncOptions,
  * }} opts - Toggle dependencies and guards.
- * @returns {Promise<void>}
+ * @returns {Promise<EufyActionResult>}
  */
 async function cycleSdkRtspStreamProperty(session, cam, opts) {
   const serial = cam.getSerial();
-  if (cam.isRtspDirect() || !serial || !opts.isReady() || opts.isShuttingDown()) {
-    return;
+  if (cam.isRtspDirect()) {
+    return DIRECT_RTSP_UNSUPPORTED_RESULT;
+  }
+  if (!serial || !opts.isReady() || opts.isShuttingDown()) {
+    return opts.attempt && !opts.attempt.isCurrent() ? STOPPED_BY_GUARD_RESULT : OK_SDK_ACTION_RESULT;
   }
   const existing = opts.togglePromisesBySerial.get(serial);
   if (existing) {
-    await existing;
-    return;
+    return existing;
+  }
+  const waveMap = opts.cycleWaveBySerial;
+  const waveKey = waveMap ? getRtspCycleWaveKey(cam) : '';
+  if (waveMap && waveMap.get(serial) === waveKey) {
+    return OK_SDK_ACTION_RESULT;
+  }
+  if (waveMap) {
+    waveMap.set(serial, waveKey);
   }
   const run = (async () => {
     await opts.setRtspEnabled(cam, false);
+    /** @type {EufyActionResult} */
+    let enableRes = OK_SDK_ACTION_RESULT;
     try {
       await sleep(opts.settleMs);
     } finally {
       if (opts.isReady()) {
-        await opts.setRtspEnabled(cam, true);
+        enableRes = await opts.setRtspEnabled(cam, true);
       }
     }
     const canRefresh =
@@ -541,23 +578,111 @@ async function cycleSdkRtspStreamProperty(session, cam, opts) {
       !opts.isShuttingDown() &&
       (!opts.attempt || opts.attempt.isCurrent()) &&
       !cam.getSession().isEstablishedRtsp();
-    if (canRefresh) {
-      await fetchAndApplySdkRtspUrl(session, cam, {
-        attempt: opts.attempt,
-        syncOptions: opts.syncOptions,
-        forceRefresh: true,
-        requireAttempt: Boolean(opts.attempt),
-      });
+    if (!canRefresh) {
+      return opts.attempt && !opts.attempt.isCurrent() ? STOPPED_BY_GUARD_RESULT : enableRes;
     }
+    return fetchAndApplySdkRtspUrl(session, cam, {
+      attempt: opts.attempt,
+      syncOptions: opts.syncOptions,
+      forceRefresh: true,
+      requireAttempt: Boolean(opts.attempt),
+    });
   })();
   opts.togglePromisesBySerial.set(serial, run);
+  let cycleOk = false;
   try {
-    await run;
+    const res = await run;
+    cycleOk = res.ok;
+    return res;
   } finally {
     if (opts.togglePromisesBySerial.get(serial) === run) {
       opts.togglePromisesBySerial.delete(serial);
     }
+    if (!cycleOk && waveMap && waveMap.get(serial) === waveKey) {
+      waveMap.delete(serial);
+    }
   }
+}
+
+/**
+ * Starts a HomeBase RTSP pull on `ha-eufy-sdk-bridge`: cycles `rtspStream` (`false -> true`) and
+ * refreshes `device.rtspUrl` on attempt 0 of each wake wave when ready (`RT-96`), otherwise calls
+ * `fetchAndApplySdkRtspUrl` (forcing refresh on retries).
+ *
+ * @param {SdkCallerPort} session - Active SDK RPC caller.
+ * @param {Camera} cam - Target Camera instance.
+ * @param {{
+ *   attempt: import("../../../domain/camera/stream-session").SessionAttempt,
+ *   cycleWaveBySerial: Map<string, string>,
+ *   isReady: () => boolean,
+ *   isShuttingDown: () => boolean,
+ *   cycleRtsp: (cam: Camera, attempt: import("../../../domain/camera/stream-session").SessionAttempt) =>
+ *     Promise<EufyActionResult>,
+ *   syncOptions?: SdkTelemetrySyncOptions,
+ * }} opts - Wake guards and toggle delegate.
+ * @returns {Promise<EufyActionResult>}
+ */
+function startSdkRtspStream(session, cam, opts) {
+  const camSession = cam.getSession();
+  if (
+    !cam.isRtspDirect() &&
+    opts.attempt &&
+    opts.attempt.isCurrent() &&
+    camSession.isFirstWakeAttempt() &&
+    !camSession.isEstablishedRtsp() &&
+    opts.isReady() &&
+    !opts.isShuttingDown() &&
+    !hasCycledSdkRtspForWave(cam, opts.cycleWaveBySerial)
+  ) {
+    return opts.cycleRtsp(cam, opts.attempt);
+  }
+  return fetchAndApplySdkRtspUrl(session, cam, {
+    attempt: opts.attempt,
+    syncOptions: opts.syncOptions,
+    forceRefresh: !camSession.isFirstWakeAttempt(),
+  });
+}
+
+/**
+ * Awaits any in-flight `rtspStream` toggle, cycles `rtspStream` (`false -> true`) on retry 1 when
+ * the current wake wave has not already completed a cycle, and otherwise refreshes missing URLs.
+ *
+ * @param {Camera} cam - Target Camera instance.
+ * @param {{
+ *   attempt: import("../../../domain/camera/stream-session").SessionAttempt,
+ *   cycleWaveBySerial: Map<string, string>,
+ *   isReady: () => boolean,
+ *   isShuttingDown: () => boolean,
+ *   awaitPendingRtspToggle: (cam: Camera) => Promise<void>,
+ *   cycleRtsp: (cam: Camera, attempt: import("../../../domain/camera/stream-session").SessionAttempt) =>
+ *     Promise<EufyActionResult>,
+ *   ensureRtspUrlFromRefresh: (
+ *     cam: Camera,
+ *     attempt: import("../../../domain/camera/stream-session").SessionAttempt
+ *   ) => Promise<void>,
+ * }} opts - Wake preparation dependencies.
+ * @returns {Promise<void>}
+ */
+async function prepareSdkRtspWake(cam, opts) {
+  if (cam.isRtspDirect() || !opts.attempt || !opts.attempt.isCurrent()) {
+    return;
+  }
+  await opts.awaitPendingRtspToggle(cam);
+  const session = cam.getSession();
+  if (!opts.attempt.isCurrent() || session.isEstablishedRtsp()) {
+    return;
+  }
+  if (
+    session.getRestartCount() === 1 &&
+    opts.isReady() &&
+    !opts.isShuttingDown() &&
+    !hasCycledSdkRtspForWave(cam, opts.cycleWaveBySerial)
+  ) {
+    log.debug(cam, 'RTSP stream stalled without video on retry, cycling rtspStream (false -> true)');
+    await opts.cycleRtsp(cam, opts.attempt);
+    return;
+  }
+  await opts.ensureRtspUrlFromRefresh(cam, opts.attempt);
 }
 
 module.exports = {
@@ -571,4 +696,6 @@ module.exports = {
   fetchSdkDevicesInventory,
   fetchAndApplySdkRtspUrl,
   cycleSdkRtspStreamProperty,
+  startSdkRtspStream,
+  prepareSdkRtspWake,
 };
