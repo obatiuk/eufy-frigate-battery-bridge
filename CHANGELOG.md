@@ -2,7 +2,7 @@
 
 Finished work, newest first. Open work lives in [docs/TODO.md](docs/TODO.md).
 
-## v0.0.8
+## dev
 
 - Cycle HomeBase RTSP streaming immediately on Eufy SDK initial wakes and mid-session re-wakes while skipping redundant
   first-retry cycles when the initial cycle succeeded

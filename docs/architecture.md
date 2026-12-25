@@ -56,9 +56,9 @@ Related: [stream-lifecycle.md](stream-lifecycle.md), [media-pipeline.md](media-p
     ├── helpers/                            # async, fresh-modules, media/service mocks, session-ports,
     │                                       # test-env
     ├── unit/                               # 1:1 src/ unit suite (0 subprocesses/sockets) & helpers/
-    ├── integration/                        # IT-01..IT-06.test.js: real ffmpeg & loopback HTTP/ONVIF (INTEGRATION.md)
+    ├── integration/                        # IT-01..IT-07.test.js: real ffmpeg & loopback HTTP/ONVIF (INTEGRATION.md)
     ├── acceptance/                         # AT-01..AT-20.test.js & helpers/{scenario-driver,sdk-scenario-backend}.js
-    ├── regression/                         # RT-01..RT-89-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
+    ├── regression/                         # RT-01..RT-96-slug.test.js & helpers/offline-recovery.js (REGRESSION.md)
     └── performance/                        # PT-01..PT-36.perf.js, run.js, compare.js & helpers/ (PERFORMANCE.md)
 ```
 
@@ -167,7 +167,7 @@ WAITING_SNAPSHOT -> COOLDOWN -> IDLE | QUEUED` (plus `QUEUED | WAITING_SNAPSHOT 
   backpressure watermarks, VFR decimation, and wallclock pacing); and `Telemetry` (`getTelemetry()`) composes
   `LinkOutageTracker` (`src/domain/link-outage.js`) for `offline_grace_secs` outage tracking.
 - **Disjoint `*T-NN` Catalogs & `1:1` Unit Mirroring (`scripts/check-docs.js`):** Cataloged test/benchmark suites use
-  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-06`, `RT-01..RT-89`, `PT-01..PT-36`; slugless except
+  2-char `*T-NN` IDs (`AT-01..AT-20`, `IT-01..IT-07`, `RT-01..RT-96`, `PT-01..PT-36`; slugless except
   `RT-NN-slug.{md,test.js}`), disjoint from 1-char brain/audit/spine IDs (`R-NN`, `F-NN`, `G-N`, `C-N`, `S-NN`), while
   `test/unit/<rel>.test.js` mirrors `src/<rel>.js` `1:1` with no ID prefix.
 

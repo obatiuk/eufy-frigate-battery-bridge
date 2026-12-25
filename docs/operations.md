@@ -19,12 +19,12 @@ Read when: you need a build, test, performance benchmark, publish, health check,
 - **Run Unit Tests Only:** `make test-unit` (runs pure in-memory `1:1` `src/` unit tests in `test/unit/**/*.test.js`
   with `0` subprocesses or sockets and no ID prefix; reload env-bound `src/` modules or inject temporary module stubs
   via `test/helpers/fresh-modules.js`)
-- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-06` real `ffmpeg` pipe and
+- **Run Integration Tests Only:** `make test-integration` (runs the `1:1` `IT-01..IT-07` real `ffmpeg` pipe and
   loopback `127.0.0.1:0` `HTTP` / startup boundary suite in `test/integration/IT-NN.test.js`; see
   [`docs/INTEGRATION.md`](INTEGRATION.md))
 - **Run Acceptance Tests Only:** `make test-acceptance` (runs the locked `1:1` `AT-01..AT-20` acceptance suite in
   `test/acceptance/AT-NN.test.js`; see [`docs/ACCEPTANCE.md`](ACCEPTANCE.md))
-- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-89` `it('RT-NN: ...')` suite in
+- **Run Regression Tests Only:** `make test-regression` (runs the `1:1` `RT-01..RT-96` `it('RT-NN: ...')` suite in
   `test/regression/RT-NN-slug.test.js`; see [`docs/REGRESSION.md`](REGRESSION.md))
 - **Run Full Quality Gate:** `make check` (runs `deadcode`, `lint`, `docs-check`, `layers-check`, and `test`)
 - **Run On-Demand Performance Benchmarks:** `make perf`, `make perf-compare`, and `make perf-trend` (report-only
